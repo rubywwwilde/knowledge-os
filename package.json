@@ -1,0 +1,21 @@
+{
+  "name": "knowledge-os",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.10.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "prepare": "effect-tsgo patch",
+    "dev": "pnpm --parallel --filter \"./apps/*\" dev",
+    "check": "pnpm -r check",
+    "test": "pnpm -r --if-present test",
+    "build": "pnpm -r --if-present build"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "catalog:",
+    "effect": "catalog:",
+    "typescript": "catalog:"
+  }
+}

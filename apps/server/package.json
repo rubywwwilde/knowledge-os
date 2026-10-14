@@ -1,0 +1,22 @@
+{
+  "name": "@knowledge-os/server",
+  "private": true,
+  "type": "module",
+  "description": "Knowledge OS server. Node runs the TypeScript sources directly, without a build step.",
+  "scripts": {
+    "dev": "node --watch src/main.ts",
+    "start": "node src/main.ts",
+    "check": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@effect/platform-node": "catalog:",
+    "@knowledge-os/domain": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "vitest": "catalog:"
+  }
+}

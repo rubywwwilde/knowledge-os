@@ -1,0 +1,15 @@
+{
+  "name": "@knowledge-os/domain",
+  "private": true,
+  "type": "module",
+  "description": "Definitions shared by the server and the web app: the HTTP API and its schemas.",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "effect": "catalog:"
+  }
+}

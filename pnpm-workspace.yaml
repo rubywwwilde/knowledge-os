@@ -1,0 +1,25 @@
+packages:
+  - apps/*
+  - packages/*
+
+# Shared versions, referenced from package.json as "catalog:".
+# The Effect packages are released together and must stay on one version.
+# @effect/tsgo supports exact TypeScript versions only, so typescript is pinned to one it lists.
+catalog:
+  effect: 4.0.4
+  "@effect/platform-node": 4.0.4
+  "@effect/vitest": 4.0.4
+  "@effect/tsgo": 0.52.0
+  typescript: 7.0.2
+  vitest: 5.0.4
+  "@types/node": 24.19.2
+
+minimumReleaseAgeExclude:
+  - '@effect/tsgo-darwin-arm64@0.52.0'
+  - '@effect/tsgo-darwin-x64@0.52.0'
+  - '@effect/tsgo-linux-arm64@0.52.0'
+  - '@effect/tsgo-linux-arm@0.52.0'
+  - '@effect/tsgo-linux-x64@0.52.0'
+  - '@effect/tsgo-win32-arm64@0.52.0'
+  - '@effect/tsgo-win32-x64@0.52.0'
+  - '@effect/tsgo@0.52.0'

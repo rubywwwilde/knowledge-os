@@ -1,0 +1,23 @@
+// Zed project settings. TypeScript runs through the Effect language service
+// (`@effect/tsgo`), so Effect diagnostics show up while typing, the same ones
+// `pnpm check` reports. Requires the Zed extension "Effect Language Service (tsgo)".
+// Zed's built-in TypeScript servers are turned off to avoid duplicate diagnostics.
+{
+  "languages": {
+    "TypeScript": {
+      "language_servers": ["effect-tsgo", "!vtsls", "!typescript-language-server", "..."]
+    },
+    "TSX": {
+      "language_servers": ["effect-tsgo", "!vtsls", "!typescript-language-server", "..."]
+    }
+  },
+  "lsp": {
+    "effect-tsgo": {
+      "settings": {
+        // Must match "@effect/tsgo" in pnpm-workspace.yaml, so the editor and
+        // `pnpm check` run the same compiler.
+        "package_version": "0.52.0"
+      }
+    }
+  }
+}

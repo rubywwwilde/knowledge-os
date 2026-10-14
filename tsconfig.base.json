@@ -1,0 +1,43 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": ["ES2024"],
+    "module": "NodeNext",
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": [],
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "allowedUnstableApis": ["effect/http", "effect/http-api", "@effect/platform-node", "@effect/vitest"],
+        // Rules that are off by default. Inside Effect code every one of these globals
+        // has an Effect service that tests can replace (Config, Clock, Random, HttpClient,
+        // Logger), so using the global is a mistake there. Warnings fail `pnpm check`.
+        "diagnosticSeverity": {
+          "processEnv": "warning",
+          "processEnvInEffect": "warning",
+          "globalDateInEffect": "warning",
+          "globalRandomInEffect": "warning",
+          "globalTimersInEffect": "warning",
+          "globalFetchInEffect": "warning",
+          "globalConsoleInEffect": "warning",
+          "cryptoRandomUUIDInEffect": "warning",
+          "unsafeEffectTypeAssertion": "warning",
+          "anyUnknownInErrorContext": "warning",
+          "extendsNativeError": "warning",
+          "preferSchemaTaggedError": "warning"
+        }
+      }
+    ]
+  }
+}
