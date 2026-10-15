@@ -1,16 +1,29 @@
 # Knowledge OS concept of use
 
 ## Functionality
-Knowledge OS is a library of its users' information resources. Knowledge OS receives a resource as input, stores it, and on request provides it in readable form to an interested agent: a person, an AI agent, or another application.
+Knowledge OS is a personal knowledge base made of typed objects, in the style of Tana and Capacities. Every object has a name, property values defined by a schema, and a Markdown body. People, AI agents and other applications create, read, link and find objects. Every operation available in the web app is also available to AI agents over MCP.
+
+The app has two facets, switched by icons at the bottom of the sidebar:
+
+- **Knowledge Lake**, the core. It holds the objects and the schema that types them. You browse objects by type and find them through search.
+- **Quarries**, the intake. A quarry connects deposits through connectors, processes what arrives, and submits new objects to the Knowledge Lake or updates existing ones. Examples are a personal quarry with a Telegram bot connector, and a Telegram Chat quarry.
+
+The Knowledge Lake is the source of truth. Quarries change it only through the same operations the web app and MCP use.
+
+Terms, and the rules that come with them, are defined in [glossary.md](glossary.md).
 
 ## Implementation
 In use, Knowledge OS runs as an application deployed on a remote server.
+
+- **Storage.** One SQLite file is the source of truth. Every change also appends a row to a change log in the same transaction, recording what changed, when, and through which channel.
+- **Search.** Qdrant holds a search index derived from SQLite. It can be rebuilt from SQLite at any time.
+
 The system's interfaces with the outside world:
 
-- Frontend. Used to work with the contents of Knowledge OS and to configure the system.
-- Telegram chat. Entry point for resources that need to be saved.
-- LLM providers. Used for advanced processing of incoming resources.
-- Deposits. External systems reachable over the internet. The body of a resource is downloaded from them on request.
-- API for external consumers.
-- MCP for AI agents.
+- Frontend. Used to work with the Knowledge Lake and its schema, and to configure the system.
+- MCP for AI agents. Every operation is available here.
+- HTTP API. Used by the frontend and by external consumers.
+- Telegram. An entry point for resources, through quarry connectors.
+- Language models. A local embedding model for semantic search; LLM providers for advanced processing in quarries.
+- Deposits. External systems that quarries draw resources from.
 
