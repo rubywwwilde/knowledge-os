@@ -1,0 +1,683 @@
+/* The app's look, "families by colour": a sidebar pane and a white page pane on the window,
+   neutral everywhere except where colour belongs to the data: every family of types (a top-level
+   type and its subtypes) has one of six colours, and the type's tile and chips use it.
+
+   Onest is the only typeface. The main action is an ink button, as in Capacities, so the family
+   colours are the only hues on the page.
+
+   Every text pair below was measured (WCAG 2.x relative luminance). The ratios in the comments
+   are text on the white page / text on the sidebar. AA needs 4.5:1. */
+
+:root {
+  --font-ui: "Onest Variable", -apple-system, system-ui, "Segoe UI", sans-serif;
+  --control-radius: 6px;
+  --side-width: 248px;
+
+  --window: #e9e9e6; /* the window behind the panes; no text sits on it */
+  --paper: #ffffff;
+  --side: #f5f5f3;
+  --side-hover: #ebebe8;
+  --side-selected: #e4e4e1;
+  --ink: #1e2024; /* 16.3 / 14.9 */
+  --ink-2: #45474d; /* 9.3 / 8.5 */
+  --muted: #686b72; /* 5.3 / 4.9; never on --side-selected, where it drops to 4.2 */
+  --line: #ebebe8;
+  --line-strong: #d6d6d2;
+  /* The edge of a text field or select: 3.4 on the page, above the 3:1 a control's
+     boundary needs (WCAG 1.4.11). Buttons have a label, so they keep --line-strong. */
+  --control-edge: #8a8c91;
+  --hover: #f7f7f5;
+  --primary: #1e2024; /* white on it: 16.3 */
+  --primary-hover: #3a3c42;
+  --on-primary: #ffffff;
+  --focus: #2f6bea; /* 4.8 / 4.4, above the 3:1 an outline needs */
+  --danger: #b42318; /* 6.6 / 6.0, 5.8 on --danger-soft */
+  --danger-soft: #fdeeec;
+
+  /* The section switcher's glass: a faint well in the sidebar with a raised white segment for
+     the current section. Ink 2 on the segment: 9.3. */
+  --glass-fill: color-mix(in srgb, #1e2024 4.5%, transparent);
+  --glass-edge: inset 0 0 0 1px color-mix(in srgb, #1e2024 6%, transparent);
+  --glass-on: #ffffff;
+  --glass-on-edge: 0 0 0 1px color-mix(in srgb, #1e2024 7%, transparent), 0 1px 2px color-mix(in srgb, #1e2024 12%, transparent);
+
+  /* The six family colours: ink for text and the `#`, tint for fills. Ink on tint 5.0 to 5.6,
+     ink on the page 5.9 to 6.5, ink on the sidebar 5.4 to 6.0. */
+  --fam0-ink: #6b47b8; --fam0-tint: #efe8fb; /* violet */
+  --fam1-ink: #8a5300; --fam1-tint: #fbefd9; /* amber */
+  --fam2-ink: #2f6b3a; --fam2-tint: #e2f1e3; /* green */
+  --fam3-ink: #2b5bb5; --fam3-tint: #e3ecfb; /* blue */
+  --fam4-ink: #a83a5b; --fam4-tint: #fbe6ec; /* rose */
+  --fam5-ink: #1f6e73; --fam5-tint: #ddf0f0; /* teal */
+
+  /* The panes, in the floating-panel style the app had before: an edge (a dark hairline
+     outside, a light pixel inside, a short shadow and a soft one below) and fine grain on top.
+     The grain is multiplied in light and screened in dark, so it never moves text contrast by
+     more than a few hundredths. */
+  --pane-edge:
+    0 0 0 1px color-mix(in srgb, #1e2024 12%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, white 80%, transparent),
+    0 2px 4px color-mix(in srgb, #1e2024 5%, transparent),
+    0 14px 34px -14px color-mix(in srgb, #1e2024 22%, transparent);
+  --pane-grain-opacity: 0.5;
+  --pane-grain-blend: multiply;
+
+  /* The page pane lifts off the window more than the sidebar: a fainter hairline, a soft edge
+     that fades inwards (an inset blur instead of a hard inner line), and a real drop shadow. */
+  --main-edge:
+    0 0 0 1px color-mix(in srgb, #1e2024 6%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, white 70%, transparent),
+    inset 0 0 10px color-mix(in srgb, #1e2024 5%, transparent),
+    0 1px 2px color-mix(in srgb, #1e2024 6%, transparent),
+    0 10px 24px -8px color-mix(in srgb, #1e2024 16%, transparent),
+    0 28px 56px -20px color-mix(in srgb, #1e2024 18%, transparent);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --window: #111214;
+  --paper: #191a1d;
+  --side: #1f2023;
+  --side-hover: #27282c;
+  --side-selected: #2c2d31;
+  --ink: #e9e9eb; /* 14.4 / 13.4 */
+  --ink-2: #c4c5ca; /* 10.1 / 9.5 */
+  --muted: #989aa1; /* 6.2 / 5.8, 4.9 on --side-selected */
+  --line: #2a2b2f;
+  --line-strong: #3a3b40;
+  --control-edge: #6b6d74; /* 3.4 on the page */
+  --hover: #1f2023;
+  --primary: #e9e9eb; /* the page colour on it: 14.4 */
+  --primary-hover: #ffffff;
+  --on-primary: #191a1d;
+  --focus: #7ea6f7; /* 7.2 / 6.7 */
+  --danger: #f29b8f; /* 8.2 / 7.7, 6.9 on --danger-soft */
+  --danger-soft: #3a2220;
+
+  --glass-fill: color-mix(in srgb, #e9e9eb 5%, transparent);
+  --glass-edge: inset 0 0 0 1px color-mix(in srgb, #e9e9eb 6%, transparent);
+  --glass-on: #2f3034; /* Ink 2 on it: 7.7 */
+  --glass-on-edge: inset 0 1px 0 color-mix(in srgb, #e9e9eb 9%, transparent), 0 1px 2px #0000004d;
+
+  /* Ink on tint 6.8 to 7.6, on the page 8.4 to 10.1. */
+  --fam0-ink: #c4abf6; --fam0-tint: #2e2546;
+  --fam1-ink: #f0b964; --fam1-tint: #3a2e1c;
+  --fam2-ink: #8fd19a; --fam2-tint: #1f3324;
+  --fam3-ink: #96b6f5; --fam3-tint: #1e2b45;
+  --fam4-ink: #f29bb4; --fam4-tint: #42222d;
+  --fam5-ink: #7fd3d3; --fam5-tint: #183536;
+
+  --pane-edge:
+    0 0 0 1px #000000b3,
+    inset 0 0 0 1px color-mix(in srgb, #e9e9eb 7%, transparent),
+    0 2px 4px #00000066,
+    0 14px 34px -14px #000000cc;
+  --pane-grain-opacity: 0.22;
+  --pane-grain-blend: screen;
+
+  --main-edge:
+    0 0 0 1px #00000080,
+    inset 0 0 0 1px color-mix(in srgb, #e9e9eb 5%, transparent),
+    inset 0 0 12px color-mix(in srgb, #e9e9eb 5%, transparent),
+    0 2px 4px #00000059,
+    0 12px 28px -8px #000000b3,
+    0 30px 60px -20px #000000cc;
+}
+
+/* Down to about 900px wide, a narrower sidebar. The override sits outside the layer, like
+   the token: a layered rule loses to an unlayered one whatever its order. */
+@media (max-width: 1100px) {
+  :root {
+    --side-width: 220px;
+  }
+}
+
+@layer components {
+  [data-family="0"] { --fam-ink: var(--fam0-ink); --fam-tint: var(--fam0-tint); }
+  [data-family="1"] { --fam-ink: var(--fam1-ink); --fam-tint: var(--fam1-tint); }
+  [data-family="2"] { --fam-ink: var(--fam2-ink); --fam-tint: var(--fam2-tint); }
+  [data-family="3"] { --fam-ink: var(--fam3-ink); --fam-tint: var(--fam3-tint); }
+  [data-family="4"] { --fam-ink: var(--fam4-ink); --fam-tint: var(--fam4-tint); }
+  [data-family="5"] { --fam-ink: var(--fam5-ink); --fam-tint: var(--fam5-tint); }
+
+  /* The shell: two panes floating on the window, 6px from its edges and from each other.
+     Each pane scrolls on its own. */
+  .kos-shell {
+    display: grid;
+    grid-template-columns: var(--side-width) minmax(0, 1fr);
+    gap: 6px;
+    height: 100dvh;
+    min-height: 520px;
+    padding: 6px;
+    background: var(--window);
+  }
+
+  /* A pane: 20px corners, the edge and the grain. Its fill comes from the pane's own rule. The
+     pane itself never scrolls, so the grain stays put while its content scrolls under it. */
+  .kos-pane {
+    position: relative;
+    min-height: 0;
+    border-radius: 20px;
+    box-shadow: var(--pane-edge);
+    overflow: hidden;
+  }
+  .kos-pane::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: var(--pane-grain-opacity);
+    mix-blend-mode: var(--pane-grain-blend);
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='1.1' numOctaves='4' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.6  0 0 0 0 0.59  0 0 0 0 0.63  0 0 0 0.14 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+    background-size: 160px 160px;
+  }
+  .kos-pane > * {
+    position: relative;
+  }
+
+  /* The sidebar pane. Every row is 30px with an 18px icon column 8px into the row, so icons,
+     tiles and the logo share one vertical line and every name starts on the next one. */
+  .kos-side {
+    display: flex;
+    flex-direction: column;
+    padding: 12px 10px 10px;
+    background: var(--side);
+  }
+  .kos-workspace {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    padding: 0 6px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  /* The logo is a flat ink square, no gradient. */
+  .kos-logo {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    flex: none;
+    border-radius: 6px;
+    background: var(--ink);
+    color: var(--paper);
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .kos-switcher {
+    display: flex;
+    gap: 2px;
+    width: fit-content;
+    margin: 10px 0 14px;
+    padding: 3px;
+    border-radius: 9px;
+    background: var(--glass-fill);
+    box-shadow: var(--glass-edge);
+  }
+  .kos-switcher-on,
+  .kos-switcher-off {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 26px;
+    border-radius: 6px;
+  }
+  .kos-switcher-on {
+    padding: 0 12px 0 8px;
+    background: var(--glass-on);
+    box-shadow: var(--glass-on-edge);
+    color: var(--ink-2);
+    font-weight: 500;
+  }
+  .kos-switcher-off {
+    justify-content: center;
+    width: 32px;
+    color: var(--muted);
+    opacity: 0.7;
+    cursor: default;
+  }
+
+  .kos-side-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .kos-list {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  /* A subtype's tile sits under its parent's name: the tile column plus the gap. */
+  .kos-list-nested {
+    margin-top: 1px;
+    padding-left: 26px;
+  }
+  .kos-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 6px;
+    color: var(--ink-2);
+    transition: background-color 120ms;
+  }
+  .kos-item > svg {
+    color: var(--muted);
+  }
+  .kos-item:hover {
+    background: var(--side-hover);
+    color: var(--ink);
+  }
+  .kos-item[aria-current="page"] {
+    background: var(--side-selected);
+    color: var(--ink);
+  }
+  .kos-item[aria-current="page"] > svg {
+    color: var(--ink-2);
+  }
+  .kos-item-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kos-group {
+    margin: 18px 8px 4px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .kos-theme {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    height: 30px;
+    margin-top: 8px;
+    padding: 0 9px;
+    border-radius: 6px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .kos-theme:hover {
+    background: var(--side-hover);
+    color: var(--ink);
+  }
+
+  /* The page pane: a breadcrumb bar, then a centred column. */
+  .kos-main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: var(--paper);
+    box-shadow: var(--main-edge);
+  }
+  .kos-bar {
+    display: flex;
+    align-items: center;
+    height: 46px;
+    flex: none;
+    padding: 0 16px;
+  }
+  .kos-crumbs ol {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 13.5px;
+  }
+  .kos-crumbs li {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .kos-crumbs,
+  .kos-crumbs ol,
+  .kos-crumbs li {
+    min-width: 0;
+  }
+  .kos-crumb {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 240px;
+    height: 26px;
+    padding: 0 6px;
+    border-radius: 5px;
+    color: var(--ink-2);
+  }
+  .kos-crumb > svg {
+    color: var(--muted);
+  }
+  a.kos-crumb:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .kos-crumb[aria-current="page"] {
+    color: var(--ink);
+  }
+  .kos-crumb-sep {
+    color: var(--muted);
+  }
+  .kos-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  /* Names can be one long word, so text may break anywhere rather than run out of the
+     column. */
+  .kos-page {
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 36px 56px 96px;
+    overflow-wrap: anywhere;
+  }
+  /* A name cut to its box with an ellipsis, where breaking it would break the row. */
+  .kos-truncate {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .kos-title {
+    font-size: 32px;
+    line-height: 1.15;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .kos-h2 {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .kos-section {
+    margin-top: 36px;
+  }
+  .kos-lede {
+    max-width: 60ch;
+    margin-top: 8px;
+    color: var(--ink-2);
+  }
+  .kos-hint {
+    margin-top: 8px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .kos-empty {
+    color: var(--muted);
+  }
+  /* Plain links inside sentences. The router's <A> always writes a class attribute, so the
+     selector excludes the chips by name rather than by "no class". */
+  .kos-page p a:not(.kos-chip) {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: var(--line-strong);
+    text-underline-offset: 3px;
+  }
+  .kos-page p a:not(.kos-chip):hover {
+    text-decoration-color: currentColor;
+  }
+  .kos-alert {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    margin-bottom: 24px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .kos-error {
+    margin-top: 8px;
+    font-size: 13px;
+    color: var(--danger);
+  }
+
+  /* Type marks (typeMarks.tsx). */
+  .kos-tile {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    background: var(--fam-tint);
+    color: var(--fam-ink);
+  }
+  .kos-tile-xs { width: 16px; height: 16px; border-radius: 4px; }
+  .kos-tile-sm { width: 18px; height: 18px; border-radius: 5px; }
+  .kos-tile-md { width: 22px; height: 22px; border-radius: 6px; }
+  .kos-tile-lg { width: 44px; height: 44px; border-radius: 11px; }
+  /* A long name is cut with an ellipsis; the chip never grows past its container. */
+  .kos-chip {
+    display: inline-block;
+    min-width: 0;
+    max-width: 100%;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 5px;
+    background: var(--fam-tint);
+    color: var(--fam-ink);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 22px;
+    vertical-align: middle;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kos-chip:hover {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fam-ink) 35%, transparent);
+  }
+  .kos-chips {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* The Lake page. */
+  .kos-search {
+    position: relative;
+    display: block;
+    max-width: 560px;
+    margin-top: 20px;
+  }
+  .kos-search > svg {
+    position: absolute;
+    top: 50%;
+    left: 12px;
+    translate: 0 -50%;
+    color: var(--muted);
+  }
+  .kos-search input {
+    width: 100%;
+    height: 38px;
+    padding: 0 12px 0 36px;
+    border-radius: 8px;
+    background: var(--side);
+    box-shadow: inset 0 0 0 1px var(--line);
+    color: var(--ink);
+    cursor: not-allowed;
+  }
+  .kos-search input::placeholder {
+    color: var(--muted);
+  }
+  .kos-families {
+    margin-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+  .kos-family {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    min-height: 44px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .kos-family-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    min-width: min(160px, 100%);
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .kos-family-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  /* The type page. */
+  .kos-type-head {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .kos-type-head h1 {
+    min-width: 0;
+  }
+  .kos-facts {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 16px;
+  }
+  .kos-fact {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .kos-fact-label {
+    width: 84px;
+    flex: none;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  /* Tables: header cells with a small icon, as in Tana and Craft, hairline rows. */
+  .kos-objects,
+  .kos-grid {
+    width: 100%;
+    margin-top: 28px;
+    border-collapse: collapse;
+    text-align: left;
+  }
+  .kos-objects th,
+  .kos-grid th {
+    height: 34px;
+    padding: 0 12px 0 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .kos-th {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .kos-objects-empty {
+    padding: 14px 0;
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+  }
+
+  /* The schema page. */
+  .kos-section-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .kos-count {
+    font-size: 13px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .kos-create {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .kos-create-name {
+    width: 220px;
+  }
+  /* A select is as wide as its longest option, so a long type name would stretch it. */
+  .kos-create-parent {
+    max-width: 260px;
+  }
+  /* Fixed columns, so a long name or parent can't push the Rename button off the page:
+     names and parents are cut with an ellipsis instead. The ID takes what is left. */
+  .kos-grid {
+    table-layout: fixed;
+  }
+  .kos-col-name {
+    width: 36%;
+  }
+  .kos-col-parent {
+    width: 24%;
+  }
+  .kos-col-actions {
+    width: 88px;
+  }
+  .kos-grid td {
+    height: 42px;
+    padding: 0 12px 0 0;
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+  }
+  .kos-row:hover > td {
+    background: var(--hover);
+  }
+  .kos-row-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    font-weight: 500;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .kos-row-name:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .kos-rename {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 0;
+  }
+  .kos-rename input {
+    flex: 1;
+    min-width: 0;
+  }
+  /* The ID is cut with an ellipsis; the full ID is in the tooltip. */
+  .kos-id span {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .kos-actions {
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  /* Down to about 900px wide, narrower page margins (the sidebar's width is above). */
+  @media (max-width: 1100px) {
+    .kos-page {
+      padding: 28px 32px 80px;
+    }
+  }
+}

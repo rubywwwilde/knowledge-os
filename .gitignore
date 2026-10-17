@@ -4,6 +4,9 @@ node_modules/
 # Build output (apps/web)
 dist/
 
+# Knowledge OS data: the SQLite database (see docs/development.md)
+/data/
+
 # macOS
 .DS_Store
 

@@ -1,0 +1,87 @@
+/* License notice. The Onest font (SIL Open Font License 1.1) ships with its full license text in
+   public/licenses/. The build strips comments, license comments included, so the notice can't
+   live here.
+
+   The colour tokens live in shell.css, under `:root` for the light theme and
+   `:root[data-theme="dark"]` for the dark one. `@theme inline` below only refers to them: with
+   `inline`, Tailwind writes `var(--ink)` into the class, so the active theme decides the colour.
+
+   The `data-theme` attribute on <html> is set by the inline script in index.html before the
+   first paint, and kept up to date by src/theme.ts. */
+
+@import "tailwindcss";
+@import "./shell.css";
+
+@theme inline {
+  --font-sans: var(--font-ui);
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-control-edge: var(--control-edge);
+  --color-hover: var(--hover);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-on-primary: var(--on-primary);
+  --color-danger: var(--danger);
+  --radius-control: var(--control-radius);
+}
+
+@layer base {
+  * {
+    @apply border-line;
+  }
+  body {
+    @apply bg-paper text-ink font-sans antialiased;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  svg {
+    flex: none;
+  }
+  /* One focus ring for everything, in the focus colour (at least 3:1 on every surface it can
+     sit on; shell.css gives the measured ratios). */
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  input:focus-visible,
+  select:focus-visible {
+    outline-offset: 1px;
+  }
+}
+
+/* Colours cross-fade in 250 ms when the theme button is pressed. src/theme.ts sets the
+   attribute for that long and removes it, so that at other times colours change at once (for
+   example together with the system). The theme button's figures (data-theme-figure) have their
+   own opacity and scale transition, which this !important list would override.
+
+   The rule applies only without reduced motion. Inside the reduce query below it would win
+   anyway: both are !important, and this selector is the more specific. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme-crossfade],
+  :root[data-theme-crossfade] :where(:not([data-theme-figure])),
+  :root[data-theme-crossfade] *::before,
+  :root[data-theme-crossfade] *::after {
+    transition:
+      background-color 250ms ease-out,
+      color 250ms ease-out,
+      border-color 250ms ease-out,
+      box-shadow 250ms ease-out,
+      fill 250ms ease-out,
+      stroke 250ms ease-out !important;
+  }
+}
+
+/* With reduced motion nothing animates: hovers and the theme figures change at once, and the
+   theme cross-fade above is off. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

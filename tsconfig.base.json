@@ -19,7 +19,18 @@
     "plugins": [
       {
         "name": "@effect/language-service",
-        "allowedUnstableApis": ["effect/http", "effect/http-api", "@effect/platform-node", "@effect/vitest"],
+        "allowedUnstableApis": [
+          "effect/http",
+          "effect/http-api",
+          "effect/sql",
+          "effect/ai",
+          "effect/Crypto",
+          "effect/FileSystem",
+          "effect/Path",
+          "@effect/platform-node",
+          "@effect/sql-sqlite-node",
+          "@effect/vitest"
+        ],
         // Rules that are off by default. Inside Effect code every one of these globals
         // has an Effect service that tests can replace (Config, Clock, Random, HttpClient,
         // Logger), so using the global is a mistake there. Warnings fail `pnpm check`.

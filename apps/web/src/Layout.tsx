@@ -1,0 +1,164 @@
+// The app shell: two panes floating on the window, the sidebar on the left and the page on the
+// right (`.kos-pane` in styles/shell.css). The sidebar has the workspace name, the section
+// switcher under it (where Notion puts Home), Schema and the type tree, and the theme as a
+// labelled row at the bottom. The page has a breadcrumb bar on top and a centred column below.
+import type { TypeId } from "@knowledge-os/domain/Type"
+import { A, type RouteSectionProps, useLocation } from "@solidjs/router"
+import { Brain, ChevronRight, Pickaxe, Shapes } from "lucide-solid"
+import { For, Show } from "solid-js"
+import { typeIdInPath, typePath } from "./paths.ts"
+import { reloadSchema, subtypesOf, typeById } from "./schema.ts"
+import { ThemeSwitch } from "./ThemeSwitch.tsx"
+import { ancestorsOf, loadError } from "./typeTree.ts"
+import { TypeTile } from "./typeMarks.tsx"
+import { Button } from "./ui/button.tsx"
+
+// The section switcher, a glass segment. The current section shows its icon and short name and
+// links to its main page; "Knowledge" is short for the Knowledge Lake, whose full name is in the
+// tooltip. Quarries doesn't exist yet: it stays focusable so its tooltip can be reached, and
+// pressing it does nothing.
+function SectionSwitcher() {
+  return (
+    <div role="group" aria-label="Sections" class="kos-switcher">
+      <A href="/" end class="kos-switcher-on" title="Knowledge Lake">
+        <Brain size={16} aria-hidden="true" />
+        Knowledge
+      </A>
+      <button
+        type="button"
+        aria-disabled="true"
+        class="kos-switcher-off"
+        title="Quarries (not available yet)"
+        aria-label="Quarries (not available yet)"
+      >
+        <Pickaxe size={16} aria-hidden="true" />
+      </button>
+    </div>
+  )
+}
+
+// A subtype is indented by its parent's tile and the gap, so its tile sits under the parent's
+// name.
+function TypeTree(props: { readonly parentId: TypeId | null; readonly labelledBy?: string }) {
+  return (
+    <ul class="kos-list" classList={{ "kos-list-nested": props.parentId !== null }} aria-labelledby={props.labelledBy}>
+      <For each={subtypesOf(props.parentId)}>
+        {(type) => (
+          <li>
+            <A href={typePath(type.id)} end class="kos-item">
+              <TypeTile type={type} size="sm" />
+              <span class="kos-item-name">{type.name}</span>
+            </A>
+            <Show when={subtypesOf(type.id).length > 0}>
+              <TypeTree parentId={type.id} />
+            </Show>
+          </li>
+        )}
+      </For>
+    </ul>
+  )
+}
+
+function Separator() {
+  return <ChevronRight size={14} class="kos-crumb-sep" aria-hidden="true" />
+}
+
+// Where the page is: the Knowledge Lake, then Schema, or a type's ancestors and the type.
+function Breadcrumb() {
+  const location = useLocation()
+  const current = () => {
+    const id = typeIdInPath(location.pathname)
+    return id === undefined ? undefined : typeById(id)
+  }
+  return (
+    <nav aria-label="Breadcrumb" class="kos-crumbs">
+      <ol>
+        <li>
+          <A href="/" end class="kos-crumb">
+            <Brain size={14} aria-hidden="true" />
+            Knowledge Lake
+          </A>
+        </li>
+        <Show when={location.pathname === "/schema"}>
+          <li>
+            <Separator />
+            <span class="kos-crumb" aria-current="page">Schema</span>
+          </li>
+        </Show>
+        <Show when={current()}>
+          {(type) => (
+            <>
+              <For each={ancestorsOf(type())}>
+                {(ancestor) => (
+                  <li>
+                    <Separator />
+                    <A href={typePath(ancestor.id)} class="kos-crumb" title={ancestor.name}>
+                      <TypeTile type={ancestor} size="xs" />
+                      <span class="kos-truncate">{ancestor.name}</span>
+                    </A>
+                  </li>
+                )}
+              </For>
+              <li>
+                <Separator />
+                <span class="kos-crumb" aria-current="page" title={type().name}>
+                  <TypeTile type={type()} size="xs" />
+                  <span class="kos-truncate">{type().name}</span>
+                </span>
+              </li>
+            </>
+          )}
+        </Show>
+      </ol>
+    </nav>
+  )
+}
+
+export function Layout(props: RouteSectionProps) {
+  return (
+    <div class="kos-shell">
+      <nav aria-label="Sidebar" class="kos-pane kos-side">
+        <div class="kos-workspace">
+          <span class="kos-logo" aria-hidden="true">K</span>
+          <span class="kos-item-name">Knowledge OS</span>
+        </div>
+        <SectionSwitcher />
+        <div class="kos-side-scroll">
+          <ul class="kos-list">
+            <li>
+              <A href="/schema" end class="kos-item">
+                <Shapes size={18} aria-hidden="true" />
+                <span class="kos-item-name">Schema</span>
+              </A>
+            </li>
+          </ul>
+          <Show when={subtypesOf(null).length > 0}>
+            <p id="kos-types-label" class="kos-group">Types</p>
+            <TypeTree parentId={null} labelledBy="kos-types-label" />
+          </Show>
+        </div>
+        <ThemeSwitch class="kos-theme" showName />
+      </nav>
+      <div class="kos-pane kos-main">
+        <header class="kos-bar">
+          <Breadcrumb />
+        </header>
+        <div class="kos-scroll">
+          <main class="kos-page">
+            <Show when={loadError()}>
+              {(message) => (
+                <div role="alert" class="kos-alert">
+                  <p>Can't load the schema from the server: {message()}</p>
+                  <Button type="button" size="sm" variant="outline" onClick={() => void reloadSchema()}>
+                    Try again
+                  </Button>
+                </div>
+              )}
+            </Show>
+            {props.children}
+          </main>
+        </div>
+      </div>
+    </div>
+  )
+}

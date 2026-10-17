@@ -10,11 +10,19 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
+    "@fontsource-variable/onest": "5.3.1",
     "@knowledge-os/domain": "workspace:*",
+    "@kobalte/core": "0.13.13",
+    "@solidjs/router": "1.0.0",
+    "cva": "1.0.0-beta.8",
     "effect": "catalog:",
-    "solid-js": "^1.9.17"
+    "lucide-solid": "1.41.0",
+    "solid-js": "^1.9.17",
+    "tailwind-merge": "3.6.0"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "4.3.3",
+    "tailwindcss": "4.3.3",
     "vite": "^8.3.4",
     "vite-plugin-solid": "^2.11.14"
   }

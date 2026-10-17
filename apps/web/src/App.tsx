@@ -1,26 +1,24 @@
-import { Api } from "@knowledge-os/domain/Api"
-import { Effect } from "effect"
-import { FetchHttpClient } from "effect/http"
-import { HttpApiClient } from "effect/http-api"
-import { createResource } from "solid-js"
+import { Route, Router, type RouteSectionProps } from "@solidjs/router"
+import { Layout } from "./Layout.tsx"
+import { LakePage, NotFoundPage, SchemaPage, TypePage } from "./pages.tsx"
+import { createTheme, ThemeProvider } from "./theme.ts"
 
-const serverStatus = Effect.gen(function*() {
-  const client = yield* HttpApiClient.make(Api, { baseUrl: window.location.origin })
-  yield* client.health()
-}).pipe(
-  Effect.provide(FetchHttpClient.layer),
-  Effect.match({
-    onFailure: () => "unreachable",
-    onSuccess: () => "ok"
-  })
-)
+function Root(props: RouteSectionProps) {
+  const theme = createTheme()
+  return (
+    <ThemeProvider value={theme}>
+      <Layout {...props} />
+    </ThemeProvider>
+  )
+}
 
 export function App() {
-  const [status] = createResource(() => Effect.runPromise(serverStatus))
   return (
-    <main>
-      <h1>Knowledge OS</h1>
-      <p>Server: {status() ?? "checking…"}</p>
-    </main>
+    <Router root={Root}>
+      <Route path="/" component={LakePage} />
+      <Route path="/schema" component={SchemaPage} />
+      <Route path="/types/:id" component={TypePage} />
+      <Route path="*" component={NotFoundPage} />
+    </Router>
   )
 }

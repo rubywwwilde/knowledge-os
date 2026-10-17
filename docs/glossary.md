@@ -26,7 +26,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 **MCP.** MCP (Model Context Protocol) is the protocol AI agents use to call Knowledge OS operations. Every operation is available over MCP.
 
-**Sidebar.** The sidebar is the app's navigation panel. It lists Knowledge Lake, Schema and the type tree (`#resources` › `#books`, …), and icons at its bottom switch between the Knowledge Lake and Quarries sections.
+**Sidebar.** The sidebar is the app's navigation panel. The Knowledge Lake section lists Schema and the type tree (`#resources` › `#books`, …). A section switcher under the workspace name, at the top of the sidebar, moves between the Knowledge Lake and Quarries sections and names the current one.
 
 - Clicking a type lists its objects, including objects of its subtypes.
 
@@ -39,15 +39,19 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 - IDs are UUIDv7.
 - Order never comes from IDs: UUIDv7 values aren't strictly ordered within one millisecond. The order of changes comes from the change log.
 
-**Name.** A name is the editable label of an object, type, property or option. It never identifies the thing; the ID does, so a name can change at any time.
+**Name.** A name is the editable label of an object, type, property or option. It never identifies the thing; the ID does, so a rename changes nothing that refers to the thing.
 
+- Surrounding whitespace is dropped, and an empty name is refused.
 - Object names are never unique.
-- *For now*, the names of types, properties and options are unique, ignoring case: type names and property names across the schema, option names within one property. Items in the trash count, so a restore never collides.
+- *For now*, the names of types, properties and options are unique, ignoring case in every script: `Books` and `books` collide, so do `Книги` and `книги`, `ΟΣ` and `οσ`, `Straße` and `STRASSE`. This holds for type names and property names across the schema, and for option names within one property. Items in the trash count, so a restore never collides. A create or rename that would collide is refused, and the refusal names the item that has the name.
+- A rename to the name the thing already has changes nothing and writes no change-log row. A rename that changes only the case is a change.
 - MCP write tools take IDs, not names. Dropping the uniqueness rule (for spaces or schema import) therefore changes no stored data and breaks no agent.
 
 **Type.** A type is a class of objects, shown as a tag such as `#books`, that decides which properties its objects have. A type has a name and an optional parent. *Not to be confused with:* a value kind, which is what a property holds.
 
 - A type's parent is set when the type is created and never changes.
+- A type's name doesn't start with `#`, which belongs to the tag: the type shown as `#books` is named `books`. A name that starts with `#` is refused.
+- *For now*, a type's name has at most 100 characters.
 
 **Subtype.** A subtype is a type that has a parent type. *Example:* `#books` is a subtype of `#resources`.
 
@@ -102,7 +106,7 @@ To choose between `select` and `reference`, ask: would you ever open this value 
 **Schema change.** A schema change is creating, renaming, changing or deleting a type, property or option.
 
 - *For now*, a schema change that would make stored values invalid is refused, and the error names the objects in the way.
-- Renaming a type, property or option is always allowed.
+- Renaming a type, property or option never makes stored values invalid, so the rule above never refuses it. A rename is refused only by the naming rules under Name and, for a type, under Type: for example a blank name, or a name another item already has.
 - Cardinality can go from one to many. Going from many to one is refused while any object has more than one value.
 - A reference property's target type can change only if every current value fits the new target.
 - Deleting a type that has objects or subtypes, a type that is a reference property's target, a property that has values, or an option in use is refused.
@@ -120,7 +124,7 @@ To choose between `select` and `reference`, ask: would you ever open this value 
 - Every operation that changes data writes one row in the same SQLite transaction as the change. Reads and searches write nothing.
 - A row holds: a sequence number, which is the order of changes; the operation and its input; the before and after values; the IDs of the affected objects and schema items; the channel; the MCP client's name, as the client reports it; the time.
 
-**Channel.** A channel is the route an operation came through: `ui` (the web app) or `mcp`.
+**Channel.** A channel is the route an operation came through: `ui`, the HTTP API that the web app calls, or `mcp`. Another program on this machine that calls the HTTP API is logged as `ui` too.
 
 ## Search
 

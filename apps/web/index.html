@@ -4,6 +4,19 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Knowledge OS</title>
+    <!-- The theme before the first paint, so a page set to dark doesn't flash light. Same rule
+         as src/theme.ts: the `knowledge-os-theme` entry in localStorage, otherwise the system
+         setting. After this the app keeps the attribute. -->
+    <script>
+      (function () {
+        var choice = null;
+        try {
+          choice = localStorage.getItem("knowledge-os-theme");
+        } catch (e) {}
+        var dark = choice === "dark" || (choice !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

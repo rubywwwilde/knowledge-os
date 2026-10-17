@@ -3,7 +3,7 @@
 ## Functionality
 Knowledge OS is a personal knowledge base made of typed objects, in the style of Tana and Capacities. Every object has a name, property values defined by a schema, and a Markdown body. People, AI agents and other applications create, read, link and find objects. Every operation available in the web app is also available to AI agents over MCP.
 
-The app has two facets, switched by icons at the bottom of the sidebar:
+The app has two facets, switched at the top of the sidebar, under the workspace name:
 
 - **Knowledge Lake**, the core. It holds the objects and the schema that types them. You browse objects by type and find them through search.
 - **Quarries**, the intake. A quarry connects deposits through connectors, processes what arrives, and submits new objects to the Knowledge Lake or updates existing ones. Examples are a personal quarry with a Telegram bot connector, and a Telegram Chat quarry.
