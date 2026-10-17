@@ -1,6 +1,0 @@
-# linear cli
-# https://github.com/schpet/linear-cli
-
-workspace = "marguland"
-team_id = "MAR"
-issue_sort = "priority"

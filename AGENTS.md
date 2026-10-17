@@ -10,6 +10,10 @@ Our approach to VCS is trunk-based. All work goes to `main`. When the human appr
 
 A release is a version tag on a commit of `main` (e.g. `v0.1.0`) plus a GitHub Release, created only when the human asks: `gh release create v0.1.0 --generate-notes`.
 
+# Issues
+
+Issues and milestones live in Linear, workspace `marguland`, team Marguland (issue key `MAR`), project KnowledgeOS. Read and update them through the Linear MCP server registered in `.mcp.json`. Don't use the `linear` CLI.
+
 # Learning more about Effect
 
 This repository uses the Effect TypeScript library.
