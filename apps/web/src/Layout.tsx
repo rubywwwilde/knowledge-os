@@ -1,33 +1,35 @@
 // The app shell: two panes floating on the window, the sidebar on the left and the page on the
 // right (`.kos-pane` in styles/shell.css). The sidebar has the workspace name, the section
-// switcher under it (where Notion puts Home), Schema and the type tree, and the theme as a
-// labelled row at the bottom. The page has a breadcrumb bar on top and a centred column below.
+// switcher under it (where Notion puts Home), the Library and the type tree, and the theme as a
+// labelled row at the bottom. The object-creating "+ New" goes above the Library once objects
+// exist (MAR-104). The page has a breadcrumb bar on top and a centred column below.
 import type { TypeId } from "@knowledge-os/domain/Type"
 import { A, type RouteSectionProps, useLocation } from "@solidjs/router"
-import { Brain, ChevronRight, Pickaxe, Shapes } from "lucide-solid"
+import { Brain, ChevronRight, LibraryBig, Pickaxe } from "lucide-solid"
 import { For, Show } from "solid-js"
-import { typeIdInPath, typePath } from "./paths.ts"
+import { isLibraryPath, LIBRARY_PATH, typeIdInPath, typePath } from "./paths.ts"
 import { reloadSchema, subtypesOf, typeById } from "./schema.ts"
 import { ThemeSwitch } from "./ThemeSwitch.tsx"
 import { ancestorsOf, loadError } from "./typeTree.ts"
 import { TypeTile } from "./typeMarks.tsx"
 import { Button } from "./ui/button.tsx"
 
-// The section switcher, a glass segment. The current section shows its icon and short name and
+// The section switcher, a glass segment (`.kos-segments`, which the Library's tabs share). The
+// current section shows its icon and short name and
 // links to its main page; "Knowledge" is short for the Knowledge Lake, whose full name is in the
 // tooltip. Quarries doesn't exist yet: it stays focusable so its tooltip can be reached, and
 // pressing it does nothing.
 function SectionSwitcher() {
   return (
-    <div role="group" aria-label="Sections" class="kos-switcher">
-      <A href="/" end class="kos-switcher-on" title="Knowledge Lake">
+    <div role="group" aria-label="Sections" class="kos-segments kos-switcher">
+      <A href="/" end class="kos-segment kos-segment-on" title="Knowledge Lake">
         <Brain size={16} aria-hidden="true" />
         Knowledge
       </A>
       <button
         type="button"
         aria-disabled="true"
-        class="kos-switcher-off"
+        class="kos-segment kos-switcher-off"
         title="Quarries (not available yet)"
         aria-label="Quarries (not available yet)"
       >
@@ -63,7 +65,8 @@ function Separator() {
   return <ChevronRight size={14} class="kos-crumb-sep" aria-hidden="true" />
 }
 
-// Where the page is: the Knowledge Lake, then Schema, or a type's ancestors and the type.
+// Where the page is: the Knowledge Lake, then the Library, or a type's ancestors and the type.
+// The Library's tabs show which tab is open, so the breadcrumb stops at the Library.
 function Breadcrumb() {
   const location = useLocation()
   const current = () => {
@@ -79,10 +82,13 @@ function Breadcrumb() {
             Knowledge Lake
           </A>
         </li>
-        <Show when={location.pathname === "/schema"}>
+        <Show when={isLibraryPath(location.pathname)}>
           <li>
             <Separator />
-            <span class="kos-crumb" aria-current="page">Schema</span>
+            <span class="kos-crumb" aria-current="page">
+              <LibraryBig size={14} aria-hidden="true" />
+              Library
+            </span>
           </li>
         </Show>
         <Show when={current()}>
@@ -126,9 +132,11 @@ export function Layout(props: RouteSectionProps) {
         <div class="kos-side-scroll">
           <ul class="kos-list">
             <li>
-              <A href="/schema" end class="kos-item">
-                <Shapes size={18} aria-hidden="true" />
-                <span class="kos-item-name">Schema</span>
+              {/* Without `end`, so the item is marked on every tab. The router writes
+                  aria-current only on an exact match, so the mark is a class. */}
+              <A href={LIBRARY_PATH} class="kos-item" activeClass="kos-item-current" inactiveClass="">
+                <LibraryBig size={18} aria-hidden="true" />
+                <span class="kos-item-name">Library</span>
               </A>
             </li>
           </ul>

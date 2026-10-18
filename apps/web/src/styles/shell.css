@@ -206,35 +206,42 @@
     font-weight: 700;
   }
 
-  .kos-switcher {
+  /* Glass segments: a faint well with a raised segment for the current choice. The sidebar's
+     section switcher and the Library's tabs are both drawn this way. Every segment has the same
+     weight, so a label doesn't change width when it becomes current. Muted text on the well on
+     the page: 4.9 light, 5.5 dark; on the raised segment: 5.3 and 4.7. In the sidebar, only
+     the unavailable Quarries icon sits on the well. */
+  .kos-segments {
     display: flex;
     gap: 2px;
     width: fit-content;
-    margin: 10px 0 14px;
     padding: 3px;
     border-radius: 9px;
     background: var(--glass-fill);
     box-shadow: var(--glass-edge);
   }
-  .kos-switcher-on,
-  .kos-switcher-off {
+  .kos-segment {
     display: inline-flex;
     align-items: center;
     gap: 7px;
     height: 26px;
-    border-radius: 6px;
-  }
-  .kos-switcher-on {
     padding: 0 12px 0 8px;
+    border-radius: 6px;
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .kos-segment-on {
     background: var(--glass-on);
     box-shadow: var(--glass-on-edge);
     color: var(--ink-2);
-    font-weight: 500;
+  }
+  .kos-switcher {
+    margin: 10px 0 14px;
   }
   .kos-switcher-off {
     justify-content: center;
     width: 32px;
-    color: var(--muted);
+    padding: 0;
     opacity: 0.7;
     cursor: default;
   }
@@ -271,11 +278,13 @@
     background: var(--side-hover);
     color: var(--ink);
   }
-  .kos-item[aria-current="page"] {
+  .kos-item[aria-current="page"],
+  .kos-item-current {
     background: var(--side-selected);
     color: var(--ink);
   }
-  .kos-item[aria-current="page"] > svg {
+  .kos-item[aria-current="page"] > svg,
+  .kos-item-current > svg {
     color: var(--ink-2);
   }
   .kos-item-name {
@@ -589,29 +598,79 @@
     color: var(--muted);
   }
 
-  /* The schema page. */
-  .kos-section-head {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
+  /* The Library. The tabs are glass segments (above); a tab's count stays muted when the tab
+     is current. */
+  .kos-tabs {
+    margin-top: 24px;
+    font-size: 13.5px;
+  }
+  .kos-tab {
+    transition: color 120ms;
+  }
+  .kos-tab:not(.kos-segment-on):hover {
+    color: var(--ink);
   }
   .kos-count {
     font-size: 13px;
+    font-weight: 400;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
-  .kos-create {
+  .kos-tab-empty {
+    margin-top: 28px;
+    max-width: 60ch;
+  }
+  /* The Types table follows the tabs more closely than a table follows a title. */
+  .kos-tabs + .kos-grid {
+    margin-top: 16px;
+  }
+  /* A subtype is indented one step per level, the sidebar's step: a tile and the gap. */
+  .kos-grid td.kos-tree-cell {
+    padding-left: calc(var(--depth, 0) * 26px);
+  }
+  .kos-grid td.kos-grid-empty {
+    height: 48px;
+    color: var(--muted);
+  }
+  /* "+ New type": a quiet row whose `+` sits in the tile column. */
+  .kos-new-row > td {
+    padding: 0;
+  }
+  .kos-new {
     display: flex;
-    flex-wrap: wrap;
+    align-items: center;
     gap: 8px;
-    margin-top: 12px;
+    width: 100%;
+    height: 40px;
+    padding: 0 1px;
+    color: var(--muted);
+    transition: color 120ms, background-color 120ms;
   }
-  .kos-create-name {
-    width: 220px;
+  .kos-new:hover {
+    background: var(--hover);
+    color: var(--ink);
   }
-  /* A select is as wide as its longest option, so a long type name would stretch it. */
-  .kos-create-parent {
-    max-width: 260px;
+  .kos-new:focus-visible {
+    outline-offset: -2px;
+  }
+  .kos-new[aria-disabled="true"] {
+    cursor: default;
+  }
+  .kos-create-error {
+    margin: 0 0 8px;
+  }
+  /* Rename shows on the row under the pointer and on the row that has focus, so it isn't
+     repeated down the table. Hidden, it still takes focus and is still read out. Without a
+     pointer that hovers, it always shows. */
+  @media (hover: hover) {
+    .kos-row-action {
+      opacity: 0;
+      transition: opacity 120ms;
+    }
+    .kos-row:hover .kos-row-action,
+    .kos-row:focus-within .kos-row-action {
+      opacity: 1;
+    }
   }
   /* Fixed columns, so a long name or parent can't push the Rename button off the page:
      names and parents are cut with an ellipsis instead. The ID takes what is left. */
@@ -624,8 +683,9 @@
   .kos-col-parent {
     width: 24%;
   }
+  /* "+" (a new subtype) and Rename. */
   .kos-col-actions {
-    width: 88px;
+    width: 120px;
   }
   .kos-grid td {
     height: 42px;
@@ -672,6 +732,9 @@
   .kos-actions {
     text-align: right;
     white-space: nowrap;
+  }
+  .kos-actions > * + * {
+    margin-left: 2px;
   }
 
   /* Down to about 900px wide, narrower page margins (the sidebar's width is above). */

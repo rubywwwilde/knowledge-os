@@ -5,7 +5,7 @@ Knowledge OS is a personal knowledge base made of typed objects, in the style of
 
 The app has two facets, switched at the top of the sidebar, under the workspace name:
 
-- **Knowledge Lake**, the core. It holds the objects and the schema that types them. You browse objects by type and find them through search.
+- **Knowledge Lake**, the core. It holds the objects and the schema that types them. You browse objects by type, from the type tree in the sidebar, and find them through search. You keep the schema in the Library, the first item in the sidebar, which has a tab for types and a tab for properties.
 - **Quarries**, the intake. A quarry connects deposits through connectors, processes what arrives, and submits new objects to the Knowledge Lake or updates existing ones. Examples are a personal quarry with a Telegram bot connector, and a Telegram Chat quarry.
 
 The Knowledge Lake is the source of truth. Quarries change it only through the same operations the web app and MCP use.

@@ -26,9 +26,14 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 **MCP.** MCP (Model Context Protocol) is the protocol AI agents use to call Knowledge OS operations. Every operation is available over MCP.
 
-**Sidebar.** The sidebar is the app's navigation panel. The Knowledge Lake section lists Schema and the type tree (`#resources` › `#books`, …). A section switcher under the workspace name, at the top of the sidebar, moves between the Knowledge Lake and Quarries sections and names the current one.
+**Sidebar.** The sidebar is the app's navigation panel. A section switcher under the workspace name, at the top of the sidebar, moves between the Knowledge Lake and Quarries sections and names the current one. Under it, the Knowledge Lake section lists the Library, then the type tree (`#resources` › `#books`, …).
 
 - Clicking a type lists its objects, including objects of its subtypes.
+
+**Library.** The Library is the page of the Knowledge Lake section where the schema is kept, with a Types tab and a Properties tab.
+
+- The Types tab lists every type in tree order, each followed by its subtypes, with its parent and ID. Types are created and renamed there.
+- Each tab has its own address: `/library/types` and `/library/properties`. `/library` and `/schema` open the Types tab.
 
 ## Schema
 

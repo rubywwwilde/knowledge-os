@@ -1,7 +1,14 @@
-import { Route, Router, type RouteSectionProps } from "@solidjs/router"
+import { Navigate, Route, Router, type RouteSectionProps } from "@solidjs/router"
 import { Layout } from "./Layout.tsx"
-import { LakePage, NotFoundPage, SchemaPage, TypePage } from "./pages.tsx"
+import { LibraryPage, PropertiesTab, TypesTab } from "./library.tsx"
+import { LakePage, NotFoundPage, TypePage } from "./pages.tsx"
+import { LIBRARY_PATH, LIBRARY_TYPES_PATH } from "./paths.ts"
 import { createTheme, ThemeProvider } from "./theme.ts"
+
+// Replaces the address in the history, so Back skips the redirect.
+function ToLibraryTypes() {
+  return <Navigate href={LIBRARY_TYPES_PATH} />
+}
 
 function Root(props: RouteSectionProps) {
   const theme = createTheme()
@@ -16,7 +23,12 @@ export function App() {
   return (
     <Router root={Root}>
       <Route path="/" component={LakePage} />
-      <Route path="/schema" component={SchemaPage} />
+      <Route path={LIBRARY_PATH} component={LibraryPage}>
+        <Route path="/" component={ToLibraryTypes} />
+        <Route path="/types" component={TypesTab} />
+        <Route path="/properties" component={PropertiesTab} />
+      </Route>
+      <Route path="/schema" component={ToLibraryTypes} />
       <Route path="/types/:id" component={TypePage} />
       <Route path="*" component={NotFoundPage} />
     </Router>
