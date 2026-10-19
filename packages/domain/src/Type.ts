@@ -28,7 +28,7 @@ export type Type = typeof Type.Type
 
 // Names of types are unique ignoring case. SQLite's NOCASE folds ASCII only, so the
 // key is computed here and stored next to the name: "Книги" and "книги" collide too.
-// Upper-casing first folds letters that have several lower-case forms: "ς" and "σ" both
-// become "σ", and "Straße" collides with "STRASSE".
+// JavaScript case-equivalence, not Unicode default full case folding. Lower-casing
+// first also brings capital sharp S into the same class as "Straße" and "STRASSE".
 export const nameKey = (name: string): string =>
-  name.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC")
+  name.normalize("NFC").toLowerCase().toUpperCase().toLowerCase().normalize("NFC")

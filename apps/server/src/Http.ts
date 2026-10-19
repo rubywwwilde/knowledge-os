@@ -27,6 +27,15 @@ export const SchemaHandlers = HttpApiBuilder.group(
     return handlers.handleAll({
       create_type: ({ payload }) => lake.createType(payload).pipe(asWebApp),
       rename_type: ({ payload }) => lake.renameType(payload).pipe(asWebApp),
+      create_property: ({ payload }) => lake.createProperty(payload).pipe(asWebApp),
+      rename_property: ({ payload }) => lake.renameProperty(payload).pipe(asWebApp),
+      set_property_cardinality: ({ payload }) => lake.setPropertyCardinality(payload).pipe(asWebApp),
+      set_reference_target_type: ({ payload }) => lake.setReferenceTargetType(payload).pipe(asWebApp),
+      add_option: ({ payload }) => lake.addOption(payload).pipe(asWebApp),
+      rename_option: ({ payload }) => lake.renameOption(payload).pipe(asWebApp),
+      attach_property: ({ payload }) => lake.attachProperty(payload).pipe(asWebApp),
+      detach_property: ({ payload }) => lake.detachProperty(payload).pipe(asWebApp),
+      reorder_type_properties: ({ payload }) => lake.reorderTypeProperties(payload).pipe(asWebApp),
       get_schema: () => lake.getSchema
     })
   })

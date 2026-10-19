@@ -65,7 +65,9 @@ describe("the HTTP API answers only this machine", () => {
       assert.strictEqual(leak.status, 403)
 
       const read = yield* send("/api/get_schema", { host: "127.0.0.1:8100" })
-      assert.deepStrictEqual(yield* Effect.promise(() => read.json()), { types: [] })
+      assert.deepStrictEqual(yield* Effect.promise(() => read.json()), {
+        types: [], properties: [], options: [], attachments: [], effectiveProperties: [], warnings: []
+      })
     }).pipe(Effect.scoped))
 
   it("takes only loopback names, wherever they sit in the header", () => {

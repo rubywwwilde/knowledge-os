@@ -10,7 +10,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 ## The app
 
-**Knowledge Lake.** The Knowledge Lake is the store of all objects together with the schema that types them. The section of the app where you browse and search it has the same name. *Not to be confused with:* Quarries, which bring material in but store no objects.
+**Knowledge Lake.** The Knowledge Lake is the store of all objects: individual objects, and the types, properties and options of the schema. The section of the app where you browse and search it has the same name. *Not to be confused with:* Quarries, which bring material in but store no objects.
 
 **Space.** A space is a part of the Knowledge Lake with its own objects and, optionally, its own schema. *For now*, there are no spaces: the whole Lake has one schema.
 
@@ -37,33 +37,49 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 ## Schema
 
-**Schema.** The schema is the set of types, properties and options that gives objects their structure.
+**Schema.** The schema is the set of types, properties and options that gives individual objects their structure.
 
-**ID.** An ID is the permanent identifier the server gives every object, type, property and option when it creates it. Two things are the same thing exactly when they have the same ID.
+**ID.** An ID is the permanent identifier the server gives every object when it creates it. The app treats two things as the same thing exactly when they have the same ID. An ID is a sign given to a thing, not what makes it that thing: two types with different IDs stay separate in the app even while they have the same elements.
 
 - IDs are UUIDv7.
 - Order never comes from IDs: UUIDv7 values aren't strictly ordered within one millisecond. The order of changes comes from the change log.
 
-**Name.** A name is the editable label of an object, type, property or option. It never identifies the thing; the ID does, so a rename changes nothing that refers to the thing.
+**Name.** A name is the editable label of an object. It never identifies the thing; the ID does, so a rename changes nothing that refers to the thing.
 
 - Surrounding whitespace is dropped, and an empty name is refused.
-- Object names are never unique.
-- *For now*, the names of types, properties and options are unique, ignoring case in every script: `Books` and `books` collide, so do `Книги` and `книги`, `ΟΣ` and `οσ`, `Straße` and `STRASSE`. This holds for type names and property names across the schema, and for option names within one property. Items in the trash count, so a restore never collides. A create or rename that would collide is refused, and the refusal names the item that has the name.
+- Names of individual objects are never unique.
+- *For now*, the names of types and options are unique, ignoring case in every script: `Books` and `books` collide, so do `Книги` and `книги`, `ΟΣ` and `οσ`, `Straße` and `STRASSE`. This holds for type names across the schema, and for option names within one property. Items in the trash count, so a restore never collides. A create or rename that would collide is refused, and the refusal names the item that has the name.
+- Property names may repeat. Distinct, descriptive names such as *Reading status* are recommended, not required.
 - A rename to the name the thing already has changes nothing and writes no change-log row. A rename that changes only the case is a change.
-- MCP write tools take IDs, not names. Dropping the uniqueness rule (for spaces or schema import) therefore changes no stored data and breaks no agent.
+- MCP write tools take IDs, not names, so repeated names do not make an ID-addressed write ambiguous. Reads and name-based discovery must still distinguish same-named items.
 
-**Type.** A type is a class of objects, shown as a tag such as `#books`, that decides which properties its objects have. A type has a name and an optional parent. *Not to be confused with:* a value kind, which is what a property holds.
+**Type.** A type is an object that is a class of individual objects, shown as a tag such as `#books`. The book *Dune* is an element of `books`. A type has a name, an optional parent and the properties attached to it, and it is an element of the class of all types. *Not to be confused with:* a value kind, which is what a property holds.
+
+- A property is present on a type when it is attached to that type or to one of its ancestors. Presence says only that the field shows on the type's elements, even while empty. It sets no value, no default and no requirement.
 
 - A type's parent is set when the type is created and never changes.
 - A type's name doesn't start with `#`, which belongs to the tag: the type shown as `#books` is named `books`. A name that starts with `#` is refused.
 - *For now*, a type's name has at most 100 characters.
 
-**Subtype.** A subtype is a type that has a parent type. *Example:* `#books` is a subtype of `#resources`.
+**Subtype.** A subtype is a type that has a parent type and is a subclass of it. *Example:* `#books` is a subtype of `#resources`.
 
-- Every object of a subtype is also an object of the parent: it has all of the parent's properties, browsing the parent lists it, and it fits a reference property whose target type is the parent.
-- Inherited properties can't be overridden.
+- Every element of a subtype is also an element of the parent: browsing the parent lists it, and it fits a reference property whose target type is the parent.
+- Every property present on the parent is present on the subtype, and a subtype can't remove or override it. This is a product rule; it doesn't follow from the subtype being a subclass.
 
-**Property.** A property is a named field that is defined once in the schema and attached to any number of types. It has a value kind and a cardinality.
+**Property.** A property is a named field that is defined once in the schema and can be present on any number of types. It has a value kind and a cardinality.
+
+- Attaching a property to a type states that the property is present there, and detaching removes that statement. A direct attachment on a type whose ancestor already has the property attached restates what is already in force.
+- Properties are global, not owned by a type. Two properties with different IDs remain different properties even when their names match.
+- A repeated property name gets a dim, non-blocking warning. Creating, renaming or attaching a property is not refused because another property has the same name. This also holds when two same-named properties appear on one type, whether inherited or directly attached.
+- The warning appears next to the property in the Library and on property pages, while creating or renaming, and in MCP create or rename results.
+- The duplicate-name warning compares trimmed names ignoring Unicode case, using the same comparison as type and option names. *Open question:* whether to add a warning for visually similar letters from different alphabets; that is separate from case-equivalent spellings.
+- Direct attachments of the same property to a type and its ancestors or descendants are independent. Attaching it at one type never removes another type's attachment. The effective field appears once per property ID, with every attachment source shown. Different property IDs remain separate fields even when their names match.
+- The Library and MCP distinguish direct attachments from effective fields, including a local attachment that is also inherited, so redundant attachments can be found and removed.
+- Attaching the same property to the same type again changes nothing. Detaching removes only that type's direct attachment; if a parent still supplies the property, the field stays and the result explains its source. A subtype cannot suppress an inherited property.
+- Detaching never erases values. Values not supplied by the individual object's type remain visible as extra properties. Detaching an absent direct attachment changes nothing. Unchanged requests write no change-log row.
+- New direct attachments go at the end of the type's order. That order is stored explicitly and survives renames and restarts. The owner can reorder direct attachments, with keyboard-accessible controls in the web app and an equivalent MCP operation.
+- Effective fields are ordered by walking from the top-level ancestor to the type, in each type's direct order, keeping the first occurrence of each property ID. Inherited fields come before own fields. A field supplied by an ancestor is positioned there, even when it is also attached locally; the editor explains this.
+- A reorder supplies every directly attached property ID exactly once. Omissions, additions and duplicates are refused without changing anything. An unchanged order writes no log row; a changed order writes one row for the whole operation. Detaching and reattaching appends the new attachment; restoring its old position uses reorder.
 
 **Value kind.** A value kind is the kind of value a property holds: `text`, `number`, `date`, `select` or `reference`.
 
@@ -81,22 +97,27 @@ To choose between `select` and `reference`, ask: would you ever open this value 
 
 **Cardinality.** Cardinality is the setting on a property that says whether it holds one value or many. Every property has it, whatever its value kind.
 
-**Option.** An option is one of the labels a `select` property offers as its values. *Example:* *Reading* on *Status*. *Not to be confused with:* a referenced object, which has its own page.
+**Option.** An option is one of the labels a `select` property offers as its values. *Example:* *Reading* on *Status*. *Not to be confused with:* a referenced individual object, which has its own page.
 
 - An option belongs to exactly one property.
 - Options keep their creation order.
 
-**Target type.** A target type is an optional setting on a `reference` property that limits its values to objects of that type or its subtypes.
+**Target type.** A target type is an optional setting on a `reference` property that limits its values to elements of that type or its subtypes.
 
 ## Objects
 
-**Object.** An object is a stored item that has a name, exactly one type, property values and a Markdown body. It stays the same object when it is renamed or edited, because its ID doesn't change. *Example:* the book *Dune*. *Not to be confused with:* a type (`#books`) or an option (*Reading*).
+**Object.** An object is a thing in the Knowledge Lake that has an ID and a name: an individual object such as the book *Dune*, a type such as `books`, a property such as *Reading status*, or an option such as *Reading*. It stays the same object when it is renamed or edited, because its ID doesn't change.
 
-- *For now*, an object has exactly one type, set at creation and never changed. Several types per object stay forbidden until users ask for them. To turn a book into an article, create a new article.
+- Types, properties and options are classes. A type is the class of its elements. A `text`, `number`, `date` or `reference` property is a class of tuples: one value, such as ⟨*Dune*, *Frank Herbert*⟩ on *Author*, is one tuple. A `select` property is the class of its options, and an option is a class: *Reading* is the class of things being read.
+- *For now*, properties and options have only an ID, a name and their settings, with no property values or body of their own.
 
-**Extra property.** An extra property is a property that an object has a value for although the object's type doesn't have it. Any property in the schema can be used this way.
+**Individual object.** An individual object is an object that is not a type, property or option. It has exactly one type, property values and a Markdown body. *Example:* the book *Dune*.
 
-**Body.** The body is the Markdown text of an object.
+- *For now*, an individual object has exactly one type, set at creation and never changed. Several types per individual object stay forbidden until users ask for them. To turn a book into an article, create a new article.
+
+**Extra property.** An extra property is a property that an individual object has a value for although its type doesn't have it. Any property in the schema can be used this way.
+
+**Body.** The body is the Markdown text of an individual object.
 
 - It is rendered with raw HTML turned off and unsafe link schemes such as `javascript:` blocked.
 - A link to `/objects/<id>` opens that object.
@@ -111,14 +132,14 @@ To choose between `select` and `reference`, ask: would you ever open this value 
 **Schema change.** A schema change is creating, renaming, changing or deleting a type, property or option.
 
 - *For now*, a schema change that would make stored values invalid is refused, and the error names the objects in the way.
-- Renaming a type, property or option never makes stored values invalid, so the rule above never refuses it. A rename is refused only by the naming rules under Name and, for a type, under Type: for example a blank name, or a name another item already has.
+- Renaming a type, property or option never makes stored values invalid, so the rule above never refuses it. A rename is refused only by the naming rules under Name and, for a type, under Type: for example a blank name, or a duplicate type name or option name within one property. A repeated property name produces a warning, not a refusal.
 - Cardinality can go from one to many. Going from many to one is refused while any object has more than one value.
 - A reference property's target type can change only if every current value fits the new target.
-- Deleting a type that has objects or subtypes, a type that is a reference property's target, a property that has values, or an option in use is refused.
+- Deleting a type that has elements or subtypes, a type that is a reference property's target, a property that has values, or an option in use is refused.
 
-**Trash.** The trash is where deleted objects, types, properties and options go. Anything in it can be restored.
+**Trash.** The trash is where deleted objects go. Anything in it can be restored.
 
-- Items in the trash still count as in use. For example, a type whose objects are all in the trash can't be deleted.
+- Items in the trash still count as in use. For example, a type whose elements are all in the trash can't be deleted.
 - Deleting an object that others reference is allowed. The references stay, reads mark them as in the trash, and restoring the object clears the mark.
 - Trashing a type or property keeps its attachments, and restoring brings them back.
 - Restoring an option whose property is in the trash is refused; restore the property first.
@@ -157,7 +178,12 @@ To choose between `select` and `reference`, ask: would you ever open this value 
 
 ## Reading over MCP
 
-**Object read.** An object read is the Markdown document an agent gets back when it reads one object over MCP. *Example:*
+**Object read.** An object read is the Markdown document an agent gets back when it reads one individual object over MCP.
+
+- Every property line includes the property's name and ID, even when no names repeat.
+- *Open question:* the exact property-ID syntax and how property names are escaped. No additional property-name restrictions are settled.
+
+The example below illustrates the heading, values and body. Its property lines omit IDs pending the syntax decision; they are not the complete read format.
 
 ```markdown
 # [Dune](/objects/0199e3a2-7c4b-7f3e-9a1d-2b5c8e4f6a10) #books
@@ -173,5 +199,5 @@ The body, in Markdown…
 
 - The heading holds the name, linked to the object's URL, and the type as a tag. Every `::` line is a property, whatever the property is called.
 - Properties come in this order: inherited, then the type's own, then extra properties.
-- Every property of the type and its parents gets a line, even when empty (`Published::`). Extra properties appear only when they have a value.
+- Every property of the type and its parents gets a line, even when empty. Extra properties appear only when they have a value.
 - References are Markdown links to `/objects/<id>`. Several values go in a nested list.

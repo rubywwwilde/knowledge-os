@@ -29,9 +29,15 @@ To reset the data, stop the server and delete the data directory (`rm -r data`).
 
 Migrations live in `apps/server/src/Database.ts` and run on every start; each runs once. Never edit a migration that has been committed. Add a new one instead.
 
+The name-key migration preserves names and IDs. If correcting Unicode case comparison reveals colliding type names or same-property option names, startup stops and lists the conflicting items. The migration rolls back rather than renaming or merging them. Open the database with the previous working app, rename one of the conflicting items, then retry. Repeated property names remain allowed.
+
+On every start, the server also checks that stored name keys match the current runtime's comparison. A mismatch stops startup before serving; use the previously working Node runtime or an explicit migration instead of editing keys by hand. A database missing property-creation history cannot recover its original catalogue order automatically; restore a complete backup with its change log.
+
 ## Export
 
-The export prints the Knowledge Lake as text that two runs can be compared with `diff`. Every ID is replaced by a key built from the item's kind and name (`type:books`), timestamps are left out, and everything is sorted. The change log is left out too, because two demo runs write it through different channels. If two items would get the same key, the export fails and names them.
+The export prints the Knowledge Lake as text that two runs can be compared with `diff`. Type IDs are replaced by keys built from their names (`type:books`). Properties are a deterministically sorted list of complete records, without property keys: names may repeat, and even identical records remain separate entries. Each property record contains its definition, options in creation order, and direct attachments with their relative order within each type. Attachment ranks describe the current order, not raw sequence numbers left over from earlier changes.
+
+IDs, timestamps and the change log are left out, because they differ between independent demo runs. The comparison checks current schema content, not identity across time. A changed property record may move in the textual diff. This is not an identity-preserving backup or import format. It does not compare individual objects or property values.
 
 ```sh
 DATA_DIR=/tmp/demo-a pnpm export > a.json
@@ -54,6 +60,8 @@ Then start the server and, in Claude Code, ask for example "create the type reso
 The MCP endpoint refuses every request that carries an `Origin` header (HTTP 403). Browsers always send one, command-line clients such as Claude Code don't, so a web page can't call the tools.
 
 Every change made over MCP is logged with the channel `mcp` and the client name that Claude Code reports. Changes from the web app are logged with the channel `ui`.
+
+The tool inputs, success and error results, duplicate-name warnings, and retry rules are in [mcp-schema.md](mcp-schema.md).
 
 ## Checks
 

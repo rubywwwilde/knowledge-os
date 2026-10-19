@@ -1,7 +1,7 @@
 # Knowledge OS concept of use
 
 ## Functionality
-Knowledge OS is a personal knowledge base made of typed objects, in the style of Tana and Capacities. Every object has a name, property values defined by a schema, and a Markdown body. People, AI agents and other applications create, read, link and find objects. Every operation available in the web app is also available to AI agents over MCP.
+Knowledge OS is a personal knowledge base made of typed objects, in the style of Tana and Capacities. Every individual object has a name, property values defined by a schema, and a Markdown body. People, AI agents and other applications create, read, link and find objects. Every operation available in the web app is also available to AI agents over MCP.
 
 The app has two facets, switched at the top of the sidebar, under the workspace name:
 
