@@ -156,7 +156,7 @@ export function Layout(props: RouteSectionProps) {
             <Show when={loadError()}>
               {(message) => (
                 <div role="alert" class="kos-alert">
-                  <p>Can't load the schema from the server: {message()}</p>
+                  <p>Can't load the schema. {message()}</p>
                   <Button type="button" size="sm" variant="outline" onClick={() => void reloadSchema()}>
                     Try again
                   </Button>
