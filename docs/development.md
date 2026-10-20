@@ -69,3 +69,5 @@ The tool inputs, success and error results, duplicate-name warnings, and retry r
 pnpm check   # type check and the Effect language service
 pnpm test    # tests
 ```
+
+CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs `pnpm install --frozen-lockfile`, `pnpm check`, `pnpm test` and `pnpm build` on every push to `main` and every pull request, on the oldest Node major that `engines.node` in `package.json` allows.

@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Services the tests need (Qdrant, from MAR-114) go here as `services:`.
+    steps:
+      - uses: actions/checkout@v7
+
+      # package.json is the only place the Node version lives. CI runs the
+      # oldest major that `engines.node` allows, so it has to be `>=<major>`.
+      - name: Read the Node version from package.json
+        id: node
+        run: |
+          range=$(jq -r '.engines.node' package.json)
+          if [[ ! "$range" =~ ^\>=([0-9]+)$ ]]; then
+            echo "::error file=package.json::engines.node must look like '>=24', got '$range'"
+            exit 1
+          fi
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+
+      # No version input: pnpm/action-setup reads `packageManager` from package.json.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          cache: pnpm
+
+      # Also runs the root `prepare` script, which patches the Effect language
+      # service that `pnpm check` uses.
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm test
+      - run: pnpm build
