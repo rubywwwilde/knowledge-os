@@ -1,10 +1,13 @@
-// The Lake page, a type's page and the not-found page. The Library, where types are created and
-// renamed, is in src/library.tsx.
+// The Lake page, a type's page and the not-found page. The Library, where types are created, is
+// in src/library.tsx. A type is renamed in place in either (src/inlineText.tsx).
+import type { Type } from "@knowledge-os/domain/Type"
 import { A, useParams } from "@solidjs/router"
 import { Search, Type as TextIcon } from "lucide-solid"
 import { For, Show } from "solid-js"
+import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { LIBRARY_TYPES_PATH, typePath } from "./paths.ts"
 import { subtypesOf, typeById } from "./schema.ts"
+import { renameType } from "./schemaForms.ts"
 import { parentOf, schemaLoaded, tagList, treeRows } from "./typeTree.ts"
 import { TypeChip, TypeTile } from "./typeMarks.tsx"
 
@@ -75,10 +78,9 @@ export function TypePage() {
           <>
             <header class="kos-type-head">
               <TypeTile type={type()} size="lg" />
-              <h1 class="kos-title">
-                <span class="sr-only">#</span>
-                {type().name}
-              </h1>
+              <Show when={type()} keyed>
+                {(current) => <TypeTitle type={current} />}
+              </Show>
             </header>
             <Show when={parent() !== undefined || subtypes().length > 0}>
               <div class="kos-facts">
@@ -127,6 +129,21 @@ export function TypePage() {
         )
       }}
     </Show>
+  )
+}
+
+// The title is the type's name, edited in place as in the Library. It is keyed by the type
+// (above), so a draft never follows you to another type's page.
+function TypeTitle(props: { readonly type: Type }) {
+  const type = (): Type => props.type
+  const name = createInlineText({ saved: () => type().name, save: renameType(type) })
+  return (
+    <div class="kos-title-field">
+      <h1 class="kos-title">
+        <InlineText field={name} label={`Name of #${type().name}`} class="kos-title-input" />
+      </h1>
+      <InlineTextError field={name} />
+    </div>
   )
 }
 

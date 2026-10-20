@@ -32,8 +32,20 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 **Library.** The Library is the page of the Knowledge Lake section where the schema is kept, with a Types tab and a Properties tab.
 
-- The Types tab lists every type in tree order, each followed by its subtypes, with its parent and ID. Types are created and renamed there.
+- The Types tab lists every type in tree order, each followed by its subtypes, with its parent. Types are created there, and renamed by inline editing.
+- A type's name cell is never a link. Clicking anywhere in it edits the name; a round arrow at its right edge opens the type's page.
+- "+ New type", or "+" on a type's row, adds an unsaved row with the cursor in its name. Naming the row creates the type, at the top level or under that row's type. Escape, or leaving the row empty, removes the row and creates nothing.
+- IDs are not shown.
 - Each tab has its own address: `/library/types` and `/library/properties`. `/library` and `/schema` open the Types tab.
+
+**Inline editing.** Inline editing is the web app's one way to change a value: the value is edited where it is shown, by clicking it, with no Rename button, edit mode or dialog. Every editable value in the web app works this way and follows the same rules. *For now*, it covers a type's name, in the Library and as the title of the type's page.
+
+- Enter or leaving the field saves. Nothing is saved while you type, because every save writes a change-log row and a half-typed name can be another item's name.
+- Escape puts the saved value back.
+- Saving the value the field already had changes nothing.
+- A refused value stays in the field, marked in red with the server's message, until it is fixed or Escape puts the saved value back.
+- *For now*, a new item starts as an unsaved row and is created once it has a name, so a press that is never named creates nothing.
+- Navigation lists, such as the sidebar and the type chips, are links: clicking them opens the item.
 
 ## Schema
 

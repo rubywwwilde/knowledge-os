@@ -548,9 +548,6 @@
     align-items: center;
     gap: 14px;
   }
-  .kos-type-head h1 {
-    min-width: 0;
-  }
   .kos-facts {
     display: flex;
     flex-direction: column;
@@ -653,39 +650,109 @@
   .kos-new:focus-visible {
     outline-offset: -2px;
   }
-  .kos-new[aria-disabled="true"] {
-    cursor: default;
+  /* Inline editing (src/inlineText.tsx): a field that reads as the text around it until it's
+     hovered or edited. Each place gives it its outline: the name cell, the page title. The
+     outline stands in for the focus ring, in the same colour. */
+  .kos-inline {
+    min-width: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-overflow: ellipsis;
   }
-  .kos-create-error {
-    margin: 0 0 8px;
+  .kos-inline:focus-visible {
+    outline: none;
   }
-  /* Rename shows on the row under the pointer and on the row that has focus, so it isn't
-     repeated down the table. Hidden, it still takes focus and is still read out. Without a
-     pointer that hovers, it always shows. */
+  .kos-inline::placeholder {
+    color: var(--muted);
+  }
+  .kos-inline-error {
+    margin: 4px 0 8px;
+  }
+
+  /* A name cell, as in Craft's tables: the tile, the name, and the open arrow at the right
+     edge. The whole cell is the field: it's outlined on hover and while the name is edited,
+     and red while a refused name waits to be fixed. It hangs 6px into the gutter, so the
+     tile stays in line with the header's icon. */
+  .kos-name-cell {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 34px;
+    margin: 4px 0 4px -6px;
+    padding: 0 4px 0 6px;
+    border-radius: var(--control-radius);
+    cursor: text;
+    transition: box-shadow 120ms, background-color 120ms;
+  }
+  .kos-name-cell:hover {
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+  }
+  .kos-name-cell:has(.kos-inline:focus) {
+    background: var(--paper);
+    box-shadow: inset 0 0 0 2px var(--focus);
+  }
+  .kos-name-cell:has(.kos-inline[aria-invalid="true"]) {
+    box-shadow: inset 0 0 0 2px var(--danger);
+  }
+  .kos-cell-input {
+    flex: 1;
+    height: 100%;
+    color: var(--ink);
+    font-weight: 500;
+  }
+  /* A new row's tile isn't known until the type exists: an empty slot keeps the name in line. */
+  .kos-tile-slot {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    border: 1px dashed var(--line-strong);
+    border-radius: 5px;
+  }
+  .kos-open {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    color: var(--muted);
+    cursor: pointer;
+    transition: color 120ms, background-color 120ms, opacity 120ms;
+  }
+  .kos-open:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .kos-grid td.kos-row-actions {
+    padding: 0;
+    text-align: right;
+  }
+  /* The open arrow and "+" show on the row under the pointer and on the row that has focus,
+     so they aren't repeated down the table. Hidden, they still take focus and are still read
+     out. Without a pointer that hovers, they always show. */
   @media (hover: hover) {
-    .kos-row-action {
+    .kos-open,
+    .kos-row-actions > * {
       opacity: 0;
-      transition: opacity 120ms;
     }
-    .kos-row:hover .kos-row-action,
-    .kos-row:focus-within .kos-row-action {
+    .kos-row:hover :is(.kos-open, .kos-row-actions > *),
+    .kos-row:focus-within :is(.kos-open, .kos-row-actions > *) {
       opacity: 1;
     }
   }
-  /* Fixed columns, so a long name or parent can't push the Rename button off the page:
-     names and parents are cut with an ellipsis instead. The ID takes what is left. */
+  /* Fixed columns, so a long name or parent can't push the others off the page: names and
+     parents are cut with an ellipsis instead. The name takes what is left. */
   .kos-grid {
     table-layout: fixed;
   }
-  .kos-col-name {
-    width: 36%;
-  }
   .kos-col-parent {
-    width: 24%;
+    width: 30%;
   }
-  /* "+" (a new subtype) and Rename. */
+  /* "+" (a new subtype). */
   .kos-col-actions {
-    width: 120px;
+    width: 40px;
   }
   .kos-grid td {
     height: 42px;
@@ -696,45 +763,31 @@
   .kos-row:hover > td {
     background: var(--hover);
   }
-  .kos-row-name {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    max-width: 100%;
-    font-weight: 500;
-    color: var(--ink);
-    white-space: nowrap;
-  }
-  .kos-row-name:hover {
-    text-decoration: underline;
-    text-underline-offset: 3px;
-  }
-  .kos-rename {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 0;
-  }
-  .kos-rename input {
+
+  /* A type's page title is its name, edited in place: the same field as a name cell, at the
+     title's size. It hangs 8px into the gap after the tile, so the text stays where a plain
+     title would be. */
+  .kos-title-field {
     flex: 1;
     min-width: 0;
   }
-  /* The ID is cut with an ellipsis; the full ID is in the tooltip. */
-  .kos-id span {
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-family: ui-monospace, "SF Mono", Menlo, monospace;
-    font-size: 12px;
-    color: var(--muted);
+  .kos-title-input {
+    width: 100%;
+    height: 46px;
+    margin-left: -8px;
+    padding: 0 8px;
+    border-radius: 8px;
+    transition: box-shadow 120ms, background-color 120ms;
   }
-  .kos-actions {
-    text-align: right;
-    white-space: nowrap;
+  .kos-title-input:hover {
+    box-shadow: inset 0 0 0 1px var(--line-strong);
   }
-  .kos-actions > * + * {
-    margin-left: 2px;
+  .kos-title-input:focus {
+    background: var(--paper);
+    box-shadow: inset 0 0 0 2px var(--focus);
+  }
+  .kos-title-input[aria-invalid="true"] {
+    box-shadow: inset 0 0 0 2px var(--danger);
   }
 
   /* Down to about 900px wide, narrower page margins (the sidebar's width is above). */
