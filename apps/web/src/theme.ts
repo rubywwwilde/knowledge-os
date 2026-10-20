@@ -5,6 +5,7 @@
 // user follows the system. The inline script in index.html repeats this rule before the app
 // loads, so a page set to "dark" doesn't flash light. Change the two together.
 import { type Accessor, createContext, createEffect, createSignal, onCleanup, untrack, useContext } from "solid-js"
+import { browserStorage } from "./storage.ts"
 
 export type ThemeChoice = "system" | "light" | "dark"
 export type Theme = "light" | "dark"
@@ -29,15 +30,6 @@ export interface ThemeControl {
   // The theme the system gives; the button's label names it in the "system" position.
   readonly systemTheme: Accessor<Theme>
   readonly cycle: () => void
-}
-
-// localStorage, if the browser allows it; Safari in a private window can throw.
-const browserStorage = (): Storage | undefined => {
-  try {
-    return window.localStorage
-  } catch {
-    return undefined
-  }
 }
 
 const createMediaQuery = (query: string): Accessor<boolean> => {

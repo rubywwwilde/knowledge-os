@@ -3,16 +3,15 @@
 // section switcher draws its segments. The behaviour of the forms lives in src/schemaForms.ts.
 import type { Type, TypeId } from "@knowledge-os/domain/Type"
 import { A, type RouteSectionProps } from "@solidjs/router"
-import { CircleArrowRight, CornerLeftUp, Hash, List, Plus } from "lucide-solid"
-import { createSignal, For, onMount, Show } from "solid-js"
-import { cx } from "./lib/cva.ts"
+import { ChevronRight, CircleArrowRight, CornerLeftUp, Hash, List, Plus } from "lucide-solid"
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { LIBRARY_PROPERTIES_PATH, LIBRARY_TYPES_PATH, typePath } from "./paths.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
-import { typeById, types } from "./schema.ts"
+import { subtypesOf, typeById, types } from "./schema.ts"
 import { createType, renameType } from "./schemaForms.ts"
-import { ancestorsOf, parentOf, schemaLoaded, treeRows } from "./typeTree.ts"
+import { createExpansion } from "./typeExpansion.ts"
+import { ancestorsOf, parentOf, schemaLoaded } from "./typeTree.ts"
 import { TypeChip, TypeTile } from "./typeMarks.tsx"
-import { buttonVariants } from "./ui/button.tsx"
 
 export function LibraryPage(props: RouteSectionProps) {
   return (
@@ -42,29 +41,71 @@ export function LibraryPage(props: RouteSectionProps) {
 // indent. The rows are keyed by the type objects, which a reload keeps (src/schema.ts), so a
 // name being edited keeps its draft and focus; tree rows are rebuilt on every read.
 //
-// "+ New type" and a row's "+" add an unsaved row, at the end of the table or after the
-// row's subtypes, with the cursor in it. Naming it creates the type (src/schemaForms.ts);
-// Escape or an empty name takes the row away, so a stray press creates nothing. Each press
-// adds its own row, so a refused name in one row is never lost to another press.
+// A type's arrow expands and collapses its subtypes (src/typeExpansion.ts). An expanded type
+// ends with a "+ New subtype" line, and the table ends with "+ New type". Each press adds an
+// unsaved row just above its line, with the cursor in it. Naming it creates the type
+// (src/schemaForms.ts); Escape or an empty name takes the row away, so a stray press creates
+// nothing. Each press adds its own row, so a refused name in one row is never lost to another
+// press.
+//
+// Collapsing a type hides the rows under it but never unmounts them, so a draft in a hidden
+// row, a rename as well as a new type's name, is still there when the type is expanded again.
 export function TypesTab() {
+  const expansion = createExpansion()
+  // True when the rows of `parentId`'s subtypes show: every type above them is expanded.
+  const shown = (parentId: TypeId | null): boolean => {
+    const parent = parentId === null ? undefined : typeById(parentId)
+    return parent === undefined || (expansion.isExpanded(parent) && shown(parent.parentId))
+  }
   const [newRows, setNewRows] = createSignal<ReadonlyArray<NewRow>>([])
   const add = (parentId: TypeId | null, opener: HTMLElement) => {
     setNewRows((rows) => [...rows, { parentId, opener }])
   }
+  // A row that created nothing and loses focus to a press elsewhere in the table goes away
+  // only once the press is over. Its field loses focus when the button goes down; if the row
+  // went then, everything below it would move up under the pointer, and the click would land
+  // on another row or on nothing. A tap counts too: the browser turns it into the same mouse
+  // events. The press is noted in the capture phase, before anything in the table moves focus.
+  let pressed = false
+  const waiting: Array<() => void> = []
+  const onMouseDown = (event: MouseEvent) => {
+    // Another button makes no click, so there is nothing to protect.
+    if (event.button === 0) pressed = true
+  }
+  const release = () => {
+    if (!pressed) return
+    pressed = false
+    // After the click, which the browser sends in the same task as the mouseup.
+    setTimeout(() => waiting.splice(0).forEach((go) => go()))
+  }
+  // A press can also end without a mouseup: dragging a link ends in a dragend, and a context
+  // menu or another window can take the pointer. Each of them ends it too, so a row never
+  // waits for a press that is over.
+  const ends = ["mouseup", "dragend", "contextmenu", "blur"] as const
+  for (const name of ends) window.addEventListener(name, release)
+  onCleanup(() => {
+    for (const name of ends) window.removeEventListener(name, release)
+  })
   // A row that goes away while its field has focus (Enter or Escape) hands focus back to
-  // the button that added it, so the next type is one more press away.
-  const remove = (row: NewRow, element: HTMLElement | undefined) => {
+  // the button that added it, so the next type is one more press away. A row whose type was
+  // created goes at once: the type's own row has just come in, so the rows below the new row
+  // don't move. The type's row takes its place by name among its siblings, so siblings that
+  // sort after it still move down by one row.
+  const remove = (row: NewRow, element: HTMLElement | undefined, created: boolean) => {
     const hadFocus = element?.contains(document.activeElement) === true
-    setNewRows((rows) => rows.filter((other) => other !== row))
-    if (hadFocus && row.opener.isConnected) row.opener.focus()
+    const go = () => {
+      setNewRows((rows) => rows.filter((other) => other !== row))
+      if (hadFocus && row.opener.isConnected) row.opener.focus()
+    }
+    if (pressed && !hadFocus && !created) waiting.push(go)
+    else go()
   }
   return (
-    <table class="kos-grid">
+    <table class="kos-grid" ref={(table) => table.addEventListener("mousedown", onMouseDown, true)}>
       <caption class="sr-only">Types</caption>
       <colgroup>
         <col />
         <col class="kos-col-parent" />
-        <col class="kos-col-actions" />
       </colgroup>
       <thead>
         <tr>
@@ -80,33 +121,36 @@ export function TypesTab() {
               Parent
             </span>
           </th>
-          <th scope="col">
-            <span class="sr-only">Actions</span>
-          </th>
         </tr>
       </thead>
       <tbody>
-        <For each={withNewRows(newRows())}>
+        <For each={tableItems(newRows())}>
           {(item) =>
             "opener" in item ? (
-              <NewTypeRow row={item} remove={remove} />
+              <NewTypeRow row={item} hidden={!shown(item.parentId)} remove={remove} />
+            ) : "subtypeOf" in item ? (
+              <NewLine
+                label="New subtype"
+                name={`New subtype of #${item.subtypeOf.name}`}
+                depth={depthOf(item.subtypeOf.id)}
+                hidden={!shown(item.subtypeOf.id)}
+                add={(opener) => add(item.subtypeOf.id, opener)}
+              />
             ) : (
-              <TypeRow type={item} add={add} />
+              <TypeRow
+                type={item}
+                hidden={!shown(item.parentId)}
+                expanded={expansion.isExpanded(item)}
+                toggle={() => expansion.toggle(item)}
+              />
             )}
         </For>
         <Show when={schemaLoaded() && types().length === 0 && newRows().length === 0}>
           <tr>
-            <td colSpan={3} class="kos-grid-empty">No types yet. A type is a class of objects, such as #books.</td>
+            <td colSpan={2} class="kos-grid-empty">No types yet. A type is a class of objects, such as #books.</td>
           </tr>
         </Show>
-        <tr class="kos-new-row">
-          <td colSpan={3}>
-            <button type="button" class="kos-new" onClick={(event) => add(null, event.currentTarget)}>
-              <Plus size={16} aria-hidden="true" />
-              New type
-            </button>
-          </td>
-        </tr>
+        <NewLine label="New type" depth={0} hidden={false} add={(opener) => add(null, opener)} />
       </tbody>
     </table>
   )
@@ -118,27 +162,37 @@ interface NewRow {
   readonly opener: HTMLElement
 }
 
-// The types in tree order with the new rows placed among them: a new subtype's row after
-// its parent's last descendant, a new top-level type's row at the end.
-const withNewRows = (rows: ReadonlyArray<NewRow>): ReadonlyArray<Type | NewRow> => {
-  const items: Array<Type | NewRow> = treeRows().map((row) => row.type)
-  for (const row of rows) {
-    const parent = row.parentId === null ? undefined : typeById(row.parentId)
-    let at = items.length
-    if (parent !== undefined) {
-      at = items.indexOf(parent) + 1
-      while (at < items.length && isUnder(items[at], parent)) at++
-    }
-    items.splice(at, 0, row)
-  }
-  return items
+// The "+ New subtype" line at the end of an expanded type.
+interface SubtypeLine {
+  readonly subtypeOf: Type
 }
 
-// True when the item sits in `parent`'s subtree: its own parent is `parent` or under it.
-const isUnder = (item: Type | NewRow | undefined, parent: Type): boolean => {
-  if (item === undefined) return false
-  const above = "opener" in item ? (item.parentId === null ? undefined : typeById(item.parentId)) : parentOf(item)
-  return above !== undefined && (above === parent || ancestorsOf(above).includes(parent))
+// One line per type, kept as long as the type is, so the line's button survives the table
+// being rebuilt and focus can come back to it after its new row is named.
+const subtypeLines = new WeakMap<Type, SubtypeLine>()
+const subtypeLineOf = (type: Type): SubtypeLine => {
+  let line = subtypeLines.get(type)
+  if (line === undefined) {
+    line = { subtypeOf: type }
+    subtypeLines.set(type, line)
+  }
+  return line
+}
+
+// The table's rows in order. Under each type come its subtypes, each with everything under it,
+// then the type's new rows, then its "+ New subtype" line, so a new row opens just above the
+// line that added it. New top-level rows come last, above "+ New type", and so does a new row
+// whose parent is gone (an agent can trash it meanwhile), so its draft isn't lost.
+const tableItems = (rows: ReadonlyArray<NewRow>): ReadonlyArray<Type | NewRow | SubtypeLine> => {
+  const under = (parentId: TypeId | null): ReadonlyArray<Type | NewRow | SubtypeLine> =>
+    subtypesOf(parentId).flatMap((type) => [
+      type,
+      ...under(type.id),
+      ...rows.filter((row) => row.parentId === type.id),
+      subtypeLineOf(type)
+    ])
+  const parentless = rows.filter((row) => row.parentId === null || typeById(row.parentId) === undefined)
+  return [...under(null), ...parentless]
 }
 
 const depthOf = (parentId: TypeId | null): number => {
@@ -148,46 +202,79 @@ const depthOf = (parentId: TypeId | null): number => {
 
 // The name cell works like a cell in Craft's tables: the name is never a link. Clicking
 // anywhere in the cell edits the name, and the round arrow at the cell's right edge opens the
-// type's page.
-function TypeRow(props: { readonly type: Type; readonly add: (parentId: TypeId, opener: HTMLElement) => void }) {
+// type's page. The disclosure arrow before the cell expands and collapses the type's subtypes.
+function TypeRow(props: {
+  readonly type: Type
+  readonly hidden: boolean
+  readonly expanded: boolean
+  readonly toggle: () => void
+}) {
   let input: HTMLInputElement | undefined
   const type = (): Type => props.type
   const name = createInlineText({ saved: () => type().name, save: renameType(type) })
   const parent = () => parentOf(type())
   return (
-    <tr class="kos-row">
+    <tr class="kos-row" hidden={props.hidden}>
       <td class="kos-tree-cell" style={{ "--depth": ancestorsOf(type()).length }}>
-        <div class="kos-name-cell" onClick={(event) => focusFromCell(event, input)}>
-          <TypeTile type={type()} size="sm" />
-          <InlineText
-            field={name}
-            label={`Name of #${type().name}`}
-            class="kos-cell-input"
-            ref={(element) => (input = element)}
-          />
-          <A
-            href={typePath(type().id)}
-            aria-label={`Open #${type().name}`}
-            title={`Open #${type().name}`}
-            class="kos-open"
+        <div class="kos-tree-line">
+          <button
+            type="button"
+            class="kos-disclosure"
+            classList={{ "kos-disclosure-leaf": subtypesOf(type().id).length === 0 }}
+            aria-expanded={props.expanded}
+            aria-label={`Subtypes of #${type().name}`}
+            onClick={() => props.toggle()}
           >
-            <CircleArrowRight size={17} aria-hidden="true" />
-          </A>
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+          <div class="kos-name-cell" onMouseDown={(event) => focusFromCell(event, input)}>
+            <TypeTile type={type()} size="sm" />
+            <InlineText
+              field={name}
+              label={`Name of #${type().name}`}
+              class="kos-cell-input"
+              ref={(element) => (input = element)}
+            />
+            <A
+              href={typePath(type().id)}
+              aria-label={`Open #${type().name}`}
+              title={`Open #${type().name}`}
+              class="kos-open"
+            >
+              <CircleArrowRight size={17} aria-hidden="true" />
+            </A>
+          </div>
         </div>
         <InlineTextError field={name} />
       </td>
       <td>
         <Show when={parent()}>{(parent) => <TypeChip type={parent()} />}</Show>
       </td>
-      <td class="kos-row-actions">
+    </tr>
+  )
+}
+
+// "+ New type" or "+ New subtype", at the indent of the rows it adds. `name` tells a screen
+// reader whose subtype, since every such line reads the same.
+function NewLine(props: {
+  readonly label: string
+  readonly name?: string
+  readonly depth: number
+  readonly hidden: boolean
+  readonly add: (opener: HTMLElement) => void
+}) {
+  return (
+    <tr class="kos-new-row" hidden={props.hidden}>
+      <td colSpan={2}>
         <button
           type="button"
-          aria-label={`New subtype of #${type().name}`}
-          title={`New subtype of #${type().name}`}
-          onClick={(event) => props.add(type().id, event.currentTarget)}
-          class={cx(buttonVariants({ variant: "ghost", size: "sm" }), "w-7 px-0")}
+          class="kos-new"
+          style={{ "--depth": props.depth }}
+          aria-label={props.name}
+          onClick={(event) => props.add(event.currentTarget)}
         >
-          <Plus size={15} aria-hidden="true" />
+          <Plus size={16} aria-hidden="true" />
+          {props.label}
         </button>
       </td>
     </tr>
@@ -198,44 +285,57 @@ function TypeRow(props: { readonly type: Type; readonly add: (parentId: TypeId, 
 // created (the type's own row takes its place), on Escape, or when it's left empty.
 function NewTypeRow(props: {
   readonly row: NewRow
-  readonly remove: (row: NewRow, element: HTMLElement | undefined) => void
+  readonly hidden: boolean
+  readonly remove: (row: NewRow, element: HTMLElement | undefined, created: boolean) => void
 }) {
   let tr: HTMLTableRowElement | undefined
   let input: HTMLInputElement | undefined
   const parent = () => (props.row.parentId === null ? undefined : typeById(props.row.parentId))
+  const create = createType(props.row.parentId)
+  // Whether the last save created the type. A blank name saves without a refusal too, but
+  // creates nothing.
+  let created = false
   const name = createInlineText({
     saved: () => "",
-    save: createType(props.row.parentId),
-    onDone: () => props.remove(props.row, tr)
+    save: async (text) => {
+      const refusal = await create(text)
+      created = refusal === undefined && text.trim() !== ""
+      return refusal
+    },
+    onDone: () => props.remove(props.row, tr, created)
   })
   onMount(() => input?.focus())
   return (
-    <tr ref={tr} class="kos-row kos-row-new">
+    <tr ref={tr} class="kos-row" hidden={props.hidden}>
       <td class="kos-tree-cell" style={{ "--depth": depthOf(props.row.parentId) }}>
-        <div class="kos-name-cell" onClick={(event) => focusFromCell(event, input)}>
-          <span class="kos-tile-slot" aria-hidden="true" />
-          <InlineText
-            field={name}
-            label={parent() === undefined ? "Name of the new type" : `Name of the new subtype of #${parent()?.name}`}
-            placeholder="Name"
-            class="kos-cell-input"
-            ref={(element) => (input = element)}
-          />
+        <div class="kos-tree-line">
+          <span class="kos-disclosure-slot" aria-hidden="true" />
+          <div class="kos-name-cell" onMouseDown={(event) => focusFromCell(event, input)}>
+            <span class="kos-tile-slot" aria-hidden="true" />
+            <InlineText
+              field={name}
+              label={parent() === undefined ? "Name of the new type" : `Name of the new subtype of #${parent()?.name}`}
+              placeholder="Name"
+              class="kos-cell-input"
+              ref={(element) => (input = element)}
+            />
+          </div>
         </div>
         <InlineTextError field={name} />
       </td>
       <td>
         <Show when={parent()}>{(parent) => <TypeChip type={parent()} />}</Show>
       </td>
-      <td />
     </tr>
   )
 }
 
-// A click on the cell around the field (the tile, the padding) edits the name too; a click on
-// the field or the open arrow does what it does anyway.
+// A press on the cell around the field (the tile, the padding) edits the name too; a press on
+// the field or the open arrow does what it does anyway. The press doesn't take focus first, so
+// a field already being edited keeps it: it isn't saved, and an empty new row isn't removed.
 const focusFromCell = (event: MouseEvent, input: HTMLInputElement | undefined) => {
   if (event.target instanceof Element && event.target.closest("input, a") !== null) return
+  event.preventDefault()
   input?.focus()
 }
 

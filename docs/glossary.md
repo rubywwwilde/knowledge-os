@@ -34,7 +34,9 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 - The Types tab lists every type in tree order, each followed by its subtypes, with its parent. Types are created there, and renamed by inline editing.
 - A type's name cell is never a link. Clicking anywhere in it edits the name; a round arrow at its right edge opens the type's page.
-- "+ New type", or "+" on a type's row, adds an unsaved row with the cursor in its name. Naming the row creates the type, at the top level or under that row's type. Escape, or leaving the row empty, removes the row and creates nothing.
+- An arrow before a type's tile expands and collapses it. Collapsing a type hides everything under it; whatever was typed there is still there when it is expanded again. The arrow tells screen readers whether the type is expanded. A type without subtypes shows its arrow only on hover or keyboard focus, unless it is expanded.
+- An expanded type ends with "+ New subtype", and the table ends with "+ New type". Each adds an unsaved row with the cursor in its name, just above itself. Naming the row creates the type, under that type or at the top level. Escape, or leaving the row empty, removes the row and creates nothing.
+- A type starts expanded when it has subtypes and collapsed when it has none. Once a type is expanded or collapsed, it stays that way in this browser, after a reload and whether or not it gains subtypes.
 - IDs are not shown.
 - Each tab has its own address: `/library/types` and `/library/properties`. `/library` and `/schema` open the Types tab.
 

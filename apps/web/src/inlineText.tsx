@@ -19,8 +19,8 @@ export interface InlineTextOptions {
   // Saves the text and resolves to the refusal's message, or to undefined once saved and
   // reloaded, so that `saved` already returns the new value.
   readonly save: (text: string) => Promise<string | undefined>
-  // Called when the field has nothing left to hold: after a save, after a draft equal to
-  // the saved value, and after Escape. A new item's row uses it to go away.
+  // Called when the field has nothing left to hold: after a save, after leaving it with no
+  // draft or a draft equal to the saved value, and after Escape. A new item's row uses it to go away.
   readonly onDone?: () => void
 }
 
