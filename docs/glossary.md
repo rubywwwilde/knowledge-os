@@ -86,7 +86,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 - Properties are global, not owned by a type. Two properties with different IDs remain different properties even when their names match.
 - A repeated property name gets a dim, non-blocking warning. Creating, renaming or attaching a property is not refused because another property has the same name. This also holds when two same-named properties appear on one type, whether inherited or directly attached.
 - The warning appears next to the property in the Library and on property pages, while creating or renaming, and in MCP create or rename results.
-- The duplicate-name warning compares trimmed names ignoring Unicode case, using the same comparison as type and option names. *Open question:* whether to add a warning for visually similar letters from different alphabets; that is separate from case-equivalent spellings.
+- The duplicate-name warning compares trimmed names ignoring Unicode case, using the same comparison as type and option names. Similar-looking letters from different alphabets, such as Latin `C` and Cyrillic `С`, are different letters and get no warning.
 - Direct attachments of the same property to a type and its ancestors or descendants are independent. Attaching it at one type never removes another type's attachment. The effective field appears once per property ID, with every attachment source shown. Different property IDs remain separate fields even when their names match.
 - The Library and MCP distinguish direct attachments from effective fields, including a local attachment that is also inherited, so redundant attachments can be found and removed.
 - Attaching the same property to the same type again changes nothing. Detaching removes only that type's direct attachment; if a parent still supplies the property, the field stays and the result explains its source. A subtype cannot suppress an inherited property.
@@ -118,6 +118,8 @@ To choose between `select` and `reference`, ask: would you ever open this value 
 
 **Target type.** A target type is an optional setting on a `reference` property that limits its values to elements of that type or its subtypes.
 
+- Without a target type, a value can be any object: an individual object, a type, a property or an option.
+
 ## Objects
 
 **Object.** An object is a thing in the Knowledge Lake that has an ID and a name: an individual object such as the book *Dune*, a type such as `books`, a property such as *Reading status*, or an option such as *Reading*. It stays the same object when it is renamed or edited, because its ID doesn't change.
@@ -128,6 +130,7 @@ To choose between `select` and `reference`, ask: would you ever open this value 
 **Individual object.** An individual object is an object that is not a type, property or option. It has exactly one type, property values and a Markdown body. *Example:* the book *Dune*.
 
 - *For now*, an individual object has exactly one type, set at creation and never changed. Several types per individual object stay forbidden until users ask for them. To turn a book into an article, create a new article.
+- *For now*, an individual object keeps only the current value of each property. Earlier values are in the change log, which records when the app changed a value, not when the value was true.
 
 **Extra property.** An extra property is a property that an individual object has a value for although its type doesn't have it. Any property in the schema can be used this way.
 
@@ -194,17 +197,17 @@ To choose between `select` and `reference`, ask: would you ever open this value 
 
 **Object read.** An object read is the Markdown document an agent gets back when it reads one individual object over MCP.
 
-- Every property line includes the property's name and ID, even when no names repeat.
-- *Open question:* the exact property-ID syntax and how property names are escaped. No additional property-name restrictions are settled.
+- Every property line includes the property's name and ID, even when no names repeat: it starts with the name as a Markdown link to `/objects/<property-id>`, followed by `::` and the value. Properties are objects, so they are linked the same way as reference values.
+- *Open question:* how a name is encoded in the link text so that any name, including one with `[`, `]`, `\` or `*`, reads back exactly. No additional property-name restrictions are settled.
 
-The example below illustrates the heading, values and body. Its property lines omit IDs pending the syntax decision; they are not the complete read format.
+The example below illustrates the heading, property lines, values and body.
 
 ```markdown
 # [Dune](/objects/0199e3a2-7c4b-7f3e-9a1d-2b5c8e4f6a10) #books
 
-Published:: 1965-08-01
-Status:: Reading
-Genres::
+[Published](/objects/0199e3a2-…):: 1965-08-01
+[Status](/objects/0199e3a2-…):: Reading
+[Genres](/objects/0199e3a2-…)::
   - [Science fiction](/objects/0199e3a2-…)
   - [Classic](/objects/0199e3a2-…) (in trash)
 
