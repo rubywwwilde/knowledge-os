@@ -1,8 +1,6 @@
 # Data model
 
-Status: a proposal for MAR-117, not built yet. Once Ruby approves it, it replaces the parts of [glossary.md](glossary.md) about types, properties, options, value kinds and cardinality. Knowledge OS's own events, which record every change to this data, are in [events.md](events.md).
-
-Rules marked *Proposed* aren't approved by Ruby yet. Everything else follows decisions she has made.
+Status: approved by Ruby for MAR-117 and built in `packages/lake`, which the server and web app don't use yet. For new work this document replaces the entries of [glossary.md](glossary.md) about objects, types, properties, options, value kinds, cardinality, target types, extra properties, bodies and the trash. The glossary still describes the app as it runs today, until the app moves to `packages/lake`. Knowledge OS's own events, which record every change to this data, are in [events.md](events.md).
 
 ## The model in short
 
@@ -226,4 +224,3 @@ The expected types and fields listed above are themselves relations: four relati
 - One name per object, or several.
 - How page defaults such as "hidden by default" are stored. In BORO terms the field relation ⟨*Author*, `#books`⟩ would also belong to a second class, "fields hidden by default". That needs relations to gain a type, which only individual objects can do today. Without it, a second relation with the same two objects in a relation class *hidden by default* does the same job.
 - Types that decide which fields are visible. *For now*, every field shows; nothing is hidden.
-- Every rule marked *Proposed*.

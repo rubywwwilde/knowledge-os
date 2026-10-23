@@ -1,5 +1,7 @@
 # Glossary
 
+> **The data model is changing (MAR-117).** This glossary describes the app as it runs today. New work follows [model.md](model.md) and [events.md](events.md), which replace these entries: Type, Subtype, Property, Value kind, Cardinality, Option, Target type, Object, Individual object, Extra property, Body, Schema change, Trash and Change log. Where they disagree with this glossary, they win for new work. The entries here get rewritten when the app moves to the new model.
+
 This document answers one question: what does each word of Knowledge OS mean, and what behaviour does it commit the system to? It exists so that everyone who works on Knowledge OS, people and AI agents alike, uses every word for the same thing and builds the same behaviour from it, even when this document is all the context they have. Issues and code use the terms as they are defined here. If an issue or the code disagrees with this document, one of them is wrong.
 
 What the product is for and how it is used is in [concept-of-use.md](concept-of-use.md). What to build, and by when, is in Linear issues and milestones. A sentence here that answers one of those questions is in the wrong place: nobody updates it here when the plan moves, so it goes stale.
