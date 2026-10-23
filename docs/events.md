@@ -1,0 +1,165 @@
+# Events
+
+Status: a proposal for MAR-117, not built yet. The terms used here are defined in [model.md](model.md).
+
+Rules marked *Proposed* aren't approved by Ruby yet. Everything else follows decisions she has made.
+
+## How the history works
+
+Knowledge OS keeps its data in LiveStore. Every change is an event. Each device keeps the whole list of events and builds its SQLite tables from it, one materializer per event. The list of events is the truth, and the tables can be rebuilt from it at any time.
+
+Devices exchange events through a sync server. The server puts all events in one order, the order in which they reach it. A device that made changes offline first pulls the events it missed, then replays its own on top of them, then pushes. LiveStore has no conflict handling of its own, so Knowledge OS adds its own rule: when two events change the same thing, the one made later wins, judged by a hybrid logical clock (see "The clock" below), not by the order in which events reach the server.
+
+A materializer can't refuse an event. The rules that need to look at the data run on the device before the event is committed, and a refused operation commits nothing. A rule checked on one device can still be broken by an event from another device. The section "What a merge can break" lists these cases.
+
+## Rules for every event
+
+- An event's name has a version, such as `v1.ObjectCreated`. Its shape never changes under that name. A new shape is a new version, and the old one keeps being understood, so old histories still replay.
+- Events state facts in the model's terms. They don't name screens or buttons. One operation can commit several events at once, and LiveStore applies them together.
+- New IDs are UUIDv7, made on the device. Relations, numbers, dates and system objects have IDs computed from what they are, so every device makes the same ones. A relation's ID is a UUIDv5 of its class and its two objects.
+- An event that creates an object that already exists makes no second object. That is how two devices that create the same number, or both create the system objects, end up with one object. If the two creations differ, for example in a relation's order keys, the later one by the clock wins, field by field, like any other change.
+- Every event carries `at`, the hybrid logical clock timestamp of the moment it was made on its device.
+- Every event carries `channel`, `ui` for the web app or `mcp` for an agent, and `client`, the MCP client's name as the client reports it, or nothing for `ui`. The system objects created at startup carry the channel `system`. LiveStore records only which device and session committed an event, so these say who made the change.
+
+## The clock
+
+A hybrid logical clock timestamp is the device's time in milliseconds, a counter and the device's ID. A device's timestamps never go backwards: if its clock reads earlier than the last timestamp it made or received, it keeps that timestamp's time and raises the counter. Timestamps compare by time, then counter, then device ID, so two timestamps are never equal.
+
+- Every value that an event can change keeps the timestamp of its last change: an object's name, a type's direct supertype, an object's trash mark, each order key, and whether an object has a given type.
+- A materializer applies a change only if its timestamp is later than the stored one, and otherwise skips it. Every device then ends up with the same tables, whatever order the events arrived in.
+- *Example:* a laptop renames *Dune* offline in the morning, and a phone renames it in the evening. The laptop's event reaches the server last, but its timestamp is earlier, so the phone's name stays.
+- A device whose clock runs ahead can win changes it shouldn't. Nothing guards against that for now.
+- LiveStore records no time for an event, so this clock is Knowledge OS's own code.
+
+## The eight events
+
+| Event | Payload | What it does |
+|---|---|---|
+| `v1.ObjectCreated` | depends on what is created, see below | creates an object with its type and its name |
+| `v1.ObjectRenamed` | `id`, `name` | sets an object's name |
+| `v1.ObjectTypeAdded` | `id`, `typeId`, `order` | adds a type to an object, at a position among its types |
+| `v1.ObjectTypeRemoved` | `id`, `typeId` | removes a type from an object |
+| `v1.TypeSupertypeChanged` | `id`, `supertypeId` | moves a type under another type |
+| `v1.ObjectTrashed` | `id` | moves an object to the trash |
+| `v1.ObjectRestored` | `id` | brings an object back from the trash |
+| `v1.RelationMoved` | `id`, `place`, `order` | moves a value within a property's values |
+
+### `v1.ObjectCreated`
+
+One event creates an object together with its type and name, so no replay of the history ever passes through an object without them. *Proposed:* the payload has five shapes.
+
+```ts
+// An object of an ordinary type, `#thing` included.
+{ id, typeId, name }
+
+// A type. typeId is `#type`.
+{ id, typeId, name, supertypeId }
+
+// A relation class with its two properties. typeId is `#relation-class`.
+// The event creates three objects: the relation class and both properties.
+{ id, typeId, name, places: [
+    { propertyId, name },   // place 0
+    { propertyId, name },   // place 1
+] }
+
+// A relation. typeId is its relation class.
+// order[i] is the order key of objects[i] among the values on objects[1 - i].
+{ id, typeId, objects: [objectId, objectId], order: [key, key] }
+
+// A text, number or date object. typeId is `#text`, `#number` or `#date`.
+// Numbers and dates carry their value, which is also their name.
+// A text object's content is its body, which these events don't carry.
+{ id, typeId, value? }
+```
+
+Checked before commit: the type exists and isn't in the trash; the name follows the naming rules; a type's direct supertype exists and isn't in the trash; a relation's objects exist and aren't in the trash; place 0 of a *fields* relation holds a property, and place 0 of an *expected types* relation holds a type; a number's or date's ID matches its value.
+
+### `v1.ObjectRenamed`
+
+Sets the name of an object that has one. Checked before commit: the object exists, has a name and isn't a system object; the name follows the naming rules. Renaming to the current name commits nothing.
+
+### `v1.ObjectTypeAdded` and `v1.ObjectTypeRemoved`
+
+Add a type to an object and remove one. `order` is a fractional index key among the object's types; a new type goes at the end. Modelled on teloi's `v1.TypeAddedToNode` and `v1.TypeRemovedFromNode`. Checked before commit: the type exists, isn't in the trash, and is `#thing` or a type under it; the object is an element of `#thing`; a removal doesn't leave the object without a type. Adding a type the object has, or removing one it doesn't have, commits nothing. Reordering an object's types will need its own event later.
+
+### `v1.TypeSupertypeChanged`
+
+Moves a type under another type. Checked before commit: both types exist; the new direct supertype isn't the type itself or one of its subtypes; the type isn't a system type or a relation class.
+
+### `v1.ObjectTrashed` and `v1.ObjectRestored`
+
+Move an object to the trash and back. Removing a value is trashing its relation. Checked before commit: the object isn't a system object, a number or a date. Trashing something already in the trash, or restoring something that isn't, commits nothing.
+
+### `v1.RelationMoved`
+
+Gives a relation a new order key on one side. `place` is 0 or 1, and `order` is the new key for `objects[place]` among the values on the other object. Two devices can make the same key for different values; the relation's ID then breaks the tie, so every device shows the same order.
+
+This is the one event that comes from neither of teloi's event sets. Teloi sets a value's position only when it creates the value. A relation's ID is computed from its class and its two objects, so a relation can't be created again with a new position: creating it again restores the old relation with its old position. Moving a value therefore needs its own event.
+
+## Operations and the events they commit
+
+"Link" below means: if the relation's computed ID is in the trash, `ObjectRestored` on it; if the relation doesn't exist, `ObjectCreated` for it; if it exists and isn't in the trash, nothing.
+
+| Operation | Events |
+|---|---|
+| Create an object | `ObjectCreated` with type `#thing` and an empty name |
+| Name or rename anything | `ObjectRenamed` |
+| Replace an object's type (the web app, for now) | `ObjectTypeAdded` for the new type, then `ObjectTypeRemoved` for the old one |
+| Add or remove a type | `ObjectTypeAdded` or `ObjectTypeRemoved` |
+| Create a type | `ObjectCreated` with type `#type` |
+| Move a type | `TypeSupertypeChanged` |
+| Create a relation class | `ObjectCreated` with both places, then a link of *expected types* per expected type |
+| Add a field to a type | a link of *fields* |
+| Reorder a type's fields | `RelationMoved` on the *fields* relation |
+| Remove a field from a type | `ObjectTrashed` on the *fields* relation |
+| Add an empty extra field to an object | a link of *fields* between the property and the object |
+| Reorder an object's extra fields | a link of *fields* for each extra field of the object without one, at its current position, then `RelationMoved` on the moved field's record |
+| Change a property's expected types | a link of *expected types*, or `ObjectTrashed` on one |
+| Add a value | `ObjectCreated` for a new text object, or for a number or date that doesn't exist yet, then a link |
+| Reorder values | `RelationMoved` |
+| Remove a value | `ObjectTrashed` on the relation; if it was the last value of an extra field without a record, first a link of *fields* at the field's current position |
+| Trash or restore anything | `ObjectTrashed` or `ObjectRestored` |
+
+## Where teloi's events went
+
+The events above are built from teloi's two event sets, the four additions Ruby named (rename, trash, subtypes and changing types) and `v1.RelationMoved` for reordering values.
+
+| Teloi event | In Knowledge OS |
+|---|---|
+| server `v1.ObjectCreated` | `v1.ObjectCreated`: one event for the object and its name; a relation's objects are part of it, as a tuple's places are |
+| server `v2.SignCreated` | not used while an object has one name, see open questions |
+| server `v1.ElementAdded` | the `typeId` in `ObjectCreated`, then `ObjectTypeAdded` |
+| web `v1.TupleTypeRoleAdded` | the two places in the `ObjectCreated` of a relation class |
+| web `v1.TupleTypeRoleUpdated` | `ObjectRenamed` on the property; `required` is dropped |
+| web `v1.TupleTypeRoleAllowedTypeAdded` | a relation of *expected types* |
+| web `v1.TupleCreated` | `ObjectCreated` for a relation, with its order keys |
+| web `v1.TupleDeleted` | `ObjectTrashed` |
+| web `v1.TypeAddedToNode`, `v1.TypeRemovedFromNode` | `v1.ObjectTypeAdded` and `v1.ObjectTypeRemoved` |
+| web `v1.NodeCreated`, `NodeMoved`, `NodesReordered`, `NodeDeleted` | not used; they build teloi's outline, which Knowledge OS doesn't have |
+
+## Tables built from the events
+
+| Table | One row per | Columns |
+|---|---|---|
+| `objects` | object | `id`, `name`, `supertype_id` (types only), `trashed`, `seq`; a number's or date's value is its name |
+| `object_types` | object and one of its types | `object_id`, `type_id`, `order`, `removed`; a removed type keeps its row, so an older add arriving later doesn't bring it back |
+| `places` | property | `property_id`, `relation_class_id`, `place` |
+| `relation_ends` | end of a relation | `relation_id`, `place`, `object_id`, `order` |
+
+`seq` is the position of the creating event in the history, so lists can keep creation order. Next to each value listed under "The clock", a table keeps the timestamp of its last change.
+
+## What a merge can break
+
+Each of these passes the checks on its own device and breaks a rule once both devices' events are in one history. Materializers apply the events anyway, because a failing materializer stops the store. Reads have to show the result sensibly.
+
+- Two type moves made offline put each type under the other, which makes a loop.
+- One device links to an object that the other device moved to the trash. Reads show the value marked as in the trash.
+- Two devices link the same two objects through the same relation class. The relation's ID is computed from its class and its two objects, so this is one relation, not a repeated value.
+- An object has two types, and each device removes a different one. Together the removals would leave no type. Both removals are stored, and reads keep the type that was removed last by the clock, so the object still shows one type. Adding a type to it on a device brings that kept type back in the same commit.
+
+## Open questions
+
+- One name per object, or several. Several names would bring back teloi's `v2.SignCreated`.
+- How reads show each case under "What a merge can break", and whether some should be repaired by new events.
+- Whether the history starts empty. The current database holds no real data, so nothing needs to carry over.
+- Every rule marked *Proposed*.

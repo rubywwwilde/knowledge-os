@@ -1,0 +1,28 @@
+{
+  "name": "@knowledge-os/lake",
+  "private": true,
+  "type": "module",
+  "description": "The Knowledge Lake on LiveStore: its events, the tables built from them, and the operations that check the rules before committing. Every device runs it.",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@effect/opentelemetry": "catalog:",
+    "@livestore/livestore": "catalog:",
+    "@opentelemetry/api": "catalog:",
+    "effect": "catalog:",
+    "fractional-indexing": "catalog:",
+    "uuid": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "catalog:",
+    "@effect/vitest": "catalog:",
+    "@livestore/adapter-node": "catalog:",
+    "@types/node": "catalog:",
+    "vitest": "catalog:"
+  }
+}
