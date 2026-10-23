@@ -1,4 +1,4 @@
-// The operations on the Knowledge Lake (see "Operation" in docs/glossary.md).
+// The operations on the Knowledge Lake (see "Operation" in docs/model.md).
 //
 // Each operation is defined once here: its name, description, input, output and
 // errors. The HTTP API (Api.ts) and the MCP tools (apps/server/src/Mcp.ts) are both

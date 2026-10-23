@@ -54,7 +54,7 @@ A duplicate property name is a successful write, not an error. Its result includ
 
 No warning merges properties, changes their IDs, or selects one of them on the agent's behalf. `get_schema` includes current warnings so an agent can notice that another client has renamed a property. Warnings are derived from the current schema rather than stored as flags.
 
-The duplicate comparison ignores Unicode case after trimming, so `Status` and `status` match, as do `Straße` and `STRASSE`. This comparison is about spelling, not font-dependent visual resemblance between different letters. The possible additional visual-lookalike warning is an open question in the glossary. The comparison does not identify properties; IDs do.
+The duplicate comparison ignores Unicode case after trimming, so `Status` and `status` match, as do `Straße` and `STRASSE`. This comparison is about spelling, not font-dependent visual resemblance between different letters. Similar-looking letters from different alphabets get no warning (see **Name** in [the model](model.md)). The comparison does not identify properties; IDs do.
 
 An operation refusal, such as an unknown ID, a taken option name, an option on a date property or an invalid reorder, returns a tool result with `isError: true` and an explanatory text message. It does not return a successful `structuredContent` object and changes no data.
 
@@ -78,4 +78,4 @@ Do not blindly retry creation after an uncertain network result. Property names 
 
 These tools define properties, options and type attachments. They do not create individual objects, set property values or return MCP object reads.
 
-Both cardinality directions and reference-target changes are currently allowed because no property values are stored. The schema-change and value-preservation rules are in [the glossary](glossary.md#changes).
+Both cardinality directions and reference-target changes are currently allowed because no property values are stored. The schema-change and value-preservation rules are in [the model](model.md).

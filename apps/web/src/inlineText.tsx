@@ -1,4 +1,4 @@
-// Inline editing (docs/glossary.md): a value is edited where it is shown, by clicking it, with
+// Inline editing (docs/model.md): a value is edited where it is shown, by clicking it, with
 // no Rename button, edit mode or dialog. Every inline text field in the app is this component,
 // so the rules below are decided here once.
 //

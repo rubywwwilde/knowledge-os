@@ -1,6 +1,6 @@
 # Events
 
-Status: approved by Ruby for MAR-117 and built in `packages/lake`, except sync between devices and bodies. The server and web app don't use it yet; they still write the `change_log` described in [glossary.md](glossary.md). For new work this document replaces the glossary's **Change log** entry. The terms used here are defined in [model.md](model.md).
+The terms used here are defined in [model.md](model.md).
 
 Rules marked *Proposed* aren't approved by Ruby yet. Everything else follows decisions she has made.
 

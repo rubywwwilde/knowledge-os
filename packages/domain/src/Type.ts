@@ -1,4 +1,4 @@
-// A type is a class of objects, shown as a tag such as `#books` (see docs/glossary.md).
+// A type is a class of objects, shown as a tag such as `#books` (see docs/model.md).
 import { Schema } from "effect"
 
 // The format is not checked here: an unknown ID, well-formed or not, gets the same

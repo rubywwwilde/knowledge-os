@@ -1,5 +1,5 @@
 // Who is calling an operation. Every write records it in the change log
-// (see "Change log" and "Channel" in docs/glossary.md).
+// (see "History" and "Channel" in docs/model.md).
 import { Context } from "effect"
 
 export type Channel = "ui" | "mcp"

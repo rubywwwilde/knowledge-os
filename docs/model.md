@@ -1,52 +1,138 @@
-# Data model
+# Model
 
-Status: approved by Ruby for MAR-117 and built in `packages/lake`, which the server and web app don't use yet. For new work this document replaces the entries of [glossary.md](glossary.md) about objects, types, properties, options, value kinds, cardinality, target types, extra properties, bodies and the trash. The glossary still describes the app as it runs today, until the app moves to `packages/lake`. Knowledge OS's own events, which record every change to this data, are in [events.md](events.md).
+This document answers one question: what does each word of Knowledge OS mean, and what behaviour does it commit the system to? It exists so that everyone who works on Knowledge OS, people and AI agents alike, uses every word for the same thing and builds the same behaviour from it, even when this document is all the context they have. Issues and code use the terms as they are defined here. If an issue or the code disagrees with this document, one of them is wrong.
 
-## The model in short
+What the product is for and how it is used is in [concept-of-use.md](concept-of-use.md). How changes are recorded, as events, is in [events.md](events.md). What to build, and by when, is in Linear issues and milestones. A sentence here that answers one of those questions is in the wrong place: nobody updates it here when the plan moves, so it goes stale.
 
-Everything in the Knowledge Lake is an object with an ID and a type.
+An entry starts with one sentence you could put in place of the term: "An X is a Y that Z", the broader kind first, then what sets X apart from its neighbours. One name per thing, one meaning per name; a word with two meanings gets two entries, or the entry names both. For things with an identity, the entry says when two of them are the same thing. An example or a "Not to be confused with" line appears only where it settles a real confusion. Entries keep the words the product is already talked about in, rather than inventing new ones.
 
-```
-┌───────────────────────┐ ┌───────────────────────┐ ┌───────────────────────┐
-│ Dune                  │ │ books                 │ │ Author                │
-│ id    0199e3a2-7c4b…  │ │ id    0199e3a2-81f0…  │ │ id    0199e3a2-9a2d…  │
-│ type  #books          │ │ type  #type           │ │ type  #property       │
-└───────────────────────┘ └───────────────────────┘ └───────────────────────┘
-┌───────────────────────┐ ┌───────────────────────┐
-│ (no name)             │ │ (no name)             │
-│ id    0199e3a2-b3c1…  │ │ id    date:1965-08-01 │
-│ type  authorship      │ │ type  #date           │
-└───────────────────────┘ └───────────────────────┘
-```
+After the definition come the term's rules. A rule is present-tense behaviour: what the system does, refuses or returns, stated so that a test could be written from it. It says what happens when an operation is refused, and where the web app and MCP differ. The reason is added when it isn't obvious. A definition is a tool, not the whole meaning: where a meaning or a behaviour isn't settled, the entry marks it as an open question instead of guessing. A rule marked *for now* is a current product decision that can be loosened later, not a technical limit. A rule without that mark is meant to hold.
 
-From left to right: a book, a type, a property, a relation and a date.
+## The app
 
-Objects are linked by relations. A relation connects two objects, and every relation belongs to a relation class such as *authorship*. A relation class has two places, and each place has a property. A property is the field that shows the related objects: *Author* on a book, *Books* on a person. Values are objects too. A number, a date or a piece of text is an object, and a relation links it to the object it describes.
+**Knowledge Lake.** The Knowledge Lake is the store of all objects: individual objects such as books and people, and the types, relation classes, properties, relations and values that describe them. The section of the app where you browse and search it has the same name. *Not to be confused with:* Quarries, which bring material in but store no objects.
 
-The schema is made of the same things. Types, relation classes and properties are objects. Which fields a type has, and which types a property expects, are relations of two built-in relation classes, so one set of operations edits both the schema and the data.
+**Space.** A space is a part of the Knowledge Lake with its own objects and, optionally, its own schema. *For now*, there are no spaces: the whole Lake has one schema.
 
-## Example
+**Quarry.** A quarry is an intake line that connects deposits through connectors, processes what arrives, and submits new objects to the Knowledge Lake or updates existing ones. **Quarries** is the section of the app where quarries are set up.
 
-*Dune* by Frank Herbert, published on 1965-08-01, being read.
+- A quarry changes the Lake only through the same operations the web app and MCP use.
 
-| Object | Its type | Notes |
-|---|---|---|
-| *Dune* | `#books` | |
-| *Frank Herbert* | `#people` | |
-| *authorship* | `#relation-class` | places: 0 *Author*, 1 *Books* |
-| *Author* | `#property` | place 0 of *authorship*, expected type `#people` |
-| *Books* | `#property` | place 1 of *authorship*, expected type `#books` |
-| ⟨*Frank Herbert*, *Dune*⟩ | *authorship* | a relation |
-| *publication* | `#relation-class` | places: 0 *Published*, 1 *Published works* |
-| 1965-08-01 | `#date` | ID `date:1965-08-01` |
-| ⟨1965-08-01, *Dune*⟩ | *publication* | a relation |
-| *reading status* | `#relation-class` | places: 0 *Reading status*, 1 *Items* |
-| *Reading* | `#reading-status` | what was an option of a `select` |
-| ⟨*Reading*, *Dune*⟩ | *reading status* | a relation |
+**Deposit.** A deposit is an external system, reachable over the internet, that a quarry draws material from.
 
-`#books` has the fields *Author*, *Published* and *Reading status*, in that order. On *Dune*'s page, *Author* lists *Frank Herbert*. On *Frank Herbert*'s page, *Books* lists *Dune*, if `#people` has *Books* among its fields.
+**Connector.** A connector is the link between a deposit and a quarry, for example a Telegram bot. *Open question:* where a deposit ends and a connector begins.
 
-*Dune*'s page, and the objects it is built from:
+**Operation.** An operation is one action on the Knowledge Lake, such as creating a type, adding a value or searching. The web app, MCP and quarries all call the same operations, so a change has the same effect on the Lake whichever of them makes it. How they offer the operations can differ: the web app can create an object while you fill in a value, while over MCP each operation is a separate call (see Inline creation).
+
+**MCP.** MCP (Model Context Protocol) is the protocol AI agents use to call Knowledge OS operations. Every operation is available over MCP.
+
+**Sidebar.** The sidebar is the app's navigation panel. A section switcher under the workspace name, at the top of the sidebar, moves between the Knowledge Lake and Quarries sections and names the current one. Under it, the Knowledge Lake section lists the Library, then the type tree (`#resources` › `#books`, …).
+
+- Clicking a type lists its elements, including the elements of its subtypes.
+
+**Library.** The Library is the page of the Knowledge Lake section where the schema is kept, with a Types tab and a Properties tab.
+
+- The Types tab lists every type in tree order, each followed by its subtypes, with its direct supertype. Types are created there, and renamed by inline editing.
+- A type's name cell is never a link. Clicking anywhere in it edits the name; a round arrow at its right edge opens the type's page.
+- An arrow before a type's tile expands and collapses it. Collapsing a type hides everything under it; whatever was typed there is still there when it is expanded again. The arrow tells screen readers whether the type is expanded. A type without subtypes shows its arrow only on hover or keyboard focus, unless it is expanded.
+- An expanded type ends with "+ New subtype", and the table ends with "+ New type". Each adds an unsaved row with the cursor in its name, just above itself. Naming the row creates the type, under that type or at the top level. Escape, or leaving the row empty, removes the row and creates nothing.
+- A type starts expanded when it has subtypes and collapsed when it has none. Once a type is expanded or collapsed, it stays that way in this browser, after a reload and whether or not it gains subtypes.
+- IDs are not shown.
+- Each tab has its own address: `/library/types` and `/library/properties`. `/library` and `/schema` open the Types tab.
+
+**Inline editing.** Inline editing is the web app's one way to change a value: the value is edited where it is shown, by clicking it, with no Rename button, edit mode or dialog. Every editable value in the web app works this way and follows the same rules. *For now*, it covers a type's name, in the Library and as the title of the type's page.
+
+- Enter or leaving the field saves. Nothing is saved while you type, because every save commits an event and a half-typed name can be another item's name.
+- Escape puts the saved value back.
+- Saving the value the field already had changes nothing.
+- A refused value stays in the field, marked in red with the refusal's message, until it is fixed or Escape puts the saved value back.
+- *For now*, a new item starts as an unsaved row and is created once it has a name, so a press that is never named creates nothing.
+- Navigation lists, such as the sidebar and the type chips, are links: clicking them opens the item.
+
+## Objects
+
+**Object.** An object is anything in the Knowledge Lake: a book, a person, a type, a relation class, a property, a relation, a number, a date or a text object. Two objects are the same object exactly when they have the same ID, so an object stays the same object when it is renamed or edited.
+
+- Every object has one or more types, kept in order. These are its direct types: through the supertypes of `#books`, *Dune* is also an element of `#resources`, `#thing` and `#object`. An object always keeps at least one type.
+- *For now*, the web app shows an object's types but doesn't offer adding a second one. Changing the type on an object's page replaces it. Reordering an object's types isn't offered yet.
+- The type says what sort of thing an object is. There is no separate kind: an object is a type, a relation class, a property, a relation, a text, a number or a date because one of its types is `#type`, `#relation-class`, `#property`, a relation class, `#text`, `#number` or `#date`. An object has at most one of these types.
+- Any object can be moved to the trash and restored, except the system objects, numbers and dates.
+- Relations are left out of lists of objects by default.
+
+**Individual object.** An individual object is an element of `#thing`: an object that is not a type, relation class, property, relation, text, number or date. *Example:* the book *Dune*.
+
+- An individual object has fields and a body.
+- Only individual objects gain or lose types.
+- An individual object's current values are in the tables. Earlier values are in the history, which records when a change was made, not when the value was true.
+
+**ID.** An ID is the permanent identifier an object gets when it is created. The app treats two things as the same thing exactly when they have the same ID. An ID is a sign given to a thing, not what makes it that thing: two types with different IDs stay separate in the app even while they have the same elements.
+
+- A new object gets a UUIDv7, made on the device that creates it.
+- Relations, numbers, dates and system objects have IDs computed from what they are, so every device makes the same ones. The rules are under Relation, Text, number and date, and System objects.
+- Order never comes from IDs: UUIDv7 values aren't strictly ordered within one millisecond. The order of changes comes from the history.
+
+**Name.** A name is the editable label of an object. It never identifies the thing; the ID does, so a rename changes nothing that refers to the thing.
+
+- Every object has a name, except relations and text objects.
+- Surrounding whitespace is dropped. The names of types, relation classes and properties can't be empty. The name of any other object can be empty: a new object starts unnamed and shows "Untitled".
+- Any object with a name can be renamed, except the system objects, numbers and dates.
+- Names are never unique. Names of types, relation classes and properties may repeat. A repeated name gets a dim, non-blocking warning; nothing is refused because of it. The warning appears next to the item in the Library and on its page, while creating or renaming, and in MCP create or rename results.
+- The duplicate-name warning compares trimmed names ignoring case in every script: `Books` and `books` match, so do `Книги` and `книги`, `ΟΣ` and `οσ`, `Straße` and `STRASSE`. Similar-looking letters from different alphabets, such as Latin `C` and Cyrillic `С`, are different letters and get no warning.
+- A rename to the name the thing already has changes nothing and commits no event. A rename that changes only the case is a change.
+- MCP write tools take IDs, not names, so repeated names do not make an ID-addressed write ambiguous. Reads and name-based discovery must still distinguish same-named items.
+- *Open question:* whether an object can have several names, such as *Dune* and *Дюна*, so that either one finds it.
+
+## Schema
+
+**Schema.** The schema is the set of types, relation classes, properties, field records and expected types that gives objects their structure. The schema is made of objects and relations like everything else, so the same operations edit the schema and the data.
+
+**Type.** A type is an object that is a class of objects, shown as a tag such as `#books`. The type of a type is `#type`. Two types with the same elements stay two types if their IDs differ.
+
+- `#object` is the root type. Every object is an element of `#object`.
+- `#thing` is the type of individual objects, such as books and people. It is a subtype of `#object`. Types, relation classes, properties, relations, and text, number and date objects aren't elements of `#thing`.
+- Every type except `#object` has exactly one direct supertype, the type it sits directly under. Its supertypes are its direct supertype, that type's direct supertype, and so on up to `#object`. A type is a subtype of each of its supertypes. *Example:* `#books` has the direct supertype `#resources`, and its supertypes are `#resources`, `#thing` and `#object`.
+- A type's supertype is not its type: `#books` has the type `#type` and the direct supertype `#resources`.
+- A type created at the top level has the direct supertype `#thing`.
+- Every element of a subtype is also an element of each of its supertypes.
+- A type's direct supertype can change. A change that would put a type under itself or under one of its subtypes is refused, and the refusal names the type.
+- A type's name doesn't start with `#`, which belongs to the tag: the type shown as `#books` is named `books`. A name that starts with `#` is refused.
+- *For now*, a type's name has at most 100 characters.
+- A new individual object starts with the type `#thing`. Types can be added to it and removed from it: `#thing` or any type under it, in any direction.
+- Adding or removing a type writes no values and removes none. A field that has values and that no remaining type records becomes an extra field. An empty field that nothing records any more disappears.
+- A type gives its elements no default values. Creating an object or adding a type fills in no field. Default values aren't planned.
+- Types, relation classes, properties, relations, and text, number and date objects keep their type for good.
+
+**Relation class.** A relation class is a type whose elements are relations, for example *authorship*. Its type is `#relation-class` and its direct supertype is `#relation`.
+
+- A relation class follows the naming rules for types: its name can't start with `#` and has at most 100 characters.
+- A relation class has exactly two places, 0 and 1, and each place has its own property.
+- Both properties are created together with the relation class, so a relation class never exists with only one property. Which property belongs to which place never changes.
+- Every relation class is many-to-many, with no limit on how many relations an object has.
+- The tables keep one row per place of a relation, so relation classes with three or more places can be added later without changing how relations are stored.
+
+**Relation.** A relation is an object that connects two objects, one in each place of its relation class. *Example:* ⟨*Frank Herbert*, *Dune*⟩ in *authorship*. Its type is its relation class, and it has no name.
+
+- The two objects of a relation never change. Linking other objects is a new relation.
+- A relation's identity includes its relation class: the same two objects in two relation classes are two relations. BORO differs here. There, a tuple is the same tuple whenever the same objects stand in the same places, and one tuple can belong to several tuple classes.
+- A relation's ID is a UUIDv5 (RFC 9562), computed under one fixed Knowledge OS namespace from the relation class's ID, the ID of the object in place 0 and the ID of the object in place 1, in that order, encoded as a JSON array. The same link made on two offline devices is therefore one relation, not a repeated value, and linking a pair again restores the relation from the trash.
+- Linking to an object in the trash is refused. The refusal says the object is in the trash, and the web app offers to restore it. A link made on another device before it saw the trashing still applies, and reads show that value marked as in the trash.
+- Removing a value moves its relation to the trash. Restoring the relation brings the value back where it was in the order.
+- A removed value disappears from both properties of the relation, because both show the same relation. Removing *Frank Herbert* from *Dune*'s *Author* also removes *Dune* from *Frank Herbert*'s *Books*. What happens to the field is under Extra field.
+
+**Property.** A property is an object that names one place of a relation class: the field that lists, on an object in the other place, the objects related to it in this place. *Example:* *Author* is place 0 of *authorship*. On *Dune*, which is in place 1, *Author* lists *Frank Herbert*.
+
+- A property's type is `#property`. It belongs to one relation class and one place, for good.
+- The other property of the same relation class is its partner: *Books* is *Author*'s partner.
+- Two properties with different IDs remain different properties, and different fields, even when their names match.
+- A property goes to the trash and comes back together with its relation class and its partner. Before trashing a property, the web app warns that the whole relation class goes with it.
+
+**Expected type.** An expected type of a property is a type whose elements usually sit in the property's place. *Example:* *Author* expects `#people`.
+
+- When you link a value, the picker offers elements of the expected types and their subtypes first. A property without expected types offers every object.
+- Expected types refuse nothing. A link to an object of any other type is allowed, and no link, type change or schema change is refused because of them.
+- Expected types are relations of the system relation class *expected types*, edited like any other value on the property's page. *Example:* ⟨`#people`, *Author*⟩ in *expected types*.
+
+**Field.** A field is a property as it shows on one object: the object's relations of that property's relation class, seen from the object's side. *Example:* *Dune*'s field *Author* shows *Frank Herbert*. A field is a role, like a property, not a separate thing. When the system has to write a field down, it uses a relation of the system relation class *fields*, the field's record.
 
 ```
  Dune's page                           What's behind it
@@ -67,89 +153,39 @@ The schema is made of the same things. Types, relation classes and properties ar
 └───────────────────────────────┘
 ```
 
-No field is stored on *Dune* itself. Each value is a relation between *Dune* and another object, and the page reads it from there.
-
-## Terms
-
-**Object.** An object is anything in the Knowledge Lake: a book, a person, a type, a relation class, a property, a relation, a number, a date or a text value. Two objects are the same object exactly when they have the same ID.
-
-- Every object has one or more types, kept in order. These are its direct types: through the supertypes of `#books`, *Dune* is also an element of `#resources`, `#thing` and `#object`. An object always keeps at least one type.
-- *For now*, the web app shows an object's types but doesn't offer adding a second one. Changing the type on an object's page replaces it. Reordering an object's types will come later.
-- The type says what sort of thing an object is. There is no separate kind: an object is a type, a relation class, a property, a relation, a text, a number or a date because one of its types is `#type`, `#relation-class`, `#property`, a relation class, `#text`, `#number` or `#date`. An object has at most one of these types.
-- Every object has a name, except relations and text objects. A name is trimmed. The names of types, relation classes and properties can't be empty. The name of any other object can be empty: a new object starts unnamed and shows "Untitled".
-- Any object with a name can be renamed, except the system objects.
-- Any object can be moved to the trash and restored, except the system objects, numbers and dates.
-- Relations are left out of lists of objects by default.
-
-**Type.** A type is an object that is a class of objects, shown as a tag such as `#books`. The type of a type is `#type`. Two types with the same elements stay two types if their IDs differ.
-
-- `#object` is the root type. Every object is an element of `#object`.
-- `#thing` is the type of individual objects, such as books and people. It is a subtype of `#object`. Types, relation classes, properties, relations, and text, number and date objects aren't elements of `#thing`.
-- Every type except `#object` has exactly one direct supertype, the type it sits directly under. Its supertypes are its direct supertype, that type's direct supertype, and so on up to `#object`. A type is a subtype of each of its supertypes. *Example:* `#books` has the direct supertype `#resources`, and its supertypes are `#resources`, `#thing` and `#object`.
-- A type created at the top level has the direct supertype `#thing`.
-- A type's supertype is not its type: `#books` has the type `#type` and the direct supertype `#resources`.
-- Every element of a subtype is also an element of each of its supertypes.
-- Type names can repeat. A repeated name gets a dim warning, and nothing is refused because of it.
-- A type's direct supertype can change. A change that would put a type under itself or under one of its subtypes is refused.
-- A new object starts with the type `#thing`. Types can be added to it and removed from it: `#thing` or any type under it, in any direction.
-- Adding or removing a type writes no values and removes none. A field that has values and that no remaining type records becomes an extra field. An empty field that nothing records any more disappears.
-- A type gives its elements no default values. Creating an object or adding a type fills in no field. Default values aren't planned yet.
-- Only individual objects gain or lose types. Types, relation classes, properties, relations, and text, number and date objects keep their type for good.
-
-**Relation class.** A relation class is a type whose elements are relations, for example *authorship*. Its type is `#relation-class` and its direct supertype is `#relation`.
-
-- A relation class follows the naming rules for types: its name can't start with `#` and has at most 100 characters.
-- A relation class has exactly two places, 0 and 1, and each place has its own property.
-- Both properties are created together with the relation class, so a relation class never exists with only one property. Which property belongs to which place never changes.
-- Every relation class is many-to-many, with no limit on how many relations an object has.
-- The tables keep one row per place of a relation, so relation classes with three or more places can be added later without changing how relations are stored.
-
-**Relation.** A relation is an object that connects two objects, one in each place of its relation class. *Example:* ⟨*Frank Herbert*, *Dune*⟩ in *authorship*. Its type is its relation class.
-
-- The two objects of a relation never change. Linking other objects is a new relation.
-- A relation's identity includes its relation class: the same two objects in two relation classes are two relations. BORO differs here. There, a tuple is the same tuple whenever the same objects stand in the same places, and one tuple can belong to several tuple classes.
-- Removing a value moves its relation to the trash. Restoring the relation brings the value back where it was in the order.
-- A removed value disappears from both properties of the relation, because both show the same relation. Removing *Frank Herbert* from *Dune*'s *Author* also removes *Dune* from *Frank Herbert*'s *Books*.
-- Removing a value doesn't change the properties themselves. What happens to the field is under **Field**.
-- A relation's ID is computed from its relation class and its two objects. The same link made on two offline devices is then one relation and not a duplicate value, and linking a pair again restores the relation from the trash. This follows teloi, where stating a membership twice is the same membership.
-- The ID is a UUIDv5 (RFC 9562), computed under one fixed Knowledge OS namespace from the relation class's ID, the ID of the object in place 0 and the ID of the object in place 1, in that order, encoded as a JSON array. The same three IDs always give the same UUID, on every device. A relation's ID has the same 36-character form as other UUIDs, even when one of its objects is itself a relation.
-
-**Property.** A property is an object that names one place of a relation class. It is the field that lists, on an object in the other place, the objects related to it in this place. *Example:* *Author* is place 0 of *authorship*. On *Dune*, which is in place 1, *Author* lists *Frank Herbert*.
-
-- A property's type is `#property`. It belongs to one relation class and one place, for good.
-- The other property of the same relation class is its partner: *Books* is *Author*'s partner.
-- A property's expected types say which objects usually sit in its place: elements of an expected type or of its subtypes. When you link a value, the picker offers these first. *Author* expects `#people`.
-- Expected types are an expectation, not a rule. A link to an object of any other type is allowed, and no link, type change or schema change is refused because of them. A property without expected types offers every object.
-- Expected types are relations of the system relation class *expected types*, so they are edited like any other value, on the property's page. *Example:* ⟨`#people`, *Author*⟩ in *expected types*.
-- Unlike expected types, two system rules are hard and refuse a relation that breaks them: the object in place 0 of a *fields* relation must be a property, and the object in place 0 of an *expected types* relation must be a type.
-- Property names can repeat. A repeated name gets a dim warning, and nothing is refused because of it.
-- A property goes to the trash and comes back together with its relation class and its partner. Before trashing a property, the app warns that the whole relation class goes with it.
-
-**Field.** A field is a property as it shows on one object: the object's relations of that property's relation class, seen from the object's side. *Example:* *Dune*'s field *Author* shows *Frank Herbert*. A field is a role, like a property, not a separate thing. When the system needs to write a field down, it uses a relation of the system relation class *fields*, its record.
-
 - An object has the field *P* whenever at least one relation that isn't in the trash has the object in the place opposite *P*. No record is needed for that.
 - A record ⟨*P*, `#books`⟩ in *fields* gives every book the field *P*, even when it's empty, at the position of that record among `#books`'s records. *Example:* ⟨*Author*, `#books`⟩ in *fields*. A type's records are set and reordered on the type's page, as in Tana.
+- Place 0 of a *fields* relation must hold a property. A relation that breaks this is refused.
 - A type shows the fields recorded on its supertypes first, from `#object` down, then its own. A property shows once even when several types up the tree record it.
 - An object with several types shows the fields of each type in the order of its types. A property shows once, where it first appears.
-- Removing a record from a type never removes values. An object keeps its relations, and fields its type no longer records become extra fields.
+- Removing a record from a type never removes values. An object keeps its relations, and fields its types no longer record become extra fields.
+- *For now*, every field shows; nothing is hidden. *Open question:* how page defaults such as "hidden by default" are stored. In BORO terms the record ⟨*Author*, `#books`⟩ would also belong to a second class, "fields hidden by default", which needs relations to gain a type. Without that, a second relation with the same two objects in a relation class *hidden by default* does the same job.
 
-**Extra field.** An extra field of an object is a field that the object's type has no record for. *Example:* *Dune* has a *Rating*, and `#books` has no record for *Rating*.
+**Extra field.** An extra field of an object is a field that none of the object's types records. *Example:* *Dune* has a *Rating*, and `#books` has no record for *Rating*.
 
-- Extra fields show after the type's fields, below a thin line. On an object's page, only extra fields can be reordered. A type's fields are reordered on the type's page.
-- A record ⟨*P*, *Dune*⟩ in *fields*, on the object itself, is stored only when an extra field needs something its values can't give it:
+- Extra fields show after the types' fields, below a thin line. On an object's page, only extra fields can be reordered.
+- A record on the object itself, ⟨*P*, *Dune*⟩ in *fields*, is stored only when an extra field needs something its values can't give it:
   1. You add the field *P* to *Dune* before it has a value. The record makes the field show while empty.
-  2. You move an extra field. Every extra field of *Dune* without a record first gets one at its current position, then the move is a `v1.RelationMoved` on the moved field's record.
+  2. You move an extra field. Every extra field of *Dune* without a record first gets one at its current position, then the moved field's record gets its new position.
   3. You remove the last value of an extra field. The record is stored at the field's current position, so the field stays, empty. Unrecorded extra fields above it get records too, so it doesn't jump ahead of them. This applies to the object whose page you remove the value on. On the other object of the relation, the field goes if that was its last value and it has no record.
-- Nothing is recorded when a value is added to a field the type records. ⟨*Author*, `#books`⟩ already places *Dune*'s *Author*.
-- A record on an individual object only places a field. It doesn't show as a value of a *Fields* field on that object's page. A type's records do show as values of *Fields* on the type's page, because that's where they're edited.
+- Nothing is recorded when a value is added to a field a type records. ⟨*Author*, `#books`⟩ already places *Dune*'s *Author*.
+- A record on an individual object only places a field. It doesn't show as a value of a *Fields* field on that object's page. A type's records do show as values of *Fields* on the type's page, where they are edited.
+- Extra fields with a record come first, in the order of their records. Extra fields without a record follow, in the order of the earliest relation ever created between the object and the property, trashed relations included. A tie goes to the lower property ID. An extra field created offline can move once, when its device syncs; after that its position is the same on every device.
 - Trashing a record doesn't remove a field that still has values, because the values alone keep it on the object. To remove an extra field, you remove its values, then its record. *For now*, the web app doesn't offer removing an extra field.
-- Extra fields with a record come first, in the order of their records. Extra fields without a record follow, in the order of the earliest relation ever created between the object and the property, trashed relations included. A tie goes to the lower property ID. An extra field created offline can move once, when its device syncs and its events get their final place in the history; after that its position is the same on every device.
+
+## Values
 
 **Value.** A value is a role an object plays: an object is a value of a field when a relation links it to the object that shows the field. *Frank Herbert* is a value of *Dune*'s *Author*. Seen from his own page, *Dune* is a value of his *Books*. Being a value isn't a type, and any object can play this role.
 
-**Text, number and date.** Three system types, `#text`, `#number` and `#date`, hold objects that exist only to be values.
+**Value order.** The values of a field keep the order you give them.
 
-- A number is an element of `#number`. Its ID is computed from its value, `number:` followed by the number in its shortest exact decimal form, for example `number:0.1` or `number:-3`. Two devices that create the same number create the same object.
+- Each relation holds two order keys, one per place: where it stands among the values on the object in the other place. Keys are fractional index strings, so a value moves without renumbering the others.
+- A new value goes at the end.
+- Two values with the same key are ordered by relation ID, so every device shows the same order.
+
+**Text, number and date.** `#text`, `#number` and `#date` are the system types of objects that exist only to be values.
+
+- A number is an element of `#number`: a decimal number of any length, stored exactly, so 0.1 stays 0.1. Its ID is `number:` followed by the number in its shortest exact decimal form, for example `number:0.1` or `number:-3`. Two devices that create the same number create the same object. `1.5` and `1.50` are the same number.
 - A date is an element of `#date`, a calendar day with no time. Its ID is `date:` followed by `YYYY-MM-DD`.
 - A number's or date's name is its value, in the same form as in its ID: `0.1`, `1965-08-01`. Its page shows that name.
 - A number's or date's value never changes. It can't be renamed or moved to the trash. To change a value, link another number or date.
@@ -157,25 +193,36 @@ No field is stored on *Dune* itself. Each value is a relation between *Dune* and
 
 **Body.** A body is the Markdown text of an individual object or a text object.
 
-- Each body is its own Automerge document, found by its object's ID, and kept outside the events. When two devices edit the same body offline, both edits are kept and merged.
-- *For now*, a body is plain Markdown. A link to `/objects/<id>` points to an object. A richer format that holds objects inside the text may replace Markdown later, by converting each body.
+- Each body is its own Automerge document, found by its object's ID and kept outside the events. When two devices edit the same body offline, both edits are kept and merged.
+- *For now*, a body is plain Markdown. A richer format that holds objects inside the text may replace Markdown later, by converting each body.
+- It is rendered with raw HTML turned off and unsafe link schemes such as `javascript:` blocked.
+- A link to `/objects/<id>` opens that object.
 
-**Value order.** The values of a property keep the order you give them.
+**Inline creation.** Inline creation is creating a property or an object while filling in a value.
 
-- Each relation holds two order keys, one per place: where it stands among the values on the object in the other place. Keys are fractional index strings, so a value moves without renumbering the others.
-- A new value goes at the end.
+- In the web app, typing a new property name, or a new name in a field, creates it on the spot. *Open question:* which type a new object made this way gets when its property has several expected types or none.
+- Over MCP, there is no inline creation: the property or object must already exist, otherwise the call fails and the error lists what exists. Agents create these with separate tools, and each creation is recorded. This way an agent's typo can't quietly grow the schema.
+
+## Changes
+
+**History.** The history is the ordered list of every event, the record of one change each, that every device keeps. It is the truth: the tables are built from it and can be rebuilt from it at any time. The events are defined in [events.md](events.md).
+
+- Every operation that changes data commits one or more events. Reads and searches commit nothing.
+- When two devices change the same thing, the change made later wins, judged by the hybrid logical clock described in events.md, not by the order the changes arrive in.
+
+**Channel.** A channel is the route a change came through: `ui`, the web app, or `mcp`, an agent. Every event records its channel and, for `mcp`, the MCP client's name as the client reports it. The system objects created at startup record the channel `system`.
 
 **Trash.** Being in the trash is a mark on an object, not a place and not a type. An object is in the trash from the moment it is moved there until it is restored. The trash page lists every object with the mark.
 
 - Nothing is deleted for good. Anything in the trash can be restored.
 - Lists of objects leave out objects in the trash.
 - Moving an object to the trash leaves its relations in place. Wherever the object is a value, reads show it marked as in the trash.
-- Linking to an object in the trash is refused. The refusal says the object is in the trash, and the web app offers to restore it. A link made on another device before it saw the trashing still applies, and reads show that value marked as in the trash.
 - Trashing a relation class also trashes both of its properties. Its properties stop showing as fields, and its relations stop showing as values. Restoring the relation class brings all of it back.
+- *Open question:* what trashing a type that has elements or subtypes does.
 
 ## System objects
 
-These objects exist on every device with the same fixed IDs. They can't be renamed or moved to the trash.
+**System object.** A system object is an object that exists on every device from the start, with the same fixed ID. System objects can't be renamed or moved to the trash.
 
 ```
 #object                  every object
@@ -197,7 +244,7 @@ These objects exist on every device with the same fixed IDs. They can't be renam
 | `#relation-class` | `#type` | `#type` | every relation class |
 | `#relation` | `#type` | `#object` | every relation; the direct supertype of every relation class |
 | `#property` | `#type` | `#object` | every property |
-| `#text` | `#type` | `#object` | text values |
+| `#text` | `#type` | `#object` | text objects |
 | `#number` | `#type` | `#object` | numbers |
 | `#date` | `#type` | `#object` | dates |
 | *fields* | `#relation-class` | `#relation` | place 0 *Fields* expects `#property`; place 1 *Field of* expects `#type` |
@@ -207,20 +254,56 @@ These objects exist on every device with the same fixed IDs. They can't be renam
 | *Expected types* | `#property` | | place 0 of *expected types* |
 | *Expected in* | `#property` | | place 1 of *expected types* |
 
-`#type` has the fields *Fields* and *Expected in*. `#property` has the fields *Field of* and *Expected types*.
+- `#type` has the fields *Fields* and *Expected in*. `#property` has the fields *Field of* and *Expected types*. These, and the expected types in the table, are eight relations that every device creates together with the system objects, with computed IDs, so all devices make the same ones.
+- Place 0 of an *expected types* relation must hold a type. A relation that breaks this is refused.
 
-The expected types and fields listed above are themselves relations: four relations of *expected types* and four of *fields*. Every device creates them together with the system objects. Their IDs are computed like any relation's, so all devices make the same ones.
+## Search
 
-## What goes away
+**Search index.** The search index is the copy of the searchable text that Qdrant holds and that is derived from the Lake's tables.
 
-- `select` and options as a separate kind. A reading status becomes an ordinary relation class whose property expects a type such as `#reading-status`, with the objects *To read*, *Reading* and *Read*.
-- Value kinds. What a value is depends on its type: `#text`, `#number`, `#date` or any other.
-- Cardinality. Every relation class is many-to-many.
-- Target types. They become expected types, which guide the picker and refuse nothing.
-- Attaching, detaching and reordering properties as separate operations. A type's field records are values of *Fields*, edited like any value.
+- A sync reads new events and re-indexes each affected object from its current state. An object in the trash has nothing in the index.
+- If Qdrant is down, changes still succeed, and the index catches up once Qdrant is back.
+- The index can be rebuilt from the tables at any time.
 
-## Open questions
+**Keyword search.** Keyword search is search that matches words and their forms, ranked by BM25 (a score of how often and how distinctively a word occurs), with Russian and English stemming, so "книги" finds "книга". *Not to be confused with:* semantic search.
 
-- One name per object, or several.
-- How page defaults such as "hidden by default" are stored. In BORO terms the field relation ⟨*Author*, `#books`⟩ would also belong to a second class, "fields hidden by default". That needs relations to gain a type, which only individual objects can do today. Without it, a second relation with the same two objects in a relation class *hidden by default* does the same job.
-- Types that decide which fields are visible. *For now*, every field shows; nothing is hidden.
+- It searches names and bodies, including the bodies of text objects.
+
+**Semantic search.** Semantic search is search by meaning, using a local embedding model, so a note can be found by an idea it expresses in other words.
+
+**Chunk.** A chunk is a piece of a body that the search index stores and matches separately.
+
+- A body is split at headings, then at paragraphs. Small pieces are merged, and a piece over the upper bound on size is split at sentence boundaries.
+
+**Snippet.** A snippet is the short piece of matching text shown under a search result, so you can see why it came up.
+
+**Picker.** The picker is the field for choosing an object as a value.
+
+- It matches the beginnings of words in object names.
+- It offers elements of the property's expected types first.
+
+## Reading over MCP
+
+**Object read.** An object read is the Markdown document an agent gets back when it reads one individual object over MCP.
+
+- Every field line includes the property's name and ID, even when no names repeat: it starts with the name as a Markdown link to `/objects/<property-id>`, followed by `::` and the values. Properties are objects, so they are linked the same way as values.
+- *Open question:* how a name is encoded in the link text so that any name, including one with `[`, `]`, `\` or `*`, reads back exactly. No additional property-name restrictions are settled.
+
+The example below illustrates the heading, field lines, values and body.
+
+```markdown
+# [Dune](/objects/0199e3a2-7c4b-7f3e-9a1d-2b5c8e4f6a10) #books
+
+[Published](/objects/0199e3a2-…):: 1965-08-01
+[Reading status](/objects/0199e3a2-…):: [Reading](/objects/0199e3a2-…)
+[Genres](/objects/0199e3a2-…)::
+  - [Science fiction](/objects/0199e3a2-…)
+  - [Classic](/objects/0199e3a2-…) (in trash)
+
+The body, in Markdown…
+```
+
+- The heading holds the name, linked to the object's URL, and the object's types as tags. Every `::` line is a field, whatever its property is called.
+- Fields come in the order the object's page shows them: the fields its types record, then its extra fields.
+- Every field its types record gets a line, even when empty.
+- Values are Markdown links to `/objects/<id>`, except numbers and dates, which show their value. Several values go in a nested list.

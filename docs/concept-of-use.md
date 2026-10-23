@@ -10,7 +10,7 @@ The app has two facets, switched at the top of the sidebar, under the workspace 
 
 The Knowledge Lake is the source of truth. Quarries change it only through the same operations the web app and MCP use.
 
-Terms, and the rules that come with them, are defined in [glossary.md](glossary.md).
+Terms, and the rules that come with them, are defined in [model.md](model.md).
 
 ## Implementation
 In use, Knowledge OS runs as an application deployed on a remote server.

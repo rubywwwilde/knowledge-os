@@ -16,7 +16,7 @@ export const SystemHandlers = HttpApiBuilder.group(
 )
 
 // The HTTP API is the web app's channel, `ui`. Any other local program that calls it is
-// logged as `ui` too (see "Channel" in docs/glossary.md).
+// logged as `ui` too (see "Channel" in docs/model.md).
 const asWebApp = Effect.provideService(Caller, { channel: "ui", client: null })
 
 export const SchemaHandlers = HttpApiBuilder.group(
