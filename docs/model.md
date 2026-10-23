@@ -14,6 +14,14 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 **Space.** A space is a part of the Knowledge Lake with its own objects and, optionally, its own schema. *For now*, there are no spaces: the whole Lake has one schema.
 
+**Workspace.** A workspace is one Knowledge OS installation: its Knowledge Lake, with every object and the schema, and its settings. The sidebar shows its name. *Not to be confused with:* a space, which is a part of the Knowledge Lake.
+
+- *For now*, a workspace isn't shared: it has exactly one owner, and nobody else has access.
+
+**Owner.** The owner is the person a workspace belongs to, who administers it.
+
+- *For now*, every operation, from the web app or over MCP, acts on the owner's behalf: the server answers only requests from the owner's machine.
+
 **Quarry.** A quarry is an intake line that connects deposits through connectors, processes what arrives, and submits new objects to the Knowledge Lake or updates existing ones. **Quarries** is the section of the app where quarries are set up.
 
 - A quarry changes the Lake only through the same operations the web app and MCP use.
