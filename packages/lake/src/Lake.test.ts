@@ -65,6 +65,11 @@ describe("Lake", () => {
       assert.strictEqual((yield* refusal(lake.createType({ name: "   " }))).message, "Enter a name.")
       assert.strictEqual((yield* refusal(lake.createType({ name: "x".repeat(101) }))).message,
         "A type name has at most 100 characters.")
+      // Characters, not UTF-16 units: each emoji here is two units but one character.
+      assert.strictEqual((yield* refusal(lake.createType({ name: "📚".repeat(101) }))).message,
+        "A type name has at most 100 characters.")
+      const emoji = yield* lake.createType({ name: "📚".repeat(100) })
+      assert.strictEqual(Array.from(emoji.name).length, 100)
       const books = yield* lake.createType({ name: "books" })
       assert.strictEqual((yield* refusal(lake.rename({ id: books.id, name: "" }))).message, "Enter a name.")
     })))
