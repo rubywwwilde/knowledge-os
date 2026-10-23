@@ -8,13 +8,20 @@ export const TypeId = Schema.String.pipe(Schema.brand("TypeId")).annotate({
 })
 export type TypeId = typeof TypeId.Type
 
+// Characters are Unicode code points. `Schema.isMaxLength` counts UTF-16 units, which would
+// make an emoji two characters.
+const typeNameMaxCharacters = 100
+
 // Surrounding whitespace is dropped. An empty name, a name that starts with the tag's `#`
 // and a name longer than 100 characters are refused. The messages are written for people:
 // the web app shows them as they are, and MCP clients see them in the tool error.
 export const TypeName = Schema.Trim.check(
   Schema.isNonEmpty({ message: "Enter a name." }),
   Schema.isPattern(/^[^#]/, { message: "Leave out the leading \"#\": the name of #books is \"books\"." }),
-  Schema.isMaxLength(100, { message: "A type name has at most 100 characters." })
+  Schema.makeFilter((name: string) => Array.from(name).length <= typeNameMaxCharacters, {
+    message: `A type name has at most ${typeNameMaxCharacters} characters.`,
+    expected: `a name of at most ${typeNameMaxCharacters} characters`
+  })
 ).annotate({
   description: "The type's name, without the leading #, e.g. \"books\""
 })

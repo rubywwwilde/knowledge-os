@@ -41,11 +41,15 @@ describe("schema operations over HTTP", () => {
       assert.strictEqual(trimmed.name, "books")
       const longest = yield* decode({ name: "x".repeat(100) })
       assert.strictEqual(longest.name.length, 100)
+      // Characters, not UTF-16 units: each emoji here is two units but one character.
+      const emoji = yield* decode({ name: "📚".repeat(100) })
+      assert.strictEqual(Array.from(emoji.name).length, 100)
 
       const refused = (name: string) => decode({ name }).pipe(Effect.flip, Effect.map((error) => error.message))
       assert.include(yield* refused("   "), "Enter a name.")
       assert.include(yield* refused(" #books"), "Leave out the leading")
       assert.include(yield* refused("x".repeat(101)), "at most 100 characters")
+      assert.include(yield* refused("📚".repeat(101)), "at most 100 characters")
     }))
 
   it.effect("refuses a name that is taken ignoring case, in any script", () =>
