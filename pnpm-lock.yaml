@@ -88,9 +88,6 @@ importers:
       '@effect/sql-sqlite-node':
         specifier: 'catalog:'
         version: 4.0.4(effect@4.0.4)
-      '@knowledge-os/domain':
-        specifier: workspace:*
-        version: link:../../packages/domain
       '@knowledge-os/lake':
         specifier: workspace:*
         version: link:../../packages/lake
@@ -180,12 +177,6 @@ importers:
       vite-plugin-solid:
         specifier: ^2.11.14
         version: 2.11.14(solid-js@1.9.17)(vite@8.3.4(@types/node@24.19.2)(jiti@2.7.0))
-
-  packages/domain:
-    dependencies:
-      effect:
-        specifier: 'catalog:'
-        version: 4.0.4
 
   packages/lake:
     dependencies:

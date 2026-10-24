@@ -45,11 +45,11 @@ Terms are the bold entry headings, plus multi-word expressions that rules use as
 Collect the nouns that name domain things: not language or library words such as `Effect` or `SqlClient`. Record each with `file:line` and its audience:
 
 - **User**: text the web app shows: headings, labels, buttons, placeholders, tooltips, `aria-label`s, empty states, error messages. Look in `apps/web/src/` at JSX text and string literals.
-- **Agent**: what an MCP client or HTTP caller sees: operation and tool names, descriptions, input and result field names, error tags and messages. Look in `packages/domain/src/` (`Operations.ts`, `Property.ts`, `Type.ts`, `Errors.ts`, `Api.ts`) and `apps/server/src/Mcp.ts`.
-- **Contributor**: names only people reading the code see: types, services, functions, tables, columns, migrations, comments. Look in `apps/server/src/` (`Lake.ts`, `Database.ts`, `Export.ts`) and the rest of `apps/web/src/`.
-- **Model**: `packages/lake/src/` implements the model the glossary describes (`Schema.ts`, `Lake.ts`, `Read.ts`, `SystemObjects.ts`, `Name.ts`, `Errors.ts`), with its events in `docs/events.md`. Its words are contributor words for now, and become user and agent words once the app uses it.
+- **Agent**: what an MCP client sees: tool names, descriptions, input and result field names, error tags and messages. Look in `apps/server/src/Mcp.ts` and the error messages in `packages/lake/src/` (`Lake.ts`, `Errors.ts`).
+- **Contributor**: names only people reading the code see: types, services, functions, tables, columns, comments. Look in `apps/server/src/` and the rest of `apps/web/src/`.
+- **Model**: `packages/lake/src/` implements the model the glossary describes (`Schema.ts`, `Lake.ts`, `Read.ts`, `SystemObjects.ts`, `Name.ts`, `Errors.ts`), with its events in `docs/events.md`. The web app and MCP both run on it, so its error messages reach users and agents.
 
-Two implementations can exist at once: the running app (`packages/domain`, `apps/server`, `apps/web`) and `packages/lake`, which the app may not use yet. Check `git grep -l '@knowledge-os/lake' apps` to see which one the app runs on, and say so in the report. Where the running app still uses the old model's words because it hasn't moved to `packages/lake`, that is pending migration, not a glossary finding: list those words on one line under "Not migrated yet" and propose no edits for them. Compare the glossary's model terms with `packages/lake` first.
+Compare the glossary's model terms with `packages/lake` first.
 
 Start from what changed since the glossary was last edited (`git log -1 --format=%h -- docs/model.md`, then `git diff --stat <that>..HEAD`), then cover the rest. Grep each glossary term in the code too, to see where it is used and in what sense.
 

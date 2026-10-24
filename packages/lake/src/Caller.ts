@@ -1,5 +1,5 @@
 // Who is calling an operation. Every event records it (docs/events.md, "Rules
-// for every event"), the way today's server records it in the change log.
+// for every event").
 import { Context } from "effect"
 
 export type Channel = "ui" | "mcp"

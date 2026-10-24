@@ -55,25 +55,7 @@ DATA_DIR=/tmp/demo-a pnpm dev
 
 To reset the server's data, stop the server and delete the data directory (`rm -r data`). The next start creates an empty sync history and an empty copy of the Lake; clear the site data of every browser that synced, as above.
 
-Migrations live in `apps/server/src/Database.ts` and run on every start; each runs once. Never edit a migration that has been committed. Add a new one instead.
-
-The name-key migration preserves names and IDs. If correcting Unicode case comparison reveals colliding type names or same-property option names, startup stops and lists the conflicting items. The migration rolls back rather than renaming or merging them. Open the database with the previous working app, rename one of the conflicting items, then retry. Repeated property names remain allowed.
-
-On every start, the server also checks that stored name keys match the current runtime's comparison. A mismatch stops startup before serving; use the previously working Node runtime or an explicit migration instead of editing keys by hand. A database missing property-creation history cannot recover its original catalogue order automatically; restore a complete backup with its change log.
-
-## Export
-
-The export prints the server's Knowledge Lake as text that two runs can be compared with `diff`. Type IDs are replaced by keys built from their names (`type:books`). Properties are a deterministically sorted list of complete records, without property keys: names may repeat, and even identical records remain separate entries. Each property record contains its definition, options in creation order, and direct attachments with their relative order within each type. Attachment ranks describe the current order, not raw sequence numbers left over from earlier changes.
-
-IDs, timestamps and the change log are left out, because they differ between independent demo runs. The comparison checks current schema content, not identity across time. A changed property record may move in the textual diff. This is not an identity-preserving backup or import format. It does not compare individual objects or property values.
-
-```sh
-DATA_DIR=/tmp/demo-a pnpm export > a.json
-DATA_DIR=/tmp/demo-b pnpm export > b.json
-diff a.json b.json
-```
-
-The export reads the SQLite file directly, so the server can be running or stopped. Without `DATA_DIR` it reads `data/`.
+An older data directory may still hold `knowledge-os.sqlite`, the database of the model before LiveStore. Nothing reads it any more, and it can be deleted.
 
 ## Connect Claude Code
 
