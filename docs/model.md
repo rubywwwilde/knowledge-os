@@ -37,7 +37,17 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 **Sidebar.** The sidebar is the app's navigation panel. A section switcher under the workspace name, at the top of the sidebar, moves between the Knowledge Lake and Quarries sections and names the current one. Under it, the Knowledge Lake section lists the Library, then the type tree (`#resources` › `#books`, …).
 
 - Clicking a type lists its elements, including the elements of its subtypes.
-- A type's page has two tabs, each with its own address: Objects, `/types/<id>`, lists the type's elements, including those of its subtypes; Settings, `/types/<id>/settings`, sets the fields the type gives its elements.
+- A type's page has two tabs, each with its own address: Objects, `/types/<id>`, lists the type's elements, including those of its subtypes; Settings, `/types/<id>/settings`, sets the properties the type gives its elements.
+- The Settings tab lists, under "Properties", each type of the type's line from its top-level type down to itself, joined by a line in the family's colour. Each type has a card, tinted in its family's colour, with the properties that type records and "+ Add property". A card edits its own type: adding a property to `#resources`' card on `#books`' page adds it to `#resources`, and so to every type under it. Each property shows the type its values have: its expected type, such as `#people`, or `#date`, `#number`, or `#thing` for any object.
+- A type's tile is a `#` in its family's colour. An object's tile is the same square in its type's family colour with a page in place of the `#`, so it shows which family it belongs to but can't be taken for a type. An object of `#thing` has a neutral tile.
+- The Objects tab is a table. Its columns are the name, then the properties the type gives its elements, in the order Settings lists them. A property only some elements have is not a column, and the type is not a column, since a type is not a property. A property's cell adds and removes values as the object's page does.
+
+**Tables.** Every table in the web app has the same controls, as in Notion's tables (MAR-122):
+
+- A column's header opens a menu: sort ascending, sort descending, remove the sort, hide. One column sorts at a time, and empty values go last either way. In the Types table, sorting by name sorts each type's subtypes among themselves, so the tree holds.
+- A column's right edge is dragged to resize it, or focused and moved with the arrow keys. Double-clicking it puts the width back.
+- A menu at the right end of the header lists every column, on every table, to hide and show them. The first column names the row and can't be hidden; the menu lists it, always checked.
+- *For now*, none of this is remembered: a reload puts the sort, the widths and the hidden columns back.
 
 **Library.** The Library is the page of the Knowledge Lake section where the schema is kept, with a Types tab and a Properties tab.
 
@@ -49,7 +59,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 - IDs are not shown.
 - Each tab has its own address: `/library/types` and `/library/properties`. `/library` and `/schema` open the Types tab.
 
-**Inline editing.** Inline editing is the web app's one way to change a value: the value is edited where it is shown, by clicking it, with no Rename button, edit mode or dialog. Every editable value in the web app works this way and follows the same rules. *For now*, it covers a type's name, in the Library and as the title of the type's page, an individual object's name, as the title of its page and in the new row on its type's page, and a field's name on an object's page. A field has no name of its own, so renaming it there renames its property, on every object that has the field.
+**Inline editing.** Inline editing is the web app's one way to change a value: the value is edited where it is shown, by clicking it, with no Rename button, edit mode or dialog. Every editable value in the web app works this way and follows the same rules. *For now*, it covers a type's name, in the Library and as the title of the type's page, an individual object's name, as the title of its page and in the new row on its type's page, and a property's name on an object's page. Renaming a property there renames it on every object that shows it.
 
 - Enter or leaving the field saves. Nothing is saved while you type, because every save commits an event and a half-typed name can be another item's name.
 - Escape puts the saved value back.
@@ -70,7 +80,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 **Individual object.** An individual object is an element of `#thing`: an object that is not a type, relation class, property, relation, text, number or date. *Example:* the book *Dune*.
 
-- An individual object has fields and a body.
+- An individual object has properties with values, and a body.
 - Only individual objects gain or lose types.
 - An individual object's current values are in the tables. Earlier values are in the history, which records when a change was made, not when the value was true.
 
@@ -93,7 +103,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 ## Schema
 
-**Schema.** The schema is the set of types, relation classes, properties, field records and expected types that gives objects their structure. The schema is made of objects and relations like everything else, so the same operations edit the schema and the data.
+**Schema.** The schema is the set of types, relation classes, properties, property records and expected types that gives objects their structure. The schema is made of objects and relations like everything else, so the same operations edit the schema and the data.
 
 **Type.** A type is an object that is a class of objects, shown as a tag such as `#books`. The type of a type is `#type`. Two types with the same elements stay two types if their IDs differ.
 
@@ -107,8 +117,8 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 - A type's name doesn't start with `#`, which belongs to the tag: the type shown as `#books` is named `books`. A name that starts with `#` is refused.
 - *For now*, a type's name has at most 100 characters.
 - A new individual object starts with the type `#thing`. Types can be added to it and removed from it: `#thing` or any type under it, in any direction.
-- Adding or removing a type writes no values and removes none. A field that has values and that no remaining type records becomes an extra field. An empty field that nothing records any more disappears.
-- A type gives its elements no default values. Creating an object or adding a type fills in no field. Default values aren't planned.
+- Adding or removing a type writes no values and removes none. A property that has values on the object and that no remaining type records becomes an extra property. An empty property that nothing records any more disappears from the object.
+- A type gives its elements no default values. Creating an object or adding a type fills in no property. Default values aren't planned.
 - Types, relation classes, properties, relations, and text, number and date objects keep their type for good.
 
 **Relation class.** A relation class is a type whose elements are relations, for example *authorship*. Its type is `#relation-class` and its direct supertype is `#relation`.
@@ -126,25 +136,11 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 - A relation's ID is a UUIDv5 (RFC 9562), computed under one fixed Knowledge OS namespace from the relation class's ID, the ID of the object in place 0 and the ID of the object in place 1, in that order, encoded as a JSON array. The same link made on two offline devices is therefore one relation, not a repeated value, and linking a pair again restores the relation from the trash.
 - Linking to an object in the trash is refused. The refusal says the object is in the trash, and the web app offers to restore it. A link made on another device before it saw the trashing still applies, and reads show that value marked as in the trash.
 - Removing a value moves its relation to the trash. Restoring the relation brings the value back where it was in the order.
-- A removed value disappears from both properties of the relation, because both show the same relation. Removing *Frank Herbert* from *Dune*'s *Author* also removes *Dune* from *Frank Herbert*'s *Books*. What happens to the field is under Extra field.
+- A removed value disappears from both properties of the relation, because both show the same relation. Removing *Frank Herbert* from *Dune*'s *Author* also removes *Dune* from *Frank Herbert*'s *Books*. What happens to the property on each object is under Extra property.
 
-**Property.** A property is an object that names one place of a relation class: the field that lists, on an object in the other place, the objects related to it in this place. *Example:* *Author* is place 0 of *authorship*. On *Dune*, which is in place 1, *Author* lists *Frank Herbert*.
+**Property.** A property is an object that names one place of a relation class: on an object in the other place, it lists the objects related to it in this place. *Example:* *Author* is place 0 of *authorship*. On *Dune*, which is in place 1, *Author* lists *Frank Herbert*.
 
-- A property's type is `#property`. It belongs to one relation class and one place, for good.
-- The other property of the same relation class is its partner: *Books* is *Author*'s partner.
-- Two properties with different IDs remain different properties, and different fields, even when their names match.
-- A property goes to the trash and comes back together with its relation class and its partner. Before trashing a property, the web app warns that the whole relation class goes with it.
-- *For now*, the web app creates a property together with its relation class, which takes the property's name, and a partner named after it with " of": creating *Author* creates *Author of*, which lists Frank Herbert's books on his page.
-
-**Expected type.** An expected type of a property is a type whose elements usually sit in the property's place. *Example:* *Author* expects `#people`.
-
-- When you link a value, the picker offers elements of the expected types and their subtypes first. A property without expected types offers every object.
-- Expected types refuse nothing. A link to an object of any other type is allowed, and no link, type change or schema change is refused because of them.
-- Expected types are relations of the system relation class *expected types*, edited like any other value on the property's page. *Example:* ⟨`#people`, *Author*⟩ in *expected types*.
-- *For now*, a property created in the web app expects one of: `#date`, `#number`, one type people made (such as `#people`), or nothing, which means any object. It is chosen when the property is created. The web app then takes its values as dates, as numbers or as objects.
-- *For now*, the web app adds a field as a new row on the page. "Add field" puts the cursor in the row's name, in the column where field names go; a `Tab` key shows at the name's end while it has focus. Once the name has text, the rest of the row opens into a well with a search at the top, the choices below it and a footer that says what finishing makes, such as "Author holds `#people`". While the name has focus, the well's top shows the properties that exist and match it; picking one adds that property instead of a new one. Tab, or Enter when no suggestion matches, moves to the search; Shift+Tab goes back. With an empty search the well lists Object, Date and Number; typing filters them. Date and Number create the field at once. Object turns the well into a search for the type its values have, where a type can be picked or created, or "Any object" taken. Enter takes the first type that matches, so "pe" takes `#people`; a new type is made only by choosing "New type" or when no type matches. "Create field" in the footer makes what the footer says. Leaving the row does too, except that it never makes a new type. Escape, "Cancel", or leaving the row without a name creates nothing.
-
-**Field.** A field is a property as it shows on one object: the object's relations of that property's relation class, seen from the object's side. *Example:* *Dune*'s field *Author* shows *Frank Herbert*. A field is a role, like a property, not a separate thing. When the system has to write a field down, it uses a relation of the system relation class *fields*, the field's record.
+The app uses the one word for the property in the schema and for the property as it shows on one object, the object's relations of that relation class seen from its side: *Dune*'s property *Author* shows *Frank Herbert*. Showing on an object is a role the property plays, not a separate thing.
 
 ```
  Dune's page                           What's behind it
@@ -165,31 +161,47 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 └───────────────────────────────┘
 ```
 
-- An object has the field *P* whenever at least one relation that isn't in the trash has the object in the place opposite *P*. No record is needed for that.
-- A record ⟨*P*, `#books`⟩ in *fields* gives every book the field *P*, even when it's empty, at the position of that record among `#books`'s records. *Example:* ⟨*Author*, `#books`⟩ in *fields*. A type's records are set and reordered on the type's page, as in Tana.
+- A property's type is `#property`. It belongs to one relation class and one place, for good.
+- The other property of the same relation class is its partner: *Books* is *Author*'s partner.
+- Two properties with different IDs remain different properties, on every object, even when their names match.
+- An object shows the property *P* whenever at least one relation that isn't in the trash has the object in the place opposite *P*. No record is needed for that.
+- A property goes to the trash and comes back together with its relation class and its partner. Before trashing a property, the web app warns that the whole relation class goes with it.
+- *For now*, the web app creates a property together with its relation class, which takes the property's name, and a partner named after it with " of": creating *Author* creates *Author of*, which lists Frank Herbert's books on his page.
+
+**Expected type.** An expected type of a property is a type whose elements usually sit in the property's place. *Example:* *Author* expects `#people`.
+
+- When you link a value, the picker offers elements of the expected types and their subtypes first. A property without expected types offers every object.
+- Expected types refuse nothing. A link to an object of any other type is allowed, and no link, type change or schema change is refused because of them.
+- Expected types are relations of the system relation class *expected types*, edited like any other value on the property's page. *Example:* ⟨`#people`, *Author*⟩ in *expected types*.
+- *For now*, a property created in the web app expects one of: `#date`, `#number`, one type people made (such as `#people`), or nothing, which means any object. It is chosen when the property is created. The web app then takes its values as dates, as numbers or as objects.
+- *For now*, the web app adds a property as a new row on the page. "Add property" puts the cursor in the row's name, in the column where property names go; a `Tab` key shows at the name's end while it has focus. Once the name has text, the rest of the row opens into a well with a search at the top, the choices below it and a footer that says what finishing makes, such as "Author holds `#people`". While the name has focus, the well's top shows the properties that exist and match it; picking one adds that property instead of a new one. Tab, or Enter when no suggestion matches, moves to the search; Shift+Tab goes back. With an empty search the well lists Object, Date and Number; typing filters them. Date and Number create the property at once. Object turns the well into a search for the type its values have, where a type can be picked or created, or "Any object" taken. Enter takes the first type that matches, so "pe" takes `#people`; a new type is made only by choosing "New type" or when no type matches. "Create property" in the footer makes what the footer says. Leaving the row does too, except that it never makes a new type. Escape, "Cancel", or leaving the row without a name creates nothing.
+
+**Property record.** A property record is a relation of the system relation class *fields* that makes a type's elements, or one object, show a property even when it has no values. *Example:* ⟨*Author*, `#books`⟩ in *fields*. The system relation class keeps its stored name *fields* for now.
+
+- A record ⟨*P*, `#books`⟩ in *fields* gives every book the property *P*, even when it's empty, at the position of that record among `#books`'s records. *Example:* ⟨*Author*, `#books`⟩ in *fields*. A type's records are set and reordered on the type's page, as in Tana.
 - Place 0 of a *fields* relation must hold a property. A relation that breaks this is refused.
-- A type shows the fields recorded on its supertypes first, from `#object` down, then its own. A property shows once even when several types up the tree record it.
-- An object with several types shows the fields of each type in the order of its types. A property shows once, where it first appears.
-- Removing a record from a type never removes values. An object keeps its relations, and fields its types no longer record become extra fields.
-- *For now*, every field shows; nothing is hidden. *Open question:* how page defaults such as "hidden by default" are stored. In BORO terms the record ⟨*Author*, `#books`⟩ would also belong to a second class, "fields hidden by default", which needs relations to gain a type. Without that, a second relation with the same two objects in a relation class *hidden by default* does the same job.
+- A type shows the properties recorded on its supertypes first, from `#object` down, then its own. A property shows once even when several types up the tree record it.
+- An object with several types shows the properties of each type in the order of its types. A property shows once, where it first appears.
+- Removing a record from a type never removes values. An object keeps its relations, and properties its types no longer record become extra properties.
+- *For now*, every property shows; nothing is hidden. *Open question:* how page defaults such as "hidden by default" are stored. In BORO terms the record ⟨*Author*, `#books`⟩ would also belong to a second class, "properties hidden by default", which needs relations to gain a type. Without that, a second relation with the same two objects in a relation class *hidden by default* does the same job.
 
-**Extra field.** An extra field of an object is a field that none of the object's types records. *Example:* *Dune* has a *Rating*, and `#books` has no record for *Rating*.
+**Extra property.** An extra property of an object is a property it shows that none of the object's types records. *Example:* *Dune* has a *Rating*, and `#books` has no record for *Rating*.
 
-- Extra fields show after the types' fields, below a thin line. On an object's page, only extra fields can be reordered.
-- A record on the object itself, ⟨*P*, *Dune*⟩ in *fields*, is stored only when an extra field needs something its values can't give it:
-  1. You add the field *P* to *Dune* before it has a value. The record makes the field show while empty.
-  2. You move an extra field. Every extra field of *Dune* without a record first gets one at its current position, then the moved field's record gets its new position.
-  3. You remove the last value of an extra field. The record is stored at the field's current position, so the field stays, empty. Unrecorded extra fields above it get records too, so it doesn't jump ahead of them. This applies to the object whose page you remove the value on. On the other object of the relation, the field goes if that was its last value and it has no record.
-- Nothing is recorded when a value is added to a field a type records. ⟨*Author*, `#books`⟩ already places *Dune*'s *Author*.
-- A record on an individual object only places a field. It doesn't show as a value of a *Fields* field on that object's page. A type's records do show as values of *Fields* on the type's page, where they are edited.
-- Extra fields with a record come first, in the order of their records. Extra fields without a record follow, in the order of the earliest relation ever created between the object and the property, trashed relations included. A tie goes to the lower property ID. An extra field created offline can move once, when its device syncs; after that its position is the same on every device.
-- Trashing a record doesn't remove a field that still has values, because the values alone keep it on the object. To remove an extra field, you remove its values, then its record. *For now*, the web app doesn't offer removing an extra field.
+- Extra properties show after the types' properties, below a thin line. On an object's page, only extra properties can be reordered.
+- A record on the object itself, ⟨*P*, *Dune*⟩ in *fields*, is stored only when an extra property needs something its values can't give it:
+  1. You add the property *P* to *Dune* before it has a value. The record makes the property show while empty.
+  2. You move an extra property. Every extra property of *Dune* without a record first gets one at its current position, then the moved property's record gets its new position.
+  3. You remove the last value of an extra property. The record is stored at the property's current position, so the property stays, empty. Unrecorded extra properties above it get records too, so it doesn't jump ahead of them. This applies to the object whose page you remove the value on. On the other object of the relation, the property goes if that was its last value and it has no record.
+- Nothing is recorded when a value is added to a property a type records. ⟨*Author*, `#books`⟩ already places *Dune*'s *Author*.
+- A record on an individual object only places a property. It doesn't show as a value of the *Fields* property on that object's page. A type's records do show as values of *Fields* on the type's page, where they are edited.
+- Extra properties with a record come first, in the order of their records. Extra properties without a record follow, in the order of the earliest relation ever created between the object and the property, trashed relations included. A tie goes to the lower property ID. An extra property created offline can move once, when its device syncs; after that its position is the same on every device.
+- Trashing a record doesn't remove a property that still has values, because the values alone keep it on the object. To remove an extra property, you remove its values, then its record. *For now*, the web app doesn't offer removing an extra property.
 
 ## Values
 
-**Value.** A value is a role an object plays: an object is a value of a field when a relation links it to the object that shows the field. *Frank Herbert* is a value of *Dune*'s *Author*. Seen from his own page, *Dune* is a value of his *Books*. Being a value isn't a type, and any object can play this role.
+**Value.** A value is a role an object plays: an object is a value of a property on an object when a relation links it to that object. *Frank Herbert* is a value of *Dune*'s *Author*. Seen from his own page, *Dune* is a value of his *Books*. Being a value isn't a type, and any object can play this role.
 
-**Value order.** The values of a field keep the order you give them.
+**Value order.** The values of a property on an object keep the order you give them.
 
 - Each relation holds two order keys, one per place: where it stands among the values on the object in the other place. Keys are fractional index strings, so a value moves without renumbering the others.
 - A new value goes at the end.
@@ -212,7 +224,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 **Inline creation.** Inline creation is creating a property or an object while filling in a value.
 
-- In the web app, typing a new property name, or a new name in a field, creates it on the spot. *Open question:* which type a new object made this way gets when its property has several expected types or none.
+- In the web app, typing a new property name, or a new name in a property's picker, creates it on the spot. *Open question:* which type a new object made this way gets when its property has several expected types or none.
 - Over MCP, there is no inline creation: the property or object must already exist, otherwise the call fails and the error lists what exists. Agents create these with separate tools, and each creation is recorded. This way an agent's typo can't quietly grow the schema.
 
 ## Changes
@@ -229,7 +241,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 - Nothing is deleted for good. Anything in the trash can be restored.
 - Lists of objects leave out objects in the trash.
 - Moving an object to the trash leaves its relations in place. Wherever the object is a value, reads show it marked as in the trash.
-- Trashing a relation class also trashes both of its properties. Its properties stop showing as fields, and its relations stop showing as values. Restoring the relation class brings all of it back.
+- Trashing a relation class also trashes both of its properties. Its properties stop showing on objects, and its relations stop showing as values. Restoring the relation class brings all of it back.
 - *Open question:* what trashing a type that has elements or subtypes does.
 
 ## System objects
@@ -266,7 +278,8 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 | *Expected types* | `#property` | | place 0 of *expected types* |
 | *Expected in* | `#property` | | place 1 of *expected types* |
 
-- `#type` has the fields *Fields* and *Expected in*. `#property` has the fields *Field of* and *Expected types*. These, and the expected types in the table, are eight relations that every device creates together with the system objects, with computed IDs, so all devices make the same ones.
+- `#type` has the properties *Fields* and *Expected in*. `#property` has the properties *Field of* and *Expected types*. These, and the expected types in the table, are eight relations that every device creates together with the system objects, with computed IDs, so all devices make the same ones.
+- *For now*, *fields* and its properties *Fields* and *Field of* keep the names they were created with, from before the app called the concept a property.
 - Place 0 of an *expected types* relation must hold a type. A relation that breaks this is refused.
 
 ## Search
@@ -298,10 +311,10 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 **Object read.** An object read is the Markdown document an agent gets back when it reads one individual object over MCP.
 
-- Every field line includes the property's name and ID, even when no names repeat: it starts with the name as a Markdown link to `/objects/<property-id>`, followed by `::` and the values. Properties are objects, so they are linked the same way as values.
+- Every property line includes the property's name and ID, even when no names repeat: it starts with the name as a Markdown link to `/objects/<property-id>`, followed by `::` and the values. Properties are objects, so they are linked the same way as values.
 - *Open question:* how a name is encoded in the link text so that any name, including one with `[`, `]`, `\` or `*`, reads back exactly. No additional property-name restrictions are settled.
 
-The example below illustrates the heading, field lines, values and body.
+The example below illustrates the heading, property lines, values and body.
 
 ```markdown
 # [Dune](/objects/0199e3a2-7c4b-7f3e-9a1d-2b5c8e4f6a10) #books
@@ -315,7 +328,7 @@ The example below illustrates the heading, field lines, values and body.
 The body, in Markdown…
 ```
 
-- The heading holds the name, linked to the object's URL, and the object's types as tags. Every `::` line is a field, whatever its property is called.
-- Fields come in the order the object's page shows them: the fields its types record, then its extra fields.
-- Every field its types record gets a line, even when empty.
+- The heading holds the name, linked to the object's URL, and the object's types as tags. Every `::` line is a property, whatever it is called.
+- Properties come in the order the object's page shows them: the properties its types record, then its extra properties.
+- Every property its types record gets a line, even when empty.
 - Values are Markdown links to `/objects/<id>`, except numbers and dates, which show their value. Several values go in a nested list.

@@ -1,6 +1,7 @@
-// Fields and values (docs/model.md, "Field", "Extra field" and "Value"): the fields on an
-// object's page with their values, the fields a type gives its elements, and the pickers that
-// add a field or a value.
+// Properties and values (docs/model.md, "Property", "Property record", "Extra property" and
+// "Value"): the properties on an object's page with their values, the properties a type gives its
+// elements, and the pickers that add a property or a value. The code still calls a property as it
+// shows on one object a "field"; the app and the docs say "property" for both.
 //
 // Lists are keyed by ID, not by the objects read from the Lake, which are new on every read: a
 // row stays in the page while the Lake changes, so a picker open in it keeps what you typed.
@@ -11,11 +12,12 @@ import { Plus, Trash2, X } from "lucide-solid"
 import { createMemo, createSignal, For, type JSX, Show } from "solid-js"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { read } from "./lake.ts"
-import { AddField, KindIcon, kindName } from "./newField.tsx"
+import { AddField, KindIcon } from "./newField.tsx"
 import {
   addLiteral,
   addNewObject,
   addValue,
+  expectedTypeOf,
   individuals,
   isLiteral,
   matchesWords,
@@ -26,10 +28,11 @@ import {
   typeTagOf,
   valueKindOf
 } from "./objects.ts"
-import { objectPath } from "./paths.ts"
+import { objectPath, typePath, typeSettingsPath } from "./paths.ts"
 import { type Choice, Picker } from "./picker.tsx"
-import { typeById } from "./schema.ts"
-import { TypeTile } from "./typeMarks.tsx"
+import { type Type, typeById } from "./schema.ts"
+import { familyOf, ObjectTile, SystemTypeTile, TypeTile } from "./typeMarks.tsx"
+import { ancestorsOf } from "./typeTree.ts"
 
 const MAX_MATCHES = 8
 
@@ -97,7 +100,7 @@ export function ObjectFields(props: { readonly id: string; readonly name: string
     </dl>
   )
   return (
-    <section class="kos-sheet" aria-label="Fields">
+    <section class="kos-sheet" aria-label="Properties">
       <Show when={typeFieldIds().length > 0}>{rows(typeFieldIds())}</Show>
       <Show when={typeFieldIds().length > 0 && extraIds().length > 0}>
         <hr class="kos-sheet-rule" />
@@ -110,7 +113,8 @@ export function ObjectFields(props: { readonly id: string; readonly name: string
 
 type FieldValue = PropertyValues["values"][number]
 
-// One value of a field. An object is its type's tile and a link to its page; one in the trash
+// One value of a field. An object is its tile (src/typeMarks.tsx) and a link to its page. One in
+// the trash
 // says so in words and isn't a link, because its page isn't shown. A number or a date is its
 // value, as text: it has no page. Either way, a button takes the value off the field; it shows on
 // hover and focus.
@@ -146,9 +150,7 @@ function ValueItem(props: {
       }
     >
       <span class="kos-control kos-ref" classList={{ "kos-ref-trashed": object().trashed }}>
-        <Show when={type()} fallback={<span class="kos-tile-slot kos-tile-slot-xs" aria-hidden="true" />}>
-          {(shown) => <TypeTile type={shown()} size="xs" />}
-        </Show>
+        <ObjectTile type={type()} size="xs" />
         <Show
           when={!object().trashed}
           fallback={<span class="kos-ref-name">{nameOf(object())}</span>}
@@ -175,6 +177,30 @@ function FieldRow(props: {
   const name = () => props.entry()?.property.name ?? ""
   // The name is the property's, so renaming it here renames the field on every object that has it.
   const rename = createInlineText({ saved: name, save: renameObject(props.propertyId) })
+  return (
+    <div class="kos-sheet-row">
+      <dt class="kos-sheet-label">
+        <label class="kos-control kos-field-name">
+          <KindIcon kind={valueKindOf(props.propertyId)} />
+          <InlineText field={rename} label="Property name" class="kos-truncate" />
+        </label>
+      </dt>
+      <dd class="kos-sheet-values">
+        <FieldValues objectId={props.objectId} propertyId={props.propertyId} entry={props.entry} />
+      </dd>
+      <InlineTextError field={rename} />
+    </div>
+  )
+}
+
+// A field's values, then the button that adds one: beside the field's name on an object's page,
+// and in the field's cell in a type's table, so a value is added and removed the same way in both.
+export function FieldValues(props: {
+  readonly objectId: string
+  readonly propertyId: string
+  readonly entry: () => PropertyValues | undefined
+}): JSX.Element {
+  const name = () => props.entry()?.property.name ?? ""
   const relationIds = createMemo(() => props.entry()?.values.map((value) => value.relationId) ?? [], [], { equals: sameIds })
   const value = (relationId: string) => props.entry()?.values.find((each) => each.relationId === relationId)
   const kind = () => valueKindOf(props.propertyId)
@@ -204,98 +230,158 @@ function FieldRow(props: {
   const addLabel = () => ({ objects: "Add a value", numbers: "Add a number", dates: "Add a date" })[kind()]
   const empty = () => relationIds().length === 0
   return (
-    <div class="kos-sheet-row">
-      <dt class="kos-sheet-label">
-        <label class="kos-control kos-field-name">
-          <KindIcon kind={kind()} />
-          <InlineText field={rename} label="Field name" class="kos-truncate" />
-        </label>
-      </dt>
-      <dd class="kos-sheet-values">
-        <For each={relationIds()}>
-          {(relationId) => (
-            <Show when={value(relationId)}>
-              {(shown) => <ValueItem objectId={props.objectId} fieldName={name()} value={shown()} />}
-            </Show>
-          )}
-        </For>
-        <Adder
-          name={`Add a value to ${name()}`}
-          class={empty() ? "kos-control kos-value-add kos-value-add-empty" : "kos-control kos-value-add"}
-          title={empty() ? undefined : addLabel()}
-          picker={(close) => (
-            <Picker label={`New value of ${name()}`} placeholder={placeholder()} choices={choices} close={close} />
-          )}
-        >
-          <Show when={empty()} fallback={<Plus size={16} aria-hidden="true" />}>
-            Empty
+    <>
+      <For each={relationIds()}>
+        {(relationId) => (
+          <Show when={value(relationId)}>
+            {(shown) => <ValueItem objectId={props.objectId} fieldName={name()} value={shown()} />}
           </Show>
-        </Adder>
+        )}
+      </For>
+      <Adder
+        name={`Add a value to ${name()}`}
+        class={empty() ? "kos-control kos-value-add kos-value-add-empty" : "kos-control kos-value-add"}
+        title={empty() ? undefined : addLabel()}
+        picker={(close) => (
+          <Picker label={`New value of ${name()}`} placeholder={placeholder()} choices={choices} close={close} />
+        )}
+      >
+        <Show when={empty()} fallback={<Plus size={16} aria-hidden="true" />}>
+          Empty
+        </Show>
+      </Adder>
+    </>
+  )
+}
+
+// The properties a type gives its elements, on its Settings tab (docs/model.md, "Sidebar"): the
+// type's line of descent, from its top-level type down to itself, joined by a line in the family's
+// colour. Under each type is a card, in the family's tint, with the properties that type records
+// and "+ Add property". Each card edits its own type: a property added to or taken off
+// #resources' card on #books' page changes #resources, and so every type under it. A property
+// recorded on two types of the line shows in both cards, since each has its own record.
+export function TypeProperties(props: { readonly typeId: string }): JSX.Element {
+  const line = (): ReadonlyArray<Type> => {
+    const type = typeById(props.typeId)
+    return type === undefined ? [] : [...ancestorsOf(type), type]
+  }
+  return (
+    <section class="kos-section" aria-labelledby="kos-type-properties">
+      <h2 id="kos-type-properties" class="kos-h2 kos-lineage-title">Properties</h2>
+      <ol class="kos-lineage">
+        <For each={line()}>{(type) => <LineageStep type={type} current={type.id === props.typeId} />}</For>
+      </ol>
+    </section>
+  )
+}
+
+// One type of the line: its tile and name, a link to its own Settings unless it is this page's
+// type, then its card.
+function LineageStep(props: { readonly type: Type; readonly current: boolean }): JSX.Element {
+  // The type's own records ⟨property, type⟩ in *fields*, in their order; a property in the trash
+  // isn't shown.
+  const records = createMemo(() =>
+    (read((lake) => lake.valuesOf(props.type.id))?.fields
+      .find((entry) => entry.property.id === SystemPropertyId.fields)?.values ?? [])
+      .filter((record) => !record.object.trashed)
+  )
+  const ids = createMemo(() => records().map((record) => record.object.id), [], { equals: sameIds })
+  const recordOf = (propertyId: string) => records().find((record) => record.object.id === propertyId)?.relationId
+  return (
+    <li class="kos-lineage-step" data-family={familyOf(props.type)} aria-label={`Properties of #${props.type.name}`}>
+      <div class="kos-lineage-head">
+        <TypeTile type={props.type} size="sm" />
+        <Show
+          when={!props.current}
+          fallback={<span class="kos-lineage-type"><span class="sr-only">#</span>{props.type.name}</span>}
+        >
+          <A href={typeSettingsPath(props.type.id)} class="kos-lineage-type kos-lineage-link">
+            <span class="sr-only">#</span>
+            {props.type.name}
+          </A>
+        </Show>
+      </div>
+      <div class="kos-props-card">
+        <Show when={ids().length > 0}>
+          <dl class="kos-props-rows">
+            <For each={ids()}>
+              {(propertyId) => <PropertyLine type={props.type} propertyId={propertyId} relationId={recordOf(propertyId)} />}
+            </For>
+          </dl>
+        </Show>
+        <div class="kos-props-foot">
+          <AddField targetId={props.type.id} targetName={`#${props.type.name}`} />
+        </div>
+      </div>
+    </li>
+  )
+}
+
+// A property in a type's card, as a row of the object page's sheet: its name with what it holds,
+// then, in the values column, the type its values have, and the button that takes it off the type.
+function PropertyLine(props: {
+  readonly type: Type
+  readonly propertyId: string
+  readonly relationId: string | undefined
+}): JSX.Element {
+  const name = () => read((lake) => lake.get(props.propertyId))?.name ?? ""
+  return (
+    <div class="kos-sheet-row kos-props-row">
+      <dt class="kos-sheet-label">
+        <span class="kos-props-name">
+          <KindIcon kind={valueKindOf(props.propertyId)} />
+          <span class="kos-truncate">{name()}</span>
+        </span>
+      </dt>
+      <dd class="kos-props-values">
+        <ValueType propertyId={props.propertyId} />
+        <Show when={props.relationId} fallback={<span class="kos-props-end" aria-hidden="true" />}>
+          {(relationId) => (
+            <button
+              type="button"
+              class="kos-value-remove"
+              aria-label={`Remove the property ${name()} from #${props.type.name}`}
+              title="Remove"
+              onClick={() => void removeValue(props.type.id, relationId())}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          )}
+        </Show>
       </dd>
-      <InlineTextError field={rename} />
     </div>
   )
 }
 
-// The fields a type gives its elements: those of its supertypes first, from `#thing` down, then
-// its own. Only its own can be taken off here; an inherited one says where it comes from.
-export function TypeFields(props: { readonly typeId: string; readonly name: string }): JSX.Element {
-  const fieldIds = createMemo(
-    () => (read((lake) => lake.fieldsOf(props.typeId)) ?? []).map((property) => property.id),
-    [],
-    { equals: sameIds }
-  )
-  // The type's own records ⟨property, type⟩ in *fields*, by property.
-  const own = () => {
-    const values = read((lake) => lake.valuesOf(props.typeId))
-    const records = values?.fields.find((entry) => entry.property.id === SystemPropertyId.fields)?.values ?? []
-    return new Map(records.map((record) => [record.object.id, record.relationId]))
+// The type a property's values have: its expected type, a link to that type's page, or else the
+// system type the web app gives them, `#date`, `#number`, or `#thing` for any object.
+function ValueType(props: { readonly propertyId: string }): JSX.Element {
+  const kind = () => valueKindOf(props.propertyId)
+  const expected = () => {
+    const id = kind() === "objects" ? expectedTypeOf(props.propertyId) : undefined
+    return id === undefined ? undefined : typeById(id)
   }
-  // The nearest supertype that records the field, for an inherited one.
-  const recordedOn = (propertyId: string) => {
-    for (let type = typeById(props.typeId); type !== undefined; type = type.parentId === null ? undefined : typeById(type.parentId)) {
-      const records = read((lake) => lake.valuesOf(type!.id))?.fields
-        .find((entry) => entry.property.id === SystemPropertyId.fields)?.values ?? []
-      if (records.some((record) => record.object.id === propertyId)) return type
-    }
-    return undefined
-  }
+  const systemName = () => ({ dates: "date", numbers: "number", objects: "thing" })[kind()]
   return (
-    <section class="kos-section" aria-labelledby="kos-type-fields">
-      <h2 id="kos-type-fields" class="kos-h2">Fields</h2>
-      <p class="kos-hint">Every object of #{props.name} shows these fields, even when they are empty.</p>
-      <ul class="kos-type-fields">
-        <For each={fieldIds()}>
-          {(propertyId) => {
-            const property = () => read((lake) => lake.get(propertyId))
-            const record = () => own().get(propertyId)
-            return (
-              <li class="kos-type-field">
-                <KindIcon kind={valueKindOf(propertyId)} />
-                <span class="kos-truncate">{property()?.name}</span>
-                <span class="kos-picker-detail">{kindName[valueKindOf(propertyId)]}</span>
-                <Show
-                  when={record()}
-                  fallback={<span class="kos-picker-detail">from #{recordedOn(propertyId)?.name ?? "thing"}</span>}
-                >
-                  {(relationId) => (
-                    <button
-                      type="button"
-                      class="kos-value-remove"
-                      aria-label={`Remove the field ${property()?.name ?? ""} from #${props.name}`}
-                      title="Remove"
-                      onClick={() => void removeValue(props.typeId, relationId())}
-                    >
-                      <X size={12} aria-hidden="true" />
-                    </button>
-                  )}
-                </Show>
-              </li>
-            )
-          }}
-        </For>
-      </ul>
-      <AddField targetId={props.typeId} targetName={`#${props.name}`} />
-    </section>
+    <span class="kos-props-takes">
+      <Show
+        when={expected()}
+        fallback={
+          <span class="kos-props-type kos-props-system">
+            <SystemTypeTile size="xs" />
+            <span class="sr-only">#</span>
+            {systemName()}
+          </span>
+        }
+      >
+        {(type) => (
+          <A href={typePath(type().id)} class="kos-props-type" data-family={familyOf(type())}>
+            <TypeTile type={type()} size="xs" />
+            <span class="sr-only">#</span>
+            <span class="kos-truncate">{type().name}</span>
+          </A>
+        )}
+      </Show>
+    </span>
   )
 }

@@ -2,9 +2,13 @@
 // family has one of six colours (`--fam-*` in styles/shell.css). The tile and the chip draw a
 // type in its family's colour, so `#books` and `#articles` visibly belong to `#resources` in
 // the sidebar, the breadcrumb, the pages and the schema table.
+//
+// An object's tile is a type's tile with a page in place of the `#`: the same square in its
+// type's family colour, so a book shows it belongs with `#books`, but never to be taken for a
+// type. An object with no type yet (`#thing`) has no family, so its tile is neutral.
 import type { Type } from "./schema.ts"
 import { A } from "@solidjs/router"
-import { Hash } from "lucide-solid"
+import { FileText, Hash } from "lucide-solid"
 import { typePath } from "./paths.ts"
 import { rootOf } from "./typeTree.ts"
 
@@ -30,6 +34,29 @@ export function TypeTile(props: { readonly type: Type; readonly size: keyof type
   return (
     <span class={`kos-tile kos-tile-${props.size}`} data-family={familyOf(props.type)} aria-hidden="true">
       <Hash size={ICON_SIZE[props.size]} stroke-width={2.4} />
+    </span>
+  )
+}
+
+// A system type's tile, such as `#date`'s: a type's tile, neutral, since a system type belongs to
+// no family. Decorative too.
+export function SystemTypeTile(props: { readonly size: keyof typeof ICON_SIZE }) {
+  return (
+    <span class={`kos-tile kos-tile-${props.size} kos-tile-system`} aria-hidden="true">
+      <Hash size={ICON_SIZE[props.size]} stroke-width={2.4} />
+    </span>
+  )
+}
+
+// Decorative too: the object's name is always written next to it.
+export function ObjectTile(props: { readonly type: Type | undefined; readonly size: keyof typeof ICON_SIZE }) {
+  return (
+    <span
+      class={`kos-tile kos-tile-${props.size} kos-tile-object`}
+      data-family={props.type === undefined ? undefined : familyOf(props.type)}
+      aria-hidden="true"
+    >
+      <FileText size={ICON_SIZE[props.size]} stroke-width={2.2} />
     </span>
   )
 }

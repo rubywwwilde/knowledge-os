@@ -1,4 +1,4 @@
-// A new field, as a row in creation (docs/model.md, "Inline editing"): "+ Add field" puts it on
+// A new property, as a row in creation (docs/model.md, "Inline editing"): "+ Add property" puts it on
 // the page at once, with the cursor in its name, in the column where a field's name goes. Once
 // the name has text, the rest of the row opens into the chooser: a search at the top, what the
 // field can hold below it, and a footer that says what finishing makes.
@@ -12,11 +12,12 @@
 //   takes the first type that matches; a new type is made only by moving to "New type", clicking
 //   it, or pressing Enter when no type matches. Backspace in the empty search goes back.
 // - Date and Number create the field at once.
-// - The footer says what finishing makes now. "Create field", Enter (except on Object, which
+// - The footer says what finishing makes now. "Create property", Enter (except on Object, which
 //   opens the type search) and leaving the row all make it, except that leaving never makes a
 //   new type. With no name, leaving creates nothing. Escape, or "Cancel", takes the row away.
-import { Binary, Calendar, ChevronRight, CornerDownLeft, Link2, Plus, Search } from "lucide-solid"
-import { createMemo, createSignal, createUniqueId, For, type JSX, Match, onMount, Show, Switch } from "solid-js"
+import { Binary, Calendar, ChevronRight, CornerDownLeft, Link2, type LucideProps, Plus, Search } from "lucide-solid"
+import { createMemo, createSignal, createUniqueId, For, type JSX, onMount, Show } from "solid-js"
+import { Dynamic } from "solid-js/web"
 import { addField, createField, createTopType, matchesWords, properties, type ValueKind, valueKindOf } from "./objects.ts"
 import { type Type, types } from "./schema.ts"
 import { TypeTile } from "./typeMarks.tsx"
@@ -32,15 +33,16 @@ const kinds: ReadonlyArray<{ readonly kind: ValueKind; readonly label: string }>
   { kind: "numbers", label: "Number" }
 ]
 
-// Says what a field holds, beside its name: objects, numbers or dates.
+// The icon that says what a field holds: objects, numbers or dates. A table's header uses it too.
+export const kindIcon: Record<ValueKind, (props: LucideProps) => JSX.Element> = {
+  objects: Link2,
+  numbers: Binary,
+  dates: Calendar
+}
+
+// The icon beside a field's name.
 export function KindIcon(props: { readonly kind: ValueKind }): JSX.Element {
-  return (
-    <Switch>
-      <Match when={props.kind === "objects"}><Link2 size={16} aria-hidden="true" /></Match>
-      <Match when={props.kind === "numbers"}><Binary size={16} aria-hidden="true" /></Match>
-      <Match when={props.kind === "dates"}><Calendar size={16} aria-hidden="true" /></Match>
-    </Switch>
-  )
+  return <Dynamic component={kindIcon[props.kind]} size={16} aria-hidden="true" />
 }
 
 // What finishing the row makes: a field that exists, or a new one holding a kind of value, with
@@ -175,7 +177,7 @@ function NewField(props: { readonly targetId: string; readonly targetName: strin
     const now = plan()
     return "existing" in now ? valueKindOf(now.existing.id) : now.kind
   }
-  // Whether Enter, where focus is, does what "Create field" does.
+  // Whether Enter, where focus is, does what "Create property" does.
   const enterFinishes = () => {
     if (last() === "name") return markedSuggestion() >= 0
     return options()[marked()]?.opens !== true
@@ -204,7 +206,7 @@ function NewField(props: { readonly targetId: string; readonly targetName: strin
     }
     const fieldName = name().trim()
     if (fieldName === "") {
-      setError("Enter the field's name first.")
+      setError("Enter the property's name first.")
       nameInput?.focus()
       return
     }
@@ -299,13 +301,13 @@ function NewField(props: { readonly targetId: string; readonly targetName: strin
           <input
             ref={nameInput}
             role="combobox"
-            aria-label="Name of the new field"
+            aria-label="Name of the new property"
             aria-expanded={suggesting()}
             aria-controls={suggesting() ? `${id}-suggestions` : undefined}
             aria-activedescendant={suggesting() && markedSuggestion() >= 0 ? suggestionId(markedSuggestion()) : undefined}
             aria-describedby={`${id}-hint`}
             aria-invalid={error() !== null}
-            placeholder="Field name"
+            placeholder="Property name"
             value={name()}
             readOnly={pending()}
             class="kos-new-field-input"
@@ -351,7 +353,7 @@ function NewField(props: { readonly targetId: string; readonly targetName: strin
                 <input
                   ref={box}
                   role="combobox"
-                  aria-label={step() === "kind" ? "What the new field holds" : "Type of the objects in the new field"}
+                  aria-label={step() === "kind" ? "What the new property holds" : "Type of the objects in the new property"}
                   aria-expanded={choosing()}
                   aria-controls={`${id}-options`}
                   aria-activedescendant={focused() === "box" && marked() >= 0 ? optionId(marked()) : undefined}
@@ -373,7 +375,7 @@ function NewField(props: { readonly targetId: string; readonly targetName: strin
                 />
               </div>
               <Show when={suggesting()}>
-                <p class="kos-group-label" id={`${id}-suggestions-label`}>Fields that exist</p>
+                <p class="kos-group-label" id={`${id}-suggestions-label`}>Properties that exist</p>
                 <ul role="listbox" id={`${id}-suggestions`} aria-labelledby={`${id}-suggestions-label`} class="kos-options">
                   <For each={suggestions()}>
                     {(property, index) => (
@@ -395,12 +397,12 @@ function NewField(props: { readonly targetId: string; readonly targetName: strin
                     )}
                   </For>
                 </ul>
-                <p class="kos-group-label">New field</p>
+                <p class="kos-group-label">New property</p>
               </Show>
               <ul
                 role="listbox"
                 id={`${id}-options`}
-                aria-label={step() === "kind" ? "What the new field holds" : "Types"}
+                aria-label={step() === "kind" ? "What the new property holds" : "Types"}
                 class="kos-options"
               >
                 <For each={options()}>
@@ -426,7 +428,7 @@ function NewField(props: { readonly targetId: string; readonly targetName: strin
                 </For>
               </ul>
               <Show when={options().length === 0}>
-                <p class="kos-chooser-empty">A field holds objects, dates or numbers.</p>
+                <p class="kos-chooser-empty">A property holds objects, dates or numbers.</p>
               </Show>
               <Footer
                 name={name().trim()}
@@ -455,7 +457,7 @@ function PlanSummary(props: { readonly name: string; readonly plan: Plan }): JSX
   // Read in a function, so the words follow the plan as it changes.
   const words = (): JSX.Element => {
     const p = props.plan
-    if ("existing" in p) return <>Adds <strong>{p.existing.name}</strong>, a field that exists</>
+    if ("existing" in p) return <>Adds <strong>{p.existing.name}</strong>, a property that exists</>
     const type = p.type
     const holds = (): JSX.Element => {
       if (p.kind === "dates") return "dates"
@@ -491,7 +493,7 @@ function Footer(props: {
         <kbd class="kos-key" aria-hidden="true">Esc</kbd>
       </button>
       <button type="button" class="kos-control kos-on kos-create" disabled={props.pending} onMouseDown={props.keepFocus} onClick={props.finish}>
-        {"existing" in props.plan ? "Add field" : "Create field"}
+        {"existing" in props.plan ? "Add property" : "Create property"}
         <Show when={props.enterFinishes}>
           <kbd class="kos-key" aria-hidden="true"><CornerDownLeft size={13} /></kbd>
         </Show>
@@ -500,7 +502,7 @@ function Footer(props: {
   )
 }
 
-// "+ Add field", which turns into the new field's row. On an object's page it is the sheet's last
+// "+ Add property", which turns into the new field's row. On an object's page it is the sheet's last
 // row; on a type's Settings tab it follows the type's fields.
 export function AddField(props: {
   readonly targetId: string
@@ -524,11 +526,11 @@ export function AddField(props: {
           ref={button}
           type="button"
           class={props.variant === "sheet" ? "kos-control kos-sheet-new" : "kos-control kos-add"}
-          aria-label={`Add a field to ${props.targetName}`}
+          aria-label={`Add a property to ${props.targetName}`}
           onClick={() => setOpen(true)}
         >
           <Plus size={16} aria-hidden="true" />
-          Add field
+          Add property
         </button>
       }
     >

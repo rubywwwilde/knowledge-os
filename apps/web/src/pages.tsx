@@ -1,18 +1,21 @@
 // The Lake page, a type's page with its tabs, and the not-found page. The Library, where types are created, is
 // in src/library.tsx. A type is renamed in place in either (src/inlineText.tsx).
+import type { LakeObject } from "@knowledge-os/lake/Lake"
 import type { Type } from "./schema.ts"
 import { A, type RouteSectionProps, useParams } from "@solidjs/router"
-import { Hash, List, Plus, Search, Settings, Type as TextIcon } from "lucide-solid"
+import { CircleArrowRight, List, Plus, Search, Settings, Type as TextIcon } from "lucide-solid"
 import { createMemo, createSignal, For, type JSX, Show } from "solid-js"
-import { TypeFields } from "./fields.tsx"
+import { type ColumnSpec, createDataTable, DataTableView, focusFromCell, RowCells } from "./dataTable.tsx"
+import { FieldValues, TypeProperties } from "./fields.tsx"
 import { read } from "./lake.ts"
-import { createObject, nameOf, objectById, typeTagOf } from "./objects.ts"
+import { kindIcon } from "./newField.tsx"
+import { createObject, nameOf, objectById, renameObject, type ValueKind, valueKindOf } from "./objects.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { LIBRARY_TYPES_PATH, objectPath, typePath, typeSettingsPath } from "./paths.ts"
 import { subtypesOf, typeById } from "./schema.ts"
 import { renameType } from "./schemaForms.ts"
 import { parentOf, tagList, treeRows } from "./typeTree.ts"
-import { TypeChip, TypeTile } from "./typeMarks.tsx"
+import { ObjectTile, TypeChip, TypeTile } from "./typeMarks.tsx"
 
 export function LakePage() {
   return (
@@ -137,15 +140,16 @@ const useTypeInPath = () => {
 export function TypeObjectsTab(): JSX.Element {
   const type = useTypeInPath()
   return (
-    <Show when={type()}>
-      {(type) => <ObjectList type={type()} descendants={treeRows(type().id).map((row) => row.type)} />}
+    // Keyed, so another type's table starts with no sort and every column showing.
+    <Show when={type()} keyed>
+      {(type) => <ObjectList type={type} descendants={treeRows(type.id).map((row) => row.type)} />}
     </Show>
   )
 }
 
 export function TypeSettingsTab(): JSX.Element {
   const type = useTypeInPath()
-  return <Show when={type()}>{(type) => <TypeFields typeId={type().id} name={type().name} />}</Show>
+  return <Show when={type()}>{(type) => <TypeProperties typeId={type().id} />}</Show>
 }
 
 // The title is the type's name, edited in place as in the Library. It is keyed by the type
@@ -163,83 +167,140 @@ function TypeTitle(props: { readonly type: Type }) {
   )
 }
 
-// The objects of the type and of its subtypes, in creation order. "+ New object" adds an unsaved
-// row with the cursor in it; naming the row creates the object with this type, and Escape or an
+// The objects of the type and of its subtypes, in creation order until a column sorts them, as
+// every table does (src/dataTable.tsx). The columns are the object's name, then the fields the
+// type gives its elements, as Settings lists them; a field only some objects have isn't a column.
+// A field's cell edits its values as the object's page does. "+ New object" adds an unsaved row
+// with the cursor in it; naming the row creates the object with this type, and Escape or an
 // empty name takes the row away (docs/model.md, "Inline editing").
 function ObjectList(props: { readonly type: Type; readonly descendants: ReadonlyArray<Type> }): JSX.Element {
-  const ids = createMemo(
-    () => (read((lake) => lake.elementsOf(props.type.id)) ?? []).map((object) => object.id),
-    [],
-    { equals: (a, b) => a.length === b.length && a.every((id, index) => id === b[index]) }
-  )
+  const objects = createMemo(() => read((lake) => lake.elementsOf(props.type.id)) ?? [])
+  const fields = () => read((lake) => lake.fieldsOf(props.type.id)) ?? []
+  const data = createDataTable<LakeObject>({
+    rows: objects,
+    rowId: (object) => object.id,
+    columns: () => [nameColumn, ...fields().map((field) => fieldColumn(field.id, field.name))]
+  })
   const [adding, setAdding] = createSignal(false)
   return (
-    <table class="kos-grid kos-object-grid">
-      <caption class="sr-only">Objects of #{props.type.name}</caption>
-      <colgroup>
-        <col />
-        <col class="kos-col-parent" />
-      </colgroup>
-      <thead>
+    <DataTableView data={data} caption={`Objects of #${props.type.name}`} class="kos-object-grid">
+      <For each={data.rowIds()}>{(id) => <ObjectRow id={id} columns={data.columnIds} />}</For>
+      <Show when={data.rowIds().length === 0 && !adding()}>
         <tr>
-          <th scope="col">
-            <span class="kos-th">
-              <TextIcon size={14} aria-hidden="true" />
-              Name
-            </span>
-          </th>
-          <th scope="col">
-            <span class="kos-th">
-              <Hash size={14} aria-hidden="true" />
-              Type
-            </span>
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        <For each={ids()}>
-          {(id) => (
-            <Show when={objectById(id)}>
-              {(object) => (
-                <tr class="kos-row">
-                  <td>
-                    <A href={objectPath(id)} class="kos-object-link">
-                      <span class="kos-truncate">{nameOf(object())}</span>
-                    </A>
-                  </td>
-                  <td class="kos-muted-cell">{typeTagOf(object())}</td>
-                </tr>
-              )}
+          <td colSpan={data.span()} class="kos-grid-empty">
+            No objects yet.
+            <Show when={props.descendants.length > 0}>
+              {" "}This list will include the objects of {tagList(props.descendants)} too.
             </Show>
-          )}
-        </For>
-        <Show when={ids().length === 0 && !adding()}>
-          <tr>
-            <td colSpan={2} class="kos-grid-empty">
-              No objects yet.
-              <Show when={props.descendants.length > 0}>
-                {" "}This list will include the objects of {tagList(props.descendants)} too.
-              </Show>
-            </td>
-          </tr>
-        </Show>
-        <Show when={adding()}>
-          <NewObjectRow typeId={props.type.id} done={() => setAdding(false)} />
-        </Show>
-        <tr class="kos-new-row">
-          <td colSpan={2}>
-            <button type="button" class="kos-new kos-new-object" onClick={() => setAdding(true)}>
-              <Plus size={16} aria-hidden="true" />
-              New object
-            </button>
           </td>
         </tr>
-      </tbody>
-    </table>
+      </Show>
+      <Show when={adding()}>
+        <NewObjectRow typeId={props.type.id} span={data.span()} done={() => setAdding(false)} />
+      </Show>
+      <tr class="kos-new-row">
+        <td colSpan={data.span()}>
+          <button type="button" class="kos-new kos-new-object" onClick={() => setAdding(true)}>
+            <Plus size={16} aria-hidden="true" />
+            New object
+          </button>
+        </td>
+      </tr>
+    </DataTableView>
   )
 }
 
-function NewObjectRow(props: { readonly typeId: string; readonly done: () => void }): JSX.Element {
+const NAME_COLUMN = "name"
+
+// Unnamed objects show as "Untitled" and sort with the empty values, last.
+const nameColumn: ColumnSpec<LakeObject> = {
+  id: NAME_COLUMN,
+  label: "Name",
+  icon: TextIcon,
+  width: 280,
+  sortValue: (object) => object.name === "" ? undefined : object.name,
+  hideable: false
+}
+
+// A field's column, named by its property's ID. Numbers sort as numbers and dates by day; objects
+// by their names, the first value first. A field with no values sorts last.
+const fieldColumn = (propertyId: string, name: string): ColumnSpec<LakeObject> => {
+  const kind = valueKindOf(propertyId)
+  return {
+    id: propertyId,
+    label: name,
+    icon: kindIcon[kind],
+    width: 200,
+    sortValue: (object) => sortValueOf(object.id, propertyId, kind),
+    hideable: true
+  }
+}
+
+const sortValueOf = (objectId: string, propertyId: string, kind: ValueKind): string | number | undefined => {
+  const values = read((lake) => lake.valuesOf(objectId))?.fields
+    .find((entry) => entry.property.id === propertyId)?.values ?? []
+  if (values.length === 0) return undefined
+  if (kind === "numbers") return Number(values[0]?.object.name)
+  return values.map((value) => nameOf(value.object)).join(", ")
+}
+
+// An object's row. Its values are read once for all its cells.
+function ObjectRow(props: { readonly id: string; readonly columns: () => ReadonlyArray<string> }): JSX.Element {
+  const values = createMemo(() => read((lake) => lake.valuesOf(props.id)))
+  const entry = (propertyId: string) => values()?.fields.find((each) => each.property.id === propertyId)
+  return (
+    <tr class="kos-row">
+      <RowCells
+        columns={props.columns}
+        cell={(id) =>
+          id === NAME_COLUMN ? <ObjectNameCell id={props.id} /> : (
+            <td class="kos-values-cell">
+              <div class="kos-cell-values">
+                <FieldValues objectId={props.id} propertyId={id} entry={() => entry(id)} />
+              </div>
+            </td>
+          )}
+      />
+    </tr>
+  )
+}
+
+// An object's name cell works as a type's does in the Library: clicking anywhere in it edits the
+// name, and the round arrow at its right edge opens the object's page. Its tile is an object's
+// (src/typeMarks.tsx), in its type's colour, which tells the objects of a subtype from the rest.
+function ObjectNameCell(props: { readonly id: string }): JSX.Element {
+  let input: HTMLInputElement | undefined
+  const object = () => objectById(props.id)
+  const label = () => {
+    const current = object()
+    return current === undefined ? "Untitled" : nameOf(current)
+  }
+  const name = createInlineText({ saved: () => object()?.name ?? "", save: renameObject(props.id) })
+  const type = () => {
+    const typeId = object()?.typeIds[0]
+    return typeId === undefined ? undefined : typeById(typeId)
+  }
+  return (
+    <td>
+      <div class="kos-name-cell" onMouseDown={(event) => focusFromCell(event, input)}>
+        <ObjectTile type={type()} size="sm" />
+        <InlineText
+          field={name}
+          label={`Name of ${label()}`}
+          placeholder="Untitled"
+          class="kos-cell-input"
+          ref={(element) => (input = element)}
+        />
+        <A href={objectPath(props.id)} aria-label={`Open ${label()}`} title={`Open ${label()}`} class="kos-open">
+          <CircleArrowRight size={17} aria-hidden="true" />
+        </A>
+      </div>
+      <InlineTextError field={name} />
+    </td>
+  )
+}
+
+function NewObjectRow(props: { readonly typeId: string; readonly span: number; readonly done: () => void }): JSX.Element {
   const name = createInlineText({
     saved: () => "",
     save: async (text) => text.trim() === "" ? undefined : createObject(text, props.typeId),
@@ -247,7 +308,7 @@ function NewObjectRow(props: { readonly typeId: string; readonly done: () => voi
   })
   return (
     <tr class="kos-row">
-      <td colSpan={2}>
+      <td colSpan={props.span}>
         <div class="kos-name-cell">
           <InlineText
             field={name}

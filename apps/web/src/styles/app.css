@@ -35,8 +35,9 @@
   }
   body {
     @apply bg-paper text-ink font-sans antialiased;
-    font-size: 14px;
-    line-height: 1.5;
+    /* Page text; the sidebar sets its own (shell.css, the scale). */
+    font-size: var(--text);
+    line-height: var(--leading);
   }
   svg {
     flex: none;

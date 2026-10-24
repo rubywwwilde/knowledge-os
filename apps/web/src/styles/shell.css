@@ -14,8 +14,17 @@
   --side-width: 248px;
 
   /* The scale. An object's page, a type's page and the Library draw everything with these, and
-     nothing else: two heights, one title height, two text sizes, five neutral tones (ink, muted,
+     nothing else: two heights, one title height, four text sizes, five neutral tones (ink, muted,
      track, segment, hairline) and one outline.
+
+     Text has four sizes, named for what the text does, each with its line height (Ruby, MAR-122):
+     the title; a section's heading, such as "Properties" on a type's Settings tab; page text, anything on the page you read or edit, including a type shown as a
+     tag, since a type is an object like any other; and small text, everything around or about
+     it: the sidebar, the breadcrumb, the tabs, table headers, counts, keys, hints, errors, group
+     labels. Colour and weight tell kinds of text apart within a size; a
+     size only changes between these four. The title is twice page text. The one exception is
+     the logo's letter, sized as an icon. Line heights show only where text wraps; a control's
+     fixed height centres its line.
 
      Corners, as in Craft: a radius is a quarter of the height, and a box that holds elements has
      their radius plus the space around them, so corners are concentric. A compact element tight
@@ -32,8 +41,14 @@
   --inset: 4px; /* a track around the segments on it */
   --r-track: calc(var(--r) + var(--inset));
   --r-nested: calc(var(--r) - var(--inset));
-  --text: 15px; /* names, values, options, buttons, tabs */
-  --text-s: 13px; /* the type tag, keys, a list's group label, a detail after a name */
+  --text-title: 32px; /* the page title */
+  --leading-title: 36px;
+  --text-heading: 20px; /* a section's heading (h2) */
+  --leading-heading: 28px;
+  --text: 16px; /* page text: names, values, options, menus, buttons, sentences */
+  --leading: 24px;
+  --text-s: 14px; /* small: the sidebar, breadcrumb, tabs, headers, keys, hints, details */
+  --leading-s: 20px;
   /* The sheet's name column, as in Notion's page properties: wide enough for a long name, a
      share of the row between, and never so wide that values lose most of it. 168px holds
      "Reading status" with its icon; 272px about 28 letters. On the 860px page the share is
@@ -217,6 +232,8 @@
     flex-direction: column;
     padding: 12px 10px 10px;
     background: var(--side);
+    font-size: var(--text-s);
+    line-height: var(--leading-s);
   }
   .kos-workspace {
     display: flex;
@@ -237,6 +254,7 @@
     border-radius: 6px;
     background: var(--ink);
     color: var(--paper);
+    /* The one size off the scale: the letter is the logo's icon, not text. */
     font-size: 12px;
     font-weight: 700;
   }
@@ -244,8 +262,8 @@
   /* The switch: a track with a raised segment for the current choice. A type's page, the
      Library and the sidebar's section switcher all draw it this way, with the app's original
      switch sizes (Ruby preferred them): 26px segments, 3px inside the track, whose 9px corners
-     are their 6px plus that inset. The text is the size of its surroundings: 13.5px in the
-     tabs, the sidebar's own in the switcher. Every segment has the same weight, so a label
+     are their 6px plus that inset. The text is the size of its surroundings: small text, in
+     the tabs and in the sidebar's switcher. Every segment has the same weight, so a label
      doesn't change width when it becomes current. In the sidebar, only the unavailable Quarries
      icon sits on the track.
 
@@ -378,7 +396,6 @@
   }
   .kos-group {
     margin: 18px 8px 4px;
-    font-size: 12.5px;
     font-weight: 500;
     color: var(--muted);
   }
@@ -391,7 +408,6 @@
     padding: 0 9px;
     border-radius: 6px;
     color: var(--muted);
-    font-size: 13px;
   }
   .kos-theme:hover {
     background: var(--side-hover);
@@ -417,7 +433,8 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    font-size: 13.5px;
+    font-size: var(--text-s);
+    line-height: var(--leading-s);
   }
   .kos-crumbs li {
     display: flex;
@@ -475,14 +492,15 @@
   }
 
   .kos-title {
-    font-size: 32px;
-    line-height: 1.15;
+    font-size: var(--text-title);
+    line-height: var(--leading-title);
     font-weight: 650;
     letter-spacing: -0.02em;
     color: var(--ink);
   }
   .kos-h2 {
-    font-size: 15px;
+    font-size: var(--text-heading);
+    line-height: var(--leading-heading);
     font-weight: 600;
     color: var(--ink);
   }
@@ -496,7 +514,8 @@
   }
   .kos-hint {
     margin-top: 8px;
-    font-size: 13px;
+    font-size: var(--text-s);
+    line-height: var(--leading-s);
     color: var(--muted);
   }
   .kos-empty {
@@ -527,7 +546,8 @@
   }
   .kos-error {
     margin-top: 8px;
-    font-size: 13px;
+    font-size: var(--text-s);
+    line-height: var(--leading-s);
     color: var(--danger);
   }
 
@@ -543,19 +563,27 @@
   .kos-tile-sm { width: 18px; height: 18px; border-radius: 5px; }
   .kos-tile-md { width: 22px; height: 22px; border-radius: 6px; }
   .kos-tile-lg { width: 44px; height: 44px; border-radius: 11px; }
+  /* An object of `#thing` and a system type such as `#date` have no family: the tile is the
+     track, its mark in muted ink. */
+  .kos-tile-object:not([data-family]),
+  .kos-tile-system {
+    background: var(--track);
+    color: var(--muted);
+  }
   /* A long name is cut with an ellipsis; the chip never grows past its container. */
   .kos-chip {
     display: inline-block;
     min-width: 0;
     max-width: 100%;
-    height: 22px;
-    padding: 0 7px;
-    border-radius: 5px;
+    height: var(--h-s);
+    padding: 0 var(--pad-s);
+    border-radius: var(--r-s);
     background: var(--fam-tint);
     color: var(--fam-ink);
-    font-size: 13px;
+    font-size: var(--text);
     font-weight: 500;
-    line-height: 22px;
+    /* The chip's height, so its one line is centred; not the text's leading. */
+    line-height: var(--h-s);
     vertical-align: middle;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -646,43 +674,143 @@
   .kos-fact-label {
     width: 84px;
     flex: none;
-    font-size: 13px;
+    font-size: var(--text-s);
     color: var(--muted);
   }
 
-  /* Tables: header cells with a small icon, as in Tana and Craft, hairline rows. */
-  .kos-objects,
-  .kos-grid {
-    width: 100%;
+  /* Tables (src/dataTable.tsx): header cells with a small icon, as in Tana and Craft. A table
+     is as wide as its columns and never narrower than the page; wider, it scrolls on its own,
+     as Notion's do. */
+  .kos-table-scroll {
     margin-top: 28px;
-    border-collapse: collapse;
+    overflow-x: auto;
+  }
+  .kos-grid {
     text-align: left;
   }
-  .kos-objects th,
   .kos-grid th {
+    position: relative;
     height: 34px;
-    padding: 0 12px 0 0;
+    padding: 0;
     border-bottom: 1px solid var(--line);
-    font-size: 13px;
+    font-size: var(--text-s);
     font-weight: 500;
     color: var(--muted);
   }
+  /* A header's icon starts at the row inset, so in the Types tree it sits in the arrow column. */
   .kos-th {
-    display: inline-flex;
+    display: flex;
     align-items: center;
     gap: 6px;
+    width: 100%;
+    height: 30px;
+    padding: 0 var(--row-inset);
+    border-radius: 6px;
+    font: inherit;
+    color: inherit;
+    text-align: left;
   }
-  .kos-objects-empty {
-    padding: 14px 0;
-    border-bottom: 1px solid var(--line);
+  .kos-th > svg {
+    flex: none;
+  }
+  /* A header that opens the column's menu, quiet as a disclosure arrow until pointed at. */
+  .kos-th-button {
+    cursor: pointer;
+    transition: color 120ms, background-color 120ms;
+  }
+  .kos-th-button:is(:hover, [data-expanded]) {
+    background: var(--track);
+    color: var(--ink);
+  }
+  .kos-th-button:focus-visible {
+    outline-offset: -2px;
+  }
+  .kos-th-sort {
+    color: var(--ink);
+  }
+  /* A column's right edge: a line shows while it's pointed at, dragged or focused. It straddles
+     the edge, so it can be caught from either side. */
+  .kos-resizer {
+    position: absolute;
+    top: 4px;
+    right: -4px;
+    bottom: 4px;
+    z-index: 1;
+    width: 8px;
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .kos-resizer::after {
+    content: "";
+    position: absolute;
+    inset: 0 3px;
+    border-radius: 1px;
+    transition: background-color 120ms;
+  }
+  .kos-resizer:is(:hover, :focus-visible, .kos-resizing)::after {
+    background: var(--focus);
+  }
+  .kos-resizer:focus-visible {
+    outline: none;
+  }
+  /* The columns menu, in the space after the last column. It shows how many are hidden by
+     looking pressed while any are. */
+  .kos-th-end {
+    text-align: right;
+  }
+  .kos-th-columns {
+    display: inline-grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    margin-right: 4px;
+    border-radius: 6px;
     color: var(--muted);
+    transition: color 120ms, background-color 120ms;
+  }
+  .kos-th-columns:is(:hover, [data-expanded], .kos-th-columns-hiding) {
+    background: var(--track);
+    color: var(--ink);
+  }
+  .kos-th-columns:focus-visible {
+    outline-offset: -2px;
+  }
+
+  /* A column's menu, and the columns menu: the picker's options on a floating sheet of paper.
+     The option under the pointer or reached with the arrow keys is raised, as a marked option is. */
+  .kos-menu {
+    min-width: 200px;
+    padding: var(--inset);
+    border-radius: var(--r-track);
+    background: var(--paper);
+    box-shadow: var(--outline), 0 12px 32px -8px color-mix(in srgb, #1e2024 28%, transparent);
+    font-size: var(--text);
+    transform-origin: var(--kb-menu-content-transform-origin);
+  }
+  .kos-menu:focus-visible,
+  .kos-menu-item:focus-visible {
+    outline: none;
+  }
+  .kos-menu-item[data-disabled] {
+    cursor: default;
+  }
+  .kos-menu-item[data-highlighted] {
+    background: var(--segment);
+    box-shadow: var(--raised);
+    color: var(--ink);
+  }
+  .kos-menu-rule {
+    margin: var(--inset) calc(var(--pad) - var(--inset));
+    border: 0;
+    border-top: 1px solid var(--hairline);
   }
 
   /* The Library. The tabs are glass segments (above); a tab's count stays muted when the tab
      is current. */
   .kos-tabs {
     margin-top: 24px;
-    font-size: 13.5px;
+    font-size: var(--text-s);
+    line-height: var(--leading-s);
   }
   .kos-tab {
     transition: color 120ms;
@@ -700,8 +828,8 @@
     margin-top: 28px;
     max-width: 60ch;
   }
-  /* The Types table follows the tabs more closely than a table follows a title. */
-  .kos-tabs + .kos-grid {
+  /* A table follows the tabs more closely than it follows a title. */
+  .kos-tabs + .kos-table-scroll {
     margin-top: 16px;
   }
   .kos-tabs + .kos-section {
@@ -881,17 +1009,15 @@
       opacity: 1;
     }
   }
-  /* Fixed columns, so a long name or parent can't push the others off the page: names and
-     parents are cut with an ellipsis instead. The name takes what is left. */
+  /* Fixed columns, at the widths the table gives them, so a long name or parent can't push the
+     others off the page: names and parents are cut with an ellipsis instead. The space after
+     the last column takes what is left. */
   .kos-grid {
     table-layout: fixed;
   }
-  .kos-col-parent {
-    width: 30%;
-  }
   /* Rows are drawn like the glass segments of the tabs above, not as hairline table rows:
      no lines between them, and the row under the pointer gets the segments' well fill with
-     rounded ends. Rows are 2px apart, the segments' gap, so two fills never touch. Every row
+     rounded ends. Rows are 2px apart, the segments' gap, so two fills never touch. Every cell
      is inset 6px, so a fill starts a little before the arrow instead of at its edge; the
      header is inset the same, so its icon stays in the arrow column. The header keeps its one
      line, which tells the column names from the rows. */
@@ -900,12 +1026,9 @@
     border-collapse: separate;
     border-spacing: 0 2px;
   }
-  .kos-grid th:first-child {
-    padding-left: var(--row-inset);
-  }
   .kos-grid td {
     height: 36px;
-    padding: 0 12px 0 0;
+    padding: 0 var(--row-inset);
     vertical-align: middle;
   }
   .kos-grid td:first-child {
@@ -940,31 +1063,31 @@
     background: var(--danger-soft);
   }
 
-  /* The objects on a type's page: the grid's rows, without the tree's columns. A name is a link
-     to the object's page. */
-  .kos-object-grid td:first-child {
-    padding-left: var(--row-inset);
-  }
-  .kos-object-link {
-    display: flex;
-    align-items: center;
-    height: 36px;
-    font-weight: 500;
-    color: var(--ink);
-  }
-  .kos-object-link:hover {
-    text-decoration: underline;
-    text-underline-offset: 3px;
-  }
-  .kos-muted-cell {
-    color: var(--muted);
-    font-size: 13px;
-  }
-  .kos-object-grid .kos-name-cell {
-    margin-left: 0;
-  }
+  /* The objects on a type's page: the grid's rows, without the tree's columns. A field's cell
+     holds its values as the object's page does, wrapping onto more lines when there are many,
+     so a row grows rather than hiding a value. Each value is a control and starts at the cell's
+     edge, so its text lines up with the header's. An empty field's "Empty" shows only on the
+     row under the pointer or with focus, as Notion's cells do, and stays as wide as the cell,
+     so a press anywhere in it adds a value. */
   .kos-new.kos-new-object {
     padding-left: var(--row-inset);
+  }
+  .kos-grid td.kos-values-cell {
+    padding: 2px 0;
+  }
+  .kos-cell-values {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    font-size: var(--text);
+  }
+  .kos-cell-values > .kos-value-add-empty {
+    color: transparent;
+  }
+  .kos-row:is(:hover, :focus-within) .kos-cell-values > .kos-value-add-empty {
+    color: var(--muted);
   }
 
   /* An object's page (src/objectPage.tsx and src/fields.tsx): the title, the type as a tag under
@@ -989,7 +1112,7 @@
     border-radius: var(--r-s);
     background: var(--fam-tint, var(--track));
     color: var(--fam-ink, var(--ink-2));
-    font-size: var(--text-s);
+    font-size: var(--text);
     font-weight: 500;
     transition: box-shadow 120ms;
   }
@@ -1026,7 +1149,7 @@
   .kos-sheet,
   .kos-new-field-holder {
     font-size: var(--text);
-    line-height: 20px;
+    line-height: var(--leading);
   }
   .kos-sheet-group {
     display: flex;
@@ -1079,9 +1202,8 @@
     }
   }
 
-  /* A value. An object is its type's tile and its name, a link to its page; a number or a date
-     is its text. Either is a control, so it raises under the pointer like a field's name. An
-     object with no type yet has an empty tile, drawn as a track. */
+  /* A value. An object is its tile and its name, a link to its page; a number or a date is its
+     text. Either is a control, so it raises under the pointer like a field's name. */
   .kos-ref,
   .kos-literal {
     position: relative;
@@ -1102,14 +1224,6 @@
     text-decoration: underline;
     text-decoration-color: var(--hairline);
     text-underline-offset: 3px;
-  }
-  .kos-tile-slot.kos-tile-slot-xs {
-    width: 16px;
-    height: 16px;
-    border: 0;
-    border-radius: 4px;
-    background: var(--track);
-    box-shadow: var(--outline);
   }
   /* A value in the trash says so in words, "In trash", with its name and tile faded. */
   .kos-ref-trashed {
@@ -1182,12 +1296,12 @@
       opacity: 0;
     }
     :is(.kos-ref, .kos-literal):is(:hover, :focus-within) > .kos-value-x,
-    .kos-type-field:is(:hover, :focus-within) .kos-value-remove,
-    .kos-sheet-row:is(:hover, :focus-within) .kos-value-add {
+    .kos-props-row:is(:hover, :focus-within) .kos-value-remove,
+    :is(.kos-sheet-row, .kos-row):is(:hover, :focus-within) .kos-value-add {
       opacity: 1;
     }
   }
-  /* "+ Add field", the sheet's last line: a field's name in waiting, as wide as the name column,
+  /* "+ Add property", the sheet's last line: a field's name in waiting, as wide as the name column,
      its `+` where a field's icon goes. */
   .kos-sheet-new {
     width: var(--label-column);
@@ -1278,7 +1392,7 @@
 
      Once the name has text, the values column opens into the chooser: a track with a search on
      its top line, what the field can hold below it, and a footer saying what finishing makes.
-     The footer's buttons are a small switch: Cancel plain, "Create field" raised, because it is
+     The footer's buttons are a small switch: Cancel plain, "Create property" raised, because it is
      what Enter and leaving the row do. */
   .kos-new-field-holder {
     container-type: inline-size;
@@ -1406,50 +1520,176 @@
     }
   }
 
-  /* The fields on a type's Settings tab (TypeFields in src/fields.tsx): one per line, as on an
-     object's page, with what it holds and where it comes from, and a remove button that shows
-     on hover and focus. They hang --pad out of the column, so their icons line up with the
-     heading. */
-  .kos-type-fields {
+  /* A type's properties, on its Settings tab (TypeProperties in src/fields.tsx): the type's line
+     of descent, each type's tile and name, a label rather than a heading, then its card. A line
+     in the family's ink, faint, runs down the tile column from 4px under one tile to 4px above
+     the next (the 18px tile sits centred in the head). The heading and the tiles start at the
+     column's edge; the cards start after the line, where the type's name does.
+
+     A card is a pale wash of the family's tint, edged in its ink, faint: one surface holding the
+     type's properties as rows of the object page's sheet, then "+ Add property" as the last
+     line, as wide as the rows. Under the pointer a row, or that line, takes the full tint, as
+     the tile has. A row's values column names the type its values have, where a value's text
+     goes on an object's page. A column at the right end holds the remove button, and the new
+     property's chooser ends before it, where the rows' types do. */
+  .kos-lineage-title {
+    margin-bottom: 12px;
+  }
+  .kos-lineage {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    margin: 12px calc(-1 * var(--pad)) var(--inset);
-    font-size: var(--text);
   }
-  .kos-type-field {
+  .kos-lineage-step {
+    position: relative;
+    padding-bottom: 20px;
+  }
+  .kos-lineage-step:last-child {
+    padding-bottom: 0;
+  }
+  .kos-lineage-step:not(:last-child)::before {
+    content: "";
+    position: absolute;
+    top: calc((var(--h-s) + 18px) / 2 + 4px);
+    bottom: calc(4px - (var(--h-s) - 18px) / 2);
+    left: 8px;
+    width: 2px;
+    border-radius: 1px;
+    background: color-mix(in srgb, var(--fam-ink) 30%, transparent);
+  }
+  .kos-lineage-head {
     display: flex;
     align-items: center;
     gap: 8px;
-    height: var(--h);
-    padding: 0 var(--pad);
+    height: var(--h-s);
+    margin-bottom: 6px;
+  }
+  .kos-lineage-type {
+    min-width: 0;
+    overflow: hidden;
+    border-radius: var(--r-nested);
+    color: var(--ink-2);
+    font-size: var(--text);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kos-lineage-link:hover,
+  a.kos-props-type:hover {
+    text-decoration: underline;
+    text-decoration-color: var(--hairline);
+    text-underline-offset: 3px;
+  }
+  .kos-props-card {
+    container-type: inline-size;
+    display: flex;
+    flex-direction: column;
+    margin-left: 26px;
+    border-radius: var(--r-track);
+    background: color-mix(in srgb, var(--fam-tint) 45%, var(--paper));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fam-ink) 14%, transparent);
+    font-size: var(--text);
+    line-height: var(--leading);
+  }
+  .kos-props-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--inset) var(--inset) 0;
+  }
+  .kos-props-row {
+    border-radius: var(--r);
+    color: var(--muted);
+    transition: background-color 120ms, color 120ms;
+  }
+  .kos-props-row:is(:hover, :focus-within) {
+    background: var(--fam-tint);
     color: var(--ink);
   }
-  .kos-type-field > svg {
+  .kos-props-name {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    height: var(--h);
+    padding: 0 var(--pad);
+  }
+  .kos-props-name > svg {
+    flex: none;
+  }
+  .kos-props-values {
+    display: flex;
+    align-items: center;
+    gap: var(--inset);
+    min-width: 0;
+    height: var(--h);
+  }
+  .kos-props-takes {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+    padding: 0 var(--pad);
+    font-size: var(--text);
+  }
+  .kos-props-type {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--fam-ink);
+    font-weight: 500;
+  }
+  .kos-props-system {
+    color: var(--ink-2);
+  }
+  .kos-props-values > .kos-value-remove,
+  .kos-props-end {
+    flex: none;
+    width: var(--h-s);
+    margin: 0 var(--inset) 0 0;
+  }
+  /* The remove button darkens the row's tint rather than laying grey on it. */
+  .kos-props-values > .kos-value-remove:is(:hover, :focus-visible) {
+    background: color-mix(in srgb, var(--fam-ink) 10%, transparent);
+  }
+  .kos-props-foot {
+    display: flex;
+    padding: 2px var(--inset) var(--inset);
+  }
+  .kos-props-card > .kos-props-foot:first-child {
+    padding: var(--inset);
+  }
+  .kos-props-foot > .kos-add {
+    flex: 1 1 100%;
+    background: none;
+    box-shadow: none;
     color: var(--muted);
   }
-  /* The name takes the sheet's name column, so what it holds starts where an object's page puts
-     a value's text: the column, the gap and the value's padding, less this row's padding, the
-     icon and the two gaps beside the name. */
-  .kos-type-field > .kos-truncate {
-    flex: none;
-    width: calc(var(--label-column) + var(--pad) - 16px - 2 * 8px);
+  .kos-props-foot > .kos-add:is(:hover, :focus-visible) {
+    background: var(--fam-tint);
+    box-shadow: none;
+    color: var(--ink);
   }
-  .kos-type-field > .kos-picker-detail {
-    margin-left: 0;
+  /* Keyboard focus is a ring inside the line, as on .kos-new. */
+  .kos-props-foot > .kos-add:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
   }
-  .kos-type-field > .kos-picker-detail + .kos-picker-detail {
-    margin-left: 12px;
+  .kos-props-foot > .kos-new-field-holder {
+    flex: 1 1 100%;
+    min-width: 0;
   }
-  .kos-type-field > .kos-value-remove {
-    margin-left: 4px;
+  .kos-props-foot .kos-new-field {
+    margin-top: 0;
   }
-  .kos-section > .kos-add,
-  .kos-section > .kos-new-field-holder {
-    margin-left: calc(-1 * var(--pad));
+  .kos-props-foot .kos-new-field > .kos-sheet-values {
+    padding-right: calc(var(--h-s) + 2 * var(--inset));
   }
-  .kos-section > .kos-add {
-    width: var(--label-column);
+  @container (max-width: 480px) {
+    .kos-props-values {
+      padding: 0 0 var(--inset) var(--pad);
+    }
   }
 
   /* The picker (src/picker.tsx): a value's track in the values column, the text you type on its

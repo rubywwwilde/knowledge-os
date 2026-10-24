@@ -113,15 +113,15 @@ This is the one event that comes from neither of teloi's event sets. Teloi sets 
 | Create a type | `ObjectCreated` with type `#type` |
 | Move a type | `TypeSupertypeChanged` |
 | Create a relation class | `ObjectCreated` with both places, then a link of *expected types* per expected type |
-| Add a field to a type | a link of *fields* |
-| Reorder a type's fields | `RelationMoved` on the *fields* relation |
-| Remove a field from a type | `ObjectTrashed` on the *fields* relation |
-| Add an empty extra field to an object | a link of *fields* between the property and the object |
-| Reorder an object's extra fields | a link of *fields* for each extra field of the object without one, at its current position, then `RelationMoved` on the moved field's record |
+| Add a property to a type | a link of *fields* |
+| Reorder a type's properties | `RelationMoved` on the *fields* relation |
+| Remove a property from a type | `ObjectTrashed` on the *fields* relation |
+| Add an empty extra property to an object | a link of *fields* between the property and the object |
+| Reorder an object's extra properties | a link of *fields* for each extra property of the object without one, at its current position, then `RelationMoved` on the moved property's record |
 | Change a property's expected types | a link of *expected types*, or `ObjectTrashed` on one |
 | Add a value | `ObjectCreated` for a new text object, or for a number or date that doesn't exist yet, then a link |
 | Reorder values | `RelationMoved` |
-| Remove a value | `ObjectTrashed` on the relation; if it was the last value of an extra field without a record, first a link of *fields* at the field's current position |
+| Remove a value | `ObjectTrashed` on the relation; if it was the last value of an extra property without a record, first a link of *fields* at the property's current position |
 | Trash or restore anything | `ObjectTrashed` or `ObjectRestored` |
 
 ## Where teloi's events went

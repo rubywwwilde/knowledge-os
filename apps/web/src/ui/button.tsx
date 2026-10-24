@@ -21,8 +21,8 @@ export const buttonVariants = cva({
       ghost: "text-muted hover:bg-hover hover:text-ink"
     },
     size: {
-      default: "h-8 rounded-control px-3 text-[13.5px]",
-      sm: "h-7 rounded-control px-2 text-[13px]"
+      default: "h-8 rounded-control px-3 text-[length:var(--text-s)]",
+      sm: "h-7 rounded-control px-2 text-[length:var(--text-s)]"
     }
   },
   defaultVariants: {
