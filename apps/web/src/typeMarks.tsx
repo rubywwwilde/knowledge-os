@@ -6,9 +6,11 @@
 // An object's tile is a type's tile with a page in place of the `#`: the same square in its
 // type's family colour, so a book shows it belongs with `#books`, but never to be taken for a
 // type. An object with no type yet (`#thing`) has no family, so its tile is neutral.
-import type { Type } from "./schema.ts"
+import { type Type, typeById } from "./schema.ts"
 import { A } from "@solidjs/router"
 import { FileText, Hash } from "lucide-solid"
+import { type JSX, Show } from "solid-js"
+import { expectedTypeOf, valueKindOf } from "./objects.ts"
 import { typePath } from "./paths.ts"
 import { rootOf } from "./typeTree.ts"
 
@@ -58,6 +60,69 @@ export function ObjectTile(props: { readonly type: Type | undefined; readonly si
     >
       <FileText size={ICON_SIZE[props.size]} stroke-width={2.2} />
     </span>
+  )
+}
+
+// The type a property's values have, as its tile and name: the property's expected type, in its
+// family's colours, or else the system type the web app gives them, `#date`, `#number`, or
+// `#thing` for any object, neutral. Wherever a property is shown with what it holds (the Settings
+// cards, the new-property chooser), this is how. With `link`, a type people made links to its
+// page; system types have none.
+export function ValueTypeMark(props: { readonly propertyId: string; readonly link?: boolean }): JSX.Element {
+  const kind = () => valueKindOf(props.propertyId)
+  const expected = () => {
+    const id = kind() === "objects" ? expectedTypeOf(props.propertyId) : undefined
+    return id === undefined ? undefined : typeById(id)
+  }
+  const systemName = () => ({ dates: "date", numbers: "number", objects: "thing" })[kind()]
+  return <TypeMark type={expected()} systemName={systemName()} link={props.link} />
+}
+
+// An object's type, as its tile and name: the object's first type people made, or `#thing`,
+// neutral, when it has none yet. The value picker shows it after an object's name.
+export function ObjectTypeMark(props: { readonly typeIds: ReadonlyArray<string> }): JSX.Element {
+  const type = () => {
+    const id = props.typeIds[0]
+    return id === undefined ? undefined : typeById(id)
+  }
+  return <TypeMark type={type()} systemName="thing" />
+}
+
+// A type as its tile and name, in its family's colours, or a system type's, neutral.
+function TypeMark(props: {
+  readonly type: Type | undefined
+  readonly systemName: string
+  readonly link?: boolean | undefined
+}): JSX.Element {
+  return (
+    <Show
+      when={props.type}
+      fallback={
+        <span class="kos-value-type kos-value-type-system">
+          <SystemTypeTile size="xs" />
+          <span class="sr-only">#</span>
+          {props.systemName}
+        </span>
+      }
+    >
+      {(type) => {
+        const content = () => (
+          <>
+            <TypeTile type={type()} size="xs" />
+            <span class="sr-only">#</span>
+            <span class="kos-truncate">{type().name}</span>
+          </>
+        )
+        return (
+          <Show
+            when={props.link === true}
+            fallback={<span class="kos-value-type" data-family={familyOf(type())}>{content()}</span>}
+          >
+            <A href={typePath(type().id)} class="kos-value-type" data-family={familyOf(type())}>{content()}</A>
+          </Show>
+        )
+      }}
+    </Show>
   )
 }
 

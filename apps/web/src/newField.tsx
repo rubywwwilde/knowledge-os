@@ -1,7 +1,8 @@
 // A new property, as a row in creation (docs/model.md, "Inline editing"): "+ Add property" puts it on
 // the page at once, with the cursor in its name, in the column where a field's name goes. Once
 // the name has text, the rest of the row opens into the chooser: a search at the top, what the
-// field can hold below it, and a footer that says what finishing makes.
+// field can hold below it, and a footer with Cancel and the button that makes it. The chooser
+// shows what finishing makes by what it marks, not in a sentence.
 //
 // - Typing a name suggests the properties that exist, so a second book's Author is the same
 //   Author. They show at the top of the chooser while the name has focus. Enter takes a suggestion
@@ -12,7 +13,7 @@
 //   takes the first type that matches; a new type is made only by moving to "New type", clicking
 //   it, or pressing Enter when no type matches. Backspace in the empty search goes back.
 // - Date and Number create the field at once.
-// - The footer says what finishing makes now. "Create property", Enter (except on Object, which
+// - The marked option is what finishing makes now. "Create property", Enter (except on Object, which
 //   opens the type search) and leaving the row all make it, except that leaving never makes a
 //   new type. With no name, leaving creates nothing. Escape, or "Cancel", takes the row away.
 import { Binary, Calendar, ChevronRight, CornerDownLeft, Link2, type LucideProps, Plus, Search } from "lucide-solid"
@@ -20,11 +21,9 @@ import { createMemo, createSignal, createUniqueId, For, type JSX, onMount, Show 
 import { Dynamic } from "solid-js/web"
 import { addField, createField, createTopType, matchesWords, properties, type ValueKind, valueKindOf } from "./objects.ts"
 import { type Type, types } from "./schema.ts"
-import { TypeTile } from "./typeMarks.tsx"
+import { TypeTile, ValueTypeMark } from "./typeMarks.tsx"
 
 const MAX_MATCHES = 8
-
-export const kindName: Record<ValueKind, string> = { objects: "objects", numbers: "numbers", dates: "dates" }
 
 // The order Ruby set: Object, Date, Number. Text comes with text values.
 const kinds: ReadonlyArray<{ readonly kind: ValueKind; readonly label: string }> = [
@@ -274,7 +273,7 @@ function NewField(props: { readonly targetId: string; readonly targetName: strin
   }
 
   // Leaving the row, not moving inside it, settles it: with no name it goes; otherwise it makes
-  // what the footer says, but never a new type, which needs a deliberate choice.
+  // what the chooser marks, but never a new type, which needs a deliberate choice.
   const onFocusOut = (event: FocusEvent) => {
     if (closed || pending() || (event.relatedTarget instanceof Node && row?.contains(event.relatedTarget))) return
     if (!revealed()) return closeRow()
@@ -285,7 +284,7 @@ function NewField(props: { readonly targetId: string; readonly targetName: strin
   onMount(() => nameInput?.focus())
 
   // A press on the footer's buttons or an option keeps focus where it is, so the suggestions don't
-  // close under the pointer and the plan stays the one the footer shows.
+  // close under the pointer and the plan stays the one the chooser marks.
   const keepFocus = (event: MouseEvent) => event.preventDefault()
 
   const optionId = (index: number) => `${id}-option-${index}`
@@ -392,7 +391,10 @@ function NewField(props: { readonly targetId: string; readonly targetName: strin
                       >
                         <KindIcon kind={valueKindOf(property.id)} />
                         <span class="kos-truncate">{property.name}</span>
-                        <span class="kos-picker-detail">{kindName[valueKindOf(property.id)]}</span>
+                        {/* Not a link: a press on the option takes the property. */}
+                        <span class="kos-option-type">
+                          <ValueTypeMark propertyId={property.id} />
+                        </span>
                       </li>
                     )}
                   </For>
@@ -431,7 +433,6 @@ function NewField(props: { readonly targetId: string; readonly targetName: strin
                 <p class="kos-chooser-empty">A property holds objects, dates or numbers.</p>
               </Show>
               <Footer
-                name={name().trim()}
                 plan={plan()}
                 enterFinishes={enterFinishes() && focused() !== null}
                 pending={pending()}
@@ -452,30 +453,10 @@ function NewField(props: { readonly targetId: string; readonly targetName: strin
   )
 }
 
-// What finishing makes, in words: "Author holds #people".
-function PlanSummary(props: { readonly name: string; readonly plan: Plan }): JSX.Element {
-  // Read in a function, so the words follow the plan as it changes.
-  const words = (): JSX.Element => {
-    const p = props.plan
-    if ("existing" in p) return <>Adds <strong>{p.existing.name}</strong>, a property that exists</>
-    const type = p.type
-    const holds = (): JSX.Element => {
-      if (p.kind === "dates") return "dates"
-      if (p.kind === "numbers") return "numbers"
-      if (type === undefined) return "any object"
-      if ("newName" in type) return <><strong>#{type.newName}</strong>, a new type</>
-      return <span class="kos-chooser-type"><TypeTile type={type} size="xs" /><strong>#{type.name}</strong></span>
-    }
-    return <><strong>{props.name}</strong> holds {holds()}</>
-  }
-  return <>{words()}</>
-}
-
-// The bottom of the chooser: what finishing makes now, Cancel, and the button that makes it. The
-// button shows the Enter key while Enter, where focus is, does what it does; on Object, Enter
-// opens the type search instead, so the key goes.
+// The bottom of the chooser: Cancel, and the button that makes what the chooser marks, at the
+// right end. The button shows the Enter key while Enter, where focus is, does what it does; on
+// Object, Enter opens the type search instead, so the key goes.
 function Footer(props: {
-  readonly name: string
   readonly plan: Plan
   readonly enterFinishes: boolean
   readonly pending: boolean
@@ -485,9 +466,6 @@ function Footer(props: {
 }): JSX.Element {
   return (
     <div class="kos-chooser-foot">
-      <p class="kos-chooser-summary" aria-live="polite">
-        <PlanSummary name={props.name} plan={props.plan} />
-      </p>
       <button type="button" class="kos-control" onMouseDown={props.keepFocus} onClick={props.cancel}>
         Cancel
         <kbd class="kos-key" aria-hidden="true">Esc</kbd>

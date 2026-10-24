@@ -17,7 +17,6 @@ import {
   addLiteral,
   addNewObject,
   addValue,
-  expectedTypeOf,
   individuals,
   isLiteral,
   matchesWords,
@@ -25,13 +24,12 @@ import {
   preferredValueIds,
   removeValue,
   renameObject,
-  typeTagOf,
   valueKindOf
 } from "./objects.ts"
-import { objectPath, typePath, typeSettingsPath } from "./paths.ts"
+import { objectPath, typeSettingsPath } from "./paths.ts"
 import { type Choice, Picker } from "./picker.tsx"
 import { type Type, typeById } from "./schema.ts"
-import { familyOf, ObjectTile, SystemTypeTile, TypeTile } from "./typeMarks.tsx"
+import { familyOf, ObjectTile, ObjectTypeMark, TypeTile, ValueTypeMark } from "./typeMarks.tsx"
 import { ancestorsOf } from "./typeTree.ts"
 
 const MAX_MATCHES = 8
@@ -218,7 +216,7 @@ export function FieldValues(props: {
       })().slice(0, MAX_MATCHES).map((object) => ({
         key: object.id,
         label: nameOf(object),
-        detail: typeTagOf(object),
+        detail: () => <ObjectTypeMark typeIds={object.typeIds} />,
         take: () => addValue(props.objectId, props.propertyId, object.id)
       })),
       { key: "create", label: `Create “${text}”`, fallback: true, take: () => addNewObject(props.objectId, props.propertyId, text) }
@@ -334,7 +332,9 @@ function PropertyLine(props: {
         </span>
       </dt>
       <dd class="kos-props-values">
-        <ValueType propertyId={props.propertyId} />
+        <span class="kos-props-takes">
+          <ValueTypeMark propertyId={props.propertyId} link />
+        </span>
         <Show when={props.relationId} fallback={<span class="kos-props-end" aria-hidden="true" />}>
           {(relationId) => (
             <button
@@ -350,38 +350,5 @@ function PropertyLine(props: {
         </Show>
       </dd>
     </div>
-  )
-}
-
-// The type a property's values have: its expected type, a link to that type's page, or else the
-// system type the web app gives them, `#date`, `#number`, or `#thing` for any object.
-function ValueType(props: { readonly propertyId: string }): JSX.Element {
-  const kind = () => valueKindOf(props.propertyId)
-  const expected = () => {
-    const id = kind() === "objects" ? expectedTypeOf(props.propertyId) : undefined
-    return id === undefined ? undefined : typeById(id)
-  }
-  const systemName = () => ({ dates: "date", numbers: "number", objects: "thing" })[kind()]
-  return (
-    <span class="kos-props-takes">
-      <Show
-        when={expected()}
-        fallback={
-          <span class="kos-props-type kos-props-system">
-            <SystemTypeTile size="xs" />
-            <span class="sr-only">#</span>
-            {systemName()}
-          </span>
-        }
-      >
-        {(type) => (
-          <A href={typePath(type().id)} class="kos-props-type" data-family={familyOf(type())}>
-            <TypeTile type={type()} size="xs" />
-            <span class="sr-only">#</span>
-            <span class="kos-truncate">{type().name}</span>
-          </A>
-        )}
-      </Show>
-    </span>
   )
 }

@@ -1376,23 +1376,14 @@
   .kos-option-more {
     margin-left: auto;
   }
-  .kos-option > .kos-truncate + .kos-picker-detail {
-    padding-left: 8px;
-  }
-  .kos-picker-detail {
-    flex: none;
-    margin-left: auto;
-    font-size: var(--text-s);
-    color: var(--muted);
-  }
 
   /* A new field (src/newField.tsx): a sheet row in creation. Its name is the name control, being
      typed in, so it is a track from the start. While it has focus, a `Tab` key sits at its
      right end, the end a field's settings will take.
 
      Once the name has text, the values column opens into the chooser: a track with a search on
-     its top line, what the field can hold below it, and a footer saying what finishing makes.
-     The footer's buttons are a small switch: Cancel plain, "Create property" raised, because it is
+     its top line, what the field can hold below it, and a footer with the buttons at its right
+     end. The footer's buttons are a small switch: Cancel plain, "Create property" raised, because it is
      what Enter and leaving the row do. */
   .kos-new-field-holder {
     container-type: inline-size;
@@ -1471,25 +1462,10 @@
   .kos-chooser-foot {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 2px;
     padding: var(--inset);
     border-top: 1px solid var(--hairline);
-  }
-  .kos-chooser-summary {
-    flex: 1;
-    min-width: 0;
-    padding-left: calc(var(--pad) - var(--inset));
-    color: var(--muted);
-  }
-  .kos-chooser-summary strong {
-    color: var(--ink);
-    font-weight: inherit;
-  }
-  .kos-chooser-type {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    vertical-align: bottom;
   }
   .kos-create:disabled {
     opacity: 0.6;
@@ -1505,13 +1481,8 @@
       grid-template-columns: minmax(0, 1fr);
       gap: var(--inset);
     }
-    .kos-chooser-summary {
-      flex-basis: 100%;
-      padding-block: 6px;
-    }
     .kos-chooser-foot {
       flex-wrap: wrap;
-      justify-content: flex-end;
     }
   }
   @media (hover: none) {
@@ -1574,7 +1545,7 @@
     white-space: nowrap;
   }
   .kos-lineage-link:hover,
-  a.kos-props-type:hover {
+  a.kos-value-type:hover {
     text-decoration: underline;
     text-decoration-color: var(--hairline);
     text-underline-offset: 3px;
@@ -1632,7 +1603,9 @@
     padding: 0 var(--pad);
     font-size: var(--text);
   }
-  .kos-props-type {
+  /* The type a property's values have (ValueTypeMark in src/typeMarks.tsx): its tile and name in
+     the family's ink, or a system type's neutral. */
+  .kos-value-type {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -1640,8 +1613,16 @@
     color: var(--fam-ink);
     font-weight: 500;
   }
-  .kos-props-system {
+  .kos-value-type-system {
     color: var(--ink-2);
+  }
+  /* A type at an option's right end: in the chooser's "Properties that exist" and in the value
+     picker. */
+  .kos-option-type {
+    display: flex;
+    min-width: 0;
+    margin-left: auto;
+    padding-left: 8px;
   }
   .kos-props-values > .kos-value-remove,
   .kos-props-end {

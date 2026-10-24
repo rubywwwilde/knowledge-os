@@ -18,12 +18,6 @@ export const objectById = (id: string): LakeObject | undefined => read((lake) =>
 export const isIndividual = (object: LakeObject): boolean =>
   object.typeIds.some((typeId) => typeId === SystemTypeId.thing || typeById(typeId) !== undefined)
 
-// The tag of an object's first type, such as "#books".
-export const typeTagOf = (object: LakeObject): string => {
-  const typeId = object.typeIds[0]
-  return `#${typeId === undefined ? "thing" : typeById(typeId)?.name ?? "thing"}`
-}
-
 // Every individual object, trash left out, in creation order.
 export const individuals = (): ReadonlyArray<LakeObject> => read((lake) => lake.elementsOf(SystemTypeId.thing)) ?? []
 

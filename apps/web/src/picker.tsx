@@ -14,8 +14,9 @@ export interface Choice {
   // Unique among the choices shown together.
   readonly key: string
   readonly label: string
-  // Said after the label, quieter, such as a type.
-  readonly detail?: string | undefined
+  // Drawn after the label, at the option's right end, such as the object's type as a tag. A
+  // function, so it is drawn only when the option is.
+  readonly detail?: (() => JSX.Element) | undefined
   // Marked when no choice's label is the text.
   readonly fallback?: boolean | undefined
   // Resolves to the refusal's message, or to undefined once done.
@@ -117,7 +118,7 @@ export function Picker(props: {
                 }}
               >
                 <span class="kos-truncate">{choice.label}</span>
-                <Show when={choice.detail}>{(detail) => <span class="kos-picker-detail">{detail()}</span>}</Show>
+                <Show when={choice.detail}>{(detail) => <span class="kos-option-type">{detail()()}</span>}</Show>
               </li>
             )}
           </For>
