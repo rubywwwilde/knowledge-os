@@ -14,14 +14,14 @@
     "@effect/platform-node": "catalog:",
     "@effect/sql-sqlite-node": "catalog:",
     "@knowledge-os/domain": "workspace:*",
+    "@knowledge-os/lake": "workspace:*",
+    "@livestore/adapter-node": "catalog:",
     "@livestore/common": "catalog:",
     "@livestore/sync-cf": "catalog:",
     "effect": "catalog:"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
-    "@knowledge-os/lake": "workspace:*",
-    "@livestore/adapter-node": "catalog:",
     "@livestore/livestore": "catalog:",
     "@types/node": "catalog:",
     "vitest": "catalog:"

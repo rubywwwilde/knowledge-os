@@ -2,22 +2,20 @@ import { NodeHttpServer, NodeRuntime, NodeServices } from "@effect/platform-node
 import { Config, Layer } from "effect"
 import { HttpRouter } from "effect/http"
 import { createServer } from "node:http"
-import * as Database from "./Database.ts"
-import { ApiRoutes } from "./Http.ts"
-import { Lake } from "./Lake.ts"
 import { McpRoutes } from "./Mcp.ts"
+import * as ServerLake from "./ServerLake.ts"
 import { SyncHistory } from "./SyncHistory.ts"
 import { SyncRoutes } from "./SyncServer.ts"
 
-const LakeLive = Lake.layerNoDeps.pipe(
-  Layer.provide(Database.layerConfig),
+// The sync history, and the server's copy of the Lake that syncs through it.
+// The copy has caught up with the history before the server takes requests.
+const LakeLive = ServerLake.layerConfig.pipe(
+  Layer.provideMerge(SyncHistory.layerConfig),
   Layer.provide(NodeServices.layer)
 )
 
-const SyncHistoryLive = SyncHistory.layerConfig.pipe(Layer.provide(NodeServices.layer))
-
-const ServerLive = HttpRouter.serve(Layer.mergeAll(ApiRoutes, McpRoutes, SyncRoutes)).pipe(
-  Layer.provide([LakeLive, SyncHistoryLive]),
+const ServerLive = HttpRouter.serve(Layer.mergeAll(McpRoutes, SyncRoutes)).pipe(
+  Layer.provide(LakeLive),
   Layer.provide(NodeHttpServer.layerConfig(createServer, {
     // Only this machine can connect: there is no authentication yet.
     host: Config.succeed("127.0.0.1"),

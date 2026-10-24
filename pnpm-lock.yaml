@@ -91,6 +91,12 @@ importers:
       '@knowledge-os/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@knowledge-os/lake':
+        specifier: workspace:*
+        version: link:../../packages/lake
+      '@livestore/adapter-node':
+        specifier: 'catalog:'
+        version: 0.5.0(@effect/opentelemetry@4.0.4(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.0.4))(@effect/platform-browser@4.0.4(effect@4.0.4))(@effect/platform-bun@4.0.4(effect@4.0.4))(@effect/platform-node-shared@4.0.4(effect@4.0.4))(@effect/platform-node@4.0.4(effect@4.0.4)(redis@6.3.0(@opentelemetry/api@1.9.0)))(@effect/vitest@4.0.4(effect@4.0.4)(vitest@5.0.4(@opentelemetry/api@1.9.0)(@types/node@24.19.2)(vite@8.3.4(@types/node@24.19.2)(jiti@2.7.0))))(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@standard-schema/spec@1.1.0)(effect@4.0.4)
       '@livestore/common':
         specifier: 'catalog:'
         version: 0.5.0(@effect/opentelemetry@4.0.4(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.0.4))(@effect/platform-browser@4.0.4(effect@4.0.4))(@effect/platform-bun@4.0.4(effect@4.0.4))(@effect/platform-node-shared@4.0.4(effect@4.0.4))(@effect/platform-node@4.0.4(effect@4.0.4)(redis@6.3.0(@opentelemetry/api@1.9.0)))(@effect/vitest@4.0.4(effect@4.0.4)(vitest@5.0.4(@opentelemetry/api@1.9.0)(@types/node@24.19.2)(vite@8.3.4(@types/node@24.19.2)(jiti@2.7.0))))(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@standard-schema/spec@1.1.0)(effect@4.0.4)
@@ -104,12 +110,6 @@ importers:
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.0.4(effect@4.0.4)(vitest@5.0.4(@opentelemetry/api@1.9.0)(@types/node@24.19.2)(vite@8.3.4(@types/node@24.19.2)(jiti@2.7.0)))
-      '@knowledge-os/lake':
-        specifier: workspace:*
-        version: link:../../packages/lake
-      '@livestore/adapter-node':
-        specifier: 'catalog:'
-        version: 0.5.0(@effect/opentelemetry@4.0.4(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.0.4))(@effect/platform-browser@4.0.4(effect@4.0.4))(@effect/platform-bun@4.0.4(effect@4.0.4))(@effect/platform-node-shared@4.0.4(effect@4.0.4))(@effect/platform-node@4.0.4(effect@4.0.4)(redis@6.3.0(@opentelemetry/api@1.9.0)))(@effect/vitest@4.0.4(effect@4.0.4)(vitest@5.0.4(@opentelemetry/api@1.9.0)(@types/node@24.19.2)(vite@8.3.4(@types/node@24.19.2)(jiti@2.7.0))))(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@standard-schema/spec@1.1.0)(effect@4.0.4)
       '@livestore/livestore':
         specifier: 'catalog:'
         version: 0.5.0(@effect/opentelemetry@4.0.4(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.0.4))(@effect/platform-browser@4.0.4(effect@4.0.4))(@effect/platform-bun@4.0.4(effect@4.0.4))(@effect/platform-node-shared@4.0.4(effect@4.0.4))(@effect/platform-node@4.0.4(effect@4.0.4)(redis@6.3.0(@opentelemetry/api@1.9.0)))(@effect/vitest@4.0.4(effect@4.0.4)(vitest@5.0.4(@opentelemetry/api@1.9.0)(@types/node@24.19.2)(vite@8.3.4(@types/node@24.19.2)(jiti@2.7.0))))(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@standard-schema/spec@1.1.0)(effect@4.0.4)

@@ -37,7 +37,7 @@ The device has to be online to open the app, because nothing keeps the page for 
 
 ## Data
 
-Knowledge OS is moving to LiveStore (MAR-117): every device keeps the history of changes and builds its tables from it. For now there are two separate Lakes: the web app's, which every browser syncs, and the old model's on the server, which MCP uses.
+Knowledge OS runs on LiveStore (MAR-117): every device keeps the history of changes and builds its tables from it. The browsers and the server each keep a copy of the one Knowledge Lake and sync it through the server.
 
 **The web app** runs `packages/lake` in the browser. LiveStore keeps the history and the tables in the browser's private file system (OPFS) for the page's origin, so `http://localhost:5173` has its own copy of the Lake, and every tab of it shares that copy. Clearing the site's data in the browser (Chrome: DevTools › Application › Storage › Clear site data) deletes this copy, with any changes it hasn't sent yet. A private window keeps the copy in memory only, and the app says so on every page.
 
@@ -45,13 +45,15 @@ Knowledge OS is moving to LiveStore (MAR-117): every device keeps the history of
 
 The server keeps the history of every store in `sync.sqlite` in the data directory, in the order the events reached it (`apps/server/src/SyncHistory.ts`). To try sync with two separate copies, open the web app in two browser profiles, or in a normal and a private window. Deleting `sync.sqlite` gives the server a new, empty history: LiveStore then shuts down the Lake in every browser that synced with the old one, without deleting that browser's copy, and the browser's site data has to be cleared before it syncs again.
 
-**The server and MCP** still keep the old model in one SQLite file, `knowledge-os.sqlite`, in the data directory, apart from the synced Lake. The data directory is `data/` at the repository root, which is gitignored. `DATA_DIR` sets another one; the server creates it on first start.
+**The server's copy.** The server is one more device: it keeps its own copy of the Lake on disk, in `lake/` in the data directory, and MCP works on that copy (`apps/server/src/ServerLake.ts`). The copy runs in the server process and syncs with the history directly, without a WebSocket. When the server starts, the copy first pulls everything the browsers sent while it was stopped, and only then does the server take requests. The copy sits in a directory named after the history's backend ID, so after `sync.sqlite` is deleted the copy starts afresh from the new history, and the old copy is deleted.
+
+The data directory is `data/` at the repository root, which is gitignored. `DATA_DIR` sets another one; the server creates it on first start.
 
 ```sh
 DATA_DIR=/tmp/demo-a pnpm dev
 ```
 
-To reset the server's data, stop the server and delete the data directory (`rm -r data`). The next start creates an empty database and an empty sync history; clear the site data of every browser that synced, as above.
+To reset the server's data, stop the server and delete the data directory (`rm -r data`). The next start creates an empty sync history and an empty copy of the Lake; clear the site data of every browser that synced, as above.
 
 Migrations live in `apps/server/src/Database.ts` and run on every start; each runs once. Never edit a migration that has been committed. Add a new one instead.
 
@@ -81,13 +83,13 @@ The MCP server is at `http://127.0.0.1:8100/mcp` while the server runs. Add it t
 claude mcp add --transport http knowledge-os http://127.0.0.1:8100/mcp
 ```
 
-Then start the server and, in Claude Code, ask for example "create the type resources and a subtype books" or "show me the schema". `claude mcp list` shows whether Claude Code can reach the server.
+Then start the server and, in Claude Code, ask for example "create the type books with an Author property for people, and add Dune by Frank Herbert" or "list my books". `claude mcp list` shows whether Claude Code can reach the server.
 
 The MCP endpoint refuses every request that carries an `Origin` header (HTTP 403). Browsers always send one, command-line clients such as Claude Code don't, so a web page can't call the tools.
 
-Every change made over MCP is logged with the channel `mcp` and the client name that Claude Code reports. MCP works on the server's store, not on the web app's Lake in the browser, until MCP moves to `packages/lake`.
+MCP works on the server's copy of the Lake, so an agent's change shows in every open web app, and a change made in a browser shows in the agent's next read. Every event an agent commits records the channel `mcp`, the client name that Claude Code reports, and the owner as the person it acted for.
 
-The tool inputs, success and error results, duplicate-name warnings, and retry rules are in [mcp-schema.md](mcp-schema.md).
+The tools, their inputs and results, refusals and retry rules are in [mcp-schema.md](mcp-schema.md).
 
 ## Checks
 

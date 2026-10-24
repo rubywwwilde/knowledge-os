@@ -1,7 +1,6 @@
 // The sync server's history of each store: every event a device has pushed, in
 // the one order the server gave them (docs/events.md, "How the history works").
-// It lives in its own SQLite file in the data directory, apart from the old
-// model's database, which goes once MCP moves to packages/lake.
+// It lives in its own SQLite file in the data directory.
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node"
 import { ServerAheadError } from "@livestore/common"
 import { EventSequenceNumber, LiveStoreEvent } from "@livestore/common/schema"
@@ -10,17 +9,18 @@ import {
   Crypto,
   DateTime,
   Effect,
-  FileSystem,
   Layer,
+  Option,
   Path,
   PubSub,
+  Ref,
   Schema,
   type Scope,
   Semaphore,
   Stream
 } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
-import * as Database from "./Database.ts"
+import * as DataDir from "./DataDir.ts"
 
 // Each migration runs once, in order. A committed migration is never edited.
 const migrations = SqliteMigrator.fromRecord({
@@ -56,6 +56,15 @@ export interface Received {
   readonly event: LiveStoreEvent.Global.Encoded
   readonly receivedAt: string
 }
+
+// Some events of a pull, in order, and how many stored events follow them.
+export interface Page {
+  readonly events: ReadonlyArray<Received>
+  readonly remaining: number
+}
+
+// Events per page of a pull, as in @livestore/sync-cf.
+const pageSize = 100
 
 const EventRow = Schema.Struct({
   seq_num: Schema.Number,
@@ -98,6 +107,12 @@ export class SyncHistory extends Context.Service<SyncHistory, {
   // The events appended to the store from now on, a batch at a time. The
   // subscription starts at once, so reading after it misses nothing.
   readonly subscribe: (storeId: string) => Effect.Effect<Stream.Stream<ReadonlyArray<Received>>, never, Scope.Scope>
+  // What a device pulls: the stored events after `after`, a page at a time,
+  // then, when `live`, every batch appended from then on. The first page comes
+  // even when it is empty: it tells the device it has caught up. The sync
+  // endpoint serves this to the browsers, and the server's own copy of the Lake
+  // pulls it directly (ServerLake.ts).
+  readonly pull: (storeId: string, after: number, live: boolean) => Stream.Stream<Page>
 }>()("knowledge-os/server/SyncHistory") {
   // The history on the SQL client the caller provides, migrated by the caller.
   static readonly layerNoDeps = Layer.effect(
@@ -176,7 +191,32 @@ export class SyncHistory extends Context.Service<SyncHistory, {
         )
       })
 
-      return SyncHistory.of({ backendId, append, read, subscribe })
+      const pull = (storeId: string, after: number, live: boolean) =>
+        Stream.unwrap(Effect.gen(function*() {
+          // Subscribed before reading, so an event appended while the pages
+          // are read comes too. `sent` drops the ones the pages already held.
+          const appendedLater = live ? yield* subscribe(storeId) : Stream.empty
+          const sent = yield* Ref.make(after)
+          const newer = (events: ReadonlyArray<Received>) =>
+            Ref.modify(sent, (last): [ReadonlyArray<Received>, number] => {
+              const fresh = events.filter(({ event }) => event.seqNum > last)
+              return [fresh, fresh.at(-1)?.event.seqNum ?? last]
+            })
+          const stored = Stream.paginate(undefined, () =>
+            Effect.gen(function*() {
+              const page = yield* read(storeId, yield* Ref.get(sent), pageSize)
+              yield* newer(page.events)
+              return [[page], page.remaining > 0 ? Option.some(undefined) : Option.none()] as const
+            }))
+          const later = appendedLater.pipe(
+            Stream.mapEffect(newer),
+            Stream.filter((events) => events.length > 0),
+            Stream.map((events): Page => ({ events, remaining: 0 }))
+          )
+          return Stream.concat(stored, later)
+        }))
+
+      return SyncHistory.of({ backendId, append, read, subscribe, pull })
     })
   )
 
@@ -189,10 +229,7 @@ export class SyncHistory extends Context.Service<SyncHistory, {
 
   // The history in the configured data directory, created on first start.
   static readonly layerConfig = Layer.unwrap(Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const dir = yield* Database.dataDir
-    yield* fs.makeDirectory(dir, { recursive: true })
-    return SyncHistory.layer(path.join(dir, "sync.sqlite"))
+    return SyncHistory.layer(path.join(yield* DataDir.ensured, "sync.sqlite"))
   }))
 }

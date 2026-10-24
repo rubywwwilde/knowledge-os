@@ -1,15 +1,18 @@
-// The MCP endpoint, spoken to the way an MCP client such as Claude Code does:
-// JSON-RPC over HTTP POST with a session header.
+// The MCP endpoint on the server's copy of the Lake, spoken to the way an MCP
+// client such as Claude Code does: JSON-RPC over HTTP POST with a session
+// header. A browser syncs through the same history.
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { GetSchema, operations } from "@knowledge-os/domain/Operations"
-import { AttachmentResult, PropertyResult, ReorderResult, SelectOption } from "@knowledge-os/domain/Property"
-import { Type } from "@knowledge-os/domain/Type"
-import { Effect, FileSystem, Layer, Path, Schema } from "effect"
+import { owner } from "@knowledge-os/lake/Caller"
+import { Lake } from "@knowledge-os/lake/Lake"
+import * as LakeStore from "@knowledge-os/lake/LakeStore"
+import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
+import { type Context, Effect, FileSystem, Layer, Predicate, Schema, type Scope } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
-import { ApiRoutes } from "./Http.ts"
 import { McpRoutes } from "./Mcp.ts"
-import { changeLog, lakeAt } from "./testing.ts"
+import * as ServerLake from "./ServerLake.ts"
+import type { SyncHistory } from "./SyncHistory.ts"
+import { browser, eventually, freshHistory, serverCopy, syncEndpoint } from "./testing.ts"
 
 const JsonRpcResponse = Schema.Struct({
   result: Schema.optional(Schema.Unknown),
@@ -23,11 +26,7 @@ const ToolResult = Schema.Struct({
 const ToolList = Schema.Struct({
   tools: Schema.Array(Schema.Struct({
     name: Schema.String,
-    inputSchema: Schema.Struct({
-      type: Schema.Literals(["object"]),
-      additionalProperties: Schema.Boolean
-    }),
-    outputSchema: Schema.Unknown,
+    inputSchema: Schema.Struct({ type: Schema.Literals(["object"]), additionalProperties: Schema.Boolean }),
     annotations: Schema.Struct({
       readOnlyHint: Schema.Boolean,
       destructiveHint: Schema.Boolean,
@@ -36,13 +35,47 @@ const ToolList = Schema.Struct({
     })
   }))
 })
+const InvalidParams = Schema.Struct({ code: Schema.Literals([-32602]), message: Schema.String })
 
-// Starts the MCP endpoint on the database in `file` and returns a client function.
-const connect = Effect.fnUntraced(function*(file: string, clientName = "test-agent") {
+const ObjectView = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  typeIds: Schema.Array(Schema.String),
+  supertypeId: Schema.NullOr(Schema.String),
+  trashed: Schema.Boolean
+})
+const Property = Schema.Struct({ propertyId: Schema.String, name: Schema.String, expectedTypeIds: Schema.Array(Schema.String) })
+const PropertyWithValues = Schema.Struct({
+  ...Property.fields,
+  values: Schema.Array(Schema.Struct({ relationId: Schema.String, object: ObjectView }))
+})
+const ObjectDetails = Schema.Struct({
+  object: ObjectView,
+  properties: Schema.Array(PropertyWithValues),
+  extraProperties: Schema.Array(PropertyWithValues)
+})
+const CreatedProperty = Schema.Struct({ property: Property, partnerPropertyId: Schema.String })
+const AddedValue = Schema.Struct({ relationId: Schema.String, value: ObjectView })
+const Objects = Schema.Struct({ objects: Schema.Array(ObjectView) })
+const Types = Schema.Struct({ types: Schema.Array(ObjectView) })
+const Properties = Schema.Struct({ properties: Schema.Array(Property) })
+
+// The server as main.ts runs it, on a fresh history: its copy of the Lake on
+// disk, MCP on that copy, and the sync endpoint on a free port for browsers.
+const server = Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const history = yield* freshHistory
+  const copy = yield* serverCopy(history, yield* fs.makeTempDirectoryScoped(), yield* Effect.scope)
+  const port = yield* syncEndpoint(history)
+  return { history, copy, port }
+})
+
+// An MCP client named `clientName` on the server copy's services.
+const connect = Effect.fnUntraced(function*(context: Context.Context<Lake>, clientName = "test-agent") {
   const { handler } = yield* Effect.acquireRelease(
     Effect.sync(() =>
       HttpRouter.toWebHandler(
-        Layer.mergeAll(McpRoutes, ApiRoutes).pipe(Layer.provide([lakeAt(file), HttpServer.layerServices])),
+        McpRoutes.pipe(Layer.provide([Layer.succeedContext(context), HttpServer.layerServices])),
         { disableLogger: true }
       )
     ),
@@ -87,240 +120,206 @@ const connect = Effect.fnUntraced(function*(file: string, clientName = "test-age
     const response = yield* request("tools/call", { name, arguments: args })
     return yield* Schema.decodeUnknownEffect(ToolResult)(response.result)
   })
+  // A call that must succeed, with its result decoded.
+  const call = <S extends Schema.Top>(result: S) =>
+    Effect.fnUntraced(function*(name: string, args: object) {
+      const answer = yield* callTool(name, args)
+      assert.isFalse(answer.isError, `${name}: ${answer.content[0]?.text}`)
+      return yield* Schema.decodeUnknownEffect(result)(answer.structuredContent)
+    })
+  // A call that must be refused, with its message.
+  const refused = Effect.fnUntraced(function*(name: string, args: object) {
+    const answer = yield* callTool(name, args)
+    assert.isTrue(answer.isError, name)
+    assert.isUndefined(answer.structuredContent)
+    return answer.content[0]?.text ?? ""
+  })
+  // A call whose arguments the tool's schema rejects.
+  const invalid = Effect.fnUntraced(function*(name: string, args: object) {
+    const response = yield* request("tools/call", { name, arguments: args })
+    assert.isUndefined(response.result)
+    return yield* Schema.decodeUnknownEffect(InvalidParams)(response.error)
+  })
   const listTools = request("tools/list", {}).pipe(
     Effect.flatMap((response) => Schema.decodeUnknownEffect(ToolList)(response.result))
   )
-  const sendHttp = (name: string, body: object) =>
-    Effect.promise(() =>
-      handler(new Request(`http://127.0.0.1/api/${name}`, {
-        method: "POST",
-        headers: { host: "127.0.0.1:8100", "content-type": "application/json" },
-        body: JSON.stringify(body)
-      }))
-    )
-  return { post, request, callTool, listTools, sendHttp }
+  return { post, call, refused, invalid, listTools }
 })
 
-const withTempDatabase = <A, E, R>(test: (file: string) => Effect.Effect<A, E, R>) =>
-  Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-    return yield* test(path.join(yield* fs.makeTempDirectoryScoped(), "knowledge-os.sqlite"))
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+// The events the server's copy has pushed for its callers, leaving out the
+// built-in objects it created when it booted.
+const serverEvents = (history: SyncHistory["Service"]) =>
+  history.read(LakeStore.firstSpaceId, 0, 100_000).pipe(
+    Effect.map(({ events }) =>
+      events.map(({ event }) => event).filter((event) =>
+        event.clientId === ServerLake.clientId &&
+        !(Predicate.hasProperty(event.args, "channel") && event.args.channel === "system")
+      )
+    )
+  )
+
+const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Scope>) =>
+  effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+
+// Which tools only read, which only add, and which change nothing more when
+// repeated. The rest overwrite or remove.
+const readTools = ["get_object", "list_objects", "list_types", "get_properties"]
+const addingTools = ["create_object", "create_type", "create_property", "add_property", "add_value", "restore"]
+const repeatableTools = [...readTools, "add_property", "add_value", "rename", "set_type", "remove_value", "trash", "restore"]
+const allTools = [...readTools, ...addingTools, "rename", "set_type", "remove_value", "trash"]
 
 describe("MCP endpoint", () => {
-  it.effect("creates types, refuses a taken name, and logs mcp rows with the client name", () =>
-    withTempDatabase((file) =>
-      Effect.gen(function*() {
-        const mcp = yield* connect(file)
+  it.live("lists the tools with strict inputs and hints that say what each one does", () =>
+    live(Effect.gen(function*() {
+      const { copy } = yield* server
+      const mcp = yield* connect(copy.context)
+      const { tools } = yield* mcp.listTools
+      assert.deepStrictEqual(tools.map((tool) => tool.name).sort(), [...allTools].sort())
+      for (const tool of tools) {
+        assert.isFalse(tool.inputSchema.additionalProperties, tool.name)
+        assert.isFalse(tool.annotations.openWorldHint, tool.name)
+        assert.strictEqual(tool.annotations.readOnlyHint, readTools.includes(tool.name), tool.name)
+        assert.strictEqual(tool.annotations.destructiveHint, ![...readTools, ...addingTools].includes(tool.name), tool.name)
+        assert.strictEqual(tool.annotations.idempotentHint, repeatableTools.includes(tool.name), tool.name)
+      }
+    })), 60_000)
 
-        const tools = yield* mcp.listTools
-        assert.deepStrictEqual(tools.tools.map((tool) => tool.name).sort(), operations.map((operation) => operation.name).sort())
-        for (const tool of tools.tools) {
-          const operation = operations.find((operation) => operation.name === tool.name)
-          if (operation === undefined) return yield* Effect.die(`Unexpected MCP tool ${tool.name}`)
-          const output = Schema.toJsonSchemaDocument(operation.success)
-          const expectedOutput = Object.keys(output.definitions).length === 0
-            ? output.schema
-            : { ...output.schema, $defs: output.definitions }
-          assert.deepStrictEqual(tool.outputSchema, expectedOutput, `${tool.name} output schema`)
-          assert.isFalse(tool.inputSchema.additionalProperties, tool.name)
-          assert.isFalse(tool.annotations.openWorldHint, tool.name)
-          assert.strictEqual(tool.annotations.readOnlyHint, tool.name === "get_schema", tool.name)
-          assert.strictEqual(tool.annotations.idempotentHint, !["create_type", "create_property", "add_option"].includes(tool.name), tool.name)
-          assert.strictEqual(tool.annotations.destructiveHint, ![
-            "get_schema", "create_type", "create_property", "add_option", "attach_property"
-          ].includes(tool.name), tool.name)
-        }
+  it.live("shows an agent's changes in the browser and the browser's in MCP reads, recording the agent", () =>
+    live(Effect.gen(function*() {
+      const { copy, history, port } = yield* server
+      const mcp = yield* connect(copy.context)
+      const web = yield* browser(port)
+      const nameInBrowser = (id: string) =>
+        web(Lake.use((lake) => lake.get(id))).pipe(Effect.map((object) => object.name), Effect.orElseSucceed(() => ""))
 
-        const created = yield* mcp.callTool("create_type", { name: "resources" })
-        assert.notStrictEqual(created.isError, true)
-        const resources = yield* Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.String }))(
-          created.structuredContent
-        )
-        const books = yield* mcp.callTool("create_type", { name: "books", parentId: resources.id })
-        assert.notStrictEqual(books.isError, true)
+      const dune = yield* mcp.call(ObjectView)("create_object", { name: "Dune" })
+      assert.deepStrictEqual(dune.typeIds, [SystemTypeId.thing])
+      yield* eventually(Effect.map(nameInBrowser(dune.id), (name) => name === "Dune"))
+      yield* mcp.call(ObjectView)("rename", { id: dune.id, name: "Dune Messiah" })
+      yield* eventually(Effect.map(nameInBrowser(dune.id), (name) => name === "Dune Messiah"))
 
-        // The agent sees what exists, so it can correct itself.
-        const taken = yield* mcp.callTool("create_type", { name: "Books" })
-        assert.strictEqual(taken.isError, true)
-        assert.include(taken.content[0]?.text ?? "", "#books")
+      const solaris = yield* web(Lake.use((lake) => lake.createObject({ name: "Solaris" })))
+      yield* eventually(Effect.map(
+        mcp.call(Objects)("list_objects", {}),
+        ({ objects }) => objects.some((object) => object.id === solaris.id)
+      ))
+      assert.strictEqual((yield* mcp.call(ObjectDetails)("get_object", { id: solaris.id })).object.name, "Solaris")
 
-        const unknown = yield* mcp.callTool("rename_type", { id: "no-such-id", name: "x" })
-        assert.strictEqual(unknown.isError, true)
-        assert.include(unknown.content[0]?.text ?? "", "#resources")
+      const events = yield* serverEvents(history)
+      assert.deepStrictEqual(events.map((event) => event.name), ["v1.ObjectCreated", "v1.ObjectRenamed"])
+      for (const event of events) {
+        assert.deepInclude(event.args as object, { channel: "mcp", client: "test-agent", person: owner })
+      }
+    })), 60_000)
 
-        const rows = yield* changeLog.pipe(Effect.provide(lakeAt(file)))
-        assert.deepStrictEqual(rows.map((row) => [row.operation, row.channel, row.clientName]), [
-          ["create_type", "mcp", "test-agent"],
-          ["create_type", "mcp", "test-agent"]
-        ])
+  it.live("builds types, properties and values, and changes and removes them", () =>
+    live(Effect.gen(function*() {
+      const { copy } = yield* server
+      const mcp = yield* connect(copy.context)
+      const object = mcp.call(ObjectView)
+      const details = (id: string) => mcp.call(ObjectDetails)("get_object", { id })
+
+      const books = yield* object("create_type", { name: "books" })
+      assert.strictEqual(books.supertypeId, SystemTypeId.thing)
+      const people = yield* object("create_type", { name: "people" })
+      const novels = yield* object("create_type", { name: "novels", supertypeId: books.id })
+      const types = (yield* mcp.call(Types)("list_types", {})).types
+      assert.includeMembers(types.map((type) => type.id), [SystemTypeId.thing, books.id, people.id, novels.id])
+
+      const author = yield* mcp.call(CreatedProperty)("create_property", {
+        id: books.id, name: "Author", valueKind: "objects", expectedTypeId: people.id
       })
-    ))
+      assert.deepStrictEqual(author.property.expectedTypeIds, [people.id])
+      const published = yield* mcp.call(CreatedProperty)("create_property", { id: books.id, name: "Published", valueKind: "dates" })
+      const pages = yield* mcp.call(CreatedProperty)("create_property", { id: novels.id, name: "Pages", valueKind: "numbers" })
+      assert.deepStrictEqual(pages.property.expectedTypeIds, [SystemTypeId.number])
+      // A novel shows the properties books record, then its own.
+      assert.deepStrictEqual((yield* mcp.call(Properties)("get_properties", { typeId: novels.id })).properties.map((property) => property.name), [
+        "Author", "Published", "Pages"
+      ])
 
-  it.effect("runs the property workflow with stable IDs, warnings, provenance, ordering and no-op logging", () =>
-    withTempDatabase((file) =>
-      Effect.gen(function*() {
-        const mcp = yield* connect(file)
-        const type = Effect.fnUntraced(function*(name: string, parentId?: string) {
-          const result = yield* mcp.callTool("create_type", { name, ...(parentId === undefined ? {} : { parentId }) })
-          assert.notStrictEqual(result.isError, true)
-          return yield* Schema.decodeUnknownEffect(Type)(result.structuredContent)
-        })
-        const property = Effect.fnUntraced(function*(args: object) {
-          const result = yield* mcp.callTool("create_property", args)
-          assert.notStrictEqual(result.isError, true)
-          return yield* Schema.decodeUnknownEffect(PropertyResult)(result.structuredContent)
-        })
-        const resources = yield* type("resources")
-        const books = yield* type("books", resources.id)
-        const genresType = yield* type("genres")
-        const { property: published } = yield* property({ name: "Published", valueKind: "date", cardinality: "one" })
-        const { property: status } = yield* property({ name: "Status", valueKind: "select", cardinality: "one" })
-        const { property: genres } = yield* property({
-          name: "Genres", valueKind: "reference", cardinality: "many", targetTypeId: genresType.id
-        })
-
-        const options: Array<SelectOption> = []
-        for (const name of ["To read", "Reading", "Done"]) {
-          const added = yield* mcp.callTool("add_option", { propertyId: status.id, name })
-          assert.notStrictEqual(added.isError, true)
-          options.push(yield* Schema.decodeUnknownEffect(SelectOption)(added.structuredContent))
-        }
-        const reading = options.find((option) => option.name === "Reading")
-        assert.isDefined(reading)
-        if (reading === undefined) return
-        const renamedOption = yield* mcp.callTool("rename_option", { id: reading.id, name: "In progress" })
-        const option = yield* Schema.decodeUnknownEffect(SelectOption)(renamedOption.structuredContent)
-        assert.deepStrictEqual(option, { ...reading, name: "In progress" })
-
-        const renamed = yield* mcp.callTool("rename_property", { id: status.id, name: "Reading status" })
-        assert.strictEqual((yield* Schema.decodeUnknownEffect(PropertyResult)(renamed.structuredContent)).property.id, status.id)
-        const many = yield* mcp.callTool("set_property_cardinality", { id: status.id, cardinality: "many" })
-        assert.strictEqual((yield* Schema.decodeUnknownEffect(PropertyResult)(many.structuredContent)).property.cardinality, "many")
-        yield* mcp.callTool("set_property_cardinality", { id: status.id, cardinality: "many" })
-        yield* mcp.callTool("set_reference_target_type", { id: genres.id, targetTypeId: resources.id })
-        const cleared = yield* mcp.callTool("set_reference_target_type", { id: genres.id, targetTypeId: null })
-        assert.isNull((yield* Schema.decodeUnknownEffect(PropertyResult)(cleared.structuredContent)).property.targetTypeId)
-
-        yield* mcp.callTool("attach_property", { typeId: resources.id, propertyId: published.id })
-        for (const propertyId of [published.id, status.id, genres.id]) {
-          yield* mcp.callTool("attach_property", { typeId: books.id, propertyId })
-        }
-        const repeated = yield* mcp.callTool("attach_property", { typeId: books.id, propertyId: published.id })
-        assert.isFalse((yield* Schema.decodeUnknownEffect(AttachmentResult)(repeated.structuredContent)).changed)
-        const reordered = yield* mcp.callTool("reorder_type_properties", {
-          typeId: books.id, propertyIds: [genres.id, status.id, published.id]
-        })
-        assert.isTrue((yield* Schema.decodeUnknownEffect(ReorderResult)(reordered.structuredContent)).changed)
-        const detached = yield* mcp.callTool("detach_property", { typeId: books.id, propertyId: published.id })
-        assert.deepStrictEqual(yield* Schema.decodeUnknownEffect(AttachmentResult)(detached.structuredContent), {
-          typeId: books.id, propertyId: published.id, direct: false, changed: true, sources: [resources.id]
-        })
-        yield* mcp.callTool("detach_property", { typeId: books.id, propertyId: published.id })
-
-        const duplicate = yield* property({ name: "READING STATUS", valueKind: "text", cardinality: "one" })
-        assert.notStrictEqual(duplicate.property.id, status.id)
-        assert.deepStrictEqual(duplicate.warnings[0]?.duplicates, [status.id])
-        const read = yield* mcp.callTool("get_schema", {})
-        const schema = yield* Schema.decodeUnknownEffect(GetSchema.success)(read.structuredContent)
-        assert.deepStrictEqual(schema.effectiveProperties.filter((field) => field.typeId === books.id).map((field) => field.propertyId), [
-          published.id, genres.id, status.id
-        ])
-        assert.deepStrictEqual(schema.options.map((entry) => entry.name), ["To read", "In progress", "Done"])
-        const rows = yield* changeLog.pipe(Effect.provide(lakeAt(file)))
-        assert.strictEqual(rows.length, 21)
-        assert.isTrue(rows.every((row) => row.channel === "mcp" && row.clientName === "test-agent"))
+      const dune = yield* object("create_object", { name: "Dune", typeId: novels.id })
+      const frank = yield* object("create_object", { name: "Frank Herbert", typeId: people.id })
+      const byFrank = yield* mcp.call(AddedValue)("add_value", {
+        id: dune.id, propertyId: author.property.propertyId, value: { objectId: frank.id }
       })
-    ))
-
-  it.effect("rejects malformed inputs and invalid operations without growing or changing the schema", () =>
-    withTempDatabase((file) =>
-      Effect.gen(function*() {
-        const mcp = yield* connect(file)
-        const created = yield* mcp.callTool("create_property", { name: "Status", valueKind: "select", cardinality: "one" })
-        const { property } = yield* Schema.decodeUnknownEffect(PropertyResult)(created.structuredContent)
-        yield* mcp.callTool("add_option", { propertyId: property.id, name: "Reading" })
-        for (const [name, args] of [
-          ["add_option", { propertyId: "Status", name: "Done" }],
-          ["add_option", { propertyId: property.id, name: "READING" }],
-          ["set_reference_target_type", { id: property.id, targetTypeId: null }],
-          ["rename_property", { id: "missing", name: "x" }]
-        ] as const) {
-          const result = yield* mcp.callTool(name, args)
-          assert.strictEqual(result.isError, true)
-          assert.isUndefined(result.structuredContent)
-          assert.isNotEmpty(result.content[0]?.text)
-        }
-        for (const args of [
-          { id: property.id, name: "New", valueKind: "date" },
-          { id: property.id, name: "  " }
-        ]) {
-          const response = yield* mcp.request("tools/call", { name: "rename_property", arguments: args })
-          const error = yield* Schema.decodeUnknownEffect(Schema.Struct({ code: Schema.Int, message: Schema.String }))(response.error)
-          assert.strictEqual(error.code, -32602)
-          assert.isUndefined(response.result)
-        }
-        const badKind = yield* mcp.request("tools/call", {
-          name: "create_property", arguments: { name: "Nope", valueKind: "markdown", cardinality: "one" }
-        })
-        assert.isDefined(badKind.error)
-        const unknownReadArgument = yield* mcp.request("tools/call", {
-          name: "get_schema", arguments: { unexpected: true }
-        })
-        const readError = yield* Schema.decodeUnknownEffect(Schema.Struct({ code: Schema.Int }))(unknownReadArgument.error)
-        assert.strictEqual(readError.code, -32602)
-        const read = yield* mcp.callTool("get_schema", {})
-        const schema = yield* Schema.decodeUnknownEffect(GetSchema.success)(read.structuredContent)
-        assert.deepStrictEqual(schema.properties, [property])
-        assert.strictEqual(schema.options.length, 1)
-        assert.strictEqual((yield* changeLog.pipe(Effect.provide(lakeAt(file)))).length, 2)
+      // Adding the same value again changes nothing.
+      const again = yield* mcp.call(AddedValue)("add_value", {
+        id: dune.id, propertyId: author.property.propertyId, value: { objectId: frank.id }
       })
-    ))
+      assert.strictEqual(again.relationId, byFrank.relationId)
+      yield* mcp.call(AddedValue)("add_value", { id: dune.id, propertyId: published.property.propertyId, value: { date: "1965-08-01" } })
+      yield* mcp.call(AddedValue)("add_value", { id: dune.id, propertyId: pages.property.propertyId, value: { number: "412" } })
 
-  it.effect("uses the same IDs across HTTP and MCP and records the actual caller for each write", () =>
-    withTempDatabase((file) =>
-      Effect.gen(function*() {
-        const mcp = yield* connect(file, "schema-agent")
-        const created = yield* mcp.callTool("create_property", { name: "Published", valueKind: "date", cardinality: "one" })
-        const { property } = yield* Schema.decodeUnknownEffect(PropertyResult)(created.structuredContent)
-        const renamed = yield* mcp.sendHttp("rename_property", { id: property.id, name: "Publication date" })
-        assert.strictEqual(renamed.status, 200)
-        const fromHttp = yield* Schema.decodeUnknownEffect(PropertyResult)(yield* Effect.promise(() => renamed.json()))
-        assert.strictEqual(fromHttp.property.id, property.id)
-        const unknownField = yield* mcp.sendHttp("rename_property", { id: property.id, name: "Ignored", valueKind: "text" })
-        assert.strictEqual(unknownField.status, 400)
-        const read = yield* mcp.callTool("get_schema", {})
-        assert.strictEqual((yield* Schema.decodeUnknownEffect(GetSchema.success)(read.structuredContent)).properties[0]?.name, "Publication date")
-        assert.deepStrictEqual((yield* changeLog.pipe(Effect.provide(lakeAt(file)))).map((row) => [row.operation, row.channel, row.clientName]), [
-          ["create_property", "mcp", "schema-agent"],
-          ["rename_property", "ui", null]
-        ])
-      })
-    ))
+      const values = (yield* details(dune.id)).properties.map((property) => [property.name, property.values.map((value) => value.object.name)])
+      assert.deepStrictEqual(values, [["Author", ["Frank Herbert"]], ["Published", ["1965-08-01"]], ["Pages", ["412"]]])
+      // Frank Herbert shows the partner, which no type of his records.
+      const partner = (yield* details(frank.id)).extraProperties
+      assert.deepStrictEqual(partner.map((property) => [property.propertyId, property.name, property.values.map((value) => value.object.id)]), [
+        [author.partnerPropertyId, "Author of", [dune.id]]
+      ])
 
-  it.effect("rejects requests from a browser page", () =>
-    withTempDatabase((file) =>
-      Effect.gen(function*() {
-        const mcp = yield* connect(file)
-        const response = yield* mcp.post(
-          { id: 99, method: "tools/list", params: {} },
-          { origin: "http://localhost:5173" }
-        )
-        assert.strictEqual(response.status, 403)
-      })
-    ))
+      // An existing property recorded on another type.
+      const added = yield* mcp.call(Property)("add_property", { id: people.id, propertyId: published.property.propertyId })
+      assert.strictEqual(added.name, "Published")
+      assert.deepStrictEqual((yield* mcp.call(Properties)("get_properties", { typeId: people.id })).properties.map((property) => property.name), ["Published"])
+
+      const removed = yield* mcp.call(ObjectDetails)("remove_value", { id: dune.id, relationId: byFrank.relationId })
+      assert.deepStrictEqual(removed.properties[0]?.values, [])
+
+      assert.deepStrictEqual((yield* object("set_type", { id: dune.id, typeId: books.id })).typeIds, [books.id])
+      assert.isTrue((yield* object("trash", { id: frank.id })).trashed)
+      assert.isFalse((yield* mcp.call(Objects)("list_objects", { typeId: people.id })).objects.some((o) => o.id === frank.id))
+      assert.isFalse((yield* object("restore", { id: frank.id })).trashed)
+      assert.strictEqual((yield* object("rename", { id: author.property.propertyId, name: "Written by" })).name, "Written by")
+    })), 60_000)
+
+  it.live("refuses invalid changes and malformed inputs, and commits nothing for them", () =>
+    live(Effect.gen(function*() {
+      const { copy, history } = yield* server
+      const mcp = yield* connect(copy.context)
+      const books = yield* mcp.call(ObjectView)("create_type", { name: "books" })
+      const dune = yield* mcp.call(ObjectView)("create_object", { name: "Dune", typeId: books.id })
+      const pages = yield* mcp.call(CreatedProperty)("create_property", { id: books.id, name: "Pages", valueKind: "numbers" })
+      const before = (yield* serverEvents(history)).length
+
+      assert.include(yield* mcp.refused("rename", { id: "no-such-id", name: "x" }), "no-such-id")
+      assert.include(yield* mcp.refused("set_type", { id: dune.id, typeId: dune.id }), "isn't a type")
+      assert.include(yield* mcp.refused("rename", { id: SystemTypeId.thing, name: "stuff" }), "built in")
+      assert.include(
+        yield* mcp.refused("add_value", { id: dune.id, propertyId: pages.property.propertyId, value: { number: "many" } }),
+        "isn't a number"
+      )
+      assert.include(
+        yield* mcp.refused("create_property", { id: books.id, name: "Year", valueKind: "numbers", expectedTypeId: books.id }),
+        "only for a property of objects"
+      )
+      yield* mcp.call(ObjectView)("trash", { id: books.id })
+      assert.include(yield* mcp.refused("create_property", { id: books.id, name: "Author", valueKind: "objects" }), "trash")
+      const trashed = (yield* serverEvents(history)).length
+      assert.strictEqual(trashed, before + 1, "only the trashing committed")
+
+      yield* mcp.invalid("rename", { id: dune.id, name: "Dune", typeId: books.id })
+      yield* mcp.invalid("create_property", { id: books.id, name: "Year", valueKind: "text" })
+      yield* mcp.invalid("add_value", { id: dune.id, propertyId: pages.property.propertyId, value: { number: "1", date: "1965-08-01" } })
+      yield* mcp.invalid("list_types", { unexpected: true })
+      assert.strictEqual((yield* serverEvents(history)).length, trashed)
+    })), 60_000)
+
+  it.live("rejects requests from a browser page", () =>
+    live(Effect.gen(function*() {
+      const { copy } = yield* server
+      const mcp = yield* connect(copy.context)
+      const response = yield* mcp.post({ id: 99, method: "tools/list", params: {} }, { origin: "http://localhost:5173" })
+      assert.strictEqual(response.status, 403)
+    })), 60_000)
 
   // A page whose domain points at 127.0.0.1 (DNS rebinding); see LocalOnly.ts.
-  it.effect("rejects requests addressed to another domain", () =>
-    withTempDatabase((file) =>
-      Effect.gen(function*() {
-        const mcp = yield* connect(file)
-        const response = yield* mcp.post(
-          { id: 99, method: "tools/list", params: {} },
-          { host: "evil.example:8100" }
-        )
-        assert.strictEqual(response.status, 403)
-      })
-    ))
+  it.live("rejects requests addressed to another domain", () =>
+    live(Effect.gen(function*() {
+      const { copy } = yield* server
+      const mcp = yield* connect(copy.context)
+      const response = yield* mcp.post({ id: 99, method: "tools/list", params: {} }, { host: "evil.example:8100" })
+      assert.strictEqual(response.status, 403)
+    })), 60_000)
 })

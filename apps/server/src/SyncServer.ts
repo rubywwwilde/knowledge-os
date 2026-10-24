@@ -11,10 +11,10 @@
 import { BackendIdMismatchError, ServerAheadError, SyncBackend, UnknownError } from "@livestore/common"
 import { EventSequenceNumber } from "@livestore/common/schema"
 import { SyncMessage } from "@livestore/sync-cf/common"
-import { Effect, Layer, Option, Ref, Schema, Stream } from "effect"
+import { Effect, Layer, Option, Schema, Stream } from "effect"
 import { Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/rpc"
 import * as LocalOnly from "./LocalOnly.ts"
-import { type Received, SyncHistory } from "./SyncHistory.ts"
+import { type Page, SyncHistory } from "./SyncHistory.ts"
 
 // The protocol of `makeWsSync`. @livestore/sync-cf exports the messages but not
 // the RPC group, so the group is repeated here: the tags, payloads and errors
@@ -44,15 +44,12 @@ export class SyncRpcs extends RpcGroup.make(
   })
 ) {}
 
-// Events per pull response, as in @livestore/sync-cf.
-const pageSize = 100
-
 export const SyncHandlers = SyncRpcs.toLayer(Effect.gen(function*() {
   const history = yield* SyncHistory
 
   const mismatch = (expected: string, received: string) => new BackendIdMismatchError({ expected, received })
 
-  const response = (backendId: string, events: ReadonlyArray<Received>, remaining: number) =>
+  const response = (backendId: string, { events, remaining }: Page) =>
     SyncMessage.PullResponse.make({
       batch: events.map(({ event, receivedAt }) => ({
         eventEncoded: event,
@@ -63,41 +60,18 @@ export const SyncHandlers = SyncRpcs.toLayer(Effect.gen(function*() {
     })
 
   return SyncRpcs.of({
-    // The stored events after the device's cursor, a page at a time, then, for
-    // a live pull, every event pushed from then on. The first page is sent
-    // even when it is empty: it tells the device it has caught up.
+    // The device's pull from its cursor (SyncHistory.pull).
     "SyncWsRpc.Pull": ({ cursor, live, storeId }) =>
       Stream.unwrap(Effect.gen(function*() {
         const backendId = yield* history.backendId(storeId)
         if (Option.isSome(cursor) && cursor.value.backendId !== backendId) {
           return yield* mismatch(backendId, cursor.value.backendId)
         }
-        // Subscribed before reading, so an event pushed while the pages are
-        // read is sent too. `sent` drops the ones the pages already held.
-        const pushed = live ? yield* history.subscribe(storeId) : Stream.empty
-        const sent = yield* Ref.make<number>(
-          Option.match(cursor, {
-            onNone: () => EventSequenceNumber.Client.ROOT.global,
-            onSome: (at) => at.eventSequenceNumber
-          })
-        )
-        const newer = (events: ReadonlyArray<Received>) =>
-          Ref.modify(sent, (last): [ReadonlyArray<Received>, number] => {
-            const fresh = events.filter(({ event }) => event.seqNum > last)
-            return [fresh, fresh.at(-1)?.event.seqNum ?? last]
-          })
-        const stored = Stream.paginate(undefined, () =>
-          Effect.gen(function*() {
-            const { events, remaining } = yield* history.read(storeId, yield* Ref.get(sent), pageSize)
-            yield* newer(events)
-            return [[response(backendId, events, remaining)], remaining > 0 ? Option.some(undefined) : Option.none()] as const
-          }))
-        const later = pushed.pipe(
-          Stream.mapEffect(newer),
-          Stream.filter((events) => events.length > 0),
-          Stream.map((events) => response(backendId, events, 0))
-        )
-        return Stream.concat(stored, later)
+        const after = Option.match(cursor, {
+          onNone: () => EventSequenceNumber.Client.ROOT.global,
+          onSome: (at) => at.eventSequenceNumber
+        })
+        return history.pull(storeId, after, live).pipe(Stream.map((page) => response(backendId, page)))
       })),
     "SyncWsRpc.Push": ({ backendId: known, batch, storeId }) =>
       Effect.gen(function*() {

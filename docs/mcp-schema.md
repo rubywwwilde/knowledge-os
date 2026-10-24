@@ -1,81 +1,68 @@
-# Schema operations over MCP
+# MCP tools
 
-The web app and MCP call the same Knowledge Lake operations. MCP is another way to edit the same data, not a separate schema or an import path.
+An agent over MCP reads and changes the same Knowledge Lake as the web app, through the same operations (`packages/lake`). The tools work on the server's own copy of the Lake, which syncs with the browsers like any device, so an agent's change shows in every browser and a browser's change shows in the agent's next read. The words below are the ones in [the model](model.md).
 
-The endpoint and Claude Code connection instructions are in [development.md](development.md#connect-claude-code). This document describes the schema operations. Individual objects and property values are not currently supported.
+The endpoint and the Claude Code setup are in [development.md](development.md#connect-claude-code).
 
 ## A concrete example
 
-To give books a reading status, an agent makes separate calls:
+To record that Frank Herbert wrote *Dune*, an agent makes separate calls:
 
-1. Call `get_schema` to find the IDs of `#resources` and `#books`.
-2. Call `create_property` with `{"name":"Reading status","valueKind":"select","cardinality":"one"}`.
-3. Keep the returned `property.id`. Call `add_option` once for each label, passing that property ID and the option name.
-4. Call `attach_property` with the books type ID and the property ID.
-5. Call `get_schema` again to inspect the result.
+1. `list_types` to find the IDs of `#books` and `#people`, or `create_type` for each one that is missing.
+2. `create_property` with `{"id": "<books ID>", "name": "Author", "valueKind": "objects", "expectedTypeId": "<people ID>"}`. Every book now shows *Author*, and its partner *Author of* will show on the people who are values of it.
+3. `create_object` with `{"name": "Dune", "typeId": "<books ID>"}`, and the same for Frank Herbert in `#people`.
+4. `add_value` with `{"id": "<Dune ID>", "propertyId": "<Author ID>", "value": {"objectId": "<Frank Herbert ID>"}}`.
+5. `get_object` on *Dune* to check the result.
 
-The status property is global. Attaching it to books does not create another copy of it. Renaming it changes the label wherever that same property is used. A second property with the same name is still a different property, with its own ID, options and attachments.
+Tools take IDs, never names. Names may repeat; an ID identifies exactly one object.
 
-Agents must not write `"Reading status"` where a property ID is expected. Names can repeat, while IDs identify exactly one item. Unknown IDs fail and the error lists existing items with their IDs.
+## Tools
 
-## Tool inputs and results
-
-All IDs below are the full IDs returned by the server. An optional field may be omitted; an explicit `null` clears a nullable setting.
-
-| Tool | Input | Successful result |
+| Tool | Input | Result |
 |---|---|---|
-| `get_schema` | `{}` | Types, properties, options, direct attachments, effective fields and duplicate-name warnings |
-| `create_type` | `name`, optional `parentId` | The type with its permanent ID and parent ID |
-| `rename_type` | `id`, `name` | The type with the same ID and parent ID |
-| `create_property` | `name`, `valueKind`, `cardinality`, optional `targetTypeId` | `property` and `warnings` |
-| `rename_property` | `id`, `name` | `property` and `warnings` |
-| `set_property_cardinality` | `id`, `cardinality` | `property` and `warnings` |
-| `set_reference_target_type` | `id`, `targetTypeId`, which may be `null` | `property` and `warnings` |
-| `add_option` | `propertyId`, `name` | The option with its permanent ID, property ID and creation-order position |
-| `rename_option` | `id`, `name` | The option with the same ID, property ID and position |
-| `attach_property` | `typeId`, `propertyId` | `changed`, `direct`, and all effective attachment `sources`, plus both input IDs |
-| `detach_property` | `typeId`, `propertyId` | The same result shape as attach |
-| `reorder_type_properties` | `typeId`, `propertyIds` in the desired order | `typeId`, the ordered `propertyIds`, and `changed` |
+| `get_object` | `id` | The object, the `properties` its types record with their values, even when empty, and its `extraProperties` |
+| `list_objects` | optional `typeId`, `#thing` by default | `objects`: the elements of the type and of its subtypes, in creation order, trash left out |
+| `list_types` | none | `types`: every type with its direct supertype, built-in ones included, trash left out |
+| `get_properties` | `typeId` | `properties`: what the type's elements show, the properties its supertypes record first, then its own |
+| `create_object` | optional `name`, optional `typeId`, `#thing` by default | The object |
+| `create_type` | `name`, optional `supertypeId`, `#thing` by default | The type |
+| `create_property` | `id` of the type or object that shows it, `name`, `valueKind`, optional `expectedTypeId` | The `property` and its `partnerPropertyId` |
+| `add_property` | `id`, `propertyId` | The property, now recorded on the type or object |
+| `rename` | `id`, `name` | The object, type or property |
+| `set_type` | `id`, `typeId` | The object, with that type in place of the types it had |
+| `add_value` | `id`, `propertyId`, `value`: `{"objectId"}`, `{"number"}` or `{"date"}` | The `relationId` that links the value, and the value |
+| `remove_value` | `id`, `relationId` | The object, read again |
+| `trash` | `id` | The object, marked as in the trash |
+| `restore` | `id` | The object, back from the trash |
 
-`valueKind` is `text`, `number`, `date`, `select` or `reference`. It cannot change after creation. `cardinality` is `one` or `many`. Only reference properties may have a non-null target type. Options belong only to select properties. Option names must be unique within their property, ignoring Unicode case.
+An object in a result has its `id`, `name`, `typeIds` in order, `supertypeId` (set for types only) and `trashed`. A property has its `propertyId`, `name` and `expectedTypeIds`; with values, each value has the `relationId` that links it and the value's object.
 
-`propertyIds` in a reorder must contain every directly attached property ID exactly once. Reorder cannot add, remove or attach properties. To reorder inherited fields, edit their source type.
+- `valueKind` is `objects`, `numbers` or `dates`. A property of numbers expects `#number`, one of dates expects `#date`, and one of objects expects `expectedTypeId` or, without it, any object. `expectedTypeId` with numbers or dates is refused.
+- `create_property` makes a relation class with two properties, as the web app does: the new property, and its partner named after it with " of". It then records the property on the type or object, so it shows there even while empty.
+- A number is written in digits with an optional `-` and a decimal point, such as `-3` or `0.1`; a date as `YYYY-MM-DD`. Two equal numbers or dates are the same object.
+- `remove_value` moves the relation to the trash. The value's object stays, and the value also leaves the partner on the other object.
+- Trashing a property trashes its relation class and its partner with it. The built-in objects, whose IDs start with `system:`, can't be renamed or trashed, and numbers and dates can't be renamed or trashed.
 
-## Success, warnings and errors
+## Success, refusals and malformed input
 
-A successful MCP call has `isError: false` and a machine-readable `structuredContent` object. The text content describes the same result.
+A successful call has `isError: false` and a `structuredContent` object; the text content holds the same result as JSON.
 
-A duplicate property name is a successful write, not an error. Its result includes a warning with:
+When an operation refuses a change, for an unknown ID, a type that isn't `#thing` or under it, an object in the trash, or a number that isn't one, the result has `isError: true` and a text message that names what was wrong. Nothing is committed.
 
-- `code: "DuplicatePropertyName"`;
-- the affected `propertyId`;
-- `duplicates`, the IDs of the other matching properties;
-- a message explaining that distinct names are recommended, not required.
+Every tool is strict: an unknown input field, a missing required field or a value outside an enum fails parameter validation, and MCP answers with a JSON-RPC error, code `-32602`. An agent can't send a setting a tool doesn't take and believe it changed something.
 
-No warning merges properties, changes their IDs, or selects one of them on the agent's behalf. `get_schema` includes current warnings so an agent can notice that another client has renamed a property. Warnings are derived from the current schema rather than stored as flags.
+## Who made the change
 
-The duplicate comparison ignores Unicode case after trimming, so `Status` and `status` match, as do `Straße` and `STRASSE`. This comparison is about spelling, not font-dependent visual resemblance between different letters. Similar-looking letters from different alphabets get no warning (see **Name** in [the model](model.md)). The comparison does not identify properties; IDs do.
+Every event an MCP call commits records the channel `mcp`, the client's name as the client reports it in `initialize` (`clientInfo.name`), and the person it acted for: for now always the owner (see **Owner** in [the model](model.md)).
 
-An operation refusal, such as an unknown ID, a taken option name, an option on a date property or an invalid reorder, returns a tool result with `isError: true` and an explanatory text message. It does not return a successful `structuredContent` object and changes no data.
+## Repeating a call
 
-Malformed arguments, including unknown fields, invalid enum values and missing required fields, fail parameter validation. MCP reports these as a JSON-RPC invalid-parameters error, code `-32602`, rather than a successful tool result. HTTP rejects the same malformed write payloads with status 400. This prevents an agent from sending an immutable setting to a rename tool and mistakenly thinking it changed.
+The tool hints say which tools only read, which only add, and which change nothing more when repeated. `add_property`, `add_value`, `rename`, `set_type`, `remove_value`, `trash` and `restore` can be repeated safely: adding a value the property has, or renaming to the current name, commits nothing.
 
-Tool annotations say whether an operation reads, adds, or changes data and whether repeating it is idempotent. Those hints help clients choose tools; the schemas and Lake operations enforce the rules.
-
-## Attachments, inheritance and unchanged requests
-
-Direct attachments record what was explicitly attached to each type. Effective fields are the fields the type has after inheritance. `get_schema` exposes both.
-
-If *Published* is attached to resources and books, books has one effective field for that property ID, with both source type IDs. Detaching it from books returns `direct: false` but still lists resources as a source. The field therefore remains inherited.
-
-Repeating the same direct attach, detaching an absent direct attachment, renaming to the current exact name, or setting the current order or setting changes nothing. It writes no change-log row. A new direct attachment is a change even if the field was already inherited.
-
-Every actual write appends exactly one change-log row in the same SQLite transaction. The row records the MCP channel and the client's reported name. HTTP writes use the `ui` channel. A failed transaction cannot leave a schema change without its log row.
-
-Do not blindly retry creation after an uncertain network result. Property names are not unique, so retrying `create_property` can create a second property. Read the schema and inspect the result before deciding whether another creation is intended. Setters and direct attachment operations can be repeated without duplicating their changes.
+`create_object`, `create_type` and `create_property` make a new object each time. After an unclear result, read with `list_objects`, `list_types` or `get_properties` before creating again.
 
 ## Current limits
 
-These tools define properties, options and type attachments. They do not create individual objects, set property values or return MCP object reads.
-
-Both cardinality directions and reference-target changes are currently allowed because no property values are stored. The schema-change and value-preservation rules are in [the model](model.md).
+- The server's copy can be a moment behind a browser, so a rule checked over MCP can pass while a browser makes a conflicting change. The merge then applies both (see "What a merge can break" in [events.md](events.md)).
+- There are no tools yet to reorder values or properties, to move a type under another type, to add or remove one of several types on an object, or to find objects by words in their names (MAR-99). Objects have no body yet.
+- Duplicate names get no warning yet (MAR-115).
