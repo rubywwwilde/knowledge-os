@@ -1,20 +1,21 @@
 // The app shell: two panes floating on the window, the sidebar on the left and the page on the
 // right (`.kos-pane` in styles/shell.css). The sidebar has the workspace name, the section
 // switcher under it (where Notion puts Home), the Library and the type tree, and the theme as a
-// labelled row at the bottom. The object-creating "+ New" goes above the Library once objects
-// exist (MAR-104). The page has a breadcrumb bar on top and a centred column below.
-import type { TypeId } from "@knowledge-os/domain/Type"
+// labelled row at the bottom. Objects are created on their type's page. The page has a breadcrumb
+// bar on top and a centred column below.
+import type { TypeId } from "./schema.ts"
 import { A, type RouteSectionProps, useLocation } from "@solidjs/router"
 import { Brain, ChevronRight, LibraryBig, Pickaxe } from "lucide-solid"
-import { For, Show } from "solid-js"
-import { isLibraryPath, LIBRARY_PATH, typeIdInPath, typePath } from "./paths.ts"
-import { reloadSchema, subtypesOf, typeById } from "./schema.ts"
+import { For, type JSX, Match, Show, Switch } from "solid-js"
+import { lakeFailure, lakeInMemory, lakeReady } from "./lake.ts"
+import { nameOf, objectById } from "./objects.ts"
+import { isLibraryPath, LIBRARY_PATH, objectIdInPath, typeIdInPath, typePath } from "./paths.ts"
+import { subtypesOf, typeById } from "./schema.ts"
 import { ThemeSwitch } from "./ThemeSwitch.tsx"
-import { ancestorsOf, loadError } from "./typeTree.ts"
+import { ancestorsOf } from "./typeTree.ts"
 import { TypeTile } from "./typeMarks.tsx"
-import { Button } from "./ui/button.tsx"
 
-// The section switcher, a glass segment (`.kos-segments`, which the Library's tabs share). The
+// The section switcher, a switch (`.kos-segments`, which every tab bar shares). The
 // current section shows its icon and short name and
 // links to its main page; "Knowledge" is short for the Knowledge Lake, whose full name is in the
 // tooltip. Quarries doesn't exist yet: it stays focusable so its tooltip can be reached, and
@@ -47,7 +48,8 @@ function TypeTree(props: { readonly parentId: TypeId | null; readonly labelledBy
       <For each={subtypesOf(props.parentId)}>
         {(type) => (
           <li>
-            <A href={typePath(type.id)} end class="kos-item">
+            {/* Without `end`, so the type stays marked on its Settings tab, as the Library does. */}
+            <A href={typePath(type.id)} class="kos-item" activeClass="kos-item-current" inactiveClass="">
               <TypeTile type={type} size="sm" />
               <span class="kos-item-name">{type.name}</span>
             </A>
@@ -65,12 +67,17 @@ function Separator() {
   return <ChevronRight size={14} class="kos-crumb-sep" aria-hidden="true" />
 }
 
-// Where the page is: the Knowledge Lake, then the Library, or a type's ancestors and the type.
-// The Library's tabs show which tab is open, so the breadcrumb stops at the Library.
+// Where the page is: the Knowledge Lake, then the Library, or a type's ancestors and the type,
+// then, on an object's page, the object under its type. The Library's tabs show which tab is
+// open, so the breadcrumb stops at the Library.
 function Breadcrumb() {
   const location = useLocation()
+  const object = () => {
+    const id = objectIdInPath(location.pathname)
+    return id === undefined || !lakeReady() ? undefined : objectById(id)
+  }
   const current = () => {
-    const id = typeIdInPath(location.pathname)
+    const id = typeIdInPath(location.pathname) ?? object()?.typeIds[0]
     return id === undefined ? undefined : typeById(id)
   }
   return (
@@ -107,12 +114,32 @@ function Breadcrumb() {
               </For>
               <li>
                 <Separator />
-                <span class="kos-crumb" aria-current="page" title={type().name}>
-                  <TypeTile type={type()} size="xs" />
-                  <span class="kos-truncate">{type().name}</span>
-                </span>
+                <Show
+                  when={object() === undefined}
+                  fallback={
+                    <A href={typePath(type().id)} class="kos-crumb" title={type().name}>
+                      <TypeTile type={type()} size="xs" />
+                      <span class="kos-truncate">{type().name}</span>
+                    </A>
+                  }
+                >
+                  <span class="kos-crumb" aria-current="page" title={type().name}>
+                    <TypeTile type={type()} size="xs" />
+                    <span class="kos-truncate">{type().name}</span>
+                  </span>
+                </Show>
               </li>
             </>
+          )}
+        </Show>
+        <Show when={object()}>
+          {(shown) => (
+            <li>
+              <Separator />
+              <span class="kos-crumb" aria-current="page" title={nameOf(shown())}>
+                <span class="kos-truncate">{nameOf(shown())}</span>
+              </span>
+            </li>
           )}
         </Show>
       </ol>
@@ -153,20 +180,39 @@ export function Layout(props: RouteSectionProps) {
         </header>
         <div class="kos-scroll">
           <main class="kos-page">
-            <Show when={loadError()}>
-              {(message) => (
-                <div role="alert" class="kos-alert">
-                  <p>Can't load the schema. {message()}</p>
-                  <Button type="button" size="sm" variant="outline" onClick={() => void reloadSchema()}>
-                    Try again
-                  </Button>
-                </div>
-              )}
-            </Show>
-            {props.children}
+            <LakeGate>{props.children}</LakeGate>
           </main>
         </div>
       </div>
     </div>
+  )
+}
+
+// The pages read the Lake synchronously, so they are drawn only once this browser's copy is
+// open. Opening it can fail where the browser lacks what LiveStore needs (OPFS, Web Locks,
+// WebAssembly). In a private window it opens in memory, and a reload loses everything, so the
+// page says so above every page.
+function LakeGate(props: { readonly children: JSX.Element }) {
+  return (
+    <Switch>
+      <Match when={!lakeReady() && lakeFailure() === undefined}>
+        <p class="kos-empty">Opening the Knowledge Lake…</p>
+      </Match>
+      <Match when={lakeFailure()}>
+        {(message) => (
+          <div role="alert" class="kos-alert">
+            <p>Can't open the Knowledge Lake in this browser. {message()}</p>
+          </div>
+        )}
+      </Match>
+      <Match when={lakeReady()}>
+        <Show when={lakeInMemory()}>
+          <div role="alert" class="kos-alert">
+            <p>This browser isn't saving the Knowledge Lake, as in a private window. Everything here is lost when the page reloads.</p>
+          </div>
+        </Show>
+        {props.children}
+      </Match>
+    </Switch>
   )
 }

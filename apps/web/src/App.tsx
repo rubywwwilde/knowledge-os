@@ -1,7 +1,8 @@
 import { Navigate, Route, Router, type RouteSectionProps } from "@solidjs/router"
 import { Layout } from "./Layout.tsx"
 import { LibraryPage, PropertiesTab, TypesTab } from "./library.tsx"
-import { LakePage, NotFoundPage, TypePage } from "./pages.tsx"
+import { ObjectPage } from "./objectPage.tsx"
+import { LakePage, NotFoundPage, TypeObjectsTab, TypePage, TypeSettingsTab } from "./pages.tsx"
 import { LIBRARY_PATH, LIBRARY_TYPES_PATH } from "./paths.ts"
 import { createTheme, ThemeProvider } from "./theme.ts"
 
@@ -29,7 +30,11 @@ export function App() {
         <Route path="/properties" component={PropertiesTab} />
       </Route>
       <Route path="/schema" component={ToLibraryTypes} />
-      <Route path="/types/:id" component={TypePage} />
+      <Route path="/types/:id" component={TypePage}>
+        <Route path="/" component={TypeObjectsTab} />
+        <Route path="/settings" component={TypeSettingsTab} />
+      </Route>
+      <Route path="/objects/:id" component={ObjectPage} />
       <Route path="*" component={NotFoundPage} />
     </Router>
   )

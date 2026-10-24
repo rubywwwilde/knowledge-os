@@ -9,7 +9,7 @@
 // restored from the trash comes back as it was left. A tab writes only the choice it changes
 // into what is stored, so two open tabs don't erase each other's choices; each tab shows the
 // choices it loaded with until it reloads.
-import type { Type } from "@knowledge-os/domain/Type"
+import type { Type } from "./schema.ts"
 import { createSignal } from "solid-js"
 import { subtypesOf } from "./schema.ts"
 import { browserStorage } from "./storage.ts"

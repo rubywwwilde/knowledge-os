@@ -56,6 +56,14 @@ export interface LinkInput {
   readonly objectIds: readonly [string, string]
 }
 
+export interface AddValueInput {
+  // The object that shows the field.
+  readonly id: string
+  readonly propertyId: string
+  // The object that becomes a value of the field.
+  readonly valueId: string
+}
+
 export interface MoveRelationInput {
   // The relation whose end in `place` moves among the values on the object in
   // the other place.
@@ -166,6 +174,9 @@ export class Lake extends Context.Service<Lake, {
   // Restores the relation if it's in the trash, creates it if it doesn't
   // exist, and changes nothing if it exists. Returns the relation.
   link(input: LinkInput): Effect.Effect<LakeObject, Refusal, Caller>
+  // Links a value into an object's field: the value goes in the property's
+  // place of its relation class, the object in the other. Otherwise as `link`.
+  addValue(input: AddValueInput): Effect.Effect<LakeObject, Refusal, Caller>
   moveRelation(input: MoveRelationInput): Effect.Effect<void, Refusal, Caller>
   // Moves an extra field of an individual object. Every extra field without a
   // record first gets one at its current position.
@@ -609,6 +620,20 @@ export class Lake extends Context.Service<Lake, {
         writes.withPermit
       )
 
+      // Takes no permit itself: which place a property names never changes, and
+      // `link` takes the permit for its checks and its commit.
+      const addValue = Effect.fn("Lake.addValue")(function*(input: AddValueInput) {
+        const property = yield* require(input.propertyId)
+        const place = read.isProperty(property) ? read.placeOf(property.id) : undefined
+        if (place === undefined) {
+          return yield* new ChangeRefused({ id: input.id, message: `${label(property)} isn't a property, so it isn't a field to add a value to.` })
+        }
+        return yield* link({
+          relationClassId: place.relationClassId,
+          objectIds: place.place === 0 ? [input.valueId, input.id] : [input.id, input.valueId]
+        })
+      })
+
       const moveRelation = Effect.fn("Lake.moveRelation")(
         function*(input: MoveRelationInput) {
           const relation = yield* require(input.id)
@@ -794,6 +819,7 @@ export class Lake extends Context.Service<Lake, {
         replaceType,
         moveType,
         link,
+        addValue,
         moveRelation,
         moveExtraField,
         removeValue,

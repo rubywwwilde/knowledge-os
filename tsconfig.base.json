@@ -28,6 +28,7 @@
           "effect/FileSystem",
           "effect/Path",
           "@effect/platform-node",
+          "@effect/platform-browser",
           "@effect/opentelemetry",
           "@effect/sql-sqlite-node",
           "@effect/vitest"

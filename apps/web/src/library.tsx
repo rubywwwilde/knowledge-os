@@ -1,7 +1,7 @@
 // The Library: the page where the schema is kept, with a tab for types and a tab for properties.
 // Each tab has its own address (src/paths.ts), and the tabs are links drawn as the sidebar's
 // section switcher draws its segments. The behaviour of the forms lives in src/schemaForms.ts.
-import type { Type, TypeId } from "@knowledge-os/domain/Type"
+import type { Type, TypeId } from "./schema.ts"
 import { A, type RouteSectionProps } from "@solidjs/router"
 import { ChevronRight, CircleArrowRight, CornerLeftUp, Hash, List, Plus } from "lucide-solid"
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
@@ -10,7 +10,7 @@ import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { subtypesOf, typeById, types } from "./schema.ts"
 import { createType, renameType } from "./schemaForms.ts"
 import { createExpansion } from "./typeExpansion.ts"
-import { ancestorsOf, parentOf, schemaLoaded } from "./typeTree.ts"
+import { ancestorsOf, parentOf } from "./typeTree.ts"
 import { TypeChip, TypeTile } from "./typeMarks.tsx"
 
 export function LibraryPage(props: RouteSectionProps) {
@@ -22,9 +22,7 @@ export function LibraryPage(props: RouteSectionProps) {
         <A href={LIBRARY_TYPES_PATH} end class="kos-segment kos-tab" activeClass="kos-segment-on" inactiveClass="">
           <Hash size={15} aria-hidden="true" />
           Types
-          <Show when={schemaLoaded()}>
-            <span class="kos-count">{types().length}</span>
-          </Show>
+          <span class="kos-count">{types().length}</span>
         </A>
         <A href={LIBRARY_PROPERTIES_PATH} end class="kos-segment kos-tab" activeClass="kos-segment-on" inactiveClass="">
           <List size={15} aria-hidden="true" />
@@ -145,7 +143,7 @@ export function TypesTab() {
               />
             )}
         </For>
-        <Show when={schemaLoaded() && types().length === 0 && newRows().length === 0}>
+        <Show when={types().length === 0 && newRows().length === 0}>
           <tr>
             <td colSpan={2} class="kos-grid-empty">No types yet. A type is a class of objects, such as #books.</td>
           </tr>
@@ -182,7 +180,7 @@ const subtypeLineOf = (type: Type): SubtypeLine => {
 // The table's rows in order. Under each type come its subtypes, each with everything under it,
 // then the type's new rows, then its "+ New subtype" line, so a new row opens just above the
 // line that added it. New top-level rows come last, above "+ New type", and so does a new row
-// whose parent is gone (an agent can trash it meanwhile), so its draft isn't lost.
+// whose parent is gone (another tab can trash it meanwhile), so its draft isn't lost.
 const tableItems = (rows: ReadonlyArray<NewRow>): ReadonlyArray<Type | NewRow | SubtypeLine> => {
   const under = (parentId: TypeId | null): ReadonlyArray<Type | NewRow | SubtypeLine> =>
     subtypesOf(parentId).flatMap((type) => [
@@ -339,13 +337,13 @@ const focusFromCell = (event: MouseEvent, input: HTMLInputElement | undefined) =
   input?.focus()
 }
 
-// Properties are defined and attached to types in MAR-103, which also decides how this tab
-// shows them. Until then it only says what a property is.
+// Properties are created from a field, on an object's page or a type's page. This tab doesn't
+// list them yet.
 export function PropertiesTab() {
   return (
     <p class="kos-empty kos-tab-empty">
-      Properties aren't available yet. A property is a field, such as Published or Status, that is defined once and
-      attached to types.
+      Properties aren't listed here yet. A property is a field, such as Author or Published. Create one with "Add
+      field" on an object's page or a type's page.
     </p>
   )
 }

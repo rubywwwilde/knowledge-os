@@ -4,7 +4,7 @@
 //
 // - The field shows the saved value until you type; what you type is a draft.
 // - Enter or leaving the field saves the draft. Nothing saves while you type: every save
-//   writes a change-log row, and a half-typed name can be another item's name.
+//   commits an event, and a half-typed name can be another item's name.
 // - Escape puts the saved value back.
 // - A draft equal to the saved value saves nothing.
 // - A refused save keeps the draft and shows the server's message until the draft is fixed

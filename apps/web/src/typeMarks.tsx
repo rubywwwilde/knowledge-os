@@ -2,7 +2,7 @@
 // family has one of six colours (`--fam-*` in styles/shell.css). The tile and the chip draw a
 // type in its family's colour, so `#books` and `#articles` visibly belong to `#resources` in
 // the sidebar, the breadcrumb, the pages and the schema table.
-import type { Type } from "@knowledge-os/domain/Type"
+import type { Type } from "./schema.ts"
 import { A } from "@solidjs/router"
 import { Hash } from "lucide-solid"
 import { typePath } from "./paths.ts"

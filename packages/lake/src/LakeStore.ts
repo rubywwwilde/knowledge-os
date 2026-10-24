@@ -46,14 +46,19 @@ const createSystemObjects = (store: LakeStore["Service"]["store"]) =>
 // this is the API's no-op tracer until Knowledge OS exports traces.
 const NoTracer = Layer.succeed(OtelTracer.OtelTracer, trace.getTracer("knowledge-os"))
 
+export interface Options {
+  // Runs the updates LiveStore sends its subscribers after a commit, so a UI
+  // framework can coalesce them into one render. Solid passes its `batch`.
+  readonly batchUpdates?: ((run: () => void) => void) | undefined
+}
+
 // The store on `adapter`. The server passes a file system adapter, the web
 // app a browser one, tests an in-memory one.
-export const layer = (adapter: Adapter) =>
+export const layer = (adapter: Adapter, options: Options = {}) =>
   LakeStore.layer({
     adapter,
     boot: createSystemObjects,
-    // Devtools would start a Vite server. batchUpdates is for UI frameworks
-    // that coalesce renders; the web app passes its own when it moves here.
+    // Devtools would start a Vite server.
     disableDevtools: true,
-    batchUpdates: (run) => run()
+    batchUpdates: options.batchUpdates ?? ((run) => run())
   }).pipe(Layer.provide(NoTracer))

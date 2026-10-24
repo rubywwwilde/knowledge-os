@@ -146,6 +146,23 @@ describe("Lake relations", () => {
       assert.deepStrictEqual(valuesIn(yield* lake.valuesOf(emptyBook.id), author.id), [])
     })))
 
+  it.live("adds a value to a field by its property, from either side of the relation class", () =>
+    inMemory(Effect.gen(function*() {
+      const { author, authorship, dune, herbert, lake, person, writings } = yield* library
+      // Author names place 0, so Frank Herbert goes in place 0 and Dune in place 1.
+      const relation = yield* lake.addValue({ id: dune.id, propertyId: author.id, valueId: herbert.id })
+      assert.strictEqual(relation.id, relationId(authorship.id, herbert.id, dune.id))
+      // Books names place 1: the same pair from Frank Herbert's side is the same relation.
+      assert.strictEqual((yield* unchanged(lake.addValue({ id: herbert.id, propertyId: writings.id, valueId: dune.id }))).id, relation.id)
+      const anderson = yield* person("Kevin J. Anderson")
+      yield* lake.addValue({ id: anderson.id, propertyId: writings.id, valueId: dune.id })
+      assert.deepStrictEqual(valuesIn(yield* lake.valuesOf(dune.id), author.id), ["Frank Herbert", "Kevin J. Anderson"])
+
+      assert.include((yield* refusal(lake.addValue({ id: dune.id, propertyId: authorship.id, valueId: herbert.id }))).message, "isn't a property")
+      yield* refusal(lake.addValue({ id: dune.id, propertyId: "missing", valueId: herbert.id }))
+      yield* refusal(lake.addValue({ id: dune.id, propertyId: author.id, valueId: "missing" }))
+    })))
+
   it.live("removes a value by trashing its relation, and restores it in its old place on a new link", () =>
     inMemory(Effect.gen(function*() {
       const { author, dune, herbert, lake, person, writes, writings } = yield* library

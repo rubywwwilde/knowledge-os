@@ -15,8 +15,8 @@ Terms, and the rules that come with them, are defined in [model.md](model.md).
 ## Implementation
 In use, Knowledge OS runs as an application deployed on a remote server.
 
-- **Storage.** One SQLite file is the source of truth. Every change also appends a row to a change log in the same transaction, recording what changed, when, and through which channel.
-- **Search.** Qdrant holds a search index derived from SQLite. It can be rebuilt from SQLite at any time.
+- **Storage.** The history of changes is the source of truth ([events.md](events.md)). Every device keeps a copy in LiveStore and builds its tables from it: the web app keeps one in the browser, and the server is one more device that is always running and answers MCP agents and quarries.
+- **Search.** Qdrant holds a search index derived from the tables. It can be rebuilt from them at any time.
 
 The system's interfaces with the outside world:
 

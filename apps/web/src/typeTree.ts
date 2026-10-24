@@ -1,25 +1,15 @@
-// Views of the schema that the pages draw: whether it failed to load, a type's ancestors, and
-// the whole type tree in reading order. They only read src/schema.ts.
-import type { Type, TypeId } from "@knowledge-os/domain/Type"
-import { schema, subtypesOf, typeById } from "./schema.ts"
-
-// The server's message when the schema couldn't be loaded, otherwise undefined.
-export const loadError = (): string | undefined => {
-  const result = schema()
-  return result !== undefined && !result.ok ? result.message : undefined
-}
-
-// True once the schema has loaded, so a page can tell "no such type" from "still loading".
-export const schemaLoaded = (): boolean => schema()?.ok === true
+// Views of the types that the pages draw: a type's ancestors and the whole type tree in
+// reading order. They only read src/schema.ts.
+import { subtypesOf, type Type, typeById, type TypeId } from "./schema.ts"
 
 export const parentOf = (type: Type): Type | undefined =>
   type.parentId === null ? undefined : typeById(type.parentId)
 
-// The type's parent, the parent's parent and so on, the top-level type first. A parent never
-// changes after creation, so the chain can't loop.
+// The type's parent, the parent's parent and so on, the top-level type first. Two type moves
+// merged from two offline devices can make a loop, so the walk stops at a type it has seen.
 export const ancestorsOf = (type: Type): ReadonlyArray<Type> => {
   const chain: Array<Type> = []
-  for (let parent = parentOf(type); parent !== undefined; parent = parentOf(parent)) {
+  for (let parent = parentOf(type); parent !== undefined && parent !== type && !chain.includes(parent); parent = parentOf(parent)) {
     chain.unshift(parent)
   }
   return chain
@@ -34,8 +24,7 @@ export interface TreeRow {
   readonly depth: number
 }
 
-// Every type under `parentId`, each followed by its own subtypes. Siblings keep the server's
-// order, by name.
+// Every type under `parentId`, each followed by its own subtypes. Siblings are in name order.
 export const treeRows = (parentId: TypeId | null = null, depth = 0): ReadonlyArray<TreeRow> =>
   subtypesOf(parentId).flatMap((type) => [{ type, depth }, ...treeRows(type.id, depth + 1)])
 

@@ -37,6 +37,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 **Sidebar.** The sidebar is the app's navigation panel. A section switcher under the workspace name, at the top of the sidebar, moves between the Knowledge Lake and Quarries sections and names the current one. Under it, the Knowledge Lake section lists the Library, then the type tree (`#resources` › `#books`, …).
 
 - Clicking a type lists its elements, including the elements of its subtypes.
+- A type's page has two tabs, each with its own address: Objects, `/types/<id>`, lists the type's elements, including those of its subtypes; Settings, `/types/<id>/settings`, sets the fields the type gives its elements.
 
 **Library.** The Library is the page of the Knowledge Lake section where the schema is kept, with a Types tab and a Properties tab.
 
@@ -48,7 +49,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 - IDs are not shown.
 - Each tab has its own address: `/library/types` and `/library/properties`. `/library` and `/schema` open the Types tab.
 
-**Inline editing.** Inline editing is the web app's one way to change a value: the value is edited where it is shown, by clicking it, with no Rename button, edit mode or dialog. Every editable value in the web app works this way and follows the same rules. *For now*, it covers a type's name, in the Library and as the title of the type's page.
+**Inline editing.** Inline editing is the web app's one way to change a value: the value is edited where it is shown, by clicking it, with no Rename button, edit mode or dialog. Every editable value in the web app works this way and follows the same rules. *For now*, it covers a type's name, in the Library and as the title of the type's page, an individual object's name, as the title of its page and in the new row on its type's page, and a field's name on an object's page. A field has no name of its own, so renaming it there renames its property, on every object that has the field.
 
 - Enter or leaving the field saves. Nothing is saved while you type, because every save commits an event and a half-typed name can be another item's name.
 - Escape puts the saved value back.
@@ -133,12 +134,15 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 - The other property of the same relation class is its partner: *Books* is *Author*'s partner.
 - Two properties with different IDs remain different properties, and different fields, even when their names match.
 - A property goes to the trash and comes back together with its relation class and its partner. Before trashing a property, the web app warns that the whole relation class goes with it.
+- *For now*, the web app creates a property together with its relation class, which takes the property's name, and a partner named after it with " of": creating *Author* creates *Author of*, which lists Frank Herbert's books on his page.
 
 **Expected type.** An expected type of a property is a type whose elements usually sit in the property's place. *Example:* *Author* expects `#people`.
 
 - When you link a value, the picker offers elements of the expected types and their subtypes first. A property without expected types offers every object.
 - Expected types refuse nothing. A link to an object of any other type is allowed, and no link, type change or schema change is refused because of them.
 - Expected types are relations of the system relation class *expected types*, edited like any other value on the property's page. *Example:* ⟨`#people`, *Author*⟩ in *expected types*.
+- *For now*, a property created in the web app expects one of: `#date`, `#number`, one type people made (such as `#people`), or nothing, which means any object. It is chosen when the property is created. The web app then takes its values as dates, as numbers or as objects.
+- *For now*, the web app adds a field as a new row on the page. "Add field" puts the cursor in the row's name, in the column where field names go; a `Tab` key shows at the name's end while it has focus. Once the name has text, the rest of the row opens into a well with a search at the top, the choices below it and a footer that says what finishing makes, such as "Author holds `#people`". While the name has focus, the well's top shows the properties that exist and match it; picking one adds that property instead of a new one. Tab, or Enter when no suggestion matches, moves to the search; Shift+Tab goes back. With an empty search the well lists Object, Date and Number; typing filters them. Date and Number create the field at once. Object turns the well into a search for the type its values have, where a type can be picked or created, or "Any object" taken. Enter takes the first type that matches, so "pe" takes `#people`; a new type is made only by choosing "New type" or when no type matches. "Create field" in the footer makes what the footer says. Leaving the row does too, except that it never makes a new type. Escape, "Cancel", or leaving the row without a name creates nothing.
 
 **Field.** A field is a property as it shows on one object: the object's relations of that property's relation class, seen from the object's side. *Example:* *Dune*'s field *Author* shows *Frank Herbert*. A field is a role, like a property, not a separate thing. When the system has to write a field down, it uses a relation of the system relation class *fields*, the field's record.
 
