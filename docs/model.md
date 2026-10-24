@@ -20,7 +20,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 **Owner.** The owner is the person a workspace belongs to, who administers it.
 
-- *For now*, every operation, from the web app or over MCP, acts on the owner's behalf: the server answers only requests from the owner's machine.
+- *For now*, every operation, from the web app or over MCP, acts on the owner's behalf: the server answers only requests from the owner's machine, and from the owner's other devices through the one address the owner names for them.
 
 **Quarry.** A quarry is an intake line that connects deposits through connectors, processes what arrives, and submits new objects to the Knowledge Lake or updates existing ones. **Quarries** is the section of the app where quarries are set up.
 

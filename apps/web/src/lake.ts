@@ -1,7 +1,6 @@
 // The Knowledge Lake in this browser. The browser keeps its own copy of the history and the
-// tables (packages/lake on LiveStore), and the server will join later as one more device
-// (MAR-117). Until sync exists, this browser's copy is the only one: clearing the site's data
-// deletes it.
+// tables (packages/lake on LiveStore) and syncs it through the server (lake.worker.ts).
+// Clearing the site's data deletes this copy and the changes it hasn't sent yet.
 //
 // The pages read the Lake synchronously through `read` and change it through `change`. Both
 // go through the Lake service, the same operations MCP will call, so the rules are checked in

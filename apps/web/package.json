@@ -16,6 +16,7 @@
     "@kobalte/core": "0.13.13",
     "@livestore/adapter-web": "catalog:",
     "@livestore/livestore": "catalog:",
+    "@livestore/sync-cf": "catalog:",
     "@livestore/wa-sqlite": "catalog:",
     "@solidjs/router": "1.0.0",
     "cva": "1.0.0-beta.8",

@@ -1,6 +1,6 @@
-// Only this machine may use the server; there is no authentication yet. Listening on
-// 127.0.0.1 keeps other machines out, but a web page open in a browser on this machine
-// can still send requests here, in two ways:
+// Only the owner's devices may use the server; there is no authentication yet. By default
+// that means this machine alone: listening on 127.0.0.1 keeps other machines out, but a web
+// page open in a browser on this machine can still send requests here, in two ways:
 //
 // - Cross-site: the page sends a request to 127.0.0.1. The browser marks it with the
 //   page's origin in the `Origin` header.
@@ -8,21 +8,32 @@
 //   request is same-origin and may carry no `Origin` at all. The `Host` header still
 //   names that domain.
 //
-// So every route checks both: `Host` must be a loopback name, and `Origin`, when there is
-// one, must be a page on a loopback name. The web app passes, because Vite's proxy keeps
+// So every route checks both: `Host` must be an allowed name, and `Origin`, when there is
+// one, must be a page on an allowed name. The web app passes, because Vite's proxy keeps
 // the browser's `localhost:5173` in both. Claude Code passes: it sends no `Origin`.
-import { Effect } from "effect"
+//
+// ALLOWED_HOST adds one more name, the address under which the owner's other devices reach
+// this machine, such as its Tailscale Serve name (docs/development.md, "Other devices").
+// Whoever can reach that name can read and change everything, so it must be one that only
+// the owner's devices can reach.
+import { Config, Effect } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 
-const loopbackNames = new Set(["localhost", "127.0.0.1", "[::1]"])
+const loopbackNames = ["localhost", "127.0.0.1", "[::1]"]
 
-const isLoopbackUrl = (url: string): boolean => URL.canParse(url) && loopbackNames.has(new URL(url).hostname)
+// The extra host name, or the empty string for none.
+export const allowedHost = Config.String("ALLOWED_HOST").pipe(Config.withDefault(""))
 
-// `headers` as the server gets them, names in lower case.
-export const isLocalRequest = (headers: Readonly<Record<string, string | undefined>>): boolean => {
+// `headers` as the server gets them, names in lower case. `extraHost` is ALLOWED_HOST.
+export const isAllowedRequest = (
+  headers: Readonly<Record<string, string | undefined>>,
+  extraHost = ""
+): boolean => {
+  const names = new Set(extraHost === "" ? loopbackNames : [...loopbackNames, extraHost.toLowerCase()])
+  const isAllowedUrl = (url: string) => URL.canParse(url) && names.has(new URL(url).hostname)
   const host = headers["host"]
   const origin = headers["origin"]
-  return host !== undefined && isLoopbackUrl(`http://${host}`) && (origin === undefined || isLoopbackUrl(origin))
+  return host !== undefined && isAllowedUrl(`http://${host}`) && (origin === undefined || isAllowedUrl(origin))
 }
 
 const forbidden = HttpServerResponse.text("Knowledge OS answers only requests from pages and programs on this machine.", {
@@ -30,9 +41,11 @@ const forbidden = HttpServerResponse.text("Knowledge OS answers only requests fr
 })
 
 // Route middleware: provide it to the routes it guards.
-export const layer = HttpRouter.middleware((handler) =>
-  Effect.flatMap(
-    HttpServerRequest.HttpServerRequest,
-    (request) => isLocalRequest(request.headers) ? handler : Effect.succeed(forbidden)
-  )
-).layer
+export const layer = HttpRouter.middleware(Effect.gen(function*() {
+  const extraHost = yield* allowedHost
+  return (handler) =>
+    Effect.flatMap(
+      HttpServerRequest.HttpServerRequest,
+      (request) => isAllowedRequest(request.headers, extraHost) ? handler : Effect.succeed(forbidden)
+    )
+})).layer

@@ -4,7 +4,7 @@ import { Effect, Layer } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import { HttpApiTest } from "effect/http-api"
 import { ApiRoutes, SystemHandlers } from "./Http.ts"
-import { isLocalRequest } from "./LocalOnly.ts"
+import { isAllowedRequest } from "./LocalOnly.ts"
 import { lakeAt } from "./testing.ts"
 
 layer(Layer.mergeAll(SystemHandlers, HttpServer.layerServices))("system API", (it) => {
@@ -71,7 +71,7 @@ describe("the HTTP API answers only this machine", () => {
     }).pipe(Effect.scoped))
 
   it("takes only loopback names, wherever they sit in the header", () => {
-    const local = (host: string | undefined, origin?: string) => isLocalRequest({ host, origin })
+    const local = (host: string | undefined, origin?: string) => isAllowedRequest({ host, origin })
     assert.isTrue(local("127.0.0.1:8100"))
     assert.isTrue(local("localhost"))
     assert.isTrue(local("[::1]:8100", "http://[::1]:5173"))
@@ -80,5 +80,16 @@ describe("the HTTP API answers only this machine", () => {
     assert.isFalse(local("127.0.0.1:8100@evil.example"))
     assert.isFalse(local("127.0.0.1:8100", "null"))
     assert.isFalse(local("127.0.0.1:8100", "http://localhost.evil.example"))
+  })
+
+  it("also takes the one host name ALLOWED_HOST names, and nothing beside it", () => {
+    const viaTailscale = (host: string, origin?: string) =>
+      isAllowedRequest({ host, origin }, "mac.example.ts.net")
+    assert.isTrue(viaTailscale("mac.example.ts.net", "https://mac.example.ts.net"))
+    assert.isTrue(viaTailscale("MAC.example.ts.net"))
+    assert.isTrue(viaTailscale("localhost:5173", "http://localhost:5173"))
+    assert.isFalse(viaTailscale("other.example.ts.net"))
+    assert.isFalse(viaTailscale("mac.example.ts.net", "https://evil.example"))
+    assert.isFalse(viaTailscale("mac.example.ts.net.evil.example"))
   })
 })

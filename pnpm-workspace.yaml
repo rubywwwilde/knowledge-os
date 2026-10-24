@@ -13,6 +13,7 @@ catalog:
   "@effect/opentelemetry": 4.0.4
   "@livestore/livestore": 0.5.0
   "@livestore/common": 0.5.0
+  "@livestore/sync-cf": 0.5.0
   "@livestore/adapter-node": 0.5.0
   "@livestore/adapter-web": 0.5.0
   "@livestore/wa-sqlite": 0.5.0
