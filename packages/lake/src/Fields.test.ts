@@ -213,7 +213,7 @@ describe("Field records and extra fields", () => {
       assert.deepStrictEqual(extraNames(yield* values), ["D", "C", "B", "A"])
     })))
 
-  // Every relation has its own seq, so two properties tie only when one
+  // Every relation has its own creation time, so two properties tie only when one
   // relation has the object in both places: both of its properties then share
   // the same earliest relation.
   it.live("breaks a tie in first relations by the lower property ID", () =>

@@ -214,13 +214,13 @@ export const makeRead = (store: Store) => {
     return values
   }
 
-  // For each property, the `seq` of the earliest relation ever created that has
-  // the object in the place opposite the property, trash included.
-  const firstRelationSeqs = (objectId: string): Map<string, number> => {
+  // For each property, when the earliest relation that has the object in the
+  // place opposite the property was created, trash included.
+  const firstRelationTimes = (objectId: string): Map<string, string> => {
     const own = store.query(relationEnds.where({ objectId }))
     const relations = findAll(own.map((end) => end.relationId))
     const propertiesOf = new Map<string, Array<string>>()
-    const first = new Map<string, number>()
+    const first = new Map<string, string>()
     for (const end of own) {
       const relation = relations.get(end.relationId)
       const relationClassId = relation?.typeIds[0]
@@ -229,7 +229,8 @@ export const makeRead = (store: Store) => {
       propertiesOf.set(relationClassId, properties)
       const propertyId = properties[1 - end.place]
       if (propertyId === undefined) continue
-      first.set(propertyId, Math.min(first.get(propertyId) ?? relation.seq, relation.seq))
+      const earliest = first.get(propertyId)
+      if (earliest === undefined || relation.createdAt < earliest) first.set(propertyId, relation.createdAt)
     }
     return first
   }
@@ -271,10 +272,15 @@ export const makeRead = (store: Store) => {
       }
       if (!placed.has(SystemPropertyId.fields)) values.delete(SystemPropertyId.fields)
     }
-    const firstSeq = firstRelationSeqs(object.id)
-    const seqOf = (property: LakeObject) => firstSeq.get(property.id) ?? Number.MAX_SAFE_INTEGER
+    const firstTime = firstRelationTimes(object.id)
+    // A property without a relation here sorts last.
+    const byFirstRelation = (a: LakeObject, b: LakeObject) => {
+      const [timeA, timeB] = [firstTime.get(a.id), firstTime.get(b.id)]
+      if (timeA === timeB) return compare(a.id, b.id)
+      return timeA === undefined ? 1 : timeB === undefined ? -1 : compare(timeA, timeB) || compare(a.id, b.id)
+    }
     const unrecorded = [...findAll([...values.keys()].filter((id) => !placed.has(id))).values()]
-      .sort((a, b) => seqOf(a) - seqOf(b) || compare(a.id, b.id))
+      .sort(byFirstRelation)
       .map((property): ExtraField => ({ property, values: values.get(property.id) ?? [], recordId: null }))
     return {
       fields: typeFields.map((property) => ({ property, values: values.get(property.id) ?? [] })),
@@ -316,7 +322,7 @@ export const makeRead = (store: Store) => {
     const ids = store.query(objectTypes.where("typeId", "IN", [...below])).map((row) => row.objectId)
     return withTypes(store.query(objects.where("id", "IN", [...new Set(ids)])))
       .filter((object) => !object.trashed && object.typeIds.some((id) => below.has(id)))
-      .sort((a, b) => a.seq - b.seq || compare(a.id, b.id))
+      .sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id))
   }
 
   return {

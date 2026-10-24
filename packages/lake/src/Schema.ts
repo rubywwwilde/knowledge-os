@@ -11,19 +11,19 @@
 // decode shuts the store down. A rule inside an event schema could then never
 // change under `v1`: a device with a looser rule would crash a device with a
 // stricter one when it pulls the event. The rules run in the operations.
-import { Events, makeSchema, type MaterializerContextQuery, State } from "@livestore/livestore"
+import { Events, makeSchema, State } from "@livestore/livestore"
 import { Schema } from "effect"
-import { isLater, key, Timestamp } from "./Hlc.ts"
+import { key, Timestamp } from "./Hlc.ts"
 import { SystemTypeId } from "./SystemObjects.ts"
 
 // Every value an event can change keeps the timestamp of its last change, as a
 // key from Hlc.ts, in the column next to it ending in `At`. A change applies
 // only when its timestamp is later (docs/events.md, "The clock").
 
-// One row per object. `supertypeId` is set for types only. `seq` is the position
-// of the creating event in the history, so lists can keep creation order. An
-// object's types are in `objectTypes`, not here. A relation's name is empty;
-// a number's or date's name is its value.
+// One row per object. `supertypeId` is set for types only. `createdAt` is the
+// timestamp of the object's earliest creation event, so lists keep creation
+// order, the same on every device. An object's types are in `objectTypes`, not
+// here. A relation's name is empty; a number's or date's name is its value.
 export const objects = State.SQLite.table({
   name: "objects",
   columns: {
@@ -34,7 +34,7 @@ export const objects = State.SQLite.table({
     supertypeAt: State.SQLite.text(),
     trashed: State.SQLite.boolean({ default: false }),
     trashedAt: State.SQLite.text(),
-    seq: State.SQLite.integer()
+    createdAt: State.SQLite.text()
   },
   indexes: [{ name: "objects_by_supertype", columns: ["supertypeId"] }]
 })
@@ -43,7 +43,8 @@ export type ObjectRow = State.SQLite.FromTable.RowDecoded<typeof objects>
 // An object's types, as an ordered list: one row per object and type. `order`
 // is a fractional index key among the object's types, as for the order of
 // values. A removed type keeps its row, marked `removed`, so an older add that
-// arrives later doesn't bring it back. `at` is the last add or removal.
+// arrives later doesn't bring it back. `at` is the last add or removal. An
+// object has one row per type, which the unique index enforces.
 export const objectTypes = State.SQLite.table({
   name: "object_types",
   columns: {
@@ -54,6 +55,7 @@ export const objectTypes = State.SQLite.table({
     at: State.SQLite.text()
   },
   indexes: [
+    { name: "object_types_by_object_and_type", columns: ["objectId", "typeId"], isUnique: true },
     { name: "object_types_by_object", columns: ["objectId", "order"] },
     { name: "object_types_by_type", columns: ["typeId"] }
   ]
@@ -99,14 +101,16 @@ export const relationEndId = (relationId: string, place: number): string => `${r
 // fractional index gives out, so later types can go before or after it.
 const firstOrder = "a0"
 
-// What every event carries besides its facts: when it was made, and through
-// which channel and MCP client. `channel` is a plain string here, not the
-// operations' "ui" or "mcp", so a channel added later, such as quarries, still
-// decodes on a device that doesn't know it.
+// What every event carries besides its facts: when it was made, through which
+// channel and MCP client, and the person it was made by or for. `channel` is a
+// plain string here, not the operations' "ui" or "mcp", so a channel added
+// later, such as quarries, still decodes on a device that doesn't know it.
+// `person` is null only for the system objects, which no person makes.
 export const Meta = Schema.Struct({
   at: Timestamp,
   channel: Schema.String,
-  client: Schema.NullOr(Schema.String)
+  client: Schema.NullOr(Schema.String),
+  person: Schema.NullOr(Schema.String)
 })
 export type Meta = typeof Meta.Type
 
@@ -222,126 +226,154 @@ const isValueCreated = Schema.is(ValueCreated)
 // so devices that receive the same events in different orders build the same
 // tables. LiveStore's global order keeps an event after the events it depends
 // on, so only events made independently arrive in different orders.
+//
+// A materializer returns the same statements for the same event, whatever the
+// tables hold and wherever the event landed in the history. When a device that
+// changed things offline syncs, LiveStore rolls its events back and applies
+// them again after the ones it pulled. Outside production it checks that the
+// statements came out the same, and shuts the store down when they didn't. So
+// each statement compares the timestamps itself, rather than the materializer
+// reading the stored one first, and no statement uses the event's position in
+// the history. SQLite compares the timestamp keys byte by byte, which orders
+// them as Hlc.ts does for ASCII device IDs, such as LiveStore's.
+//
+// Every value bound below appears in its statement as `$name`: LiveStore binds
+// a value whenever its name occurs anywhere in the statement.
 
-const findObject = (query: MaterializerContextQuery, id: string) => query(objects.where({ id }).first())
+type Value = string | number | null
+
+const statement = (table: string, sql: string, bindValues: Record<string, Value>) => ({
+  sql,
+  bindValues,
+  writeTables: new Set([table])
+})
 
 // Creates the object, or, when it exists, applies each value the event carries
 // that is later than the stored one. A second creation of the same object is
 // two devices stating the same thing; treating its values like any other
-// change keeps the result independent of which creation arrived first.
-const createObject = (
-  query: MaterializerContextQuery,
-  row: { readonly id: string; readonly name: string; readonly supertypeId: string | null },
-  at: string,
-  seq: number
-) => {
-  const existing = findObject(query, row.id)
-  if (existing === undefined) {
-    return [objects.insert({ ...row, nameAt: at, supertypeAt: at, trashed: false, trashedAt: at, seq })]
-  }
-  const changes = {
-    ...(isLater(at, existing.nameAt) ? { name: row.name, nameAt: at } : {}),
-    ...(isLater(at, existing.supertypeAt) ? { supertypeId: row.supertypeId, supertypeAt: at } : {}),
-    ...(isLater(at, existing.trashedAt) ? { trashed: false, trashedAt: at } : {})
-  }
-  return Object.keys(changes).length > 0 ? [objects.update(changes).where({ id: row.id })] : []
-}
+// change keeps the result independent of which creation arrived first. The
+// earlier creation gives the creation time.
+const createObject = (id: string, name: string, supertypeId: string | null, at: string) =>
+  statement(
+    "objects",
+    `INSERT INTO objects (id, name, nameAt, supertypeId, supertypeAt, trashed, trashedAt, createdAt)
+    VALUES ($id, $name, $at, $supertypeId, $at, 0, $at, $at)
+    ON CONFLICT (id) DO UPDATE SET
+      name = iif(excluded.nameAt > nameAt, excluded.name, name),
+      nameAt = max(nameAt, excluded.nameAt),
+      supertypeId = iif(excluded.supertypeAt > supertypeAt, excluded.supertypeId, supertypeId),
+      supertypeAt = max(supertypeAt, excluded.supertypeAt),
+      trashed = iif(excluded.trashedAt > trashedAt, 0, trashed),
+      trashedAt = max(trashedAt, excluded.trashedAt),
+      createdAt = min(createdAt, excluded.createdAt)`,
+    { id, name, supertypeId, at }
+  )
 
-// States that the object has the type, at `order` among its types.
-const addType = (query: MaterializerContextQuery, objectId: string, typeId: string, order: string, at: string) => {
-  const existing = query(objectTypes.where({ objectId, typeId }).first())
-  if (existing === undefined) return [objectTypes.insert({ objectId, typeId, order, removed: false, at })]
-  return isLater(at, existing.at)
-    ? [objectTypes.update({ order, removed: false, at }).where({ objectId, typeId })]
-    : []
-}
+// States that the object, if it exists, has the type, at `order` among its
+// types.
+const addType = (objectId: string, typeId: string, order: string, at: string) =>
+  statement(
+    "object_types",
+    `INSERT INTO object_types (objectId, typeId, "order", removed, at)
+    SELECT $objectId, $typeId, $order, 0, $at WHERE EXISTS (SELECT 1 FROM objects WHERE id = $objectId)
+    ON CONFLICT (objectId, typeId) DO UPDATE SET
+      "order" = iif(excluded.at > at, excluded."order", "order"),
+      removed = iif(excluded.at > at, 0, removed),
+      at = max(at, excluded.at)`,
+    { objectId, typeId, order, at }
+  )
 
 // The end of a relation in `place`. Its object never changes; its order key is
 // a value like any other.
-const setEnd = (
-  query: MaterializerContextQuery,
-  relationId: string,
-  place: 0 | 1,
-  objectId: string,
-  order: string,
-  at: string
-) => {
-  const id = relationEndId(relationId, place)
-  const existing = query(relationEnds.where({ id }).first())
-  if (existing === undefined) return [relationEnds.insert({ id, relationId, place, objectId, order, orderAt: at })]
-  return isLater(at, existing.orderAt) ? [relationEnds.update({ order, orderAt: at }).where({ id })] : []
-}
+const setEnd = (relationId: string, place: 0 | 1, objectId: string, order: string, at: string) =>
+  statement(
+    "relation_ends",
+    `INSERT INTO relation_ends (id, relationId, place, objectId, "order", orderAt)
+    VALUES ($id, $relationId, $place, $objectId, $order, $at)
+    ON CONFLICT (id) DO UPDATE SET
+      "order" = iif(excluded.orderAt > orderAt, excluded."order", "order"),
+      orderAt = max(orderAt, excluded.orderAt)`,
+    { id: relationEndId(relationId, place), relationId, place, objectId, order, at }
+  )
 
-// Applies `changes` to an existing object if `at` is later than `stampedAt`.
-const updateObject = <K extends "nameAt" | "supertypeAt" | "trashedAt">(
-  query: MaterializerContextQuery,
-  id: string,
-  stamp: K,
-  at: string,
-  changes: Partial<ObjectRow>
-) => {
-  const existing = findObject(query, id)
-  return existing !== undefined && isLater(at, existing[stamp])
-    ? [objects.update({ ...changes, [stamp]: at }).where({ id })]
-    : []
-}
+// Which relation class and place the property names, set by its first creation.
+const setPlace = (propertyId: string, relationClassId: string, place: number) =>
+  statement(
+    "places",
+    `INSERT INTO places (propertyId, relationClassId, place) VALUES ($propertyId, $relationClassId, $place)
+    ON CONFLICT (propertyId) DO NOTHING`,
+    { propertyId, relationClassId, place }
+  )
+
+// Moves the object to the trash, or out of it.
+const setTrashed = (id: string, trashed: boolean, at: string) =>
+  statement("objects", `UPDATE objects SET trashed = $trashed, trashedAt = $at WHERE id = $id AND $at > trashedAt`, {
+    id,
+    trashed: trashed ? 1 : 0,
+    at
+  })
 
 const materializers = State.SQLite.materializers(events, {
-  "v1.ObjectCreated": (created, { event, query }) => {
+  "v1.ObjectCreated": (created) => {
     const at = key(created.at)
-    const seq = event.seqNum.global
-    const object = (id: string, name: string, supertypeId: string | null) =>
-      createObject(query, { id, name, supertypeId }, at, seq)
-    const typed = (objectId: string, typeId: string) => addType(query, objectId, typeId, firstOrder, at)
+    const typed = (objectId: string, typeId: string) => addType(objectId, typeId, firstOrder, at)
     if (isRelationClassCreated(created)) {
       return [
-        ...object(created.id, created.name, SystemTypeId.relation),
-        ...typed(created.id, SystemTypeId.relationClass),
+        createObject(created.id, created.name, SystemTypeId.relation, at),
+        typed(created.id, SystemTypeId.relationClass),
         ...created.places.flatMap(({ name, propertyId }, place) => [
-          ...object(propertyId, name, null),
-          ...typed(propertyId, SystemTypeId.property),
-          ...(query(places.where({ propertyId }).first()) === undefined
-            ? [places.insert({ propertyId, relationClassId: created.id, place })]
-            : [])
+          createObject(propertyId, name, null, at),
+          typed(propertyId, SystemTypeId.property),
+          setPlace(propertyId, created.id, place)
         ])
       ]
     }
     if (isRelationCreated(created)) {
       return [
-        ...object(created.id, "", null),
-        ...typed(created.id, created.typeId),
-        ...setEnd(query, created.id, 0, created.objects[0], created.order[0], at),
-        ...setEnd(query, created.id, 1, created.objects[1], created.order[1], at)
+        createObject(created.id, "", null, at),
+        typed(created.id, created.typeId),
+        setEnd(created.id, 0, created.objects[0], created.order[0], at),
+        setEnd(created.id, 1, created.objects[1], created.order[1], at)
       ]
     }
     if (isValueCreated(created)) {
-      return [...object(created.id, created.value, null), ...typed(created.id, created.typeId)]
+      return [createObject(created.id, created.value, null, at), typed(created.id, created.typeId)]
     }
     if (isTypeCreated(created)) {
-      return [...object(created.id, created.name, created.supertypeId), ...typed(created.id, created.typeId)]
+      return [createObject(created.id, created.name, created.supertypeId, at), typed(created.id, created.typeId)]
     }
-    return [...object(created.id, created.name, null), ...typed(created.id, created.typeId)]
+    return [createObject(created.id, created.name, null, at), typed(created.id, created.typeId)]
   },
-  "v1.ObjectRenamed": ({ at, id, name }, { query }) => updateObject(query, id, "nameAt", key(at), { name }),
-  "v1.ObjectTypeAdded": ({ at, id, order, typeId }, { query }) =>
-    findObject(query, id) === undefined ? [] : addType(query, id, typeId, order, key(at)),
+  "v1.ObjectRenamed": ({ at, id, name }) =>
+    statement("objects", `UPDATE objects SET name = $name, nameAt = $at WHERE id = $id AND $at > nameAt`, {
+      id,
+      name,
+      at: key(at)
+    }),
+  "v1.ObjectTypeAdded": ({ at, id, order, typeId }) => addType(id, typeId, order, key(at)),
   // The row stays, marked removed. A removal that would leave the object with
   // no type is still stored; reads then keep the type removed last, so the
   // result doesn't depend on which removal arrived first (Read.ts).
-  "v1.ObjectTypeRemoved": ({ at, id, typeId }, { query }) => {
-    const existing = query(objectTypes.where({ objectId: id, typeId }).first())
-    return existing !== undefined && isLater(key(at), existing.at)
-      ? [objectTypes.update({ removed: true, at: key(at) }).where({ objectId: id, typeId })]
-      : []
-  },
-  "v1.TypeSupertypeChanged": ({ at, id, supertypeId }, { query }) =>
-    updateObject(query, id, "supertypeAt", key(at), { supertypeId }),
-  "v1.ObjectTrashed": ({ at, id }, { query }) => updateObject(query, id, "trashedAt", key(at), { trashed: true }),
-  "v1.ObjectRestored": ({ at, id }, { query }) => updateObject(query, id, "trashedAt", key(at), { trashed: false }),
-  "v1.RelationMoved": ({ at, id, order, place }, { query }) => {
-    const end = query(relationEnds.where({ id: relationEndId(id, place) }).first())
-    return end === undefined ? [] : setEnd(query, id, place, end.objectId, order, key(at))
-  }
+  "v1.ObjectTypeRemoved": ({ at, id, typeId }) =>
+    statement(
+      "object_types",
+      `UPDATE object_types SET removed = 1, at = $at WHERE objectId = $objectId AND typeId = $typeId AND $at > at`,
+      { objectId: id, typeId, at: key(at) }
+    ),
+  "v1.TypeSupertypeChanged": ({ at, id, supertypeId }) =>
+    statement(
+      "objects",
+      `UPDATE objects SET supertypeId = $supertypeId, supertypeAt = $at WHERE id = $id AND $at > supertypeAt`,
+      { id, supertypeId, at: key(at) }
+    ),
+  "v1.ObjectTrashed": ({ at, id }) => setTrashed(id, true, key(at)),
+  "v1.ObjectRestored": ({ at, id }) => setTrashed(id, false, key(at)),
+  "v1.RelationMoved": ({ at, id, order, place }) =>
+    statement("relation_ends", `UPDATE relation_ends SET "order" = $order, orderAt = $at WHERE id = $id AND $at > orderAt`, {
+      id: relationEndId(id, place),
+      order,
+      at: key(at)
+    })
 })
 
 export const tables = { objects, objectTypes, places, relationEnds }

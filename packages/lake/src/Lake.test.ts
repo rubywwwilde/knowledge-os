@@ -4,7 +4,7 @@ import { Effect, FileSystem, Layer, Path } from "effect"
 import { Lake } from "./Lake.ts"
 import { events } from "./Schema.ts"
 import { systemObjectIds, systemTypes, SystemTypeId } from "./SystemObjects.ts"
-import { zero } from "./Hlc.ts"
+import { key, zero } from "./Hlc.ts"
 import { allRows, commit, head, inMemory, madeAt, names, onDisk, refusal, remote } from "./testing.ts"
 
 // Every block commits and waits for the leader to write to disk, which runs on
@@ -183,18 +183,23 @@ describe("Lake", () => {
       const dune = yield* lake.createObject({ name: "Dune", typeId: books.id })
       const before = yield* allRows
       // Another device's built-in objects are the same events, so nothing changes.
-      // A creation made before Dune's changes nothing either.
       yield* commit(
-        events.objectCreated({ id: SystemTypeId.thing, typeId: SystemTypeId.type, name: "thing", supertypeId: SystemTypeId.object, ...madeAt(zero) }),
-        events.objectCreated({ id: dune.id, typeId: books.id, name: "Older", ...madeAt({ time: 1, counter: 0, device: "other" }) })
+        events.objectCreated({ id: SystemTypeId.thing, typeId: SystemTypeId.type, name: "thing", supertypeId: SystemTypeId.object, ...madeAt(zero) })
       )
       assert.deepStrictEqual(yield* allRows, before)
-      // A later one sets the name; the object keeps its types and creation order.
+      // A later one sets the name; the object keeps its types and creation time.
       yield* commit(events.objectCreated({ id: dune.id, typeId: books.id, name: "Later", ...remote(1) }))
-      const after = yield* lake.get(dune.id)
-      assert.strictEqual(after.name, "Later")
-      assert.deepStrictEqual(after.typeIds, [books.id])
-      assert.strictEqual(after.seq, dune.seq)
+      const later = yield* lake.get(dune.id)
+      assert.strictEqual(later.name, "Later")
+      assert.deepStrictEqual(later.typeIds, [books.id])
+      assert.strictEqual(later.createdAt, dune.createdAt)
+      // An earlier one keeps the name and gives the earlier creation time, so
+      // the object stands where it would have, had this one arrived first.
+      const older = { time: 1, counter: 0, device: "other" }
+      yield* commit(events.objectCreated({ id: dune.id, typeId: books.id, name: "Older", ...madeAt(older) }))
+      const earlier = yield* lake.get(dune.id)
+      assert.strictEqual(earlier.name, "Later")
+      assert.strictEqual(earlier.createdAt, key(older))
     })))
 
   // Payloads don't carry the naming rules, so an event from a device with

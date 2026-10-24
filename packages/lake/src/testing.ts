@@ -3,19 +3,20 @@ import { NodeCrypto } from "@effect/platform-node"
 import { assert } from "@effect/vitest"
 import { makeAdapter } from "@livestore/adapter-node"
 import { Effect, Layer } from "effect"
-import { Caller } from "./Caller.ts"
+import { Caller, owner } from "./Caller.ts"
 import type { Timestamp } from "./Hlc.ts"
 import { Lake } from "./Lake.ts"
 import * as LakeStore from "./LakeStore.ts"
 import { objects, objectTypes, places, relationEnds } from "./Schema.ts"
 
 // The tests call as the web app unless a test provides another caller.
-export const webApp = Layer.succeed(Caller, { channel: "ui", client: null })
+export const webApp = Layer.succeed(Caller, { channel: "ui", client: null, person: owner })
 
-const lakeOn = (adapter: ReturnType<typeof makeAdapter>) =>
+// The Lake on `adapter`, as a device runs it.
+export const lakeOn = (adapter: ReturnType<typeof makeAdapter>) =>
   Lake.layer.pipe(Layer.provideMerge(LakeStore.layer(adapter)), Layer.provide(NodeCrypto.layer), Layer.merge(webApp))
 
-type Provided = Lake | LakeStore.LakeStore | Caller
+export type Provided = Lake | LakeStore.LakeStore | Caller
 
 // A fresh Lake in memory for each test.
 export const inMemory = <A, E>(effect: Effect.Effect<A, E, Provided>) =>
@@ -27,7 +28,12 @@ export const onDisk = (dir: string) => <A, E>(effect: Effect.Effect<A, E, Provid
   Effect.provide(effect, lakeOn(makeAdapter({ storage: { type: "fs", baseDirectory: dir } })))
 
 // The metadata of an event from another device, made at `at`.
-export const madeAt = (at: Timestamp, channel = "ui", client: string | null = null) => ({ at, channel, client })
+export const madeAt = (at: Timestamp, channel = "ui", client: string | null = null) => ({
+  at,
+  channel,
+  client,
+  person: owner
+})
 
 // An event from another device whose clock runs far ahead, so it is later than
 // anything this device has made. `n` orders such events among themselves.
@@ -45,13 +51,6 @@ export const allRows = LakeStore.LakeStore.use(({ store }) =>
     places: sorted(store.query(places)),
     relationEnds: sorted(store.query(relationEnds))
   })))
-
-// The same rows without `seq`, the one column that records where an event
-// landed in this device's history rather than what it says.
-export const rowsWithoutSeq = Effect.map(allRows, (rows) => ({
-  ...rows,
-  objects: rows.objects.map(({ seq: _seq, ...row }) => row)
-}))
 
 // The local head moves with every committed event, so an unchanged head means
 // the operation committed nothing.

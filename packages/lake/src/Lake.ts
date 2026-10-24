@@ -89,7 +89,8 @@ export interface MoveExtraFieldInput {
 type Refusal = ObjectNotFound | ChangeRefused
 type EventInput = LiveStoreEvent.Input.ForSchema<typeof schema>
 
-// An event before `commit` stamps it with its timestamp, channel and client.
+// An event before `commit` stamps it with its timestamp, channel, client and
+// person.
 // The operations build drafts, so no event can leave without them.
 type Unstamped<A> = A extends unknown ? Omit<A, keyof Meta> : never
 type Draft = EventInput extends infer E ? E extends { readonly name: infer N; readonly args: infer A }
@@ -294,14 +295,19 @@ export class Lake extends Context.Service<Lake, {
       // queue and concurrent subscribers split its updates (found in teloi).
       //
       // Each event gets its own timestamp from the clock, in commit order, and
-      // the caller's channel and client.
+      // the caller's channel, client and person.
       const commit = Effect.fnUntraced(function*(...drafts: Array<Draft>) {
         const caller = yield* Caller
         const inputs: Array<EventInput> = []
         for (const { args, name } of drafts) {
           const at = yield* nextAt
-          // Adding the three fields a draft leaves out gives the event's args.
-          inputs.push({ name, args: { ...args, at, channel: caller.channel, client: caller.client } } as EventInput)
+          // Adding the four fields a draft leaves out gives the event's args.
+          inputs.push(
+            {
+              name,
+              args: { ...args, at, channel: caller.channel, client: caller.client, person: caller.person }
+            } as EventInput
+          )
         }
         const committed = yield* Effect.sync(() => {
           const before = globalSeq(store.syncStatus().localHead)

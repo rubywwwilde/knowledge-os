@@ -7,7 +7,7 @@
 // go through the Lake service, the same operations MCP will call, so the rules are checked in
 // one place.
 import * as BrowserCrypto from "@effect/platform-browser/BrowserCrypto"
-import { Caller } from "@knowledge-os/lake/Caller"
+import { Caller, owner } from "@knowledge-os/lake/Caller"
 import { Lake } from "@knowledge-os/lake/Lake"
 import * as LakeStore from "@knowledge-os/lake/LakeStore"
 import { tables } from "@knowledge-os/lake/Schema"
@@ -24,8 +24,8 @@ const adapter = makePersistedAdapter({
   sharedWorker: LiveStoreSharedWorker
 })
 
-// Every change made here comes from the web app.
-const webApp = Layer.succeed(Caller, { channel: "ui", client: null })
+// Every change made here comes from the web app, on the owner's behalf.
+const webApp = Layer.succeed(Caller, { channel: "ui", client: null, person: owner })
 
 const runtime = ManagedRuntime.make(
   Lake.layer.pipe(

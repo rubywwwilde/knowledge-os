@@ -3,14 +3,14 @@ import { assert, describe, it } from "@effect/vitest"
 import type { LiveStoreEvent } from "@livestore/livestore"
 import { Effect, FileSystem, Layer, Path } from "effect"
 import { DatabaseSync } from "node:sqlite"
-import { Caller } from "./Caller.ts"
+import { Caller, owner } from "./Caller.ts"
 import { isLater, key, tick, type Timestamp, zero } from "./Hlc.ts"
 import { Lake } from "./Lake.ts"
 import { LakeStore } from "./LakeStore.ts"
 import { relationId } from "./RelationId.ts"
 import { events, relationEnds, type schema } from "./Schema.ts"
 import { SystemTypeId } from "./SystemObjects.ts"
-import { commit, inMemory, madeAt, onDisk, remote, rowsWithoutSeq } from "./testing.ts"
+import { allRows, commit, inMemory, madeAt, onDisk, remote } from "./testing.ts"
 
 type EventInput = LiveStoreEvent.Input.ForSchema<typeof schema>
 
@@ -48,7 +48,7 @@ describe("Hybrid logical clock", () => {
 // Every block commits and waits for the leader to write to disk, which runs on
 // the real clock.
 describe("What every event records", () => {
-  it.live("stamps every event with its own timestamp, the device and the caller's channel and client", () =>
+  it.live("stamps every event with its own timestamp, the device and the caller's channel, client and person", () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
@@ -60,7 +60,7 @@ describe("What every event records", () => {
         const dune = yield* lake.createObject({ name: "Dune", typeId: books.id })
         // Two events in one commit.
         yield* lake.replaceType({ id: dune.id, typeId: films.id }).pipe(
-          Effect.provideService(Caller, { channel: "mcp", client: "Claude Code" })
+          Effect.provideService(Caller, { channel: "mcp", client: "Claude Code", person: "person:someone" })
         )
         return yield* LakeStore.use(({ store }) => Effect.sync(() => `${store.clientId}/${store.sessionId}`))
       }))
@@ -72,16 +72,19 @@ describe("What every event records", () => {
         .map((row) => ({ name: String(row["name"]), args: JSON.parse(String(row["argsJson"])) }))
       db.close()
 
-      // The built-in objects come first, all stamped alike.
+      // The built-in objects come first, all stamped alike, by no person.
       const system = rows.filter((row) => row.args.channel === "system")
       assert.isNotEmpty(system)
-      assert.isTrue(system.every((row) => key(row.args.at) === key(zero) && row.args.client === null))
+      assert.isTrue(
+        system.every((row) => key(row.args.at) === key(zero) && row.args.client === null && row.args.person === null)
+      )
       const made = rows.filter((row) => row.args.channel !== "system")
       assert.deepStrictEqual(made.map((row) => row.name), [
         "v1.ObjectCreated", "v1.ObjectCreated", "v1.ObjectCreated", "v1.ObjectTypeAdded", "v1.ObjectTypeRemoved"
       ])
-      assert.deepStrictEqual(made.map((row) => [row.args.channel, row.args.client]), [
-        ["ui", null], ["ui", null], ["ui", null], ["mcp", "Claude Code"], ["mcp", "Claude Code"]
+      assert.deepStrictEqual(made.map((row) => [row.args.channel, row.args.client, row.args.person]), [
+        ["ui", null, owner], ["ui", null, owner], ["ui", null, owner],
+        ["mcp", "Claude Code", "person:someone"], ["mcp", "Claude Code", "person:someone"]
       ])
       assert.isTrue(made.every((row) => row.args.at.device === device))
       // Every timestamp is later than the one before, also within one commit.
@@ -171,8 +174,7 @@ describe("The later change wins", () => {
 
 // Two devices make changes offline, each in its own order, and their events
 // can reach a third device interleaved in any way that keeps each device's own
-// order. Every interleaving must build the same tables. `seq` is left out: it
-// records where an event landed in the history, which is what differs.
+// order. Every interleaving must build the same tables, every column included.
 describe("Order of arrival", () => {
   const T = 4_000_000_000_000
   const ids = {
@@ -227,7 +229,7 @@ describe("Order of arrival", () => {
           yield* commit(...shared)
           for (const event of order) yield* commit(event)
           const lake = yield* Lake
-          return { rows: yield* rowsWithoutSeq, dune: yield* lake.get(ids.dune), r1: yield* lake.get(r1) }
+          return { rows: yield* allRows, dune: yield* lake.get(ids.dune), r1: yield* lake.get(r1) }
         })), { concurrency: 8 })
       for (const result of results.slice(1)) assert.deepStrictEqual(result.rows, results[0]!.rows)
       const { dune, r1: first } = results[0]!

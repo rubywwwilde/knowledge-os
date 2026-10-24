@@ -8,6 +8,8 @@ Rules marked *Proposed* aren't approved by Ruby yet. Everything else follows dec
 
 Knowledge OS keeps its data in LiveStore. Every change is an event. Each device keeps the whole list of events and builds its SQLite tables from it, one materializer per event. The list of events is the truth, and the tables can be rebuilt from it at any time.
 
+For now the whole Lake is one store, with one history. Its ID is the first space's ID, so that later each space can be a store of its own.
+
 Devices exchange events through a sync server. The server puts all events in one order, the order in which they reach it. A device that made changes offline first pulls the events it missed, then replays its own on top of them, then pushes. LiveStore has no conflict handling of its own, so Knowledge OS adds its own rule: when two events change the same thing, the one made later wins, judged by a hybrid logical clock (see "The clock" below), not by the order in which events reach the server.
 
 A materializer can't refuse an event. The rules that need to look at the data run on the device before the event is committed, and a refused operation commits nothing. A rule checked on one device can still be broken by an event from another device. The section "What a merge can break" lists these cases.
@@ -20,6 +22,7 @@ A materializer can't refuse an event. The rules that need to look at the data ru
 - An event that creates an object that already exists makes no second object. That is how two devices that create the same number, or both create the system objects, end up with one object. If the two creations differ, for example in a relation's order keys, the later one by the clock wins, field by field, like any other change.
 - Every event carries `at`, the hybrid logical clock timestamp of the moment it was made on its device.
 - Every event carries `channel`, `ui` for the web app or `mcp` for an agent, and `client`, the MCP client's name as the client reports it, or nothing for `ui`. The system objects created at startup carry the channel `system`. LiveStore records only which device and session committed an event, so these say who made the change.
+- Every event carries `person`, the ID of the person who made the change. An agent acting for a person records that person. Until there is sign-in, every operation acts on the owner's behalf (see Owner in [model.md](model.md)), so every change carries the owner's ID, `person:owner`. The system objects carry no person.
 
 ## The clock
 
@@ -27,6 +30,7 @@ A hybrid logical clock timestamp is the device's time in milliseconds, a counter
 
 - Every value that an event can change keeps the timestamp of its last change: an object's name, a type's direct supertype, an object's trash mark, each order key, and whether an object has a given type.
 - A materializer applies a change only if its timestamp is later than the stored one, and otherwise skips it. Every device then ends up with the same tables, whatever order the events arrived in.
+- The comparison happens inside the SQL statement the materializer returns, so a materializer returns the same statements for the same event, whatever the tables hold. No statement uses the event's position in the history either. When a device that made changes offline syncs, LiveStore applies its events a second time, after the ones it pulled, and outside production it stops the store if the statements came out different.
 - *Example:* a laptop renames *Dune* offline in the morning, and a phone renames it in the evening. The laptop's event reaches the server last, but its timestamp is earlier, so the phone's name stays.
 - A device whose clock runs ahead can win changes it shouldn't. Nothing guards against that for now.
 - LiveStore records no time for an event, so this clock is Knowledge OS's own code.
@@ -141,12 +145,12 @@ The events above are built from teloi's two event sets, the four additions Ruby 
 
 | Table | One row per | Columns |
 |---|---|---|
-| `objects` | object | `id`, `name`, `supertype_id` (types only), `trashed`, `seq`; a number's or date's value is its name |
+| `objects` | object | `id`, `name`, `supertype_id` (types only), `trashed`, `created_at`; a number's or date's value is its name |
 | `object_types` | object and one of its types | `object_id`, `type_id`, `order`, `removed`; a removed type keeps its row, so an older add arriving later doesn't bring it back |
 | `places` | property | `property_id`, `relation_class_id`, `place` |
 | `relation_ends` | end of a relation | `relation_id`, `place`, `object_id`, `order` |
 
-`seq` is the position of the creating event in the history, so lists can keep creation order. Next to each value listed under "The clock", a table keeps the timestamp of its last change.
+`created_at` is the timestamp of the object's earliest creation event, so lists keep creation order, the same on every device. Next to each value listed under "The clock", a table keeps the timestamp of its last change.
 
 ## What a merge can break
 

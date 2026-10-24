@@ -10,16 +10,22 @@ import { zero } from "./Hlc.ts"
 import { events, type Meta, objects, schema } from "./Schema.ts"
 import { systemRelationClasses, systemRelations, systemTypes, SystemTypeId } from "./SystemObjects.ts"
 
-// One store, so one history, for the whole Lake. There are no spaces yet.
+// The ID of the first space. There are no spaces yet, so the whole Lake is one
+// store, and so one history, under this ID; later each space gets a store of
+// its own. The ID names the store's files on every device, and will name its
+// history on the sync server.
+export const firstSpaceId = "01a16e58-66ad-76ae-9f6c-e03101e3b24b"
+
 // A constant, not a subclass: the layer LiveStore builds provides the tag
 // itself, and a subclass would be a different service the layer doesn't give.
-export const LakeStore = Store.Tag(schema, "lake")
+export const LakeStore = Store.Tag(schema, firstSpaceId)
 export type LakeStore = typeof LakeStore
 
 // Every device stamps the built-in objects the same way, so their creation
 // events are the same everywhere and lose to any real change. They come from no
-// channel a person or an agent uses, so the channel says "system".
-const systemMeta: Meta = { at: zero, channel: "system", client: null }
+// channel a person or an agent uses, so the channel says "system", and no
+// person made them.
+const systemMeta: Meta = { at: zero, channel: "system", client: null, person: null }
 
 // Every device creates the built-in objects it doesn't have yet when its store
 // boots, before it has synced: the system types, then the relation classes
