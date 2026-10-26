@@ -1,7 +1,9 @@
 // Properties and values (docs/model.md, "Property", "Property record", "Extra property" and
 // "Value"): the properties on an object's page with their values, the properties a type gives its
-// elements, and the pickers that add a property or a value. The code still calls a property as it
-// shows on one object a "field"; the app and the docs say "property" for both.
+// elements, and the pickers that add a property or a value. A property's name is renamed by
+// clicking it, and its type changed by clicking its icon on an object's page or its type on a
+// type's Settings card (src/typePicker.tsx). The code still calls a property as it shows on one
+// object a "field"; the app and the docs say "property" for both.
 //
 // Lists are keyed by ID, not by the objects read from the Lake, which are new on every read: a
 // row stays in the page while the Lake changes, so a picker open in it keeps what you typed.
@@ -9,10 +11,10 @@ import type { ObjectValues, PropertyValues } from "@knowledge-os/lake/Lake"
 import { SystemPropertyId } from "@knowledge-os/lake/SystemObjects"
 import { A } from "@solidjs/router"
 import { Plus, Trash2, X } from "lucide-solid"
-import { createMemo, createSignal, For, type JSX, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, type JSX, Show } from "solid-js"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { read } from "./lake.ts"
-import { AddField, KindIcon } from "./newField.tsx"
+import { AddField } from "./newField.tsx"
 import {
   addLiteral,
   addNewObject,
@@ -24,12 +26,14 @@ import {
   preferredValueIds,
   removeValue,
   renameObject,
+  setExpectedType,
   valueKindOf
 } from "./objects.ts"
 import { objectPath, typeSettingsPath } from "./paths.ts"
 import { type Choice, Picker } from "./picker.tsx"
 import { type Type, typeById } from "./schema.ts"
-import { familyOf, ObjectTile, ObjectTypeMark, TypeTile, ValueTypeMark } from "./typeMarks.tsx"
+import { familyOf, KindIcon, ObjectTile, ObjectTypeMark, TypeTile, ValueTypeMark } from "./typeMarks.tsx"
+import { currentTypeId, takeTypeStep, TypePicker } from "./typePicker.tsx"
 import { ancestorsOf } from "./typeTree.ts"
 
 const MAX_MATCHES = 8
@@ -167,6 +171,50 @@ function ValueItem(props: {
   )
 }
 
+// A property's type picker, open in its row's values column in place of what is there: right
+// after the property was created on this page (src/newField.tsx), or once its icon or type was
+// clicked. When it closes with focus in it (a type taken, or Escape), focus goes on to the
+// property's first value after creating, where the row has one (`firstValue`), and back to what
+// opened it otherwise.
+const useTypeEditing = (
+  targetId: string,
+  propertyId: string,
+  name: () => string,
+  firstValue?: (column: HTMLElement) => HTMLElement | null
+) => {
+  const [open, setOpen] = createSignal<"created" | "clicked" | null>(null)
+  createEffect(() => {
+    if (takeTypeStep(targetId, propertyId)) setOpen("created")
+  })
+  let opener: HTMLButtonElement | undefined
+  let column: HTMLElement | undefined
+  const close = () => {
+    const why = open()
+    const hadFocus = column?.contains(document.activeElement) ?? false
+    setOpen(null)
+    if (!hadFocus) return
+    queueMicrotask(() => {
+      const next = why === "created" && column !== undefined ? firstValue?.(column) : null
+      const target = next ?? opener
+      target?.focus()
+    })
+  }
+  return {
+    open: () => open() !== null,
+    start: () => setOpen("clicked"),
+    opener: (element: HTMLButtonElement) => (opener = element),
+    column: (element: HTMLElement) => (column = element),
+    picker: () => (
+      <TypePicker
+        label={`Type of ${name()}`}
+        current={currentTypeId(propertyId)}
+        pick={(typeId) => setExpectedType(propertyId, typeId)}
+        close={close}
+      />
+    )
+  }
+}
+
 function FieldRow(props: {
   readonly objectId: string
   readonly propertyId: string
@@ -175,16 +223,36 @@ function FieldRow(props: {
   const name = () => props.entry()?.property.name ?? ""
   // The name is the property's, so renaming it here renames the field on every object that has it.
   const rename = createInlineText({ saved: name, save: renameObject(props.propertyId) })
+  const type = useTypeEditing(
+    props.objectId,
+    props.propertyId,
+    name,
+    (column) => column.querySelector<HTMLButtonElement>(".kos-value-add")
+  )
   return (
     <div class="kos-sheet-row">
       <dt class="kos-sheet-label">
         <label class="kos-control kos-field-name">
-          <KindIcon kind={valueKindOf(props.propertyId)} />
+          <button
+            ref={type.opener}
+            type="button"
+            class="kos-kind-button"
+            aria-label={`Change the type of ${name()}`}
+            title="Change type"
+            onClick={type.start}
+          >
+            <KindIcon kind={valueKindOf(props.propertyId)} />
+          </button>
           <InlineText field={rename} label="Property name" class="kos-truncate" />
         </label>
       </dt>
-      <dd class="kos-sheet-values">
-        <FieldValues objectId={props.objectId} propertyId={props.propertyId} entry={props.entry} />
+      <dd ref={type.column} class="kos-sheet-values">
+        <Show
+          when={type.open()}
+          fallback={<FieldValues objectId={props.objectId} propertyId={props.propertyId} entry={props.entry} />}
+        >
+          {type.picker()}
+        </Show>
       </dd>
       <InlineTextError field={rename} />
     </div>
@@ -317,24 +385,41 @@ function LineageStep(props: { readonly type: Type; readonly current: boolean }):
 
 // A property in a type's card, as a row of the object page's sheet: its name with what it holds,
 // then, in the values column, the type its values have, and the button that takes it off the type.
+// Clicking the name renames the property; clicking its type opens the type picker in its place.
 function PropertyLine(props: {
   readonly type: Type
   readonly propertyId: string
   readonly relationId: string | undefined
 }): JSX.Element {
   const name = () => read((lake) => lake.get(props.propertyId))?.name ?? ""
+  const rename = createInlineText({ saved: name, save: renameObject(props.propertyId) })
+  const type = useTypeEditing(props.type.id, props.propertyId, name)
   return (
     <div class="kos-sheet-row kos-props-row">
       <dt class="kos-sheet-label">
-        <span class="kos-props-name">
+        <label class="kos-props-name">
           <KindIcon kind={valueKindOf(props.propertyId)} />
-          <span class="kos-truncate">{name()}</span>
-        </span>
+          <InlineText field={rename} label="Property name" class="kos-truncate" />
+        </label>
       </dt>
-      <dd class="kos-props-values">
-        <span class="kos-props-takes">
-          <ValueTypeMark propertyId={props.propertyId} link />
-        </span>
+      <dd ref={type.column} class="kos-props-values">
+        <Show
+          when={type.open()}
+          fallback={
+            <button
+              ref={type.opener}
+              type="button"
+              class="kos-props-takes"
+              aria-label={`Change the type of ${name()}`}
+              title="Change type"
+              onClick={type.start}
+            >
+              <ValueTypeMark propertyId={props.propertyId} />
+            </button>
+          }
+        >
+          {type.picker()}
+        </Show>
         <Show when={props.relationId} fallback={<span class="kos-props-end" aria-hidden="true" />}>
           {(relationId) => (
             <button
@@ -349,6 +434,7 @@ function PropertyLine(props: {
           )}
         </Show>
       </dd>
+      <InlineTextError field={rename} />
     </div>
   )
 }

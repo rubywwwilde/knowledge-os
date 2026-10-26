@@ -1312,21 +1312,12 @@
     display: contents;
   }
 
-  /* A track that lists choices, where you type to find one: the new field's chooser and a value's
-     picker. Its top line is where you type, on the track itself. The choices below are segments:
-     plain until one is marked as what Enter takes, which is raised, like the switch's current
-     segment. They sit --inset in, so the track's corners are theirs plus that, and their text
-     starts --pad in, where the typed text does. */
-  .kos-track-line {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: none;
-    height: var(--h);
-    padding: 0 var(--pad);
-    color: var(--muted);
-    cursor: text;
-  }
+  /* A track that lists choices, where you type to find one: the picker (src/picker.tsx). In its
+     well look, its top line is where you type, on the track itself; in its line look, the track
+     is a box under the text. The choices are segments: plain until one is marked as what Enter
+     takes, which is raised, like the switch's current segment. They sit --inset in, so the
+     track's corners are theirs plus that, and their text starts --pad in, where the typed text
+     does. */
   .kos-track-input {
     flex: 1;
     min-width: 0;
@@ -1334,12 +1325,10 @@
     background: transparent;
     color: var(--ink);
   }
-  .kos-track-input:focus-visible,
-  .kos-new-field-input:focus-visible {
+  .kos-track-input:focus-visible {
     outline: none;
   }
-  .kos-track-input::placeholder,
-  .kos-new-field-input::placeholder {
+  .kos-track-input::placeholder {
     color: var(--muted);
   }
   .kos-group-label {
@@ -1377,118 +1366,78 @@
     margin-left: auto;
   }
 
-  /* A new field (src/newField.tsx): a sheet row in creation. Its name is the name control, being
-     typed in, so it is a track from the start. While it has focus, a `Tab` key sits at its
-     right end, the end a field's settings will take.
-
-     Once the name has text, the values column opens into the chooser: a track with a search on
-     its top line, what the field can hold below it, and a footer with the buttons at its right
-     end. The footer's buttons are a small switch: Cancel plain, "Create property" raised, because it is
-     what Enter and leaving the row do. */
+  /* A new property's row (src/newField.tsx): it looks like a finished row, with no box around
+     it. Its name is the picker in the line look, and the values column shows, faint, the type
+     the property will have until one is chosen. */
   .kos-new-field-holder {
     container-type: inline-size;
   }
   .kos-sheet-row.kos-new-field {
     margin-top: var(--inset);
   }
-  .kos-new-field-input {
-    flex: 1;
-    min-width: 0;
-    height: 100%;
-    background: transparent;
-    color: var(--ink);
-  }
-  /* A key to press, compact, edged by the hairline. Inside a control it sits --inset from the
-     control's edge, with the control's corners minus that. */
-  .kos-key {
-    display: inline-grid;
-    place-items: center;
-    flex: none;
-    height: var(--h-s);
-    min-width: var(--h-s);
-    padding: 0 6px;
-    border-radius: var(--r-nested);
-    box-shadow: var(--outline);
-    color: var(--muted);
-    font: inherit;
-    font-size: var(--text-s);
-    line-height: 1;
-  }
-  /* A key is always a control's last element (the name's screen-reader hint after it is hidden). */
-  .kos-control > .kos-key {
-    margin-right: calc(var(--inset) - var(--pad));
-  }
-  /* The chooser grows open from nothing as the name gets its first letter. */
-  .kos-reveal {
-    display: grid;
-    grid-template-rows: 1fr;
-    flex: 1;
-    min-width: 0;
-    opacity: 1;
-    transition: grid-template-rows 260ms var(--ease-out), opacity 200ms ease-out;
-  }
-  @starting-style {
-    .kos-reveal {
-      grid-template-rows: 0fr;
-      opacity: 0;
-    }
-  }
-  .kos-chooser {
+  .kos-new-field-type {
     display: flex;
-    flex-direction: column;
-    min-height: 0;
-    overflow: hidden;
+    align-items: center;
+    height: var(--h);
+    padding: 0 var(--pad);
+    opacity: 0.55;
+  }
+
+  /* The picker's line look: the text where a row's name or values start, --pad in, after the
+     lead (a property's icon) if there is one; the choices in a box under it whose choices start
+     where the text does, so the box itself starts --pad before the text. */
+  .kos-picker-line {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-content: start;
+    flex: 1 1 100%;
+    min-width: 0;
+    padding-left: var(--pad);
+  }
+  .kos-picker-lead {
+    display: flex;
+    align-items: center;
+    height: var(--h);
+    margin-right: 8px;
+    color: var(--muted);
+  }
+  .kos-picker-line-input {
+    grid-column: 2;
+    height: var(--h);
+    padding-right: var(--pad);
+  }
+  .kos-picker-list {
+    grid-column: 2;
+    margin: 2px 0 var(--inset) calc(-1 * var(--pad));
     border-radius: var(--r-track);
   }
-  /* "Object", once chosen, before the type search: raised, as a choice made. Backspace in the
-     empty search takes it off. */
-  .kos-chosen {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+  .kos-picker-list > .kos-options {
+    padding: var(--inset);
+  }
+  .kos-picker-line > .kos-inline-error {
+    grid-column: 2;
+    margin: 4px 0;
+  }
+
+  /* A property's icon on an object's page is a button that opens its type picker. It keeps the
+     icon where it was and raises under the pointer, inside the name's control. */
+  .kos-kind-button {
+    display: grid;
+    place-items: center;
     flex: none;
+    width: var(--h-s);
     height: var(--h-s);
-    padding: 0 var(--pad-s);
+    margin: 0 -4px;
     border-radius: var(--r-nested);
+    color: inherit;
+    cursor: pointer;
+    transition: background-color 120ms, color 120ms;
+  }
+  .kos-kind-button:is(:hover, :focus-visible) {
+    outline: none;
     background: var(--segment);
     box-shadow: var(--raised);
     color: var(--ink);
-    font-size: var(--text-s);
-  }
-  .kos-chooser-empty {
-    padding: 6px var(--pad) 10px;
-    color: var(--muted);
-  }
-  .kos-chooser-foot {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 2px;
-    padding: var(--inset);
-    border-top: 1px solid var(--hairline);
-  }
-  .kos-create:disabled {
-    opacity: 0.6;
-  }
-  .kos-new-field-error {
-    grid-column: 1 / -1;
-    margin: 4px var(--pad);
-  }
-  /* In a narrow column, the name goes above the chooser, as a field's name goes above its
-     values. */
-  @container (max-width: 480px) {
-    .kos-sheet-row.kos-new-field {
-      grid-template-columns: minmax(0, 1fr);
-      gap: var(--inset);
-    }
-    .kos-chooser-foot {
-      flex-wrap: wrap;
-    }
-  }
-  @media (hover: none) {
-    .kos-key {
-      display: none;
-    }
   }
 
   /* A type's properties, on its Settings tab (TypeProperties in src/fields.tsx): the type's line
@@ -1588,20 +1537,40 @@
   .kos-props-name > svg {
     flex: none;
   }
+  .kos-props-name {
+    cursor: text;
+  }
+  .kos-props-name > .kos-inline {
+    flex: 1;
+    height: 100%;
+    color: inherit;
+  }
+  /* The values column grows down while the type picker lists its choices; the type and the
+     remove button keep to the row's first line. */
   .kos-props-values {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--inset);
     min-width: 0;
-    height: var(--h);
+    min-height: var(--h);
   }
+  /* The type, a button that opens the type picker in its place. Its text starts --pad in, where
+     the picker's does. */
   .kos-props-takes {
     display: flex;
     align-items: center;
     flex: 1;
     min-width: 0;
+    height: var(--h);
     padding: 0 var(--pad);
+    border-radius: var(--r);
     font-size: var(--text);
+    text-align: left;
+    cursor: pointer;
+  }
+  .kos-props-takes:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
   }
   /* The type a property's values have (ValueTypeMark in src/typeMarks.tsx): its tile and name in
      the family's ink, or a system type's neutral. */
@@ -1616,8 +1585,7 @@
   .kos-value-type-system {
     color: var(--ink-2);
   }
-  /* A type at an option's right end: in the chooser's "Properties that exist" and in the value
-     picker. */
+  /* A type at an option's right end: among a new property's matches and in the value picker. */
   .kos-option-type {
     display: flex;
     min-width: 0;
@@ -1628,7 +1596,7 @@
   .kos-props-end {
     flex: none;
     width: var(--h-s);
-    margin: 0 var(--inset) 0 0;
+    margin: calc((var(--h) - var(--h-s)) / 2) var(--inset) 0 0;
   }
   /* The remove button darkens the row's tint rather than laying grey on it. */
   .kos-props-values > .kos-value-remove:is(:hover, :focus-visible) {
@@ -1636,13 +1604,14 @@
   }
   .kos-props-foot {
     display: flex;
+    flex-direction: column;
+    gap: 2px;
     padding: 2px var(--inset) var(--inset);
   }
   .kos-props-card > .kos-props-foot:first-child {
     padding: var(--inset);
   }
   .kos-props-foot > .kos-add {
-    flex: 1 1 100%;
     background: none;
     box-shadow: none;
     color: var(--muted);
@@ -1658,7 +1627,6 @@
     outline-offset: -2px;
   }
   .kos-props-foot > .kos-new-field-holder {
-    flex: 1 1 100%;
     min-width: 0;
   }
   .kos-props-foot .kos-new-field {
@@ -1673,9 +1641,9 @@
     }
   }
 
-  /* The picker (src/picker.tsx): a value's track in the values column, the text you type on its
-     top line and the choices below it, as in the new field's chooser. While it lists choices,
-     its corners are theirs plus --inset. */
+  /* The picker's well look (src/picker.tsx): a value's track in the values column, the text you
+     type on its top line and the choices below it. While it lists choices, its corners are
+     theirs plus --inset. */
   .kos-picker {
     display: flex;
     flex-direction: column;

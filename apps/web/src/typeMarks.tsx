@@ -8,9 +8,10 @@
 // type. An object with no type yet (`#thing`) has no family, so its tile is neutral.
 import { type Type, typeById } from "./schema.ts"
 import { A } from "@solidjs/router"
-import { FileText, Hash } from "lucide-solid"
+import { Binary, Calendar, FileText, Hash, Link2, type LucideProps } from "lucide-solid"
 import { type JSX, Show } from "solid-js"
-import { expectedTypeOf, valueKindOf } from "./objects.ts"
+import { Dynamic } from "solid-js/web"
+import { expectedTypeOf, type ValueKind, valueKindOf } from "./objects.ts"
 import { typePath } from "./paths.ts"
 import { rootOf } from "./typeTree.ts"
 
@@ -88,8 +89,20 @@ export function ObjectTypeMark(props: { readonly typeIds: ReadonlyArray<string> 
   return <TypeMark type={type()} systemName="thing" />
 }
 
+// The icon that says what a property holds: objects, numbers or dates. Beside a property's name
+// on an object's page and on a type's Settings card, and in a table's header.
+export const kindIcon: Record<ValueKind, (props: LucideProps) => JSX.Element> = {
+  objects: Link2,
+  numbers: Binary,
+  dates: Calendar
+}
+
+export function KindIcon(props: { readonly kind: ValueKind }): JSX.Element {
+  return <Dynamic component={kindIcon[props.kind]} size={16} aria-hidden="true" />
+}
+
 // A type as its tile and name, in its family's colours, or a system type's, neutral.
-function TypeMark(props: {
+export function TypeMark(props: {
   readonly type: Type | undefined
   readonly systemName: string
   readonly link?: boolean | undefined

@@ -2,7 +2,8 @@
 // (src/lake.ts). The rules are the Lake's; this file only decides what the web app offers.
 import type { LakeObject } from "@knowledge-os/lake/Lake"
 import { isSystemObject, SystemPropertyId, SystemRelationClassId, SystemTypeId } from "@knowledge-os/lake/SystemObjects"
-import { change, read } from "./lake.ts"
+import { Effect } from "effect"
+import { change, type Outcome, read } from "./lake.ts"
 import { typeById } from "./schema.ts"
 
 // A new object starts unnamed (docs/model.md, "Name").
@@ -28,7 +29,7 @@ export const properties = (): ReadonlyArray<LakeObject> =>
 
 // What a property's values are, from its expected types: numbers or dates when it expects
 // `#number` or `#date`, otherwise objects. The web app makes each property expect at most one
-// of them, so the choice made when the property was created holds.
+// type (setExpectedType, below).
 export type ValueKind = "objects" | "numbers" | "dates"
 
 const expectedTypesOf = (propertyId: string): ReadonlyArray<string> => {
@@ -115,19 +116,31 @@ export const createTopType = (name: string) =>
 
 // A new property comes with its relation class, which needs a second property for the other
 // side: on Frank Herbert's page, the partner of Author lists his books. The web app names it
-// "Author of"; it can be renamed later. A field for objects can expect one type, such as
-// `#people`; `typeId` is ignored for numbers and dates.
-export const createField = async (id: string, name: string, kind: ValueKind, typeId?: string) => {
-  const expectedTypeIds = kind === "numbers"
-    ? [SystemTypeId.number]
-    : kind === "dates"
-    ? [SystemTypeId.date]
-    : typeId === undefined
-    ? []
-    : [typeId]
-  const made = await change((lake) =>
-    lake.createRelationClass({ name, places: [{ name, expectedTypeIds }, { name: `${name.trim()} of` }] })
-  )
-  if (!made.ok) return made.message
-  return addField(id, made.value.properties[0].id)
+// "Author of"; it can be renamed later. The property starts with no expected type, so it holds
+// any object until one is chosen (setExpectedType). Resolves to the new property's ID.
+export const createField = async (id: string, name: string): Promise<Outcome<string>> => {
+  const made = await change((lake) => lake.createRelationClass({ name, places: [{ name }, { name: `${name.trim()} of` }] }))
+  if (!made.ok) return made
+  const propertyId = made.value.properties[0].id
+  const refusal = await addField(id, propertyId)
+  return refusal === undefined ? { ok: true, value: propertyId } : { ok: false, message: refusal }
 }
+
+// What a property's values are expected to be: a type people made, `#date`, `#number`, or
+// undefined for any object (docs/model.md, "Expected type"). The new type is linked before the
+// others are removed, so a refusal leaves the property as it was. Values it already has stay.
+export const setExpectedType = async (propertyId: string, typeId: string | undefined) =>
+  message(
+    await change((lake) =>
+      Effect.gen(function*() {
+        if (typeId !== undefined) {
+          yield* lake.link({ relationClassId: SystemRelationClassId.expectedTypes, objectIds: [typeId, propertyId] })
+        }
+        const values = yield* lake.valuesOf(propertyId)
+        const expected = values.fields.find((entry) => entry.property.id === SystemPropertyId.expectedTypes)?.values ?? []
+        for (const value of expected) {
+          if (value.object.id !== typeId) yield* lake.removeValue({ id: propertyId, relationId: value.relationId })
+        }
+      })
+    )
+  )
