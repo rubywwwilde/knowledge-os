@@ -123,21 +123,22 @@ test("a property added from elsewhere doesn't save or drop a name being typed", 
   await openObject(page, "Dune")
   await enterNewProperty(page, "Dune", "Author")
   await page.keyboard.press("Escape")
+  // The server has Author before the agent adds Pages, so Pages goes after it there too.
+  const duneId = new URL(page.url()).pathname.split("/").at(-1)!
+  const extraNames = async () =>
+    (await lake.mcp.call("get_object", { id: duneId })).extraProperties.map((property: { name: string }) => property.name)
+  await expect.poll(extraNames).toEqual(["Author"])
   const name = row(page, "Author").getByRole("textbox", { name: "Property name" })
   await name.fill("Auth")
   // An agent gives Dune another property while the name is being typed.
-  const duneId = new URL(page.url()).pathname.split("/").at(-1)!
   await lake.mcp.call("create_property", { id: duneId, name: "Pages", valueKind: "numbers" })
   await expect.poll(valuesOf(propertyNames(page))).toEqual(["Auth", "Pages"])
   await expect(page.getByRole("textbox", { name: "Property name" }).first()).toBeFocused()
   // Nothing was saved: the server still has Author.
-  const dune = await lake.mcp.call("get_object", { id: duneId })
-  expect(dune.extraProperties.map((property: { name: string }) => property.name)).toEqual(["Author", "Pages"])
+  expect(await extraNames()).toEqual(["Author", "Pages"])
   // Enter saves it.
   await page.keyboard.press("Enter")
-  await expect.poll(async () =>
-    (await lake.mcp.call("get_object", { id: duneId })).extraProperties.map((property: { name: string }) => property.name)
-  ).toEqual(["Auth", "Pages"])
+  await expect.poll(extraNames).toEqual(["Auth", "Pages"])
 })
 
 test("Escape in a new object's row takes it away and gives focus back to New object", async ({ open, page }) => {
