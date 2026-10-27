@@ -11,16 +11,16 @@ pnpm start   # only the server, without file watching
 
 `pnpm dev` restarts the server when a server file changes. To restart it by hand, stop it with Ctrl+C and run the command again.
 
-The server can also serve the built web app itself, as the installed copy does ([deployment.md](deployment.md)). Build it, then name the build in `WEB_DIR`, as an absolute path:
+Use `pnpm dev` while you change the app. To try the built app without Vite, as the installed copy runs it ([deployment.md](deployment.md)), build it and name the build in `WEB_DIR`. The path has to be absolute, because `pnpm start` runs in `apps/server`:
 
 ```sh
 pnpm build
 WEB_DIR=$PWD/apps/web/dist pnpm start   # the web app, sync and MCP on http://127.0.0.1:8100
 ```
 
-Without `WEB_DIR` the server serves no pages. With it, every path that isn't `/sync` or `/mcp` is a file of the build, and a page of the app such as `/types/…` gets `index.html` (`apps/server/src/WebApp.ts`). The server refuses to start when `WEB_DIR` holds no `index.html`.
+Without `WEB_DIR` the server serves no pages. With it, the server looks up every path other than `/sync` and `/mcp` in the build. A missing path without a file extension, such as `/types/x`, is a page of the app and gets `index.html`, but only when the request accepts HTML, as a browser's does. A plain `curl` gets 404. Any other missing file gets 404 too (`apps/server/src/WebApp.ts`). The server refuses to start when `WEB_DIR` holds no `index.html` file.
 
-Open the web app at http://localhost:5173. The web app keeps the Knowledge Lake in the browser and syncs it through the server (see Data).
+Open the web app at http://localhost:5173 with `pnpm dev`, or at http://127.0.0.1:8100 with `WEB_DIR`. The web app keeps the Knowledge Lake in the browser and syncs it through the server (see Data).
 
 The server listens on `127.0.0.1` only, because there is no authentication yet. `PORT` changes the port.
 
@@ -28,7 +28,7 @@ A web page open in your browser can still send requests to `127.0.0.1`, so the s
 
 ## Other devices
 
-To use the web app on another device, such as an iPhone, the Mac shares it through Tailscale Serve: a private `https` address that only devices signed in to your Tailscale account can reach. Safari keeps the Lake on the device only for an `https` address, so plain `http://192.168.…` would leave the iPhone with a copy in memory.
+To use the development web app on another device, such as an iPhone, the Mac shares it through Tailscale Serve: a private `https` address that only devices signed in to your Tailscale account can reach. Safari keeps the Lake on the device only for an `https` address, so plain `http://192.168.…` would leave the iPhone with a copy in memory.
 
 1. Sign in to Tailscale on the Mac and on the iPhone, with the same account.
 2. On the Mac, run `tailscale serve --bg http://localhost:5173`. It prints the address, such as `https://ruby-mbp.tail1234.ts.net`. `tailscale serve status` shows it again.
@@ -50,7 +50,7 @@ Knowledge OS runs on LiveStore (MAR-117): every device keeps the history of chan
 
 **The web app** runs `packages/lake` in the browser. LiveStore keeps the history and the tables in the browser's private file system (OPFS) for the page's origin, so `http://localhost:5173` has its own copy of the Lake, and every tab of it shares that copy. Clearing the site's data in the browser (Chrome: DevTools › Application › Storage › Clear site data) deletes this copy, with any changes it hasn't sent yet. A private window keeps the copy in memory only, and the app says so on every page.
 
-**Sync.** Every browser syncs its copy through the server's sync endpoint, `ws://127.0.0.1:8100/sync`. The browser connects to `/sync` on the web app's own address, and Vite passes the connection on to the server at `PORT` (`apps/web/vite.config.ts`). A change shows in the browser at once and is sent when the server can be reached: with the server stopped, the web app works as before, and the changes go out once it runs again. LiveStore's client retries after 1 second, then 2, 4 and so on up to 30 seconds, so a reconnect can take that long.
+**Sync.** Every browser syncs its copy through the server's sync endpoint, `ws://127.0.0.1:8100/sync`. The browser connects to `/sync` on the web app's own address. With `pnpm dev`, Vite passes the connection on to the server at `PORT` (`apps/web/vite.config.ts`). With `WEB_DIR`, that address is the server's own. A change shows in the browser at once and is sent when the server can be reached: with the server stopped, the web app works as before, and the changes go out once it runs again. LiveStore's client retries after 1 second, then 2, 4 and so on up to 30 seconds, so a reconnect can take that long.
 
 The server keeps the history of every store in `sync.sqlite` in the data directory, in the order the events reached it (`apps/server/src/SyncHistory.ts`). To try sync with two separate copies, open the web app in two browser profiles, or in a normal and a private window. Deleting `sync.sqlite` gives the server a new, empty history: LiveStore then shuts down the Lake in every browser that synced with the old one, without deleting that browser's copy, and the browser's site data has to be cleared before it syncs again.
 

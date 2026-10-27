@@ -3,9 +3,14 @@
 // build, which `pnpm build` writes to apps/web/dist. In development WEB_DIR stays unset,
 // and Vite serves the pages and passes `/sync` on to the server.
 //
-// Every path that sync and MCP don't take is a file of the build. A path without a file
-// extension, such as `/types/…`, is a page of the app: a browser asking for one gets
-// index.html, and the app's router shows the page.
+// Every path that sync and MCP don't take is looked up in the build. A missing path without a
+// file extension, such as `/types/…`, is a page of the app: a request that accepts HTML, as
+// a browser's does, gets index.html, and the app's router shows the page. Anything else
+// missing gets 404.
+//
+// WEB_DIR must be a plain Vite build, written by `pnpm build`. Whoever reaches the server can
+// read every file in it, and the server follows symbolic links, so a link in the build could
+// expose files outside it.
 //
 // Every file goes out with `Cache-Control: no-cache`: the browser keeps it but asks each
 // time whether it changed, so after an update every device loads the new version on its
@@ -29,8 +34,11 @@ export const layer = (directory: string) =>
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const root = path.resolve(directory)
-    if (!(yield* fs.exists(path.join(root, "index.html")))) {
-      return yield* new WebAppNotBuilt({ message: `${root} holds no index.html. Run pnpm build first.` })
+    const index = yield* fs.stat(path.join(root, "index.html")).pipe(
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(undefined))
+    )
+    if (index?.type !== "File") {
+      return yield* new WebAppNotBuilt({ message: `${root} holds no index.html file. Run pnpm build first.` })
     }
     return HttpStaticServer.layer({ root, spa: true, cacheControl: "no-cache" })
   })).pipe(Layer.provide(LocalOnly.layer))
