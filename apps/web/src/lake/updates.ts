@@ -12,7 +12,7 @@ import { batch } from "solid-js"
 let depth = 0
 let hadFocus: Element | null = null
 const afterwards: Array<() => void> = []
-let onRendered: (() => void) | undefined
+const onRendered: Array<() => void> = []
 
 export const rendering = (): boolean => depth > 0
 
@@ -22,10 +22,10 @@ export const afterRender = (go: () => void): void => {
   else afterwards.push(go)
 }
 
-// Called after every outermost render, once focus is back (src/screen/focus.ts uses it to move
-// focus where the tab's state says).
+// Calls `callback` after every outermost render, once focus is back (src/screen/CommandBus.ts uses
+// it to move focus where the tab's state says).
 export const whenRendered = (callback: () => void): void => {
-  onRendered = callback
+  onRendered.push(callback)
 }
 
 export const render = (run: () => void): void => {
@@ -40,7 +40,7 @@ export const render = (run: () => void): void => {
       hadFocus = null
       const lost = document.activeElement === null || document.activeElement === document.body
       if (lost && element instanceof HTMLElement && element.isConnected) element.focus()
-      onRendered?.()
+      for (const callback of onRendered) callback()
       for (const go of afterwards.splice(0)) go()
     }
   }

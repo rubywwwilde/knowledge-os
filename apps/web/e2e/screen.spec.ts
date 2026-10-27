@@ -4,7 +4,18 @@
 // state, and stays where the person is when the page moves under it.
 import type { Page } from "@playwright/test"
 import { expect, test } from "./fixtures.ts"
-import { createObject, createType, enterNewProperty, openObject, openType, reload, row, typePicker, valuesOf } from "./steps.ts"
+import {
+  createObject,
+  createType,
+  enterNewProperty,
+  openObject,
+  openType,
+  propertyNames,
+  reload,
+  row,
+  typePicker,
+  valuesOf
+} from "./steps.ts"
 
 // Dune in books, with the number property Pages, whose value picker is open and refused "many".
 const refusedPages = async (page: Page, open: (path: string) => Promise<void>) => {
@@ -102,6 +113,31 @@ test("Enter on a rename that moves its row keeps focus in the field", async ({ o
   await page.keyboard.type("s")
   await page.keyboard.press("Enter")
   await expect(page.getByLabel("Name of #zetas")).toBeFocused()
+})
+
+test("a property added from elsewhere doesn't save or drop a name being typed", async ({ lake, open, page }) => {
+  await open("/")
+  await createType(page, "books")
+  await openType(page, "books")
+  await createObject(page, "Dune")
+  await openObject(page, "Dune")
+  await enterNewProperty(page, "Dune", "Author")
+  await page.keyboard.press("Escape")
+  const name = row(page, "Author").getByRole("textbox", { name: "Property name" })
+  await name.fill("Auth")
+  // An agent gives Dune another property while the name is being typed.
+  const duneId = new URL(page.url()).pathname.split("/").at(-1)!
+  await lake.mcp.call("create_property", { id: duneId, name: "Pages", valueKind: "numbers" })
+  await expect.poll(valuesOf(propertyNames(page))).toEqual(["Auth", "Pages"])
+  await expect(page.getByRole("textbox", { name: "Property name" }).first()).toBeFocused()
+  // Nothing was saved: the server still has Author.
+  const dune = await lake.mcp.call("get_object", { id: duneId })
+  expect(dune.extraProperties.map((property: { name: string }) => property.name)).toEqual(["Author", "Pages"])
+  // Enter saves it.
+  await page.keyboard.press("Enter")
+  await expect.poll(async () =>
+    (await lake.mcp.call("get_object", { id: duneId })).extraProperties.map((property: { name: string }) => property.name)
+  ).toEqual(["Auth", "Pages"])
 })
 
 test("Escape in a new object's row takes it away and gives focus back to New object", async ({ open, page }) => {

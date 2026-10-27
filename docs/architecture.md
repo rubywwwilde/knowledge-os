@@ -30,12 +30,12 @@ Every device runs the same package: the browser, and the server for MCP and its 
 
 | Export | For |
 |---|---|
-| `./LakeStore` | opening the Lake on a device, running and subscribing to queries, client documents; nothing in it commits a Lake event |
+| `./LakeStore` | opening the Lake on a device, running and subscribing to queries, client documents; nothing in it that apps can call commits a Lake event (it commits only the built-in objects, when a device that creates them boots) |
 | `./operations` | every change, for the web app's screen commands and the MCP tools |
 | `./queries` | every read |
 | `./Caller` | who makes a change: the channel, the MCP client, the person |
 | `./SystemObjects` | the built-in objects' IDs |
-| `./Schema` | the web app's LiveStore worker (`apps/web/src/lake/worker.ts`), the server's sync, and the web app adding its client documents |
+| `./Schema` | the web app's schema: the Lake's with the web app's client documents (`apps/web/src/lake/schema.ts`), which its page and its LiveStore worker both load; the server opens its copy through `./LakeStore` and doesn't need it |
 | `./testing` | tests only: it gives raw `commit` and the tables, which apps never get |
 
 MCP's descriptions stay on the tools (`apps/server/src/Mcp.ts`): they are wording for agents, and the compiler checks each tool's input against its operation's.
@@ -50,7 +50,7 @@ A component reads with `live(Queries.valuesOf, id)` (`src/lake/live.ts`), which 
 
 Whatever a key press or a click asks the app to do is a screen command: a value, a class per command in its scope's folder, `Data.TaggedClass("value:add")` with a static `handle`, as in teloi. Its handler changes the tab's state through the screen service and the Lake only through its operations. Components dispatch commands; they never call an operation or `commit`.
 
-- **`CommandBus.dispatch`** (`src/screen/CommandBus.ts`) runs the handler at once and draws its whole change in one render. Handlers are synchronous; an effect that would wait is a bug. A command dispatched while another runs comes from that command's own render (a blur, a focusout) and is dropped: commands don't nest. One dispatched while LiveStore draws a change from elsewhere waits until it is drawn.
+- **`CommandBus.dispatch`** (`src/screen/CommandBus.ts`, its rules in `src/screen/bus.ts`) runs the handler at once and draws its whole change in one render. Handlers are synchronous; an effect that would wait is a bug. A command dispatched while another runs comes from that command's own render (a blur, a focusout) and is dropped: commands don't nest. One dispatched while LiveStore draws a change from elsewhere waits until it is drawn.
 - **Refusals** are the handler's to show: it keeps the refusal's message with the field or picker that asked, with the text it refused (`refusals` below). A refusal with no field to show it, such as a value that couldn't be removed, goes to the shell's alert. Anything else that fails a command is a bug: it is logged with its details, the command's changes to the tab are thrown away, and the alert says something went wrong.
 - **`KeyEventBus.onKey`** (`src/screen/KeyEventBus.ts`) takes an editor's key presses with its keymap: the keys it answers and the command each dispatches. A key in the keymap has its default prevented; keys while an input method composes, and keys with Command, Control or Option, are left alone.
 - A choice in a picker is the command it dispatches: `{ key, label, command }`. Each choice's command does the whole job: the operation, then either closing the picker and moving focus, or keeping the refusal.
@@ -79,7 +79,7 @@ The Library's expansion moved from `localStorage` to client documents; what brow
 
 **Keys** (`src/screen/keys.ts`) name a place on the page: `values/sheet/<object>/<property>` is a value picker on an object's page, `values/cell/...` the same property's in a type's table, `addValue/...` the button that opens it, `newType/<row>`, `typeButton/card/<type>/<property>`. The tab's document holds editors, refusals and focus under these keys, and the elements register under them.
 
-**Focus follows the state**, as in teloi. A command says which element should have focus by its key; the element with that key focuses itself, when the key becomes its own or when it draws while it is (`src/screen/element.ts`, `focus.ts`). Opening a picker gives it focus; closing it with focus in it (Escape, or a choice that worked) sends focus to its `returnTo`, such as the button that opened it, or a new property's first "Add a value". When the person moves focus away from the element the app had put it on, the app stops wanting it there, so the element never takes focus again later. Nothing else calls `focus()`, except the render guard: a render can move or remove the element that has focus, and Chrome then blurs it, so editors ignore blurs while a render runs, and when it ends the element that had focus gets it back if it is still in the page (`src/lake/updates.ts`). That is how Enter on a rename that re-sorts its row keeps you in the field. An element that leaves the page (navigation, its row gone) and whose key nothing takes again ends what the tab holds under it; a reload doesn't unmount anything, so it keeps it all.
+**Focus follows the state**, as in teloi. A command says which element should have focus by its key; the element with that key focuses itself, when the key becomes its own or when it draws while it is (`src/screen/element.ts`, `focus.ts`). Opening a picker gives it focus; closing it with focus in it (Escape, or a choice that worked) sends focus to its `returnTo`, such as the button that opened it, or a new property's first "Add a value". When the person moves focus away from the element the app had put it on, the app stops wanting it there, so the element never takes focus again later. Nothing else calls `focus()`, except `focusFromCell` (`src/dataTable.tsx`), which makes a press anywhere in a name cell land in its field as a press on the field would, and the render guard: a render can move or remove the element that has focus, and Chrome then blurs it, so editors ignore blurs while a render runs, and when it ends the element that had focus gets it back if it is still in the page (`src/lake/updates.ts`). That is how Enter on a rename that re-sorts its row keeps you in the field. An element that leaves the page (navigation, its row gone) and whose key nothing takes again ends what the tab holds under it; a reload doesn't unmount anything, so it keeps it all.
 
 **One rule commands keep:** a command closes only the editor that dispatched it, or editors that have already lost focus, whose typed text their blur has handed over. Otherwise the text typed in the other editor would be lost.
 
@@ -91,7 +91,7 @@ The Library's expansion moved from `localStorage` to client documents; what brow
 
 - `packages/lake`: the operations (one commit each, refusals commit nothing), the queries, the clock, sync.
 - `apps/server`: MCP and the sync server.
-- `apps/web`, unit (vitest, `src/**/*.test.ts`): the screen commands on an in-memory Lake with the web app's schema (one Lake commit and at most one screen write each, refusals kept with their editor, nothing written when nothing changes), and structural sharing on a live query across commits.
+- `apps/web`, unit (vitest, `src/**/*.test.ts`): the screen commands on an in-memory Lake with the web app's schema (one Lake commit and at most one screen write each, refusals kept with their editor, nothing written when nothing changes), the command bus's rules (commands don't nest, one dispatched during a render from elsewhere waits, a bug alerts, a focus meant for no element is dropped), and structural sharing on a live query across commits.
 - `apps/web`, end-to-end (Playwright, `e2e/*.spec.ts`): the production build in the installed Chrome, headless but drawn as a visible page, against a real server started for each test with an empty Lake in a temporary data directory. Tests drive only the page, by role and label, as a person does, and call MCP over HTTP. They cover creating types, objects, properties and values, refusals, Escape, leaving a field and where focus goes, typing faster than saves, navigation and Back, reload, two tabs, a duplicated tab, two browsers syncing, and changes from MCP showing in the page and the reverse. They were written before the move, against the app as it was, and passed before and after it. More than about four workers time out on a machine with few cores; CI uses two.
 
 ## The speed check
@@ -111,8 +111,8 @@ The check passes when all 30 runs pass. The time from the keydown to the paint i
 |---|---|---|
 | Enter on 'Create', before MAR-138 (`main`), coarse measure | | about 90 to 120 ms |
 | Enter on 'Create', domain operations and subscribed reads | 9.0 / 10.1 ms | 9.0 / 9.7 ms |
-| Enter on 'Create', with the screen layer | 9.6 / 10.8 ms | 9.2 / 10.4 ms |
-| A letter typed in a value picker, with the screen layer | 2.5 / 4.1 ms | 8.9 / 17.0 ms |
+| Enter on 'Create', with the screen layer | 9.0 / 10.2 ms | 8.7 / 9.9 ms |
+| A letter typed in a value picker, with the screen layer | 2.6 / 4.1 ms | 8.3 / 16.8 ms |
 
 The structural side of the check is in the unit tests: Enter on 'Create' is one command, one Lake commit and one screen write (`apps/web/src/commands/commands.test.ts`), and an unchanged result stays the same value (`apps/web/src/lake/share.test.ts`).
 
@@ -120,4 +120,6 @@ The structural side of the check is in the unit tests: Enter on 'Create' is one 
 
 - Every live query runs again after every Lake commit; only the results are compared. Finer invalidation would mean queries that say which rows they read.
 - Each tab ever opened leaves its document behind in the browser: LiveStore 0.5 client documents can be set but not deleted. They are small; clearing the documents of sessions whose lock nobody holds is a follow-up.
+- A reloaded page waits up to 500 ms for the page before it to let go of the tab's session; a duplicated tab always waits that long before it starts a session of its own. A page before it that holds on longer (rare) leaves the reloaded tab with a new session, so its open pickers and refusals are gone.
+- A field added to the tab's document later needs its default in `emptyTab` (`src/screen/tables.ts`): LiveStore fills a document written before the field from the defaults when it reads it.
 - Two sync bugs found while measuring, both older than MAR-138: a reload during a new browser's first pull stops the pull (MAR-137), and a change made during that first pull can stay unsent (MAR-140). The speed check waits for the first pull to finish, since it measures a page in steady use.

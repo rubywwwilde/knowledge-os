@@ -41,6 +41,8 @@ const runtime = ManagedRuntime.make(LakeLive.pipe(Layer.provideMerge(BrowserCryp
 
 type LakeState =
   | { readonly state: "starting" }
+  // Open, but a new browser: it waits for the server's history, which brings the built-in objects.
+  | { readonly state: "receiving" }
   // `persisted` is false when the browser offers no private file system, as in a private
   // window: LiveStore then keeps everything in memory, and a reload loses it.
   | { readonly state: "ready"; readonly persisted: boolean }
@@ -66,6 +68,9 @@ export const lakeStopped = (): string | undefined => {
   const current = state()
   return current.state === "stopped" ? current.message : undefined
 }
+
+// Whether this browser is getting the Lake from the server for the first time.
+export const lakeReceiving = (): boolean => state().state === "receiving"
 
 export const lakeInMemory = (): boolean => {
   const current = state()
@@ -101,9 +106,10 @@ void runtime.runPromise(Effect.gen(function*() {
     const builtIn = store.live(Queries.object, SystemTypeId.object)
     if (store.read(builtIn) !== undefined) ready()
     else {
+      setState({ state: "receiving" })
       let stop: (() => void) | undefined
       stop = store.subscribe(builtIn, (found) => {
-        if (found === undefined || state().state !== "starting") return
+        if (found === undefined || state().state !== "receiving") return
         ready()
         queueMicrotask(() => stop?.())
       })

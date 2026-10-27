@@ -1,6 +1,6 @@
 # MCP tools
 
-An agent over MCP reads and changes the same Knowledge Lake as the web app, through the same operations (`packages/lake/src/operations/`): each tool calls one, the one the web app's screen commands call ([architecture.md](architecture.md)). The tools work on the server's own copy of the Lake, which syncs with the browsers like any device, so an agent's change shows in every browser and a browser's change shows in the agent's next read. The words below are the ones in [the model](model.md).
+An agent over MCP reads and changes the same Knowledge Lake as the web app, through the same operations (`packages/lake/src/operations/`): each tool that changes the Lake calls one, and where the web app makes the same change, its screen command calls the same one ([architecture.md](architecture.md)). The tools work on the server's own copy of the Lake, which syncs with the browsers like any device, so an agent's change shows in every browser and a browser's change shows in the agent's next read. The words below are the ones in [the model](model.md).
 
 The endpoint and the Claude Code setup are in [development.md](development.md#connect-claude-code).
 

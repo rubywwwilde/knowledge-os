@@ -2,7 +2,8 @@
 // which element should have focus by its key (src/screen/keys.ts), and the element with that key
 // focuses itself. The elements register here under their keys (src/screen/element.ts). Nothing
 // else calls `focus()`, except the render guard that gives focus back to an element a render
-// moved (src/lake/updates.ts).
+// moved (src/lake/updates.ts), and `focusFromCell` (src/dataTable.tsx), which makes a press in a
+// name cell land in its field, as a press on the field itself would.
 import { untrack } from "solid-js"
 import { focusKey } from "./tab.ts"
 

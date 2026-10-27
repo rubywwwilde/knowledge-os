@@ -26,6 +26,8 @@ export const TabState = Schema.Struct({
 })
 export type TabState = typeof TabState.Type
 
+// Also the defaults LiveStore fills in when it reads a document written before a field was added,
+// so a new field needs its default here.
 export const emptyTab: TabState = { pickers: {}, refusals: {}, newTypes: [], newObjects: [], focus: null, alert: null }
 
 export const tabs = State.SQLite.clientDocument({

@@ -31,7 +31,7 @@ const subscribe = <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A
 
 export const live = <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A>, ...args: Args): A => {
   if (getListener() === null || getOwner() === null) return lake().run(query, ...args)
-  const key = JSON.stringify([query.name, ...args])
+  const key = JSON.stringify([query.key, ...args])
   let subscription = subscriptions.get(key)
   if (subscription === undefined) {
     subscription = subscribe(query, args)

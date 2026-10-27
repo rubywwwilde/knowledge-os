@@ -28,6 +28,12 @@ describe("share", () => {
     assert.notStrictEqual(third, dune)
     assert.strictEqual(third?.name, "Dune Messiah")
   })
+
+  it("compares what isn't a plain object by identity", () => {
+    const before = new Date(0)
+    const next = new Date(1)
+    assert.strictEqual(share(before, next), next)
+  })
 })
 
 describe("a live query's result, shared", () => {

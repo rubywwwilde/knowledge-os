@@ -21,7 +21,7 @@ import { matchesWords, properties, sameName, valueKindOf } from "./objects.ts"
 import { type Choice, type Editor, Picker } from "./picker.tsx"
 import { dispatch } from "./screen/CommandBus.ts"
 import { screenElement } from "./screen/element.ts"
-import { keys } from "./screen/keys.ts"
+import { keys, type Place as KeyPlace } from "./screen/keys.ts"
 import { pickerOpen } from "./screen/tab.ts"
 import { KindIcon, TypeMark, ValueTypeMark } from "./typeMarks.tsx"
 
@@ -29,7 +29,7 @@ const MAX_MATCHES = 8
 
 // Where the row is: an individual object's sheet, where a property's values show, or a type's
 // Settings card, where they don't.
-type Place = "sheet" | "card"
+type Place = Extract<KeyPlace, "sheet" | "card">
 
 function NewField(props: { readonly targetId: string; readonly place: Place }): JSX.Element {
   // The property whose name is the text first, then those whose name starts with it, then the

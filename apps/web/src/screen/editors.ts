@@ -48,7 +48,7 @@ export const refuse = (key: string, text: string, message: string) =>
 
 export const forgetRefusal = (key: string) => update((tab) => ({ ...tab, refusals: without(tab.refusals, key) }))
 
-export const refusalOf = (key: string) => Screen.use((screen) => Effect.map(screen.tab, (tab) => tab.refusals[key]))
+export const currentRefusal = (key: string) => Screen.use((screen) => Effect.map(screen.tab, (tab) => tab.refusals[key]))
 
 export const alert = (message: string | null) => update((tab) => ({ ...tab, alert: message }))
 

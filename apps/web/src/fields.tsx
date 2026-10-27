@@ -87,20 +87,22 @@ export function ObjectFields(props: { readonly id: string; readonly name: string
   const typeFieldIds = createMemo(() => values()?.fields.map((entry) => entry.property.id) ?? [], [], { equals: sameIds })
   const extraIds = createMemo(() => values()?.extra.map((entry) => entry.property.id) ?? [], [], { equals: sameIds })
   const entry = (propertyId: string) => entriesOf(values()).find((each) => each.property.id === propertyId)
-  const rows = (ids: ReadonlyArray<string>) => (
+  // The IDs are read inside `For`, never where the group is drawn: a `Show` that read them would
+  // draw its rows anew whenever a property came or went, losing what a row's fields hold.
+  const rows = (ids: () => ReadonlyArray<string>) => (
     <dl class="kos-sheet-group">
-      <For each={ids}>
+      <For each={ids()}>
         {(propertyId) => <FieldRow objectId={props.id} propertyId={propertyId} entry={() => entry(propertyId)} />}
       </For>
     </dl>
   )
   return (
     <section class="kos-sheet" aria-label="Properties">
-      <Show when={typeFieldIds().length > 0}>{rows(typeFieldIds())}</Show>
+      <Show when={typeFieldIds().length > 0}>{rows(typeFieldIds)}</Show>
       <Show when={typeFieldIds().length > 0 && extraIds().length > 0}>
         <hr class="kos-sheet-rule" />
       </Show>
-      <Show when={extraIds().length > 0}>{rows(extraIds())}</Show>
+      <Show when={extraIds().length > 0}>{rows(extraIds)}</Show>
       <AddField targetId={props.id} targetName={props.name} place="sheet" />
     </section>
   )

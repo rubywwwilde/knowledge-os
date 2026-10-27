@@ -8,7 +8,7 @@ import { A, type RouteSectionProps, useLocation } from "@solidjs/router"
 import { Brain, ChevronRight, LibraryBig, Pickaxe, X } from "lucide-solid"
 import { For, type JSX, Match, Show, Switch } from "solid-js"
 import { DismissAlert } from "./commands/screen/index.ts"
-import { lakeFailure, lakeInMemory, lakeReady, lakeStopped } from "./lake/runtime.ts"
+import { lakeFailure, lakeInMemory, lakeReady, lakeReceiving, lakeStopped } from "./lake/runtime.ts"
 import { nameOf, objectById } from "./objects.ts"
 import { isLibraryPath, LIBRARY_PATH, objectIdInPath, typeIdInPath, typePath } from "./paths.ts"
 import { subtypesOf, typeById } from "./schema.ts"
@@ -201,6 +201,11 @@ function LakeGate(props: { readonly children: JSX.Element }) {
     <Switch>
       <Match when={!lakeReady() && lakeFailure() === undefined}>
         <p class="kos-empty">Opening the Knowledge Lake…</p>
+        <Show when={lakeReceiving()}>
+          <p class="kos-hint">
+            This browser is getting the Lake from the server for the first time, so the server has to be running.
+          </p>
+        </Show>
       </Match>
       <Match when={lakeFailure()}>
         {(message) => (

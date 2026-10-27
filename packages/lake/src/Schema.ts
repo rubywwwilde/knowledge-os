@@ -386,11 +386,18 @@ export const tables = { objects, objectTypes, places, relationEnds }
 // The Lake's schema with more tables beside its own: the web app adds the client documents that
 // hold what its screen shows (apps/web/src/screen/tables.ts). They are client-only, so the
 // synced history is the same on every device; only the browser's leader worker and its tabs need
-// the wider schema.
-export const makeLakeSchema = <Extra extends Record<string, State.SQLite.TableDefBase>>(extra: Extra) =>
-  makeSchema({
+// the wider schema. A table can't take the name of one of the Lake's.
+export const makeLakeSchema = <Extra extends Record<string, State.SQLite.TableDefBase>>(extra: Extra) => {
+  const lakeNames = new Set<string>(Object.values(tables).map((table) => table.sqliteDef.name))
+  for (const [key, table] of Object.entries(extra)) {
+    if (key in tables || lakeNames.has(table.sqliteDef.name)) {
+      throw new Error(`The table ${table.sqliteDef.name} would replace one of the Lake's own.`)
+    }
+  }
+  return makeSchema({
     events,
     state: State.SQLite.makeState({ tables: { ...tables, ...extra }, materializers })
   })
+}
 
 export const schema = makeLakeSchema({})

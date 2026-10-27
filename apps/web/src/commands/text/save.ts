@@ -11,7 +11,7 @@
 import { Objects, Types } from "@knowledge-os/lake/operations"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Data, Effect } from "effect"
-import { endAll, focus, forgetRefusal, refusalOf, releaseFocus, settle } from "../../screen/editors.ts"
+import { currentRefusal, endAll, focus, forgetRefusal, releaseFocus, settle } from "../../screen/editors.ts"
 import { keys } from "../../screen/keys.ts"
 import type { TextTarget } from "./target.ts"
 
@@ -30,7 +30,7 @@ export class Save extends Data.TaggedClass(tag)<{
     const { key, target } = command
     // Leaving the field: focus isn't meant for it any more, whatever the save does.
     if (!command.keep) yield* releaseFocus(key)
-    const text = command.text ?? (yield* refusalOf(key))?.text ?? null
+    const text = command.text ?? (yield* currentRefusal(key))?.text ?? null
     const editor = { key, text: text ?? "" }
     if ("rename" in target) {
       if (text === null) return

@@ -3,8 +3,9 @@
 // their own client documents, and learn when the store has stopped.
 //
 // Exported because every app opens its Lake here: the web app (apps/web/src/lake/), the server
-// (apps/server/src/ServerLake.ts) and the tests. Nothing here commits a Lake event: that is the
-// operations' alone, so the rules they check can't be skipped.
+// (apps/server/src/ServerLake.ts) and the tests. Nothing here that apps can call commits a Lake
+// event: that is the operations' alone, so the rules they check can't be skipped. The one commit
+// here is the built-in objects', when a device that creates them boots (`builtIns`).
 // The package index of @effect/opentelemetry pulls in the Node SDK and its
 // optional peers. Only the tracer service is needed here.
 import * as OtelTracer from "@effect/opentelemetry/OtelTracer"
@@ -38,7 +39,7 @@ export const firstSpaceId = "01a16e58-66ad-76ae-9f6c-e03101e3b24b"
 
 // Why the store stopped. A store stops on purpose when its app closes it; any other way means
 // this device can no longer save, such as a materializer failing or the server's history being
-// replaced (docs/architecture.md, "When saving fails").
+// replaced (docs/architecture.md, "Saving: local or disk").
 export type Stopped = ShutdownDeferred extends Deferred.Deferred<infer A, infer E> ? A | E : never
 
 export class LakeStore extends Context.Service<LakeStore, {
@@ -150,7 +151,7 @@ const opened = (adapter: Adapter, options: Options) =>
       computed((get) => {
         get(lakeChanged)
         return run(query, ...args)
-      }, { label: query.name, deps: [query.name, ...args] })
+      }, { label: query.name, deps: [query.key, ...args] })
     const lakeStore = LakeStore.of({
       clientId: store.clientId,
       sessionId: store.sessionId,

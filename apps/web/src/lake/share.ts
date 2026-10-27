@@ -2,8 +2,13 @@
 // change replaced by the same part of the result before. So a result that didn't change is the
 // value it was, and a Solid signal holding it notifies nobody; and in a result that did, the rows
 // that didn't keep their identity, so only the components that read the changed ones run again.
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
+// A plain object, as query results are made of. Anything else, such as a Date, is compared by
+// identity, never as the record of its own keys, which a Date doesn't have.
+const isRecord = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== "object" || value === null) return false
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
 
 const idOf = (value: unknown): unknown => isRecord(value) ? value["id"] : undefined
 
