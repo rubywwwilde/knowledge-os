@@ -1,16 +1,20 @@
 // The Library: the page where the schema is kept, with a tab for types and a tab for properties.
 // Each tab has its own address (src/paths.ts), and the tabs are links drawn as the sidebar's
-// section switcher draws its segments. The behaviour of the forms lives in src/schemaForms.ts.
+// section switcher draws its segments.
 import type { Type, TypeId } from "./schema.ts"
 import { A, type RouteSectionProps } from "@solidjs/router"
 import { ChevronRight, CircleArrowRight, CornerLeftUp, Hash, List, Plus } from "lucide-solid"
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createMemo, For, onCleanup, Show } from "solid-js"
+import { NewType } from "./commands/library/index.ts"
 import { type ColumnSpec, createDataTable, DataTableView, focusFromCell, RowCells } from "./dataTable.tsx"
 import { LIBRARY_PROPERTIES_PATH, LIBRARY_TYPES_PATH, typePath } from "./paths.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { subtypesOf, typeById, types } from "./schema.ts"
-import { createType, renameType } from "./schemaForms.ts"
-import { createExpansion } from "./typeExpansion.ts"
+import { dispatch } from "./screen/CommandBus.ts"
+import { screenElement } from "./screen/element.ts"
+import { keys } from "./screen/keys.ts"
+import { newTypeRows } from "./screen/tab.ts"
+import { isExpanded, toggle } from "./typeExpansion.ts"
 import { ancestorsOf, parentOf } from "./typeTree.ts"
 import { TypeChip, TypeTile } from "./typeMarks.tsx"
 
@@ -46,19 +50,19 @@ export function LibraryPage(props: RouteSectionProps) {
 //
 // A type's arrow expands and collapses its subtypes (src/typeExpansion.ts). An expanded type
 // ends with a "+ New subtype" line, and the table ends with "+ New type". Each press adds an
-// unsaved row just above its line, with the cursor in it. Naming it creates the type
-// (src/schemaForms.ts); Escape or an empty name takes the row away, so a stray press creates
-// nothing. Each press adds its own row, so a refused name in one row is never lost to another
+// unsaved row just above its line, with the cursor in it (library:newType; the rows are the
+// tab's state, src/screen/tables.ts). Naming it creates the type (text:save); Escape or an empty
+// name takes the row away, so a stray press creates nothing, and Enter or Escape hands focus back
+// to the line. Each press adds its own row, so a refused name in one row is never lost to another
 // press.
 //
 // Collapsing a type hides the rows under it but never unmounts them, so a draft in a hidden
 // row, a rename as well as a new type's name, is still there when the type is expanded again.
 export function TypesTab() {
-  const expansion = createExpansion()
   // True when the rows of `parentId`'s subtypes show: every type above them is expanded.
   const shown = (parentId: TypeId | null): boolean => {
     const parent = parentId === null ? undefined : typeById(parentId)
-    return parent === undefined || (expansion.isExpanded(parent) && shown(parent.parentId))
+    return parent === undefined || (isExpanded(parent) && shown(parent.parentId))
   }
   // The top-level types, read again whenever any type is renamed, moved, created or trashed, so
   // TanStack takes the tree anew; the subtypes are read through `subRows`.
@@ -72,15 +76,12 @@ export function TypesTab() {
     rowId: (type) => type.id,
     columns: () => typeColumns
   })
-  const [newRows, setNewRows] = createSignal<ReadonlyArray<NewRow>>([])
-  const add = (parentId: TypeId | null, opener: HTMLElement) => {
-    setNewRows((rows) => [...rows, { parentId, opener }])
-  }
-  // A row that created nothing and loses focus to a press elsewhere in the table goes away
-  // only once the press is over. Its field loses focus when the button goes down; if the row
-  // went then, everything below it would move up under the pointer, and the click would land
-  // on another row or on nothing. A tap counts too: the browser turns it into the same mouse
-  // events. The press is noted in the capture phase, before anything in the table moves focus.
+  const add = (parentId: TypeId | null) => dispatch(new NewType({ parentId }))
+  // A blank row that loses focus to a press elsewhere in the table goes away only once the press
+  // is over. Its field loses focus when the button goes down; if the row went then, everything
+  // below it would move up under the pointer, and the click would land on another row or on
+  // nothing. A tap counts too: the browser turns it into the same mouse events. The press is
+  // noted in the capture phase, before anything in the table moves focus.
   let pressed = false
   const waiting: Array<() => void> = []
   const onMouseDown = (event: MouseEvent) => {
@@ -101,51 +102,45 @@ export function TypesTab() {
   onCleanup(() => {
     for (const name of ends) window.removeEventListener(name, release)
   })
-  // A row that goes away while its field has focus (Enter or Escape) hands focus back to
-  // the button that added it, so the next type is one more press away. A row whose type was
-  // created goes at once: the type's own row has just come in, so the rows below the new row
-  // don't move. The type's row takes its place by name among its siblings, so siblings that
-  // sort after it still move down by one row.
-  const remove = (row: NewRow, element: HTMLElement | undefined, created: boolean) => {
-    const hadFocus = element?.contains(document.activeElement) === true
-    const go = () => {
-      setNewRows((rows) => rows.filter((other) => other !== row))
-      if (hadFocus && row.opener.isConnected) row.opener.focus()
-    }
-    if (pressed && !hadFocus && !created) waiting.push(go)
+  // A row whose type was created goes at once: the type's own row has just come in, so the rows
+  // below the new row don't move. The type's row takes its place by name among its siblings, so
+  // siblings that sort after it still move down by one row.
+  const whenPressEnds = (go: () => void) => {
+    if (pressed) waiting.push(go)
     else go()
   }
   return (
     <DataTableView data={data} caption="Types" ref={(table) => table.addEventListener("mousedown", onMouseDown, true)}>
-      <For each={tableItems(data.rows(), newRows())}>
+      <For each={tableItems(data.rows(), newTypeRows())}>
         {(item) =>
-          "opener" in item ? (
-            <NewTypeRow row={item} columns={data.columnIds} hidden={!shown(item.parentId)} remove={remove} />
-          ) : "subtypeOf" in item ? (
+          "subtypeOf" in item ? (
             <NewLine
               label="New subtype"
               name={`New subtype of #${item.subtypeOf.name}`}
+              parentId={item.subtypeOf.id}
               depth={depthOf(item.subtypeOf.id)}
               span={data.span()}
               hidden={!shown(item.subtypeOf.id)}
-              add={(opener) => add(item.subtypeOf.id, opener)}
+              add={() => add(item.subtypeOf.id)}
             />
-          ) : (
+          ) : "name" in item ? (
             <TypeRow
               type={item}
               columns={data.columnIds}
               hidden={!shown(item.parentId)}
-              expanded={expansion.isExpanded(item)}
-              toggle={() => expansion.toggle(item)}
+              expanded={isExpanded(item)}
+              toggle={() => toggle(item)}
             />
+          ) : (
+            <NewTypeRow row={item} columns={data.columnIds} hidden={!shown(item.parentId)} whenPressEnds={whenPressEnds} />
           )}
       </For>
-      <Show when={types().length === 0 && newRows().length === 0}>
+      <Show when={types().length === 0 && newTypeRows().length === 0}>
         <tr>
           <td colSpan={data.span()} class="kos-grid-empty">No types yet. A type is a class of objects, such as #books.</td>
         </tr>
       </Show>
-      <NewLine label="New type" depth={0} span={data.span()} hidden={false} add={(opener) => add(null, opener)} />
+      <NewLine label="New type" parentId={null} depth={0} span={data.span()} hidden={false} add={() => add(null)} />
     </DataTableView>
   )
 }
@@ -155,10 +150,10 @@ const typeColumns: ReadonlyArray<ColumnSpec<Type>> = [
   { id: "parent", label: "Parent", icon: CornerLeftUp, width: 240, hideable: true }
 ]
 
-// A type that exists only as a row until it is named.
+// A type that exists only as a row until it is named, as the tab's state holds it.
 interface NewRow {
+  readonly id: string
   readonly parentId: TypeId | null
-  readonly opener: HTMLElement
 }
 
 // The "+ New subtype" line at the end of an expanded type.
@@ -220,7 +215,11 @@ function TypeRow(props: {
 }) {
   let input: HTMLInputElement | undefined
   const type = (): Type => props.type
-  const name = createInlineText({ saved: () => type().name, save: renameType(type) })
+  const name = createInlineText({
+    key: keys.name("library", type().id),
+    saved: () => type().name,
+    target: { rename: type().id }
+  })
   const parent = () => parentOf(type())
   const nameCell = () => (
     <td class="kos-tree-cell" style={{ "--depth": ancestorsOf(type()).length }}>
@@ -272,24 +271,28 @@ function ParentCell(props: { readonly parent: Type | undefined }) {
 }
 
 // "+ New type" or "+ New subtype", at the indent of the rows it adds. `name` tells a screen
-// reader whose subtype, since every such line reads the same.
+// reader whose subtype, since every such line reads the same. Focus comes back to it after its
+// row is named or cancelled.
 function NewLine(props: {
   readonly label: string
   readonly name?: string
+  readonly parentId: TypeId | null
   readonly depth: number
   readonly span: number
   readonly hidden: boolean
-  readonly add: (opener: HTMLElement) => void
+  readonly add: () => void
 }) {
+  const button = screenElement(keys.newTypeLine(props.parentId))
   return (
     <tr class="kos-new-row" hidden={props.hidden}>
       <td colSpan={props.span}>
         <button
+          ref={button.ref}
           type="button"
           class="kos-new"
           style={{ "--depth": props.depth }}
           aria-label={props.name}
-          onClick={(event) => props.add(event.currentTarget)}
+          onClick={() => props.add()}
         >
           <Plus size={16} aria-hidden="true" />
           {props.label}
@@ -300,28 +303,21 @@ function NewLine(props: {
 }
 
 // An unsaved row: the cursor is in its name from the start, and it goes away once the type is
-// created (the type's own row takes its place), on Escape, or when it's left empty.
+// created (the type's own row takes its place), on Escape, or when it's left blank, after the
+// press that took focus away has ended (`whenPressEnds`).
 function NewTypeRow(props: {
   readonly row: NewRow
   readonly columns: () => ReadonlyArray<string>
   readonly hidden: boolean
-  readonly remove: (row: NewRow, element: HTMLElement | undefined, created: boolean) => void
+  readonly whenPressEnds: (go: () => void) => void
 }) {
-  let tr: HTMLTableRowElement | undefined
   let input: HTMLInputElement | undefined
   const parent = () => (props.row.parentId === null ? undefined : typeById(props.row.parentId))
-  const create = createType(props.row.parentId)
-  // Whether the last save created the type. A blank name saves without a refusal too, but
-  // creates nothing.
-  let created = false
   const name = createInlineText({
+    key: keys.newType(props.row.id),
     saved: () => "",
-    save: async (text) => {
-      const refusal = await create(text)
-      created = refusal === undefined && text.trim() !== ""
-      return refusal
-    },
-    onDone: () => props.remove(props.row, tr, created)
+    target: { newType: { rowId: props.row.id, parentId: props.row.parentId } },
+    leave: (save, text) => text.trim() === "" ? props.whenPressEnds(save) : save()
   })
   const nameCell = () => (
     <td class="kos-tree-cell" style={{ "--depth": depthOf(props.row.parentId) }}>
@@ -341,9 +337,8 @@ function NewTypeRow(props: {
       <InlineTextError field={name} />
     </td>
   )
-  onMount(() => input?.focus())
   return (
-    <tr ref={tr} class="kos-row" hidden={props.hidden}>
+    <tr class="kos-row" hidden={props.hidden}>
       <RowCells columns={props.columns} cell={(id) => id === "parent" ? <ParentCell parent={parent()} /> : nameCell()} />
     </tr>
   )

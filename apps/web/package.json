@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "tsc --noEmit && tsc --noEmit -p e2e",
-    "test": "playwright test",
+    "test": "vitest run && playwright test",
     "perf": "playwright test -c playwright.perf.config.ts"
   },
   "dependencies": {
@@ -29,11 +29,13 @@
     "tailwind-merge": "3.6.0"
   },
   "devDependencies": {
+    "@effect/vitest": "catalog:",
     "@playwright/test": "catalog:",
     "@tailwindcss/vite": "4.3.3",
     "@types/node": "catalog:",
     "tailwindcss": "4.3.3",
     "vite": "^8.3.4",
-    "vite-plugin-solid": "^2.11.14"
+    "vite-plugin-solid": "^2.11.14",
+    "vitest": "catalog:"
   }
 }

@@ -7,21 +7,36 @@
 //   commits an event, and a half-typed name can be another item's name.
 // - Escape puts the saved value back.
 // - A draft equal to the saved value saves nothing.
-// - A refused save keeps the draft and shows the server's message until the draft is fixed
-//   or Escape puts the saved value back, so nothing typed is lost.
+// - A refused save keeps the draft and shows the server's message until the next save or
+//   Escape puts the saved value back, so nothing typed is lost.
+// - Enter keeps you in the field, even when the save moves its row (a renamed type sorts anew):
+//   the render guard gives focus back (src/lake/updates.ts).
+//
+// What is typed stays in the field until it saves: the save hands it to the screen command
+// text:save (src/commands/text/), which renames or creates, or keeps the refused text with its
+// message in the tab's state, so a reload keeps it. A field that leaves the page with something
+// typed saves it, as leaving it would.
 //
 // The state (`createInlineText`) is apart from the markup (`InlineText`), so a page decides
 // where the field and its message sit, and what saving means: renaming a type, creating one.
 import { createSignal, createUniqueId, type JSX, Show } from "solid-js"
+import type { Command } from "./commands/index.ts"
+import { Cancel, Save, type TextTarget } from "./commands/text/index.ts"
+import { dispatch } from "./screen/CommandBus.ts"
+import { screenElement } from "./screen/element.ts"
+import { onKey } from "./screen/KeyEventBus.ts"
+import { refusalOf } from "./screen/tab.ts"
 
 export interface InlineTextOptions {
+  // The field's key in the tab's state (src/screen/keys.ts).
+  readonly key: string
   readonly saved: () => string
-  // Saves the text and resolves to the refusal's message, or to undefined once saved and
-  // reloaded, so that `saved` already returns the new value.
-  readonly save: (text: string) => Promise<string | undefined>
-  // Called when the field has nothing left to hold: after a save, after leaving it with no
-  // draft or a draft equal to the saved value, and after Escape. A new item's row uses it to go away.
-  readonly onDone?: () => void
+  // What saving means.
+  readonly target: TextTarget
+  // Leaving the field saves it at once, unless the page puts the save off: `leave` gets the
+  // save and the text it would save, and runs it when it chooses (the Library waits for a press
+  // to end before a blank row goes away).
+  readonly leave?: (save: () => void, text: string) => void
 }
 
 export type InlineTextField = ReturnType<typeof createInlineText>
@@ -29,63 +44,49 @@ export type InlineTextField = ReturnType<typeof createInlineText>
 export const createInlineText = (options: InlineTextOptions) => {
   // The message's element ID, so the field can point to it for screen readers.
   const errorId = createUniqueId()
-  // null while the field shows the saved value.
-  const [draft, setDraft] = createSignal<string | null>(null)
-  const [error, setError] = createSignal<string | null>(null)
-  // While a save runs the field is read-only and ignores another save, so nothing typed
-  // meanwhile is lost and a slow save can't be sent twice.
-  const [pending, setPending] = createSignal(false)
+  // What was typed since the field last saved, or null.
+  const [typed, setTyped] = createSignal<string | null>(null)
+  const refusal = () => refusalOf(options.key)
+  const value = (): string => typed() ?? refusal()?.text ?? options.saved()
+  const error = (): string | null => refusal()?.message ?? null
 
-  const value = (): string => draft() ?? options.saved()
-
-  const settle = () => {
-    setDraft(null)
-    setError(null)
-    options.onDone?.()
+  const save = (keep: boolean) =>
+    new Save({ key: options.key, target: options.target, text: typed(), saved: options.saved(), keep })
+  // The command takes the typed text: saved, the field shows the saved value; refused, the tab's
+  // state holds the text. Only if the command didn't run to its end (a bug) does the field keep it.
+  // It lets go first, so a field the command removes has nothing left to save as it goes.
+  const run = (command: Command) => {
+    const text = typed()
+    setTyped(null)
+    if (!dispatch(command)) setTyped(text)
   }
 
-  const save = async () => {
-    if (pending()) return
-    const text = draft()
-    if (text === null || text === options.saved()) {
-      settle()
-      return
-    }
-    setPending(true)
-    try {
-      const refusal = await options.save(text)
-      if (refusal === undefined) settle()
-      else setError(refusal)
-    } finally {
-      setPending(false)
-    }
-  }
+  const element = screenElement(options.key, {
+    onUnmount: () => typed() === null ? undefined : save(false)
+  })
 
   const onInput = (event: InputEvent & { currentTarget: HTMLInputElement }) => {
-    setDraft(event.currentTarget.value)
+    setTyped(event.currentTarget.value)
   }
 
   const onKeyDown = (event: KeyboardEvent & { currentTarget: HTMLInputElement }) => {
-    if (event.key === "Enter") {
-      event.preventDefault()
-      // Enter keeps you in the field. A save can move the field's row (a renamed type sorts
-      // anew), and moving an element takes focus away, so focus comes back unless the field
-      // has gone (a new item's row) or focus went somewhere on purpose.
-      const input = event.currentTarget
-      void save().then(() => {
-        if (input.isConnected && document.activeElement === document.body) input.focus()
-      })
-    } else if (event.key === "Escape") {
-      event.preventDefault()
-      // A save already sent decides what the field shows.
-      if (pending()) return
-      const input = event.currentTarget
-      settle()
-      input.blur()
-    }
+    const input = event.currentTarget
+    const handled = onKey(event, {
+      Enter: () => save(true),
+      Escape: () => new Cancel({ key: options.key, target: options.target })
+    }, run)
+    // Escape also leaves the field, which shows the saved value again.
+    if (handled && event.key === "Escape" && input.isConnected) input.blur()
   }
 
-  return { value, error, errorId, pending, onInput, onKeyDown, onBlur: () => void save() }
+  const onBlur = () => {
+    if (element.ignoring()) return
+    const go = () => run(save(false))
+    if (options.leave === undefined) go()
+    else options.leave(go, typed() ?? refusal()?.text ?? "")
+  }
+
+  return { value, error, errorId, ref: element.ref, onInput, onKeyDown, onBlur }
 }
 
 // The field. `class` styles it for its place: a table cell, a page title. Its message is a
@@ -99,12 +100,14 @@ export function InlineText(props: {
 }): JSX.Element {
   return (
     <input
-      ref={props.ref}
+      ref={(element) => {
+        props.field.ref(element)
+        props.ref?.(element)
+      }}
       aria-label={props.label}
       title={props.field.value()}
       placeholder={props.placeholder}
       value={props.field.value()}
-      readOnly={props.field.pending()}
       aria-invalid={props.field.error() !== null}
       aria-describedby={props.field.error() !== null ? props.field.errorId : undefined}
       onInput={props.field.onInput}

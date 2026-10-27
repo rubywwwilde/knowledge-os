@@ -5,16 +5,20 @@ import type { LakeObject } from "@knowledge-os/lake/queries"
 import type { Type } from "./schema.ts"
 import { A, type RouteSectionProps, useParams } from "@solidjs/router"
 import { CircleArrowRight, List, Plus, Search, Settings, Type as TextIcon } from "lucide-solid"
-import { createMemo, createSignal, For, type JSX, Show } from "solid-js"
+import { createMemo, For, type JSX, Show } from "solid-js"
+import { NewRow } from "./commands/object/index.ts"
 import { type ColumnSpec, createDataTable, DataTableView, focusFromCell, RowCells } from "./dataTable.tsx"
 import { FieldValues, TypeProperties } from "./fields.tsx"
 import { live } from "./lake/live.ts"
 import { kindIcon } from "./typeMarks.tsx"
-import { createObject, nameOf, objectById, renameObject, type ValueKind, valueKindOf } from "./objects.ts"
+import { nameOf, objectById, type ValueKind, valueKindOf } from "./objects.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { LIBRARY_TYPES_PATH, objectPath, typePath, typeSettingsPath } from "./paths.ts"
 import { subtypesOf, typeById } from "./schema.ts"
-import { renameType } from "./schemaForms.ts"
+import { dispatch } from "./screen/CommandBus.ts"
+import { screenElement } from "./screen/element.ts"
+import { keys } from "./screen/keys.ts"
+import { newObjectOpen } from "./screen/tab.ts"
 import { parentOf, tagList, treeRows } from "./typeTree.ts"
 import { ObjectTile, TypeChip, TypeTile } from "./typeMarks.tsx"
 
@@ -157,7 +161,11 @@ export function TypeSettingsTab(): JSX.Element {
 // (above), so a draft never follows you to another type's page.
 function TypeTitle(props: { readonly type: Type }) {
   const type = (): Type => props.type
-  const name = createInlineText({ saved: () => type().name, save: renameType(type) })
+  const name = createInlineText({
+    key: keys.name("typeTitle", type().id),
+    saved: () => type().name,
+    target: { rename: type().id }
+  })
   return (
     <div class="kos-title-field">
       <h1 class="kos-title">
@@ -173,7 +181,8 @@ function TypeTitle(props: { readonly type: Type }) {
 // type gives its elements, as Settings lists them; a field only some objects have isn't a column.
 // A field's cell edits its values as the object's page does. "+ New object" adds an unsaved row
 // with the cursor in it; naming the row creates the object with this type, and Escape or an
-// empty name takes the row away (docs/model.md, "Inline editing").
+// empty name takes the row away (docs/model.md, "Inline editing"). Whether the row is open is
+// the tab's state (src/screen/tables.ts, `newObjects`).
 function ObjectList(props: { readonly type: Type; readonly descendants: ReadonlyArray<Type> }): JSX.Element {
   // A memo, so the rows stay subscribed: TanStack reads them outside Solid's tracking.
   const objects = createMemo(() => live(Queries.elementsOf, props.type.id))
@@ -183,7 +192,8 @@ function ObjectList(props: { readonly type: Type; readonly descendants: Readonly
     rowId: (object) => object.id,
     columns: () => [nameColumn, ...fields().map((field) => fieldColumn(field.id, field.name))]
   })
-  const [adding, setAdding] = createSignal(false)
+  const adding = () => newObjectOpen(props.type.id)
+  const line = screenElement(keys.newObjectLine(props.type.id))
   return (
     <DataTableView data={data} caption={`Objects of #${props.type.name}`} class="kos-object-grid">
       <For each={data.rowIds()}>{(id) => <ObjectRow id={id} columns={data.columnIds} />}</For>
@@ -198,11 +208,16 @@ function ObjectList(props: { readonly type: Type; readonly descendants: Readonly
         </tr>
       </Show>
       <Show when={adding()}>
-        <NewObjectRow typeId={props.type.id} span={data.span()} done={() => setAdding(false)} />
+        <NewObjectRow typeId={props.type.id} span={data.span()} />
       </Show>
       <tr class="kos-new-row">
         <td colSpan={data.span()}>
-          <button type="button" class="kos-new kos-new-object" onClick={() => setAdding(true)}>
+          <button
+            ref={line.ref}
+            type="button"
+            class="kos-new kos-new-object"
+            onClick={() => dispatch(new NewRow({ typeId: props.type.id }))}
+          >
             <Plus size={16} aria-hidden="true" />
             New object
           </button>
@@ -258,7 +273,7 @@ function ObjectRow(props: { readonly id: string; readonly columns: () => Readonl
           id === NAME_COLUMN ? <ObjectNameCell id={props.id} /> : (
             <td class="kos-values-cell">
               <div class="kos-cell-values">
-                <FieldValues objectId={props.id} propertyId={id} entry={() => entry(id)} />
+                <FieldValues place="cell" objectId={props.id} propertyId={id} entry={() => entry(id)} />
               </div>
             </td>
           )}
@@ -277,7 +292,11 @@ function ObjectNameCell(props: { readonly id: string }): JSX.Element {
     const current = object()
     return current === undefined ? "Untitled" : nameOf(current)
   }
-  const name = createInlineText({ saved: () => object()?.name ?? "", save: renameObject(props.id) })
+  const name = createInlineText({
+    key: keys.name("cell", props.id),
+    saved: () => object()?.name ?? "",
+    target: { rename: props.id }
+  })
   const type = () => {
     const typeId = object()?.typeIds[0]
     return typeId === undefined ? undefined : typeById(typeId)
@@ -302,11 +321,12 @@ function ObjectNameCell(props: { readonly id: string }): JSX.Element {
   )
 }
 
-function NewObjectRow(props: { readonly typeId: string; readonly span: number; readonly done: () => void }): JSX.Element {
+// The row goes once its object is created, on Escape, or when it is left blank (text:save).
+function NewObjectRow(props: { readonly typeId: string; readonly span: number }): JSX.Element {
   const name = createInlineText({
+    key: keys.newObject(props.typeId),
     saved: () => "",
-    save: async (text) => text.trim() === "" ? undefined : createObject(text, props.typeId),
-    onDone: props.done
+    target: { newObject: props.typeId }
   })
   return (
     <tr class="kos-row">
@@ -317,7 +337,6 @@ function NewObjectRow(props: { readonly typeId: string; readonly span: number; r
             label="Name of the new object"
             placeholder="Name"
             class="kos-cell-input"
-            ref={(element) => queueMicrotask(() => element.focus())}
           />
         </div>
         <InlineTextError field={name} />

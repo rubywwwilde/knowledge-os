@@ -3,13 +3,15 @@
 // the types people made, `#date` and `#number`. The current type is marked; typing filters the
 // list, and "Create “#…”" makes a new type at the top level. It opens in a property's row
 // (src/fields.tsx): right after the property is created there (src/newField.tsx), and later from
-// the property's icon on an object's page or its type on a type's Settings card.
+// the property's icon on an object's page or its type on a type's Settings card. Every choice is
+// the screen command property:setType (src/commands/).
+import type { Properties } from "@knowledge-os/lake/operations"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Plus } from "lucide-solid"
-import { createSignal, type JSX } from "solid-js"
-import type { Properties } from "@knowledge-os/lake/operations"
+import { type JSX, untrack } from "solid-js"
+import { SetType } from "./commands/property/index.ts"
 import { expectedTypeOf, matchesWords, sameName, valueKindOf } from "./objects.ts"
-import { type Choice, Picker } from "./picker.tsx"
+import { type Choice, type Editor, Picker } from "./picker.tsx"
 import { type Type, types } from "./schema.ts"
 import { TypeMark } from "./typeMarks.tsx"
 
@@ -38,51 +40,38 @@ export const currentTypeId = (propertyId: string): string => {
 }
 
 // The expected type a choice in the list stands for: none for `#thing`.
-const expected = (typeId: string): Properties.ExpectedType | undefined =>
-  typeId === SystemTypeId.thing ? undefined : { id: typeId }
+const expected = (typeId: string): Properties.ExpectedType | null => typeId === SystemTypeId.thing ? null : { id: typeId }
 
 export function TypePicker(props: {
+  // The picker's key in the tab's state (src/screen/keys.ts).
+  readonly editor: string
   readonly label: string
-  // The type marked when nothing is typed.
-  readonly current: string
-  // Sets the expected type, undefined for any object; resolves to the refusal's message, if any.
-  readonly pick: (type: Properties.ExpectedType | undefined) => Promise<string | undefined>
-  readonly close: () => void
+  readonly propertyId: string
 }): JSX.Element {
-  const currentName = offers().find((offer) => offer.id === props.current)?.name ?? "thing"
-  const choices = (text: string): ReadonlyArray<Choice> => {
+  // The type marked when nothing is typed.
+  const current = () => currentTypeId(props.propertyId)
+  const currentName = untrack(() => offers().find((offer) => offer.id === current())?.name ?? "thing")
+  const setType = (editor: Editor, type: Properties.ExpectedType | null) =>
+    new SetType({ editor, propertyId: props.propertyId, type })
+  const choices = (text: string, editor: Editor): ReadonlyArray<Choice> => {
     const query = text.replace(/^#/, "").trim()
     const matching = offers().filter((offer) => query === "" || matchesWords(offer.name, query))
     const found = matching.map((offer): Choice => ({
       key: offer.id,
       label: offer.name,
       display: () => <TypeMark type={offer.type} systemName={offer.name} />,
-      current: offer.id === props.current,
-      take: () => props.pick(expected(offer.id))
+      current: offer.id === current(),
+      command: setType(editor, expected(offer.id))
     }))
     if (query === "" || matching.some((offer) => sameName(offer.name, query))) return found
     return [...found, {
       key: "create",
       label: `Create “#${query}”`,
       icon: () => <Plus size={16} aria-hidden="true" />,
-      take: () => props.pick({ name: query })
+      command: setType(editor, { name: query })
     }]
   }
   return (
-    <Picker look="line" openEmpty label={props.label} placeholder={`#${currentName}`} choices={choices} close={props.close} />
+    <Picker editor={props.editor} look="line" openEmpty label={props.label} placeholder={`#${currentName}`} choices={choices} />
   )
-}
-
-// The property just created on a page, whose row opens its type picker as soon as the page draws
-// it. The row is the property's on that page's object or type.
-const [typeStep, setTypeStep] = createSignal<string | null>(null)
-const stepKey = (targetId: string, propertyId: string) => `${targetId} ${propertyId}`
-
-export const startTypeStep = (targetId: string, propertyId: string) => setTypeStep(stepKey(targetId, propertyId))
-
-// True once, for the row that should open its type picker now.
-export const takeTypeStep = (targetId: string, propertyId: string): boolean => {
-  if (typeStep() !== stepKey(targetId, propertyId)) return false
-  setTypeStep(null)
-  return true
 }

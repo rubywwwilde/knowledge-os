@@ -8,35 +8,33 @@
 //   its first value.
 // - Creating one makes it at once, as `#thing`, and its row on the page takes this row's place
 //   with its type picker open (src/typePicker.tsx). Escape or leaving there keeps `#thing`.
-// - Escape, or leaving, while the name is typed takes the row away.
+// - Escape, or leaving, while the name is typed takes the row away; Escape gives focus back to
+//   "+ Add property".
+//
+// The row is a picker (src/picker.tsx) open in the tab's state under `newProperty/<target>`, and
+// its choices are the screen commands property:record and property:create (src/commands/).
 import { Plus } from "lucide-solid"
-import { createSignal, type JSX, Show } from "solid-js"
-import { addField, createField, matchesWords, properties, sameName, valueKindOf } from "./objects.ts"
-import { type Choice, Picker } from "./picker.tsx"
+import { type JSX, Show } from "solid-js"
+import { Create, RecordExisting } from "./commands/property/index.ts"
+import { OpenPicker } from "./commands/screen/index.ts"
+import { matchesWords, properties, sameName, valueKindOf } from "./objects.ts"
+import { type Choice, type Editor, Picker } from "./picker.tsx"
+import { dispatch } from "./screen/CommandBus.ts"
+import { screenElement } from "./screen/element.ts"
+import { keys } from "./screen/keys.ts"
+import { pickerOpen } from "./screen/tab.ts"
 import { KindIcon, TypeMark, ValueTypeMark } from "./typeMarks.tsx"
-import { startTypeStep } from "./typePicker.tsx"
 
 const MAX_MATCHES = 8
 
-// Focus moves to a property's "Add a value" once the Lake has drawn it, so the next thing to
-// type is its first value. Where there is none, as on a type's Settings tab, focus stays.
-const focusAddValue = (propertyName: string) => {
-  let tries = 20
-  const look = () => {
-    const buttons = document.querySelectorAll<HTMLButtonElement>(`button[aria-label="${CSS.escape(`Add a value to ${propertyName}`)}"]`)
-    const button = buttons[buttons.length - 1]
-    if (button !== undefined) button.focus()
-    else if (--tries > 0) requestAnimationFrame(look)
-  }
-  requestAnimationFrame(look)
-}
+// Where the row is: an individual object's sheet, where a property's values show, or a type's
+// Settings card, where they don't.
+type Place = "sheet" | "card"
 
-function NewField(props: { readonly targetId: string; readonly close: (refocus: boolean) => void }): JSX.Element {
-  let row: HTMLDivElement | undefined
-
+function NewField(props: { readonly targetId: string; readonly place: Place }): JSX.Element {
   // The property whose name is the text first, then those whose name starts with it, then the
   // rest; shorter names first within each, so "Au" offers Author before Author of.
-  const choices = (text: string): ReadonlyArray<Choice> => {
+  const choices = (text: string, editor: Editor): ReadonlyArray<Choice> => {
     const rank = (name: string) => sameName(name, text) ? 0 : name.toLocaleLowerCase().startsWith(text.toLocaleLowerCase()) ? 1 : 2
     const found = properties()
       .filter((property) => matchesWords(property.name, text))
@@ -48,41 +46,35 @@ function NewField(props: { readonly targetId: string; readonly close: (refocus: 
         label: property.name,
         icon: () => <KindIcon kind={valueKindOf(property.id)} />,
         detail: () => <ValueTypeMark propertyId={property.id} />,
-        take: async () => {
-          const refusal = await addField(props.targetId, property.id)
-          if (refusal === undefined) focusAddValue(property.name)
-          return refusal
-        }
+        // Taken, the property shows on the page, and focus goes to its first "Add a value", so
+        // the next thing to type is its first value; on a card, back to "+ Add property".
+        command: new RecordExisting({
+          editor,
+          targetId: props.targetId,
+          propertyId: property.id,
+          focusTo: props.place === "sheet" ? keys.addValue("sheet", props.targetId, property.id) : null
+        })
       })),
       {
         key: "create",
         label: `Create “${text}”`,
         icon: () => <Plus size={16} aria-hidden="true" />,
         fallback: true,
-        take: async () => {
-          const made = await createField(props.targetId, text)
-          if (!made.ok) return made.message
-          startTypeStep(props.targetId, made.value)
-          return undefined
-        }
+        command: new Create({ editor, targetId: props.targetId, name: text, place: props.place })
       }
     ]
   }
 
-  // After a choice, Escape or leaving. Focus still in the row (Escape) goes back to "+ Add
-  // property"; once the new property's type picker has taken it, it is no longer here.
-  const close = () => props.close(row?.contains(document.activeElement) ?? false)
-
   return (
-    <div ref={row} class="kos-sheet-row kos-new-field">
+    <div class="kos-sheet-row kos-new-field">
       <div class="kos-sheet-label">
         <Picker
+          editor={keys.newProperty(props.targetId)}
           look="line"
           lead={<KindIcon kind="objects" />}
           label="Name of the new property"
           placeholder="Property name"
           choices={choices}
-          close={close}
         />
       </div>
       <div class="kos-sheet-values">
@@ -95,32 +87,29 @@ function NewField(props: { readonly targetId: string; readonly close: (refocus: 
 }
 
 // "+ Add property", with the new property's row above it while one is open. On an object's page
-// it is the sheet's last line; on a type's Settings tab, its card's.
+// it is the sheet's last line; on a type's Settings tab, its card's. After Escape, focus goes back
+// to the button (the row's `returnTo`), so another property is one press away.
 export function AddField(props: {
   readonly targetId: string
   readonly targetName: string
-  readonly variant?: "sheet" | undefined
+  readonly place: Place
 }): JSX.Element {
-  const [open, setOpen] = createSignal(false)
-  let button: HTMLButtonElement | undefined
-  // After Escape, focus goes back to the button, so another property is one press away.
-  const close = (refocus: boolean) => {
-    setOpen(false)
-    if (refocus) queueMicrotask(() => button?.focus())
-  }
+  const editor = () => keys.newProperty(props.targetId)
+  const opener = () => keys.addProperty(props.targetId)
+  const button = screenElement(opener())
   return (
     <>
-      <Show when={open()}>
+      <Show when={pickerOpen(editor())}>
         <div class="kos-new-field-holder">
-          <NewField targetId={props.targetId} close={close} />
+          <NewField targetId={props.targetId} place={props.place} />
         </div>
       </Show>
       <button
-        ref={button}
+        ref={button.ref}
         type="button"
-        class={props.variant === "sheet" ? "kos-control kos-sheet-new" : "kos-control kos-add"}
+        class={props.place === "sheet" ? "kos-control kos-sheet-new" : "kos-control kos-add"}
         aria-label={`Add a property to ${props.targetName}`}
-        onClick={() => setOpen(true)}
+        onClick={() => dispatch(new OpenPicker({ key: editor(), returnTo: opener() }))}
       >
         <Plus size={16} aria-hidden="true" />
         Add property

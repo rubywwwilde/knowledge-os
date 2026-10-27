@@ -2,7 +2,7 @@ import tailwindcss from "@tailwindcss/vite"
 import { defineConfig } from "vite"
 import solid from "vite-plugin-solid"
 
-// The web app keeps the Knowledge Lake in the browser (src/lake.ts) and syncs it through the
+// The web app keeps the Knowledge Lake in the browser (src/lake/) and syncs it through the
 // server's sync endpoint, which Vite passes on, so the page needs no other address. PORT is the
 // server's port, as in apps/server/src/main.ts. ALLOWED_HOST is the one more host name, as in
 // apps/server/src/LocalOnly.ts, under which the owner's other devices open the web app; Vite

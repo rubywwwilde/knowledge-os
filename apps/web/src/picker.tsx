@@ -8,13 +8,28 @@
 // - The marked choice starts on the one whose label is the text, ignoring case, or else on the
 //   current one, or else on the first fallback, such as "Create", or else on the first. So Enter
 //   never takes a mere look-alike while there is a fallback.
-// - A refused choice keeps the text and shows the refusal's message.
+// - A refused choice keeps the text and shows the refusal's message until the text changes.
 // - Escape, leaving the field, or a choice that worked closes the picker.
+//
+// Whether the picker is open, and a refusal with its text, are the tab's state, under the
+// picker's key (src/screen/), so a reload keeps them. A choice is the screen command it
+// dispatches (src/commands/), which closes the picker or keeps the refusal. What is typed, and
+// the choice Up and Down moved to, stay in the picker: they change with every key and matter to
+// no one else (docs/architecture.md, "Typing").
 //
 // It has two looks. The well is a sunken track with the text on its top line, as a value is
 // added. The line is plain, as a row of the sheet, and the choices sit in a sunken box under
 // it that starts where the text does: a new property's row and a property's type use it.
-import { createMemo, createSignal, createUniqueId, For, type JSX, onMount, Show } from "solid-js"
+import { createMemo, createSignal, createUniqueId, For, type JSX, Show, untrack } from "solid-js"
+import type { Command } from "./commands/index.ts"
+import { ClosePicker } from "./commands/screen/index.ts"
+import { dispatch } from "./screen/CommandBus.ts"
+import type { Editor } from "./screen/editors.ts"
+import { screenElement } from "./screen/element.ts"
+import { onKey } from "./screen/KeyEventBus.ts"
+import { refusalOf } from "./screen/tab.ts"
+
+export type { Editor } from "./screen/editors.ts"
 
 export interface Choice {
   // Unique among the choices shown together.
@@ -32,16 +47,18 @@ export interface Choice {
   readonly current?: boolean | undefined
   // Marked when no choice's label is the text and none is current.
   readonly fallback?: boolean | undefined
-  // Resolves to the refusal's message, or to undefined once done.
-  readonly take: () => Promise<string | undefined>
+  // What taking it does.
+  readonly command: Command
 }
 
 export function Picker(props: {
+  // The picker's key in the tab's state (src/screen/keys.ts).
+  readonly editor: string
   readonly label: string
   readonly placeholder: string
-  // Called with the text trimmed; with "" only when `openEmpty` is set.
-  readonly choices: (text: string) => ReadonlyArray<Choice>
-  readonly close: () => void
+  // Called with the text trimmed ("" only when `openEmpty` is set), and the picker as the editor
+  // its choices' commands come from.
+  readonly choices: (text: string, editor: Editor) => ReadonlyArray<Choice>
   readonly look?: "well" | "line" | undefined
   // Lists the choices before anything is typed, such as every type.
   readonly openEmpty?: boolean | undefined
@@ -49,25 +66,26 @@ export function Picker(props: {
   readonly lead?: JSX.Element | undefined
 }): JSX.Element {
   const id = createUniqueId()
-  let input: HTMLInputElement | undefined
-  const [text, setText] = createSignal("")
-  const [error, setError] = createSignal<string | null>(null)
-  const [pending, setPending] = createSignal(false)
-  // The choice Up and Down moved to, or null for the default one.
-  const [moved, setMoved] = createSignal<number | null>(null)
-  // The picker closes once: taking the field away on Escape can blur it, which closes it too.
-  let closed = false
-  const close = () => {
-    if (closed) return
-    closed = true
-    props.close()
+  const element = screenElement(props.editor)
+  const refusal = () => refusalOf(props.editor)
+  // A picker opened again after a reload starts with the text it refused.
+  const [text, setText] = createSignal(untrack(refusal)?.text ?? "")
+  const error = () => {
+    const refused = refusal()
+    return refused !== undefined && refused.text === text() ? refused.message : null
   }
+  // The key of the choice Up and Down moved to, or null for the default one. A key, so the mark
+  // stays on its choice when a change from elsewhere reorders the list.
+  const [moved, setMoved] = createSignal<string | null>(null)
 
-  const choices = createMemo(() => text().trim() === "" && props.openEmpty !== true ? [] : props.choices(text().trim()))
+  const choices = createMemo(() => {
+    const query = text().trim()
+    return query === "" && props.openEmpty !== true ? [] : props.choices(query, { key: props.editor, text: text() })
+  })
   const marked = () => {
     const list = choices()
-    const chosen = moved()
-    if (chosen !== null && chosen < list.length) return chosen
+    const chosen = list.findIndex((choice) => choice.key === moved())
+    if (chosen >= 0) return chosen
     const first = (found: number, next: () => number) => found >= 0 ? found : next()
     return first(
       list.findIndex((choice) => choice.label.toLocaleLowerCase() === text().trim().toLocaleLowerCase()),
@@ -79,41 +97,28 @@ export function Picker(props: {
     )
   }
 
-  const take = async (choice: Choice | undefined) => {
-    if (choice === undefined || pending()) return
-    setPending(true)
-    try {
-      const refusal = await choice.take()
-      if (refusal === undefined) close()
-      else setError(refusal)
-    } finally {
-      setPending(false)
-    }
+  // Up and Down move the mark, round the list.
+  const move = (step: 1 | -1) => {
+    const list = choices()
+    if (list.length === 0) return undefined
+    const from = marked() < 0 ? (step === 1 ? -1 : 0) : marked()
+    setMoved(list[(from + step + list.length) % list.length]!.key)
+    return undefined
   }
 
-  const onKeyDown = (event: KeyboardEvent) => {
-    const count = choices().length
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault()
-      if (count === 0) return
-      const from = marked() < 0 ? (event.key === "ArrowDown" ? -1 : 0) : marked()
-      setMoved((from + (event.key === "ArrowDown" ? 1 : count - 1)) % count)
-    } else if (event.key === "Enter") {
-      event.preventDefault()
-      void take(choices()[marked()])
-    } else if (event.key === "Escape") {
-      event.preventDefault()
-      if (!pending()) close()
-    }
-  }
-
-  onMount(() => input?.focus())
+  const onKeyDown = (event: KeyboardEvent) =>
+    onKey(event, {
+      ArrowDown: () => move(1),
+      ArrowUp: () => move(-1),
+      Enter: () => choices()[marked()]?.command,
+      Escape: () => new ClosePicker({ key: props.editor, refocus: true })
+    })
 
   const optionId = (index: number) => `${id}-${index}`
   const line = () => props.look === "line"
   const field = (
     <input
-      ref={input}
+      ref={element.ref}
       role="combobox"
       aria-label={props.label}
       aria-expanded={choices().length > 0}
@@ -122,16 +127,14 @@ export function Picker(props: {
       aria-invalid={error() !== null}
       placeholder={props.placeholder}
       value={text()}
-      readOnly={pending()}
       class={line() ? "kos-track-input kos-picker-line-input" : "kos-track-input kos-picker-input"}
       onInput={(event) => {
         setText(event.currentTarget.value)
         setMoved(null)
-        setError(null)
       }}
       onKeyDown={onKeyDown}
       onBlur={() => {
-        if (!pending()) close()
+        if (!element.ignoring()) dispatch(new ClosePicker({ key: props.editor, refocus: false }))
       }}
     />
   )
@@ -149,7 +152,7 @@ export function Picker(props: {
               // On mousedown, before the field loses focus and closes the picker.
               onMouseDown={(event) => {
                 event.preventDefault()
-                void take(choice)
+                dispatch(choice.command)
               }}
             >
               <Show when={choice.icon}>{(icon) => icon()()}</Show>

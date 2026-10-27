@@ -544,6 +544,18 @@
     background: var(--danger-soft);
     color: var(--danger);
   }
+  /* The button that dismisses the tab's alert (Layout.tsx). */
+  .kos-alert-close {
+    display: inline-grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    color: inherit;
+  }
+  .kos-alert-close:hover {
+    background: color-mix(in oklab, currentColor 12%, transparent);
+  }
   .kos-error {
     margin-top: 8px;
     font-size: var(--text-s);

@@ -3,7 +3,7 @@
 import { NodeCrypto } from "@effect/platform-node"
 import { assert } from "@effect/vitest"
 import { makeAdapter } from "@livestore/adapter-node"
-import type { LiveStoreEvent } from "@livestore/livestore"
+import type { LiveStoreEvent, LiveStoreSchema } from "@livestore/livestore"
 import { Effect, Layer } from "effect"
 import { Caller, owner } from "./Caller.ts"
 import type { Timestamp } from "./Hlc.ts"
@@ -25,6 +25,15 @@ export type Provided = Lake | LakeStore.LakeStore | Store | Caller
 // A fresh Lake in memory for each test.
 export const inMemory = <A, E>(effect: Effect.Effect<A, E, Provided>) =>
   Effect.provide(effect, lakeOn(makeAdapter({ storage: { type: "in-memory" } })))
+
+// A Lake in memory as the web app runs it: an operation returns once its events are in the
+// tables, and the store has the app's client documents (`schema`, from Schema.makeLakeSchema).
+// The web app's screen commands are tested on it; they get Crypto too, as in the browser.
+export const asInBrowser = (schema: LiveStoreSchema) =>
+  LakeStore.layer(makeAdapter({ storage: { type: "in-memory" } }), { durability: "local", schema }).pipe(
+    Layer.provideMerge(NodeCrypto.layer),
+    Layer.merge(webApp)
+  )
 
 // A Lake whose store lives in `dir`. The layer is built and released around
 // `effect`, so a second call reads what the first one wrote.

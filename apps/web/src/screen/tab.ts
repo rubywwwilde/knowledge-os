@@ -1,0 +1,53 @@
+// The screen's state as components read it: the tab's document and the Library's expanded types
+// (src/screen/tables.ts), mirrored into Solid stores. A document changes as a whole, and the
+// store takes it with `reconcile`, so a component runs again only when the part it reads changed:
+// one picker opening doesn't redraw the others. Components only read here; they change the
+// state by dispatching screen commands.
+import { createComputed, createMemo, createRoot, onCleanup, untrack } from "solid-js"
+import { createStore, reconcile } from "solid-js/store"
+import { lake, lakeReady } from "../lake/runtime.ts"
+import { keys } from "./keys.ts"
+import { expandedQuery, tabQuery } from "./Screen.ts"
+import { emptyTab, type TabState } from "./tables.ts"
+
+const [tab, setTab] = createStore<TabState>({ ...emptyTab })
+const [expanded, setExpanded] = createStore<Record<string, boolean>>({})
+
+createRoot(() => {
+  const ready = createMemo(lakeReady)
+  createComputed(() => {
+    if (!ready()) return
+    const store = lake()
+    const stopTab = store.subscribe(tabQuery(store.sessionId), (value) => setTab(reconcile(value, { key: "id" })))
+    const stopExpanded = store.subscribe(
+      expandedQuery,
+      (rows) => setExpanded(reconcile(Object.fromEntries(rows.map((row) => [row.id, row.value.expanded]))))
+    )
+    onCleanup(() => {
+      stopTab()
+      stopExpanded()
+    })
+  })
+})
+
+export const pickerOpen = (key: string): boolean => tab.pickers[key] !== undefined
+
+export const refusalOf = (key: string): { readonly text: string; readonly message: string } | undefined => tab.refusals[key]
+
+export const newTypeRows = (): TabState["newTypes"] => tab.newTypes
+
+export const newObjectOpen = (typeId: string): boolean => tab.newObjects.includes(typeId)
+
+export const focusKey = (): string | null => tab.focus
+
+export const alertMessage = (): string | null => tab.alert
+
+// The person's choice for a type in the Library, or undefined when they made none.
+export const expandedChoice = (typeId: string): boolean | undefined => expanded[typeId]
+
+// Whether the tab holds anything under `key` that ends when its element leaves the page.
+export const holds = (key: string): boolean =>
+  untrack(() =>
+    tab.focus === key || tab.pickers[key] !== undefined || tab.refusals[key] !== undefined ||
+    tab.newTypes.some((row) => keys.newType(row.id) === key) || tab.newObjects.some((typeId) => keys.newObject(typeId) === key)
+  )

@@ -59,9 +59,10 @@ export class LakeStore extends Context.Service<LakeStore, {
   // result didn't change (LiveStore 0.5 doesn't compare); the caller compares. Returns the
   // function that ends the subscription.
   readonly subscribe: <A>(query: LiveQueryDef<A>, onUpdate: (value: A) => void) => () => void
-  // Commits a client document's `set` event (a table made with State.SQLite.clientDocument, which
-  // the app adds with Schema.makeLakeSchema). Any other event is refused as a defect.
-  readonly setDocument: (event: { readonly name: string; readonly args: unknown }) => void
+  // Commits client documents' `set` events, all in one commit (tables made with
+  // State.SQLite.clientDocument, which the app adds with Schema.makeLakeSchema). Any other event
+  // is refused as a defect.
+  readonly setDocument: (...events: ReadonlyArray<{ readonly name: string; readonly args: unknown }>) => void
   // Completes when the store stops, with why.
   readonly stopped: Effect.Effect<Stopped>
 }>()("knowledge-os/lake/LakeStore") {}
@@ -158,11 +159,13 @@ const opened = (adapter: Adapter, options: Options) =>
       live,
       read: (query) => store.query(query),
       subscribe: (query, onUpdate) => store.subscribe(query, onUpdate),
-      setDocument: (event) => {
-        if (schema.eventsDefsMap.get(event.name)?.options.clientOnly !== true) {
-          throw new Error(`${event.name} isn't a client document's event; the Lake changes only through its operations.`)
+      setDocument: (...events) => {
+        for (const event of events) {
+          if (schema.eventsDefsMap.get(event.name)?.options.clientOnly !== true) {
+            throw new Error(`${event.name} isn't a client document's event; the Lake changes only through its operations.`)
+          }
         }
-        store.commit(event as never)
+        if (events.length > 0) store.commit(...(events as Array<never>))
       },
       stopped: Deferred.await(shutdown).pipe(Effect.match({ onFailure: (cause) => cause, onSuccess: (cause) => cause }))
     })

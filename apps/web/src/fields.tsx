@@ -7,33 +7,30 @@
 //
 // Lists are keyed by ID, not by the objects read from the Lake, which are new on every read: a
 // row stays in the page while the Lake changes, so a picker open in it keeps what you typed.
+//
+// Which pickers are open is the tab's state (src/screen/), under keys that name the place
+// (src/screen/keys.ts): a property's value picker on an object's page and in a type's table are
+// two pickers. The buttons that open them dispatch screen commands, and so do the choices.
 import * as Queries from "@knowledge-os/lake/queries"
 import type { ObjectValues, PropertyValues } from "@knowledge-os/lake/queries"
 import { A } from "@solidjs/router"
 import { Plus, Trash2, X } from "lucide-solid"
-import { createEffect, createMemo, createSignal, For, type JSX, Show } from "solid-js"
+import { createMemo, For, type JSX, Show } from "solid-js"
+import { OpenPicker } from "./commands/screen/index.ts"
+import { Add, Remove } from "./commands/value/index.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { live } from "./lake/live.ts"
 import { AddField } from "./newField.tsx"
-import {
-  addLiteral,
-  addNewObject,
-  addValue,
-  individuals,
-  isLiteral,
-  matchesWords,
-  nameOf,
-  preferredValueIds,
-  removeValue,
-  renameObject,
-  setExpectedType,
-  valueKindOf
-} from "./objects.ts"
+import { individuals, isLiteral, matchesWords, nameOf, preferredValueIds, valueKindOf } from "./objects.ts"
 import { objectPath, typeSettingsPath } from "./paths.ts"
-import { type Choice, Picker } from "./picker.tsx"
+import { type Choice, type Editor, Picker } from "./picker.tsx"
 import { type Type, typeById } from "./schema.ts"
+import { dispatch } from "./screen/CommandBus.ts"
+import { screenElement } from "./screen/element.ts"
+import { keys, type Place } from "./screen/keys.ts"
+import { pickerOpen } from "./screen/tab.ts"
 import { familyOf, KindIcon, ObjectTile, ObjectTypeMark, TypeTile, ValueTypeMark } from "./typeMarks.tsx"
-import { currentTypeId, takeTypeStep, TypePicker } from "./typePicker.tsx"
+import { TypePicker } from "./typePicker.tsx"
 import { ancestorsOf } from "./typeTree.ts"
 
 const MAX_MATCHES = 8
@@ -45,40 +42,36 @@ const sameIds = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
 
 // A quiet button that opens a picker in its place. `name` is what screen readers say, `children`
 // what it shows. When the picker closes with focus still in it (Escape, or a choice that
-// worked), focus comes back to the button, so you can add another value from the keyboard.
-// When it closes because you left it, focus stays where you went.
+// worked), focus comes back to the button (its key is the picker's `returnTo`), so you can add
+// another value from the keyboard. When it closes because you left it, focus stays where you went.
 function Adder(props: {
+  // The picker's key and the button's.
+  readonly editor: string
+  readonly opener: string
   readonly name: string
   readonly class: string
   readonly title?: string | undefined
   readonly children: JSX.Element
-  readonly picker: (close: () => void) => JSX.Element
+  readonly picker: () => JSX.Element
 }): JSX.Element {
-  const [open, setOpen] = createSignal(false)
-  let button: HTMLButtonElement | undefined
-  let picker: HTMLDivElement | undefined
-  const close = () => {
-    const hadFocus = picker?.contains(document.activeElement) ?? false
-    setOpen(false)
-    if (hadFocus) queueMicrotask(() => button?.focus())
-  }
+  const button = screenElement(props.opener)
   return (
     <Show
-      when={open()}
+      when={pickerOpen(props.editor)}
       fallback={
         <button
-          ref={button}
+          ref={button.ref}
           type="button"
           class={props.class}
           aria-label={props.name}
           title={props.title}
-          onClick={() => setOpen(true)}
+          onClick={() => dispatch(new OpenPicker({ key: props.editor, returnTo: props.opener }))}
         >
           {props.children}
         </button>
       }
     >
-      <div ref={picker} class="kos-adder-open">{props.picker(close)}</div>
+      <div class="kos-adder-open">{props.picker()}</div>
     </Show>
   )
 }
@@ -108,7 +101,7 @@ export function ObjectFields(props: { readonly id: string; readonly name: string
         <hr class="kos-sheet-rule" />
       </Show>
       <Show when={extraIds().length > 0}>{rows(extraIds())}</Show>
-      <AddField targetId={props.id} targetName={props.name} variant="sheet" />
+      <AddField targetId={props.id} targetName={props.name} place="sheet" />
     </section>
   )
 }
@@ -136,7 +129,7 @@ function ValueItem(props: {
       class="kos-value-x"
       aria-label={`Remove ${nameOf(object())} from ${props.fieldName}`}
       title="Remove"
-      onClick={() => void removeValue(props.objectId, props.value.relationId)}
+      onClick={() => dispatch(new Remove({ objectId: props.objectId, relationId: props.value.relationId }))}
     >
       <X size={12} aria-hidden="true" />
     </button>
@@ -172,46 +165,19 @@ function ValueItem(props: {
 }
 
 // A property's type picker, open in its row's values column in place of what is there: right
-// after the property was created on this page (src/newField.tsx), or once its icon or type was
-// clicked. When it closes with focus in it (a type taken, or Escape), focus goes on to the
-// property's first value after creating, where the row has one (`firstValue`), and back to what
-// opened it otherwise.
-const useTypeEditing = (
-  targetId: string,
-  propertyId: string,
-  name: () => string,
-  firstValue?: (column: HTMLElement) => HTMLElement | null
-) => {
-  const [open, setOpen] = createSignal<"created" | "clicked" | null>(null)
-  createEffect(() => {
-    if (takeTypeStep(targetId, propertyId)) setOpen("created")
-  })
-  let opener: HTMLButtonElement | undefined
-  let column: HTMLElement | undefined
-  const close = () => {
-    const why = open()
-    const hadFocus = column?.contains(document.activeElement) ?? false
-    setOpen(null)
-    if (!hadFocus) return
-    queueMicrotask(() => {
-      const next = why === "created" && column !== undefined ? firstValue?.(column) : null
-      const target = next ?? opener
-      target?.focus()
-    })
-  }
+// after the property was created on this page (property:create opens it), or once its icon or
+// type was clicked. When it closes with focus in it (a type taken, or Escape), focus goes to its
+// `returnTo`: the property's first "Add a value" after creating it on an object's page, the
+// button that opened it otherwise.
+const useTypeEditing = (place: "sheet" | "card", targetId: string, propertyId: string, name: () => string) => {
+  const editor = keys.typePicker(place, targetId, propertyId)
+  const opener = keys.typeButton(place, targetId, propertyId)
+  const button = screenElement(opener)
   return {
-    open: () => open() !== null,
-    start: () => setOpen("clicked"),
-    opener: (element: HTMLButtonElement) => (opener = element),
-    column: (element: HTMLElement) => (column = element),
-    picker: () => (
-      <TypePicker
-        label={`Type of ${name()}`}
-        current={currentTypeId(propertyId)}
-        pick={(typeId) => setExpectedType(propertyId, typeId)}
-        close={close}
-      />
-    )
+    open: () => pickerOpen(editor),
+    start: () => dispatch(new OpenPicker({ key: editor, returnTo: opener })),
+    opener: button.ref,
+    picker: () => <TypePicker editor={editor} label={`Type of ${name()}`} propertyId={propertyId} />
   }
 }
 
@@ -222,13 +188,12 @@ function FieldRow(props: {
 }): JSX.Element {
   const name = () => props.entry()?.property.name ?? ""
   // The name is the property's, so renaming it here renames the field on every object that has it.
-  const rename = createInlineText({ saved: name, save: renameObject(props.propertyId) })
-  const type = useTypeEditing(
-    props.objectId,
-    props.propertyId,
-    name,
-    (column) => column.querySelector<HTMLButtonElement>(".kos-value-add")
-  )
+  const rename = createInlineText({
+    key: keys.name("sheet", props.objectId, props.propertyId),
+    saved: name,
+    target: { rename: props.propertyId }
+  })
+  const type = useTypeEditing("sheet", props.objectId, props.propertyId, name)
   return (
     <div class="kos-sheet-row">
       <dt class="kos-sheet-label">
@@ -246,10 +211,10 @@ function FieldRow(props: {
           <InlineText field={rename} label="Property name" class="kos-truncate" />
         </label>
       </dt>
-      <dd ref={type.column} class="kos-sheet-values">
+      <dd class="kos-sheet-values">
         <Show
           when={type.open()}
-          fallback={<FieldValues objectId={props.objectId} propertyId={props.propertyId} entry={props.entry} />}
+          fallback={<FieldValues place="sheet" objectId={props.objectId} propertyId={props.propertyId} entry={props.entry} />}
         >
           {type.picker()}
         </Show>
@@ -259,9 +224,11 @@ function FieldRow(props: {
   )
 }
 
-// A field's values, then the button that adds one: beside the field's name on an object's page,
-// and in the field's cell in a type's table, so a value is added and removed the same way in both.
+// A field's values, then the button that adds one: beside the field's name on an object's page
+// (`place` "sheet"), and in the field's cell in a type's table ("cell"), so a value is added and
+// removed the same way in both.
 export function FieldValues(props: {
+  readonly place: Extract<Place, "sheet" | "cell">
   readonly objectId: string
   readonly propertyId: string
   readonly entry: () => PropertyValues | undefined
@@ -270,10 +237,13 @@ export function FieldValues(props: {
   const relationIds = createMemo(() => props.entry()?.values.map((value) => value.relationId) ?? [], [], { equals: sameIds })
   const value = (relationId: string) => props.entry()?.values.find((each) => each.relationId === relationId)
   const kind = () => valueKindOf(props.propertyId)
-  const choices = (text: string): ReadonlyArray<Choice> => {
+  const add = (editor: Editor, value: Add["value"]) =>
+    new Add({ editor, objectId: props.objectId, propertyId: props.propertyId, value })
+  const choices = (text: string, editor: Editor): ReadonlyArray<Choice> => {
     const current = kind()
     if (current !== "objects") {
-      return [{ key: "add", label: `Add ${text}`, fallback: true, take: () => addLiteral(props.objectId, props.propertyId, current, text) }]
+      const literal = current === "numbers" ? { number: text } : { date: text }
+      return [{ key: "add", label: `Add ${text}`, fallback: true, command: add(editor, literal) }]
     }
     return [
       // The elements of the field's expected type first, as the picker promises.
@@ -285,9 +255,9 @@ export function FieldValues(props: {
         key: object.id,
         label: nameOf(object),
         detail: () => <ObjectTypeMark typeIds={object.typeIds} />,
-        take: () => addValue(props.objectId, props.propertyId, object.id)
+        command: add(editor, { objectId: object.id })
       })),
-      { key: "create", label: `Create “${text}”`, fallback: true, take: () => addNewObject(props.objectId, props.propertyId, text) }
+      { key: "create", label: `Create “${text}”`, fallback: true, command: add(editor, { newObject: text }) }
     ]
   }
   const placeholder = () => ({ objects: "Name", numbers: "A number, such as 3 or 0.1", dates: "A day, as YYYY-MM-DD" })[kind()]
@@ -305,11 +275,18 @@ export function FieldValues(props: {
         )}
       </For>
       <Adder
+        editor={keys.values(props.place, props.objectId, props.propertyId)}
+        opener={keys.addValue(props.place, props.objectId, props.propertyId)}
         name={`Add a value to ${name()}`}
         class={empty() ? "kos-control kos-value-add kos-value-add-empty" : "kos-control kos-value-add"}
         title={empty() ? undefined : addLabel()}
-        picker={(close) => (
-          <Picker label={`New value of ${name()}`} placeholder={placeholder()} choices={choices} close={close} />
+        picker={() => (
+          <Picker
+            editor={keys.values(props.place, props.objectId, props.propertyId)}
+            label={`New value of ${name()}`}
+            placeholder={placeholder()}
+            choices={choices}
+          />
         )}
       >
         <Show when={empty()} fallback={<Plus size={16} aria-hidden="true" />}>
@@ -372,7 +349,7 @@ function LineageStep(props: { readonly type: Type; readonly current: boolean }):
           </dl>
         </Show>
         <div class="kos-props-foot">
-          <AddField targetId={props.type.id} targetName={`#${props.type.name}`} />
+          <AddField targetId={props.type.id} targetName={`#${props.type.name}`} place="card" />
         </div>
       </div>
     </li>
@@ -388,8 +365,12 @@ function PropertyLine(props: {
   readonly relationId: string | undefined
 }): JSX.Element {
   const name = () => live(Queries.object, props.propertyId)?.name ?? ""
-  const rename = createInlineText({ saved: name, save: renameObject(props.propertyId) })
-  const type = useTypeEditing(props.type.id, props.propertyId, name)
+  const rename = createInlineText({
+    key: keys.name("card", props.type.id, props.propertyId),
+    saved: name,
+    target: { rename: props.propertyId }
+  })
+  const type = useTypeEditing("card", props.type.id, props.propertyId, name)
   return (
     <div class="kos-sheet-row kos-props-row">
       <dt class="kos-sheet-label">
@@ -398,7 +379,7 @@ function PropertyLine(props: {
           <InlineText field={rename} label="Property name" class="kos-truncate" />
         </label>
       </dt>
-      <dd ref={type.column} class="kos-props-values">
+      <dd class="kos-props-values">
         <Show
           when={type.open()}
           fallback={
@@ -423,7 +404,7 @@ function PropertyLine(props: {
               class="kos-value-remove"
               aria-label={`Remove the property ${name()} from #${props.type.name}`}
               title="Remove"
-              onClick={() => void removeValue(props.type.id, relationId())}
+              onClick={() => dispatch(new Remove({ objectId: props.type.id, relationId: relationId() }))}
             >
               <X size={14} aria-hidden="true" />
             </button>

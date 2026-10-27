@@ -3,13 +3,18 @@
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { A, useParams } from "@solidjs/router"
 import { ChevronDown } from "lucide-solid"
-import { createSignal, For, type JSX, Show } from "solid-js"
+import { For, type JSX, Show } from "solid-js"
+import { SetType } from "./commands/object/index.ts"
 import { ObjectFields } from "./fields.tsx"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import * as Queries from "@knowledge-os/lake/queries"
 import { live } from "./lake/live.ts"
-import { nameOf, objectById, renameObject, replaceType } from "./objects.ts"
+import { nameOf, objectById } from "./objects.ts"
 import { typeById } from "./schema.ts"
+import { dispatch } from "./screen/CommandBus.ts"
+import { screenElement } from "./screen/element.ts"
+import { keys } from "./screen/keys.ts"
+import { refusalOf } from "./screen/tab.ts"
 import { familyOf } from "./typeMarks.tsx"
 import { treeRows } from "./typeTree.ts"
 
@@ -34,7 +39,11 @@ export function ObjectPage(): JSX.Element {
 // Keyed by the object's ID (above), so a draft never follows you to another object's page.
 function ObjectView(props: { readonly id: string }): JSX.Element {
   const object = () => objectById(props.id)
-  const name = createInlineText({ saved: () => object()?.name ?? "", save: renameObject(props.id) })
+  const name = createInlineText({
+    key: keys.name("title", props.id),
+    saved: () => object()?.name ?? "",
+    target: { rename: props.id }
+  })
   const label = () => {
     const current = object()
     return current === undefined ? "Untitled" : nameOf(current)
@@ -61,9 +70,11 @@ function ObjectView(props: { readonly id: string }): JSX.Element {
 // The type shows as its tag in its family's colours, with an arrow. Over the tag lies a native
 // select, transparent, so the keyboard, screen readers and the system's menu work as for any
 // select, while the tag shows the name without the menu's indent. `#thing` has no family and
-// shows neutral.
+// shows neutral. A refused change shows under it until the next change (object:setType).
 function TypeChoice(props: { readonly id: string }): JSX.Element {
-  const [error, setError] = createSignal<string | undefined>()
+  const key = keys.typeChoice(props.id)
+  const element = screenElement(key)
+  const error = () => refusalOf(key)?.message
   const current = () => objectById(props.id)?.typeIds[0] ?? SystemTypeId.thing
   const type = () => typeById(current())
   return (
@@ -72,17 +83,16 @@ function TypeChoice(props: { readonly id: string }): JSX.Element {
         <span class="kos-truncate" aria-hidden="true">#{type()?.name ?? "thing"}</span>
         <ChevronDown size={14} aria-hidden="true" />
         <select
+          ref={element.ref}
           class="kos-select"
           aria-label="Type"
           title="Change the type"
           value={current()}
           onChange={(event) => {
             const select = event.currentTarget
-            void replaceType(props.id, select.value).then((refusal) => {
-              setError(refusal)
-              // A refused change leaves the object's type as it was.
-              select.value = current()
-            })
+            dispatch(new SetType({ objectId: props.id, typeId: select.value }))
+            // A refused change leaves the object's type as it was.
+            select.value = current()
           }}
         >
           <option value={SystemTypeId.thing}>#thing (no type yet)</option>

@@ -14,27 +14,30 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { makePersistedAdapter } from "@livestore/adapter-web"
 import LiveStoreSharedWorker from "@livestore/adapter-web/shared-worker?sharedworker"
-import { Effect, Layer, ManagedRuntime, Predicate } from "effect"
-import { batch, createSignal } from "solid-js"
+import { type Crypto, Effect, Layer, ManagedRuntime, Predicate } from "effect"
+import { createSignal } from "solid-js"
 import { schema } from "./schema.ts"
 import { claimSession } from "./session.ts"
+import { render } from "./updates.ts"
 import LakeWorker from "./worker.ts?worker"
 
-// The Lake on this tab's own session (session.ts).
+// The Lake on this tab's own session (session.ts). Whatever LiveStore tells the page after a
+// commit is drawn as one render (updates.ts).
 const LakeLive = Layer.unwrap(Effect.promise(claimSession).pipe(Effect.map((sessionId) =>
   LakeStore.layer(
     makePersistedAdapter({ storage: { type: "opfs" }, worker: LakeWorker, sharedWorker: LiveStoreSharedWorker, sessionId }),
-    { durability: "local", builtIns: "receive", schema, batchUpdates: batch }
+    { durability: "local", builtIns: "receive", schema, batchUpdates: render }
   )
 )))
 
 // Every change made here comes from the web app, on the owner's behalf.
 const webApp = Layer.succeed(Caller, { channel: "ui", client: null, person: owner })
 
-// What the screen commands' handlers can use.
-export type Services = Lake | LakeStore.LakeStore | Caller
+// What the command bus runs screen commands with (src/screen/CommandBus.ts); Crypto makes the
+// IDs of new rows.
+export type Services = Lake | LakeStore.LakeStore | Caller | Crypto.Crypto
 
-const runtime = ManagedRuntime.make(LakeLive.pipe(Layer.provide(BrowserCrypto.layer), Layer.merge(webApp)))
+const runtime = ManagedRuntime.make(LakeLive.pipe(Layer.provideMerge(BrowserCrypto.layer), Layer.merge(webApp)))
 
 type LakeState =
   | { readonly state: "starting" }

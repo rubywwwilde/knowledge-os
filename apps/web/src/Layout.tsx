@@ -5,12 +5,15 @@
 // bar on top and a centred column below.
 import type { TypeId } from "./schema.ts"
 import { A, type RouteSectionProps, useLocation } from "@solidjs/router"
-import { Brain, ChevronRight, LibraryBig, Pickaxe } from "lucide-solid"
+import { Brain, ChevronRight, LibraryBig, Pickaxe, X } from "lucide-solid"
 import { For, type JSX, Match, Show, Switch } from "solid-js"
+import { DismissAlert } from "./commands/screen/index.ts"
 import { lakeFailure, lakeInMemory, lakeReady, lakeStopped } from "./lake/runtime.ts"
 import { nameOf, objectById } from "./objects.ts"
 import { isLibraryPath, LIBRARY_PATH, objectIdInPath, typeIdInPath, typePath } from "./paths.ts"
 import { subtypesOf, typeById } from "./schema.ts"
+import { dispatch } from "./screen/CommandBus.ts"
+import { alertMessage } from "./screen/tab.ts"
 import { ThemeSwitch } from "./ThemeSwitch.tsx"
 import { ancestorsOf } from "./typeTree.ts"
 import { TypeTile } from "./typeMarks.tsx"
@@ -191,7 +194,8 @@ export function Layout(props: RouteSectionProps) {
 // The pages read the Lake synchronously, so they are drawn only once this browser's copy is
 // open. Opening it can fail where the browser lacks what LiveStore needs (OPFS, Web Locks,
 // WebAssembly). In a private window it opens in memory, and a reload loses everything, so the
-// page says so above every page.
+// page says so above every page. Above them too, the tab's alert: a refusal that no field could
+// show, such as a value that couldn't be removed, or a bug (src/screen/CommandBus.ts).
 function LakeGate(props: { readonly children: JSX.Element }) {
   return (
     <Switch>
@@ -217,6 +221,16 @@ function LakeGate(props: { readonly children: JSX.Element }) {
           <div role="alert" class="kos-alert">
             <p>This browser isn't saving the Knowledge Lake, as in a private window. Everything here is lost when the page reloads.</p>
           </div>
+        </Show>
+        <Show when={alertMessage()}>
+          {(message) => (
+            <div role="alert" class="kos-alert">
+              <p>{message()}</p>
+              <button type="button" class="kos-alert-close" aria-label="Dismiss" title="Dismiss" onClick={() => dispatch(new DismissAlert())}>
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </Show>
         {props.children}
       </Match>
