@@ -4,7 +4,6 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { owner } from "@knowledge-os/lake/Caller"
-import { Lake } from "@knowledge-os/lake/Lake"
 import * as LakeStore from "@knowledge-os/lake/LakeStore"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { type Context, Effect, FileSystem, Layer, Predicate, Schema, type Scope } from "effect"
@@ -13,6 +12,8 @@ import { McpRoutes } from "./Mcp.ts"
 import * as ServerLake from "./ServerLake.ts"
 import type { SyncHistory } from "./SyncHistory.ts"
 import { browser, eventually, freshHistory, serverCopy, syncEndpoint } from "./testing.ts"
+import { type Lake, Objects as ObjectOperations } from "@knowledge-os/lake/operations"
+import { Reads } from "@knowledge-os/lake/queries"
 
 const JsonRpcResponse = Schema.Struct({
   result: Schema.optional(Schema.Unknown),
@@ -71,7 +72,7 @@ const server = Effect.gen(function*() {
 })
 
 // An MCP client named `clientName` on the server copy's services.
-const connect = Effect.fnUntraced(function*(context: Context.Context<Lake>, clientName = "test-agent") {
+const connect = Effect.fnUntraced(function*(context: Context.Context<Lake | LakeStore.LakeStore>, clientName = "test-agent") {
   const { handler } = yield* Effect.acquireRelease(
     Effect.sync(() =>
       HttpRouter.toWebHandler(
@@ -190,7 +191,7 @@ describe("MCP endpoint", () => {
       const mcp = yield* connect(copy.context)
       const web = yield* browser(port)
       const nameInBrowser = (id: string) =>
-        web(Lake.use((lake) => lake.get(id))).pipe(Effect.map((object) => object.name), Effect.orElseSucceed(() => ""))
+        web(Reads.get(id)).pipe(Effect.map((object) => object.name), Effect.orElseSucceed(() => ""))
 
       const dune = yield* mcp.call(ObjectView)("create_object", { name: "Dune" })
       assert.deepStrictEqual(dune.typeIds, [SystemTypeId.thing])
@@ -198,7 +199,7 @@ describe("MCP endpoint", () => {
       yield* mcp.call(ObjectView)("rename", { id: dune.id, name: "Dune Messiah" })
       yield* eventually(Effect.map(nameInBrowser(dune.id), (name) => name === "Dune Messiah"))
 
-      const solaris = yield* web(Lake.use((lake) => lake.createObject({ name: "Solaris" })))
+      const solaris = yield* web(ObjectOperations.create({ name: "Solaris" }))
       yield* eventually(Effect.map(
         mcp.call(Objects)("list_objects", {}),
         ({ objects }) => objects.some((object) => object.id === solaris.id)

@@ -5,7 +5,6 @@
 // instead of a WebSocket, because a LiveStore store can't itself serve other
 // devices, so the history and this copy stay two things.
 import { NodeCrypto } from "@effect/platform-node"
-import { Lake } from "@knowledge-os/lake/Lake"
 import * as LakeStore from "@knowledge-os/lake/LakeStore"
 import { makeAdapter } from "@livestore/adapter-node"
 import { SyncBackend } from "@livestore/common"
@@ -63,7 +62,9 @@ export const layer = (directory: string) =>
         onSyncError: "shutdown"
       }
     })
-    return Lake.layer.pipe(Layer.provideMerge(LakeStore.layer(adapter)), Layer.provide(NodeCrypto.layer))
+    // An agent's change is on disk before its tool answers, so a server that stops right after
+    // keeps it.
+    return LakeStore.layer(adapter, { durability: "disk" }).pipe(Layer.provide(NodeCrypto.layer))
   }))
 
 // The copy in the data directory, under `lake/<backend ID>/`. A new history,

@@ -7,13 +7,13 @@
 //
 // Lists are keyed by ID, not by the objects read from the Lake, which are new on every read: a
 // row stays in the page while the Lake changes, so a picker open in it keeps what you typed.
-import type { ObjectValues, PropertyValues } from "@knowledge-os/lake/Lake"
-import { SystemPropertyId } from "@knowledge-os/lake/SystemObjects"
+import * as Queries from "@knowledge-os/lake/queries"
+import type { ObjectValues, PropertyValues } from "@knowledge-os/lake/queries"
 import { A } from "@solidjs/router"
 import { Plus, Trash2, X } from "lucide-solid"
 import { createEffect, createMemo, createSignal, For, type JSX, Show } from "solid-js"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
-import { read } from "./lake.ts"
+import { live } from "./lake/live.ts"
 import { AddField } from "./newField.tsx"
 import {
   addLiteral,
@@ -90,7 +90,7 @@ const entriesOf = (values: ObjectValues | undefined): ReadonlyArray<PropertyValu
 // its values on the right. The fields its types record come first, then its extra fields below a
 // thin line. A list of name and value pairs can't hold a line, so each group is its own list.
 export function ObjectFields(props: { readonly id: string; readonly name: string }): JSX.Element {
-  const values = () => read((lake) => lake.valuesOf(props.id))
+  const values = () => live(Queries.valuesOf, props.id)
   const typeFieldIds = createMemo(() => values()?.fields.map((entry) => entry.property.id) ?? [], [], { equals: sameIds })
   const extraIds = createMemo(() => values()?.extra.map((entry) => entry.property.id) ?? [], [], { equals: sameIds })
   const entry = (propertyId: string) => entriesOf(values()).find((each) => each.property.id === propertyId)
@@ -346,11 +346,7 @@ export function TypeProperties(props: { readonly typeId: string }): JSX.Element 
 function LineageStep(props: { readonly type: Type; readonly current: boolean }): JSX.Element {
   // The type's own records ⟨property, type⟩ in *fields*, in their order; a property in the trash
   // isn't shown.
-  const records = createMemo(() =>
-    (read((lake) => lake.valuesOf(props.type.id))?.fields
-      .find((entry) => entry.property.id === SystemPropertyId.fields)?.values ?? [])
-      .filter((record) => !record.object.trashed)
-  )
+  const records = () => live(Queries.recordsOn, props.type.id)
   const ids = createMemo(() => records().map((record) => record.object.id), [], { equals: sameIds })
   const recordOf = (propertyId: string) => records().find((record) => record.object.id === propertyId)?.relationId
   return (
@@ -391,7 +387,7 @@ function PropertyLine(props: {
   readonly propertyId: string
   readonly relationId: string | undefined
 }): JSX.Element {
-  const name = () => read((lake) => lake.get(props.propertyId))?.name ?? ""
+  const name = () => live(Queries.object, props.propertyId)?.name ?? ""
   const rename = createInlineText({ saved: name, save: renameObject(props.propertyId) })
   const type = useTypeEditing(props.type.id, props.propertyId, name)
   return (

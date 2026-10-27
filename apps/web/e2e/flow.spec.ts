@@ -3,10 +3,10 @@
 import { expect, test } from "./fixtures.ts"
 import { createObject, createType, openObject, openType, propertyNames, reload, row, sidebar, typePicker, valuesOf } from "./steps.ts"
 
-// Before MAR-138 a save was asynchronous, and keys pressed while it ran went to a field that was
-// about to go away, so fast typing lost input. These two tests say what must hold; they are
-// marked as failing until the move makes saving synchronous in the browser.
-test.fail("properties typed and entered as fast as the keyboard goes all arrive, in order", async ({ open, page }) => {
+// A save in the browser is synchronous (src/lake/runtime.ts), so every key is handled after the
+// change before it. Before MAR-138 saves were asynchronous, and keys pressed while one ran went to
+// a field that was about to go away.
+test("properties typed and entered as fast as the keyboard goes all arrive, in order", async ({ open, page }) => {
   await open("/")
   await createType(page, "books")
   await openType(page, "books")
@@ -24,7 +24,7 @@ test.fail("properties typed and entered as fast as the keyboard goes all arrive,
   await expect(typePicker(page, "Series")).toHaveCount(0)
 })
 
-test.fail("a value typed and entered at once is taken", async ({ open, page }) => {
+test("a value typed and entered at once is taken", async ({ open, page }) => {
   await open("/")
   await createType(page, "books")
   await openType(page, "books")

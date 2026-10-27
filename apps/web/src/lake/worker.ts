@@ -5,7 +5,7 @@
 // It also syncs the history with the server's sync server, at `/sync` on the page's own host
 // (Vite passes it on to the server, see vite.config.ts). Changes are committed here first and
 // sent when the server can be reached, so the app works the same offline.
-import { schema } from "@knowledge-os/lake/Schema"
+import { schema } from "./schema.ts"
 import { makeWorker } from "@livestore/adapter-web/worker"
 import { makeWsSync } from "@livestore/sync-cf/client"
 

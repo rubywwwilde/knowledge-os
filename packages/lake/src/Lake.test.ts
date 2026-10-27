@@ -1,45 +1,44 @@
 import { NodeFileSystem, NodePath } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Layer, Path } from "effect"
-import { Lake } from "./Lake.ts"
 import { events } from "./Schema.ts"
 import { systemObjectIds, systemTypes, SystemTypeId } from "./SystemObjects.ts"
 import { key, zero } from "./Hlc.ts"
 import { allRows, commit, head, inMemory, madeAt, names, onDisk, refusal, remote } from "./testing.ts"
+import { Objects, Types } from "./operations/index.ts"
+import { Reads } from "./queries/index.ts"
 
 // Every block commits and waits for the leader to write to disk, which runs on
 // the real clock.
 describe("Lake", () => {
   it.live("creates the system types on boot", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
       const rows = yield* allRows
       assert.deepStrictEqual(rows.objects.map((row) => row.id).sort(), [...systemObjectIds].sort())
       for (const type of systemTypes) {
-        const row = yield* lake.get(type.id)
+        const row = yield* Reads.get(type.id)
         assert.deepStrictEqual(row.typeIds, [SystemTypeId.type])
         assert.strictEqual(row.supertypeId, type.supertypeId)
       }
-      assert.isNull((yield* lake.get(SystemTypeId.object)).supertypeId)
-      assert.strictEqual((yield* lake.get(SystemTypeId.thing)).supertypeId, SystemTypeId.object)
+      assert.isNull((yield* Reads.get(SystemTypeId.object)).supertypeId)
+      assert.strictEqual((yield* Reads.get(SystemTypeId.thing)).supertypeId, SystemTypeId.object)
     })))
 
   it.live("creates an unnamed object of #thing, and top-level types under #thing", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const dune = yield* lake.createObject({})
+      const dune = yield* Objects.create({})
       assert.strictEqual(dune.name, "")
       assert.deepStrictEqual(dune.typeIds, [SystemTypeId.thing])
-      const books = yield* lake.createType({ name: "  books " })
+      const books = yield* Types.create({ name: "  books " })
       assert.strictEqual(books.name, "books")
       assert.strictEqual(books.supertypeId, SystemTypeId.thing)
       // #thing holds individual objects only. Types are elements of #type,
       // and everything is an element of #object.
       const ids = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((row) => row.id)
-      assert.include(ids(yield* lake.elementsOf(SystemTypeId.thing)), dune.id)
-      assert.notInclude(ids(yield* lake.elementsOf(SystemTypeId.thing)), books.id)
-      assert.include(ids(yield* lake.elementsOf(SystemTypeId.type)), books.id)
-      const everything = ids(yield* lake.elementsOf(SystemTypeId.object))
+      assert.include(ids(yield* Reads.elementsOf(SystemTypeId.thing)), dune.id)
+      assert.notInclude(ids(yield* Reads.elementsOf(SystemTypeId.thing)), books.id)
+      assert.include(ids(yield* Reads.elementsOf(SystemTypeId.type)), books.id)
+      const everything = ids(yield* Reads.elementsOf(SystemTypeId.object))
       assert.include(everything, dune.id)
       assert.include(everything, books.id)
       assert.include(everything, SystemTypeId.number)
@@ -47,67 +46,62 @@ describe("Lake", () => {
 
   it.live("lists the elements of a type and of its subtypes, in creation order", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const resources = yield* lake.createType({ name: "resources" })
-      const books = yield* lake.createType({ name: "books", supertypeId: resources.id })
-      yield* lake.createObject({ name: "Handbook", typeId: resources.id })
-      yield* lake.createObject({ name: "Dune", typeId: books.id })
-      yield* lake.createObject({ name: "Loose note" })
-      assert.deepStrictEqual(names(yield* lake.elementsOf(resources.id)), ["Handbook", "Dune"])
-      assert.deepStrictEqual(names(yield* lake.elementsOf(books.id)), ["Dune"])
+      const resources = yield* Types.create({ name: "resources" })
+      const books = yield* Types.create({ name: "books", supertypeId: resources.id })
+      yield* Objects.create({ name: "Handbook", typeId: resources.id })
+      yield* Objects.create({ name: "Dune", typeId: books.id })
+      yield* Objects.create({ name: "Loose note" })
+      assert.deepStrictEqual(names(yield* Reads.elementsOf(resources.id)), ["Handbook", "Dune"])
+      assert.deepStrictEqual(names(yield* Reads.elementsOf(books.id)), ["Dune"])
     })))
 
   it.live("refuses bad type names, with the reason", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      assert.strictEqual((yield* refusal(lake.createType({ name: "#books" }))).message,
+      assert.strictEqual((yield* refusal(Types.create({ name: "#books" }))).message,
         "Leave out the leading \"#\": the name of #books is \"books\".")
-      assert.strictEqual((yield* refusal(lake.createType({ name: "   " }))).message, "Enter a name.")
-      assert.strictEqual((yield* refusal(lake.createType({ name: "x".repeat(101) }))).message,
+      assert.strictEqual((yield* refusal(Types.create({ name: "   " }))).message, "Enter a name.")
+      assert.strictEqual((yield* refusal(Types.create({ name: "x".repeat(101) }))).message,
         "A type name has at most 100 characters.")
       // Characters, not UTF-16 units: each emoji here is two units but one character.
-      assert.strictEqual((yield* refusal(lake.createType({ name: "📚".repeat(101) }))).message,
+      assert.strictEqual((yield* refusal(Types.create({ name: "📚".repeat(101) }))).message,
         "A type name has at most 100 characters.")
-      const emoji = yield* lake.createType({ name: "📚".repeat(100) })
+      const emoji = yield* Types.create({ name: "📚".repeat(100) })
       assert.strictEqual(Array.from(emoji.name).length, 100)
-      const books = yield* lake.createType({ name: "books" })
-      assert.strictEqual((yield* refusal(lake.rename({ id: books.id, name: "" }))).message, "Enter a name.")
+      const books = yield* Types.create({ name: "books" })
+      assert.strictEqual((yield* refusal(Objects.rename({ id: books.id, name: "" }))).message, "Enter a name.")
     })))
 
   it.live("renames, trims, and commits nothing for the same name", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const dune = yield* lake.createObject({})
-      assert.strictEqual((yield* lake.rename({ id: dune.id, name: " Dune " })).name, "Dune")
+      const dune = yield* Objects.create({})
+      assert.strictEqual((yield* Objects.rename({ id: dune.id, name: " Dune " })).name, "Dune")
       const before = yield* head
-      yield* lake.rename({ id: dune.id, name: "Dune" })
+      yield* Objects.rename({ id: dune.id, name: "Dune" })
       assert.strictEqual(yield* head, before)
       // An ordinary object's name can be empty again.
-      assert.strictEqual((yield* lake.rename({ id: dune.id, name: "" })).name, "")
+      assert.strictEqual((yield* Objects.rename({ id: dune.id, name: "" })).name, "")
     })))
 
   it.live("refuses to rename, move or trash a system type", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const books = yield* lake.createType({ name: "books" })
-      yield* refusal(lake.rename({ id: SystemTypeId.object, name: "everything" }))
-      yield* refusal(lake.rename({ id: SystemTypeId.thing, name: "stuff" }))
-      yield* refusal(lake.moveType({ id: SystemTypeId.number, supertypeId: books.id }))
-      yield* refusal(lake.moveType({ id: SystemTypeId.thing, supertypeId: books.id }))
-      yield* refusal(lake.trash({ id: SystemTypeId.type }))
-      yield* refusal(lake.trash({ id: SystemTypeId.object }))
+      const books = yield* Types.create({ name: "books" })
+      yield* refusal(Objects.rename({ id: SystemTypeId.object, name: "everything" }))
+      yield* refusal(Objects.rename({ id: SystemTypeId.thing, name: "stuff" }))
+      yield* refusal(Types.move({ id: SystemTypeId.number, supertypeId: books.id }))
+      yield* refusal(Types.move({ id: SystemTypeId.thing, supertypeId: books.id }))
+      yield* refusal(Objects.trash({ id: SystemTypeId.type }))
+      yield* refusal(Objects.trash({ id: SystemTypeId.object }))
     })))
 
   it.live("changes an individual object's type in any direction under #thing", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const resources = yield* lake.createType({ name: "resources" })
-      const books = yield* lake.createType({ name: "books", supertypeId: resources.id })
-      const people = yield* lake.createType({ name: "people" })
-      const dune = yield* lake.createObject({ name: "Dune" })
+      const resources = yield* Types.create({ name: "resources" })
+      const books = yield* Types.create({ name: "books", supertypeId: resources.id })
+      const people = yield* Types.create({ name: "people" })
+      const dune = yield* Objects.create({ name: "Dune" })
       // Down, up, sideways and back to #thing.
       for (const typeId of [books.id, resources.id, people.id, SystemTypeId.thing, books.id]) {
-        assert.deepStrictEqual((yield* lake.replaceType({ id: dune.id, typeId })).typeIds, [typeId])
+        assert.deepStrictEqual((yield* Objects.setType({ id: dune.id, typeId })).typeIds, [typeId])
       }
       // The object still has one type: the change replaced it.
       // The replaced types keep their rows, marked removed.
@@ -116,60 +110,58 @@ describe("Lake", () => {
       assert.sameMembers(rows.filter((row) => row.removed).map((row) => row.typeId), [resources.id, people.id, SystemTypeId.thing])
       // The same type commits nothing.
       const before = yield* head
-      yield* lake.replaceType({ id: dune.id, typeId: books.id })
+      yield* Objects.setType({ id: dune.id, typeId: books.id })
       assert.strictEqual(yield* head, before)
 
       // The target must be #thing or a type under it.
-      yield* refusal(lake.replaceType({ id: dune.id, typeId: dune.id }))
-      yield* refusal(lake.replaceType({ id: dune.id, typeId: "missing" }))
-      yield* refusal(lake.replaceType({ id: dune.id, typeId: SystemTypeId.object }))
-      yield* refusal(lake.replaceType({ id: dune.id, typeId: SystemTypeId.number }))
-      yield* refusal(lake.replaceType({ id: dune.id, typeId: SystemTypeId.type }))
-      yield* lake.trash({ id: people.id })
-      yield* refusal(lake.replaceType({ id: dune.id, typeId: people.id }))
+      yield* refusal(Objects.setType({ id: dune.id, typeId: dune.id }))
+      yield* refusal(Objects.setType({ id: dune.id, typeId: "missing" }))
+      yield* refusal(Objects.setType({ id: dune.id, typeId: SystemTypeId.object }))
+      yield* refusal(Objects.setType({ id: dune.id, typeId: SystemTypeId.number }))
+      yield* refusal(Objects.setType({ id: dune.id, typeId: SystemTypeId.type }))
+      yield* Objects.trash({ id: people.id })
+      yield* refusal(Objects.setType({ id: dune.id, typeId: people.id }))
       // Only elements of #thing change type: not types, system types included.
-      yield* refusal(lake.replaceType({ id: resources.id, typeId: books.id }))
-      yield* refusal(lake.replaceType({ id: SystemTypeId.thing, typeId: books.id }))
+      yield* refusal(Objects.setType({ id: resources.id, typeId: books.id }))
+      yield* refusal(Objects.setType({ id: SystemTypeId.thing, typeId: books.id }))
     })))
 
   it.live("moves a type with its subtypes and refuses a loop", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const resources = yield* lake.createType({ name: "resources" })
-      const media = yield* lake.createType({ name: "media" })
-      const books = yield* lake.createType({ name: "books", supertypeId: resources.id })
-      const novels = yield* lake.createType({ name: "novels", supertypeId: books.id })
-      const dune = yield* lake.createObject({ name: "Dune", typeId: novels.id })
+      const resources = yield* Types.create({ name: "resources" })
+      const media = yield* Types.create({ name: "media" })
+      const books = yield* Types.create({ name: "books", supertypeId: resources.id })
+      const novels = yield* Types.create({ name: "novels", supertypeId: books.id })
+      const dune = yield* Objects.create({ name: "Dune", typeId: novels.id })
 
-      assert.strictEqual((yield* lake.moveType({ id: books.id, supertypeId: media.id })).supertypeId, media.id)
-      assert.deepStrictEqual(names(yield* lake.elementsOf(media.id)), [dune.name])
-      assert.deepStrictEqual(names(yield* lake.elementsOf(resources.id)), [])
-      assert.strictEqual((yield* lake.moveType({ id: books.id, supertypeId: SystemTypeId.thing })).supertypeId, SystemTypeId.thing)
+      assert.strictEqual((yield* Types.move({ id: books.id, supertypeId: media.id })).supertypeId, media.id)
+      assert.deepStrictEqual(names(yield* Reads.elementsOf(media.id)), [dune.name])
+      assert.deepStrictEqual(names(yield* Reads.elementsOf(resources.id)), [])
+      assert.strictEqual((yield* Types.move({ id: books.id, supertypeId: SystemTypeId.thing })).supertypeId, SystemTypeId.thing)
 
-      assert.include((yield* refusal(lake.moveType({ id: books.id, supertypeId: books.id }))).message, "itself")
-      assert.include((yield* refusal(lake.moveType({ id: books.id, supertypeId: novels.id }))).message, "#novels")
-      yield* refusal(lake.moveType({ id: books.id, supertypeId: SystemTypeId.property }))
-      yield* refusal(lake.moveType({ id: books.id, supertypeId: SystemTypeId.object }))
-      yield* refusal(lake.moveType({ id: dune.id, supertypeId: media.id }))
+      assert.include((yield* refusal(Types.move({ id: books.id, supertypeId: books.id }))).message, "itself")
+      assert.include((yield* refusal(Types.move({ id: books.id, supertypeId: novels.id }))).message, "#novels")
+      yield* refusal(Types.move({ id: books.id, supertypeId: SystemTypeId.property }))
+      yield* refusal(Types.move({ id: books.id, supertypeId: SystemTypeId.object }))
+      yield* refusal(Types.move({ id: dune.id, supertypeId: media.id }))
     })))
 
   it.live("trashes and restores, once each, and leaves trashed objects out of lists", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const books = yield* lake.createType({ name: "books" })
-      const dune = yield* lake.createObject({ name: "Dune", typeId: books.id })
-      assert.isTrue((yield* lake.trash({ id: dune.id })).trashed)
+      const books = yield* Types.create({ name: "books" })
+      const dune = yield* Objects.create({ name: "Dune", typeId: books.id })
+      assert.isTrue((yield* Objects.trash({ id: dune.id })).trashed)
       const before = yield* head
-      yield* lake.trash({ id: dune.id })
+      yield* Objects.trash({ id: dune.id })
       assert.strictEqual(yield* head, before)
-      assert.deepStrictEqual(yield* lake.elementsOf(books.id), [])
-      assert.isFalse((yield* lake.restore({ id: dune.id })).trashed)
-      assert.deepStrictEqual(names(yield* lake.elementsOf(books.id)), ["Dune"])
+      assert.deepStrictEqual(yield* Reads.elementsOf(books.id), [])
+      assert.isFalse((yield* Objects.restore({ id: dune.id })).trashed)
+      assert.deepStrictEqual(names(yield* Reads.elementsOf(books.id)), ["Dune"])
 
       // A type in the trash takes no new objects or subtypes.
-      yield* lake.trash({ id: books.id })
-      yield* refusal(lake.createObject({ typeId: books.id }))
-      yield* refusal(lake.createType({ name: "novels", supertypeId: books.id }))
+      yield* Objects.trash({ id: books.id })
+      yield* refusal(Objects.create({ typeId: books.id }))
+      yield* refusal(Types.create({ name: "novels", supertypeId: books.id }))
     })))
 
   // Two devices that create the same object, such as a system type, commit
@@ -178,9 +170,8 @@ describe("Lake", () => {
   // creation arrived first.
   it.live("treats a second creation of an object like any change, by its timestamp", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const books = yield* lake.createType({ name: "books" })
-      const dune = yield* lake.createObject({ name: "Dune", typeId: books.id })
+      const books = yield* Types.create({ name: "books" })
+      const dune = yield* Objects.create({ name: "Dune", typeId: books.id })
       const before = yield* allRows
       // Another device's built-in objects are the same events, so nothing changes.
       yield* commit(
@@ -189,7 +180,7 @@ describe("Lake", () => {
       assert.deepStrictEqual(yield* allRows, before)
       // A later one sets the name; the object keeps its types and creation time.
       yield* commit(events.objectCreated({ id: dune.id, typeId: books.id, name: "Later", ...remote(1) }))
-      const later = yield* lake.get(dune.id)
+      const later = yield* Reads.get(dune.id)
       assert.strictEqual(later.name, "Later")
       assert.deepStrictEqual(later.typeIds, [books.id])
       assert.strictEqual(later.createdAt, dune.createdAt)
@@ -197,7 +188,7 @@ describe("Lake", () => {
       // the object stands where it would have, had this one arrived first.
       const older = { time: 1, counter: 0, device: "other" }
       yield* commit(events.objectCreated({ id: dune.id, typeId: books.id, name: "Older", ...madeAt(older) }))
-      const earlier = yield* lake.get(dune.id)
+      const earlier = yield* Reads.get(dune.id)
       assert.strictEqual(earlier.name, "Later")
       assert.strictEqual(earlier.createdAt, key(older))
     })))
@@ -206,31 +197,29 @@ describe("Lake", () => {
   // other rules still applies instead of shutting the store down.
   it.live("applies an event whose name the operations here would refuse", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
       const long = "x".repeat(150)
       yield* commit(
         events.objectCreated({ id: "from-another-device", typeId: SystemTypeId.type, name: long, supertypeId: SystemTypeId.thing, ...remote(3) })
       )
-      assert.strictEqual((yield* lake.get("from-another-device")).name, long)
+      assert.strictEqual((yield* Reads.get("from-another-device")).name, long)
       // The store is still running.
-      assert.strictEqual((yield* lake.createObject({ name: "Dune" })).name, "Dune")
+      assert.strictEqual((yield* Objects.create({ name: "Dune" })).name, "Dune")
     })))
 
   // Two offline moves, each valid on its own device, can put two types under
   // each other once both are in one history.
   it.live("keeps working on a loop left by two merged moves, and lets it be repaired", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const a = yield* lake.createType({ name: "a" })
-      const b = yield* lake.createType({ name: "b" })
-      const note = yield* lake.createObject({ name: "Note", typeId: b.id })
+      const a = yield* Types.create({ name: "a" })
+      const b = yield* Types.create({ name: "b" })
+      const note = yield* Objects.create({ name: "Note", typeId: b.id })
       yield* commit(
         events.typeSupertypeChanged({ id: a.id, supertypeId: b.id, ...remote(4) }),
         events.typeSupertypeChanged({ id: b.id, supertypeId: a.id, ...remote(5) })
       )
-      assert.deepStrictEqual(names(yield* lake.elementsOf(a.id)), [note.name])
-      assert.strictEqual((yield* lake.moveType({ id: a.id, supertypeId: SystemTypeId.thing })).supertypeId, SystemTypeId.thing)
-      assert.include(names(yield* lake.elementsOf(SystemTypeId.thing)), "Note")
+      assert.deepStrictEqual(names(yield* Reads.elementsOf(a.id)), [note.name])
+      assert.strictEqual((yield* Types.move({ id: a.id, supertypeId: SystemTypeId.thing })).supertypeId, SystemTypeId.thing)
+      assert.include(names(yield* Reads.elementsOf(SystemTypeId.thing)), "Note")
     })))
 })
 
@@ -242,15 +231,14 @@ describe("Lake on disk", () => {
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "knowledge-os-lake-" })
 
       const written = yield* onDisk(dir)(Effect.gen(function*() {
-        const lake = yield* Lake
-        const resources = yield* lake.createType({ name: "resources" })
-        const books = yield* lake.createType({ name: "books" })
-        yield* lake.moveType({ id: books.id, supertypeId: resources.id })
-        const dune = yield* lake.createObject({})
-        yield* lake.rename({ id: dune.id, name: "Dune" })
-        yield* lake.replaceType({ id: dune.id, typeId: books.id })
-        const draft = yield* lake.createObject({ name: "Draft" })
-        yield* lake.trash({ id: draft.id })
+        const resources = yield* Types.create({ name: "resources" })
+        const books = yield* Types.create({ name: "books" })
+        yield* Types.move({ id: books.id, supertypeId: resources.id })
+        const dune = yield* Objects.create({})
+        yield* Objects.rename({ id: dune.id, name: "Dune" })
+        yield* Objects.setType({ id: dune.id, typeId: books.id })
+        const draft = yield* Objects.create({ name: "Draft" })
+        yield* Objects.trash({ id: draft.id })
         return { rows: yield* allRows, head: yield* head }
       }))
 

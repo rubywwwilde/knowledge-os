@@ -7,7 +7,8 @@
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Plus } from "lucide-solid"
 import { createSignal, type JSX } from "solid-js"
-import { createTopType, expectedTypeOf, matchesWords, sameName, valueKindOf } from "./objects.ts"
+import type { Properties } from "@knowledge-os/lake/operations"
+import { expectedTypeOf, matchesWords, sameName, valueKindOf } from "./objects.ts"
 import { type Choice, Picker } from "./picker.tsx"
 import { type Type, types } from "./schema.ts"
 import { TypeMark } from "./typeMarks.tsx"
@@ -37,14 +38,15 @@ export const currentTypeId = (propertyId: string): string => {
 }
 
 // The expected type a choice in the list stands for: none for `#thing`.
-const expected = (typeId: string): string | undefined => typeId === SystemTypeId.thing ? undefined : typeId
+const expected = (typeId: string): Properties.ExpectedType | undefined =>
+  typeId === SystemTypeId.thing ? undefined : { id: typeId }
 
 export function TypePicker(props: {
   readonly label: string
   // The type marked when nothing is typed.
   readonly current: string
   // Sets the expected type, undefined for any object; resolves to the refusal's message, if any.
-  readonly pick: (typeId: string | undefined) => Promise<string | undefined>
+  readonly pick: (type: Properties.ExpectedType | undefined) => Promise<string | undefined>
   readonly close: () => void
 }): JSX.Element {
   const currentName = offers().find((offer) => offer.id === props.current)?.name ?? "thing"
@@ -63,10 +65,7 @@ export function TypePicker(props: {
       key: "create",
       label: `Create “#${query}”`,
       icon: () => <Plus size={16} aria-hidden="true" />,
-      take: async () => {
-        const made = await createTopType(query)
-        return made.ok ? props.pick(made.value.id) : made.message
-      }
+      take: () => props.pick({ name: query })
     }]
   }
   return (

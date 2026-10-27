@@ -6,17 +6,16 @@ import { ChevronDown } from "lucide-solid"
 import { createSignal, For, type JSX, Show } from "solid-js"
 import { ObjectFields } from "./fields.tsx"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
-import { isIndividual, nameOf, objectById, renameObject, replaceType } from "./objects.ts"
+import * as Queries from "@knowledge-os/lake/queries"
+import { live } from "./lake/live.ts"
+import { nameOf, objectById, renameObject, replaceType } from "./objects.ts"
 import { typeById } from "./schema.ts"
 import { familyOf } from "./typeMarks.tsx"
 import { treeRows } from "./typeTree.ts"
 
 export function ObjectPage(): JSX.Element {
   const params = useParams()
-  const shownId = () => {
-    const object = objectById(params["id"] ?? "")
-    return object !== undefined && isIndividual(object) && !object.trashed ? object.id : undefined
-  }
+  const shownId = () => live(Queries.individual, params["id"] ?? "")?.id
   return (
     <Show
       when={shownId()}

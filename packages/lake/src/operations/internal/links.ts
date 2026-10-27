@@ -1,0 +1,127 @@
+// The events that link two objects, and those that place an object's extra fields. Pure: they
+// read the tables and return drafts, so a compound operation gathers several of them into its
+// one commit.
+import { Effect } from "effect"
+import { ChangeRefused } from "../../Errors.ts"
+import { draft, type Draft } from "../../Lake.ts"
+import { isValidKey, keyAfter, keysAfter, lastValidKey } from "../../Order.ts"
+import type { LakeObject, Read } from "../../Read.ts"
+import { relationId } from "../../RelationId.ts"
+import { SystemRelationClassId } from "../../SystemObjects.ts"
+import { label, require, requireNotTrashed, tag } from "./checks.ts"
+
+// The checks before linking two objects: the relation class can link, neither object is in the
+// trash, and the two hard rules hold. Expected types refuse nothing. `fresh` holds the objects the
+// same commit creates, which aren't in the tables yet: a new object or a number or date, never a
+// property or a type.
+export const checkLink = Effect.fnUntraced(function*(
+  read: Read,
+  relationClassId: string,
+  objectIds: readonly [string, string],
+  fresh: ReadonlySet<string> = new Set()
+) {
+  const relationClass = yield* require(read, relationClassId)
+  if (!read.isRelationClass(relationClass)) {
+    return yield* new ChangeRefused({
+      id: relationClass.id,
+      message: `${label(read, relationClass)} isn't a relation class, so it can't link objects.`
+    })
+  }
+  if (relationClass.trashed) {
+    return yield* new ChangeRefused({
+      id: relationClass.id,
+      message: `${tag(relationClass)} is in the trash, so it can't link objects. Restore it first.`
+    })
+  }
+  // A link made on another device before it saw the trashing still
+  // applies; reads show that value marked as in the trash.
+  for (const id of objectIds) {
+    if (!fresh.has(id)) yield* requireNotTrashed(read, yield* require(read, id), "linked")
+  }
+  const first = fresh.has(objectIds[0]) ? undefined : read.find(objectIds[0])
+  const named = first === undefined ? "A new object" : label(read, first)
+  if (relationClass.id === SystemRelationClassId.fields && (first === undefined || !read.isProperty(first))) {
+    return yield* new ChangeRefused({ id: objectIds[0], message: `Only a property can be a field: ${named} isn't one.` })
+  }
+  if (relationClass.id === SystemRelationClassId.expectedTypes && (first === undefined || !read.isType(first))) {
+    return yield* new ChangeRefused({ id: objectIds[0], message: `Only a type can be an expected type: ${named} isn't one.` })
+  }
+  return relationClass
+})
+
+// The order keys given out earlier in the same commit, by side (relation class, place, object in
+// the other place), so two links in one commit to the same side get keys in order.
+export type Pending = Map<string, string>
+
+// The events that link two objects (docs/events.md, "Link"). A new value
+// goes at the end on both sides: after the last key either side has given
+// out, trash included, so a restored value never shares a key with a new
+// one. Keys on that side that count as missing get fresh ones first, in
+// the order they show in. `at`, when given, is the key in place 0, for a record
+// that must land at a field's current position.
+export const linkEvents = (
+  read: Read,
+  relationClassId: string,
+  objectIds: readonly [string, string],
+  pending: Pending,
+  at?: string
+): { readonly id: string; readonly events: Array<Draft> } => {
+  const id = relationId(relationClassId, objectIds[0], objectIds[1])
+  const existing = read.find(id)
+  if (existing !== undefined) {
+    const out: Array<Draft> = existing.trashed ? [draft("v1.ObjectRestored", { id })] : []
+    const current = read.endsOf([id]).find((end) => end.place === 0)?.order
+    if (at !== undefined && at !== current) out.push(draft("v1.RelationMoved", { id, place: 0, order: at }))
+    return { id, events: out }
+  }
+  const out: Array<Draft> = []
+  const key = (place: 0 | 1) => {
+    if (place === 0 && at !== undefined) return at
+    const other = place === 0 ? objectIds[1] : objectIds[0]
+    const slot = JSON.stringify([relationClassId, place, other])
+    const last = pending.get(slot)
+    if (last !== undefined) {
+      const next = keyAfter(last)
+      pending.set(slot, next)
+      return next
+    }
+    const siblings = read.siblings(relationClassId, place, other)
+    const missing = siblings.filter((sibling) => !isValidKey(sibling.order))
+    const fresh = keysAfter(lastValidKey(siblings.map((sibling) => sibling.order)), missing.length + 1)
+    missing.forEach((sibling, i) => out.push(draft("v1.RelationMoved", { id: sibling.relationId, place, order: fresh[i]! })))
+    const next = fresh[missing.length]!
+    pending.set(slot, next)
+    return next
+  }
+  const order = [key(0), key(1)] as const
+  out.push(draft("v1.ObjectCreated", { id, typeId: relationClassId, objects: objectIds, order }))
+  return { id, events: out }
+}
+
+// The keys of the records ⟨P, object⟩ in *fields* on an individual object,
+// trash included, by record ID.
+export const recordKeys = (read: Read, objectId: string) => read.siblings(SystemRelationClassId.fields, 0, objectId)
+
+// The record events that give `extras` (extra fields, in the order they
+// show) the keys in `keys`: a link at that key for a field without a
+// record, a move for a record whose key changes.
+export const recordEvents = (
+  read: Read,
+  objectId: string,
+  extras: ReadonlyArray<{ readonly property: LakeObject; readonly recordId: string | null }>,
+  keys: ReadonlyMap<string, string>
+): Array<Draft> => {
+  const pending: Pending = new Map()
+  const created: Array<Draft> = []
+  const moved: Array<Draft> = []
+  for (const extra of extras) {
+    const key = keys.get(extra.property.id)
+    if (key === undefined) continue
+    if (extra.recordId === null) {
+      created.push(...linkEvents(read, SystemRelationClassId.fields, [extra.property.id, objectId], pending, key).events)
+    } else {
+      moved.push(draft("v1.RelationMoved", { id: extra.recordId, place: 0, order: key }))
+    }
+  }
+  return [...created, ...moved]
+}

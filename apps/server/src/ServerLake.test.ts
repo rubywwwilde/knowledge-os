@@ -2,13 +2,14 @@
 // in this process, kept on disk across restarts.
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Lake } from "@knowledge-os/lake/Lake"
 import * as LakeStore from "@knowledge-os/lake/LakeStore"
 import { systemRelationClasses, systemRelations, systemTypes } from "@knowledge-os/lake/SystemObjects"
 import { allRows } from "@knowledge-os/lake/testing"
 import { Effect, Exit, FileSystem, Scope } from "effect"
 import { browser, type Device, eventually, freshHistory, serverCopy, syncEndpoint } from "./testing.ts"
 import type { SyncHistory } from "./SyncHistory.ts"
+import { Objects } from "@knowledge-os/lake/operations"
+import { Reads } from "@knowledge-os/lake/queries"
 
 // Each device that boots before it has synced adds one creation event per
 // built-in object (LakeStore.ts).
@@ -24,7 +25,7 @@ const holds = (history: SyncHistory["Service"], id: string) =>
   )
 
 const nameOn = (device: Device, id: string) =>
-  device(Lake.use((lake) => lake.get(id))).pipe(Effect.map((object) => object.name), Effect.orElseSucceed(() => ""))
+  device(Reads.get(id)).pipe(Effect.map((object) => object.name), Effect.orElseSucceed(() => ""))
 
 const tempDirectory = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
@@ -40,13 +41,13 @@ describe("The server's copy of the Lake", () => {
 
       const first = yield* Scope.make()
       const server = yield* serverCopy(history, directory, first)
-      const dune = yield* web(Lake.use((lake) => lake.createObject({ name: "Dune" })))
+      const dune = yield* web(Objects.create({ name: "Dune" }))
       yield* eventually(Effect.map(nameOn(server.run, dune.id), (name) => name === "Dune"))
       yield* Scope.close(first, Exit.void)
 
       // The server is down, and the browser goes on.
-      yield* web(Lake.use((lake) => lake.rename({ id: dune.id, name: "Dune Messiah" })))
-      const solaris = yield* web(Lake.use((lake) => lake.createObject({ name: "Solaris" })))
+      yield* web(Objects.rename({ id: dune.id, name: "Dune Messiah" }))
+      const solaris = yield* web(Objects.create({ name: "Solaris" }))
       yield* eventually(holds(history, solaris.id))
 
       const restarted = yield* serverCopy(history, directory, yield* Effect.scope)
@@ -64,7 +65,7 @@ describe("The server's copy of the Lake", () => {
       // A device pushes in order, so once its first object has arrived, any
       // built-in objects it had added would have arrived before it.
       const second = yield* serverCopy(history, yield* tempDirectory, yield* Effect.scope)
-      const dune = yield* second.run(Lake.use((lake) => lake.createObject({ name: "Dune" })))
+      const dune = yield* second.run(Objects.create({ name: "Dune" }))
       yield* eventually(holds(history, dune.id))
       assert.strictEqual(yield* eventCount(history), systemEvents + 1)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
@@ -75,9 +76,9 @@ describe("The server's copy of the Lake", () => {
       const server = yield* serverCopy(history, yield* tempDirectory, yield* Effect.scope)
       const web = yield* browser(yield* syncEndpoint(history))
 
-      const dune = yield* server.run(Lake.use((lake) => lake.createObject({ name: "Dune" })))
+      const dune = yield* server.run(Objects.create({ name: "Dune" }))
       yield* eventually(Effect.map(nameOn(web, dune.id), (name) => name === "Dune"))
-      yield* web(Lake.use((lake) => lake.rename({ id: dune.id, name: "Dune Messiah" })))
+      yield* web(Objects.rename({ id: dune.id, name: "Dune Messiah" }))
       yield* eventually(Effect.map(nameOn(server.run, dune.id), (name) => name === "Dune Messiah"))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
 })

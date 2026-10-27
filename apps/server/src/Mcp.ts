@@ -1,17 +1,29 @@
 // The MCP tools, served at /mcp. They work on the server's own copy of the Lake
 // (ServerLake.ts) through the same operations as the web app (packages/lake),
 // so an agent's change reaches the browsers through sync, and theirs reach it.
-// The rules are the operations'; a tool only shapes inputs and results for an
-// agent. docs/mcp-schema.md describes the tools.
+// Each write tool calls one operation, which commits once. The rules are the
+// operations'; a tool only shapes inputs and results for an agent.
+// docs/mcp-schema.md describes the tools.
 //
 // The inputs are written here rather than in packages/lake: they are shaped
 // for agents (descriptions, a value given as an object, a number or a date),
 // and each handler passes them to an operation, so the compiler checks them
 // against the operation's own input.
 import { Caller, owner } from "@knowledge-os/lake/Caller"
-import { ChangeRefused, InvalidName, InvalidValue, ObjectNotFound } from "@knowledge-os/lake/Errors"
-import { Lake, type LakeObject, type PropertyValues } from "@knowledge-os/lake/Lake"
-import { SystemPropertyId, SystemRelationClassId, SystemTypeId } from "@knowledge-os/lake/SystemObjects"
+import { LakeStore } from "@knowledge-os/lake/LakeStore"
+import {
+  ChangeRefused,
+  InvalidName,
+  InvalidValue,
+  type Lake,
+  Objects,
+  ObjectNotFound,
+  Properties,
+  Types,
+  Values
+} from "@knowledge-os/lake/operations"
+import * as Queries from "@knowledge-os/lake/queries"
+import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Context, Effect, Layer, Schema } from "effect"
 import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
 import * as LocalOnly from "./LocalOnly.ts"
@@ -234,7 +246,7 @@ export const LakeTools = Toolkit.make(
   CreateObject, CreateType, CreateProperty, AddProperty, Rename, SetType, AddValue, RemoveValue, Trash, Restore
 )
 
-const view = (object: LakeObject): typeof ObjectView.Type => ({
+const view = (object: Queries.LakeObject): typeof ObjectView.Type => ({
   id: object.id,
   name: object.name,
   typeIds: object.typeIds,
@@ -253,51 +265,45 @@ const asMcpClient = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   })
 
 export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
-  const lake = yield* Lake
+  const store = yield* LakeStore
+  const lake = yield* Effect.context<Lake | LakeStore>()
+  // A read, on this Lake.
+  const asRead = <A, E>(effect: Effect.Effect<A, E, LakeStore>) => effect.pipe(Effect.provideContext(lake))
+  // A change, on this Lake, as the MCP client that sent the request.
+  const asChange = <A, E>(effect: Effect.Effect<A, E, Lake | LakeStore | Caller>) =>
+    asMcpClient(effect.pipe(Effect.provideContext(lake)))
 
   // A property's expected types are the values of its built-in property
   // *Expected types*.
-  const describe = Effect.fnUntraced(function*(property: LakeObject) {
-    const values = yield* lake.valuesOf(property.id)
-    const expected = values.fields.find((entry) => entry.property.id === SystemPropertyId.expectedTypes)
-    return {
-      propertyId: property.id,
-      name: property.name,
-      expectedTypeIds: expected?.values.map((value) => value.object.id) ?? []
-    }
+  const describe = (property: Queries.LakeObject) => ({
+    propertyId: property.id,
+    name: property.name,
+    expectedTypeIds: store.run(Queries.expectedTypesOf, property.id)
   })
 
-  const withValues = Effect.fnUntraced(function*(entry: PropertyValues) {
-    return {
-      ...(yield* describe(entry.property)),
-      values: entry.values.map((value) => ({ relationId: value.relationId, object: view(value.object) }))
-    }
+  const withValues = (entry: Queries.PropertyValues) => ({
+    ...describe(entry.property),
+    values: entry.values.map((value) => ({ relationId: value.relationId, object: view(value.object) }))
   })
 
   const details = Effect.fnUntraced(function*(id: string) {
-    const object = yield* lake.get(id)
-    const values = yield* lake.valuesOf(id)
+    const object = yield* Queries.Reads.get(id)
+    const values = yield* Queries.Reads.valuesOf(id)
     return {
       object: view(object),
-      properties: yield* Effect.forEach(values.fields, withValues),
-      extraProperties: yield* Effect.forEach(values.extra, withValues)
+      properties: values.fields.map(withValues),
+      extraProperties: values.extra.map(withValues)
     }
   })
 
-  // As the web app makes a property (apps/web/src/objects.ts): a relation
-  // class whose place 0 property is the new one and expects the values' type,
-  // and whose place 1 property is its partner, then the property record on the
-  // type or object. These are two commits, so the target is checked first: a
-  // refused record would leave a property behind that nothing shows.
+  // The value kind is how an agent says what a property holds; the operation
+  // takes the expected types it stands for.
   const createProperty = Effect.fnUntraced(function*(input: typeof CreateProperty.parametersSchema.Type) {
-    const target = yield* lake.get(input.id)
-    if (target.trashed) {
-      return yield* new ChangeRefused({ id: target.id,
-        message: `${target.id} is in the trash, so no property can be recorded on it. Restore it first.` })
-    }
     if (input.valueKind !== "objects" && input.expectedTypeId !== undefined) {
-      return yield* new ChangeRefused({ id: target.id,
-        message: `A property of ${input.valueKind} expects #${input.valueKind === "numbers" ? "number" : "date"}; expectedTypeId is only for a property of objects.` })
+      return yield* new ChangeRefused({
+        id: input.id,
+        message: `A property of ${input.valueKind} expects #${input.valueKind === "numbers" ? "number" : "date"}; expectedTypeId is only for a property of objects.`
+      })
     }
     const expectedTypeIds = input.valueKind === "numbers"
       ? [SystemTypeId.number]
@@ -306,59 +312,46 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
       : input.expectedTypeId === undefined
       ? []
       : [input.expectedTypeId]
-    const made = yield* lake.createRelationClass({
-      name: input.name,
-      places: [{ name: input.name, expectedTypeIds }, { name: `${input.name.trim()} of` }]
-    })
-    const [property, partner] = made.properties
-    yield* lake.link({ relationClassId: SystemRelationClassId.fields, objectIds: [property.id, target.id] })
-    return { property: yield* describe(property), partnerPropertyId: partner.id }
+    const made = yield* Properties.create({ id: input.id, name: input.name, expectedTypeIds })
+    return { property: describe(made.property), partnerPropertyId: made.partner.id }
   })
 
-  const valueOf = (value: typeof AddValue.parametersSchema.Type["value"]) =>
-    "objectId" in value
-      ? lake.get(value.objectId)
-      : "number" in value
-      ? lake.number({ value: value.number })
-      : lake.date({ value: value.date })
+  const valueOf = (value: typeof AddValue.parametersSchema.Type["value"]): Values.ValueInput =>
+    "objectId" in value ? { objectId: value.objectId } : "number" in value ? { number: value.number } : { date: value.date }
 
   return LakeTools.of({
-    get_object: ({ id }) => details(id),
+    get_object: ({ id }) => asRead(details(id)),
     list_objects: ({ typeId }) =>
-      lake.elementsOf(typeId ?? SystemTypeId.thing).pipe(Effect.map((objects) => ({ objects: objects.map(view) }))),
+      asRead(Queries.Reads.elementsOf(typeId ?? SystemTypeId.thing).pipe(Effect.map((objects) => ({ objects: objects.map(view) })))),
     // Relation classes are types too, but an agent meets them as properties.
     list_types: () =>
-      lake.elementsOf(SystemTypeId.type).pipe(Effect.map((types) => ({
+      asRead(Queries.Reads.elementsOf(SystemTypeId.type).pipe(Effect.map((types) => ({
         types: types.filter((type) => !type.typeIds.includes(SystemTypeId.relationClass)).map(view)
-      }))),
+      })))),
     get_properties: ({ typeId }) =>
-      lake.fieldsOf(typeId).pipe(
-        Effect.flatMap((properties) => Effect.forEach(properties, describe)),
-        Effect.map((properties) => ({ properties }))
-      ),
-    create_object: (input) => asMcpClient(lake.createObject(input).pipe(Effect.map(view))),
-    create_type: (input) => asMcpClient(lake.createType(input).pipe(Effect.map(view))),
-    create_property: (input) => asMcpClient(createProperty(input)),
+      asRead(Queries.Reads.fieldsOf(typeId).pipe(Effect.map((properties) => ({ properties: properties.map(describe) })))),
+    create_object: (input) => asChange(Objects.create(input).pipe(Effect.map(view))),
+    create_type: (input) => asChange(Types.create(input).pipe(Effect.map(view))),
+    create_property: (input) => asChange(createProperty(input)),
     add_property: ({ id, propertyId }) =>
-      asMcpClient(Effect.gen(function*() {
-        yield* lake.link({ relationClassId: SystemRelationClassId.fields, objectIds: [propertyId, id] })
-        return yield* describe(yield* lake.get(propertyId))
+      asChange(Effect.gen(function*() {
+        yield* Properties.record({ id, propertyId })
+        return describe(yield* Queries.Reads.get(propertyId))
       })),
-    rename: (input) => asMcpClient(lake.rename(input).pipe(Effect.map(view))),
-    set_type: (input) => asMcpClient(lake.replaceType(input).pipe(Effect.map(view))),
+    rename: (input) => asChange(Objects.rename(input).pipe(Effect.map(view))),
+    set_type: (input) => asChange(Objects.setType(input).pipe(Effect.map(view))),
     add_value: ({ id, propertyId, value }) =>
-      asMcpClient(Effect.gen(function*() {
-        const object = yield* valueOf(value)
-        const relation = yield* lake.addValue({ id, propertyId, valueId: object.id })
-        return { relationId: relation.id, value: view(object) }
+      asChange(Effect.gen(function*() {
+        const added = yield* Values.add({ id, propertyId, value: valueOf(value) })
+        return { relationId: added.relation.id, value: view(added.value) }
       })),
     remove_value: (input) =>
-      asMcpClient(Effect.gen(function*() {
-        yield* lake.removeValue(input)
+      asChange(Effect.gen(function*() {
+        yield* Values.remove(input)
         return yield* details(input.id)
       })),
-    trash: (input) => asMcpClient(lake.trash(input).pipe(Effect.map(view))),
-    restore: (input) => asMcpClient(lake.restore(input).pipe(Effect.map(view)))
+    trash: (input) => asChange(Objects.trash(input).pipe(Effect.map(view))),
+    restore: (input) => asChange(Objects.restore(input).pipe(Effect.map(view)))
   })
 }))
 

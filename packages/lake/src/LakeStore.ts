@@ -1,14 +1,34 @@
-// The LiveStore store that holds the Knowledge Lake on this device.
+// The Lake on this device: the LiveStore store that holds it, opened by `layer`, and what apps may
+// do with it besides the operations (operations/): run and subscribe to queries (queries/), keep
+// their own client documents, and learn when the store has stopped.
+//
+// Exported because every app opens its Lake here: the web app (apps/web/src/lake/), the server
+// (apps/server/src/ServerLake.ts) and the tests. Nothing here commits a Lake event: that is the
+// operations' alone, so the rules they check can't be skipped.
 // The package index of @effect/opentelemetry pulls in the Node SDK and its
 // optional peers. Only the tracer service is needed here.
 import * as OtelTracer from "@effect/opentelemetry/OtelTracer"
-import type { Adapter } from "@livestore/livestore"
-import { Store } from "@livestore/livestore/effect"
+import {
+  type Adapter,
+  computed,
+  createStore,
+  type LiveQueryDef,
+  type LiveStoreSchema,
+  makeShutdownDeferred,
+  type ShutdownDeferred,
+  queryDb
+} from "@livestore/livestore"
 import { trace } from "@opentelemetry/api"
-import { Effect, Layer } from "effect"
+import { Context, Deferred, Effect, Layer, Schema } from "effect"
 import { zero } from "./Hlc.ts"
-import { events, type Meta, objects, schema } from "./Schema.ts"
+import { type Durability, Lake } from "./Lake.ts"
+import type { Argument, Query } from "./queries/query.ts"
+import { makeRead } from "./Read.ts"
+import { events, type Meta, objects, schema as lakeSchema, tables } from "./Schema.ts"
+import { Store } from "./Store.ts"
 import { systemRelationClasses, systemRelations, systemTypes, SystemTypeId } from "./SystemObjects.ts"
+
+export type { Durability } from "./Lake.ts"
 
 // The ID of the first space. There are no spaces yet, so the whole Lake is one
 // store, and so one history, under this ID; later each space gets a store of
@@ -16,10 +36,35 @@ import { systemRelationClasses, systemRelations, systemTypes, SystemTypeId } fro
 // history on the sync server.
 export const firstSpaceId = "01a16e58-66ad-76ae-9f6c-e03101e3b24b"
 
-// A constant, not a subclass: the layer LiveStore builds provides the tag
-// itself, and a subclass would be a different service the layer doesn't give.
-export const LakeStore = Store.Tag(schema, firstSpaceId)
-export type LakeStore = typeof LakeStore
+// Why the store stopped. A store stops on purpose when its app closes it; any other way means
+// this device can no longer save, such as a materializer failing or the server's history being
+// replaced (docs/architecture.md, "When saving fails").
+export type Stopped = ShutdownDeferred extends Deferred.Deferred<infer A, infer E> ? A | E : never
+
+export class LakeStore extends Context.Service<LakeStore, {
+  readonly clientId: string
+  // This session's ID: a browser tab's, kept across reloads (apps/web/src/lake/session.ts).
+  readonly sessionId: string
+  // False when the store keeps everything in memory, as in a browser's private window.
+  readonly persisted: boolean
+  // Runs a query once.
+  readonly run: <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A>, ...args: Args) => A
+  // A query to subscribe to (`subscribe`). It runs again whenever a table of the Lake changes,
+  // whether this tab, another tab or sync changed it; one live query serves every subscriber to
+  // the same query and arguments.
+  readonly live: <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A>, ...args: Args) => LiveQueryDef<A>
+  // Reads any live query or client document once.
+  readonly read: <A>(query: LiveQueryDef<A>) => A
+  // Calls `onUpdate` with the query's result now and every time it runs again, even when the
+  // result didn't change (LiveStore 0.5 doesn't compare); the caller compares. Returns the
+  // function that ends the subscription.
+  readonly subscribe: <A>(query: LiveQueryDef<A>, onUpdate: (value: A) => void) => () => void
+  // Commits a client document's `set` event (a table made with State.SQLite.clientDocument, which
+  // the app adds with Schema.makeLakeSchema). Any other event is refused as a defect.
+  readonly setDocument: (event: { readonly name: string; readonly args: unknown }) => void
+  // Completes when the store stops, with why.
+  readonly stopped: Effect.Effect<Stopped>
+}>()("knowledge-os/lake/LakeStore") {}
 
 // Every device stamps the built-in objects the same way, so their creation
 // events are the same everywhere and lose to any real change. They come from no
@@ -34,7 +79,7 @@ const systemMeta: Meta = { at: zero, channel: "system", client: null, person: nu
 // object, because creating an object that exists changes nothing. Checking each
 // one, not only `#object`, also brings a built-in object added in a later
 // version into a store made before it.
-const createSystemObjects = (store: LakeStore["Service"]["store"]) =>
+const createSystemObjects = (store: Store["Service"]) =>
   Effect.sync(() => {
     const missing = (id: string) => store.query(objects.where({ id }).first()) === undefined
     const created = [
@@ -48,23 +93,74 @@ const createSystemObjects = (store: LakeStore["Service"]["store"]) =>
     if (created.length > 0) store.commit(...created)
   })
 
+// Moves whenever a row of the Lake's tables changes. Every live query depends on it, so it runs
+// again after every change to the Lake, and only then: a client document's change doesn't touch
+// these tables. LiveStore runs a query again when a table it reads is written; `total_changes()`
+// counts the rows this database has written, so the result differs after every write, and the
+// subqueries are there only so that LiveStore knows which tables the query reads.
+const lakeChanged = queryDb({
+  query: `SELECT total_changes() AS rows, ${
+    Object.values(tables).map((table) => `(SELECT count(*) FROM "${table.sqliteDef.name}")`).join(" + ")
+  } AS total`,
+  schema: Schema.Array(Schema.Struct({ rows: Schema.Int, total: Schema.Int }))
+}, { label: "lakeChanged" })
+
 // LiveStore hangs its spans on an OpenTelemetry tracer. None is registered, so
 // this is the API's no-op tracer until Knowledge OS exports traces.
 const NoTracer = Layer.succeed(OtelTracer.OtelTracer, trace.getTracer("knowledge-os"))
 
 export interface Options {
+  // When an operation returns (Lake.ts, `Durability`).
+  readonly durability: Durability
+  // The Lake's schema with the app's client documents (Schema.ts, `makeLakeSchema`); the Lake's
+  // own by default.
+  readonly schema?: LiveStoreSchema | undefined
   // Runs the updates LiveStore sends its subscribers after a commit, so a UI
   // framework can coalesce them into one render. Solid passes its `batch`.
   readonly batchUpdates?: ((run: () => void) => void) | undefined
 }
 
-// The store on `adapter`. The server passes a file system adapter, the web
-// app a browser one, tests an in-memory one.
-export const layer = (adapter: Adapter, options: Options = {}) =>
-  LakeStore.layer({
-    adapter,
-    boot: createSystemObjects,
-    // Devtools would start a Vite server.
-    disableDevtools: true,
-    batchUpdates: options.batchUpdates ?? ((run) => run())
-  }).pipe(Layer.provide(NoTracer))
+// The store and its view for apps, built together, so the store's shutdown is the one apps see.
+const opened = (adapter: Adapter, options: Options) =>
+  Layer.effectContext(Effect.gen(function*() {
+    const shutdown = yield* makeShutdownDeferred
+    const schema = options.schema ?? lakeSchema
+    const store = yield* createStore({
+      schema,
+      storeId: firstSpaceId,
+      adapter,
+      boot: (store) => createSystemObjects(store),
+      // Devtools would start a Vite server.
+      disableDevtools: true,
+      batchUpdates: options.batchUpdates ?? ((run) => run()),
+      shutdownDeferred: shutdown
+    })
+    const read = makeRead(store)
+    const live = <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A>, ...args: Args): LiveQueryDef<A> =>
+      computed((get) => {
+        get(lakeChanged)
+        return query.run(read, ...args)
+      }, { label: query.name, deps: [query.name, ...args] })
+    const lakeStore = LakeStore.of({
+      clientId: store.clientId,
+      sessionId: store.sessionId,
+      persisted: store.storageMode === "persisted",
+      run: (query, ...args) => query.run(read, ...args),
+      live,
+      read: (query) => store.query(query),
+      subscribe: (query, onUpdate) => store.subscribe(query, onUpdate),
+      setDocument: (event) => {
+        if (schema.eventsDefsMap.get(event.name)?.options.clientOnly !== true) {
+          throw new Error(`${event.name} isn't a client document's event; the Lake changes only through its operations.`)
+        }
+        store.commit(event as never)
+      },
+      stopped: Deferred.await(shutdown).pipe(Effect.match({ onFailure: (cause) => cause, onSuccess: (cause) => cause }))
+    })
+    return Context.make(Store, store as Store["Service"]).pipe(Context.add(LakeStore, lakeStore))
+  })).pipe(Layer.provide(NoTracer))
+
+// The Lake on `adapter`: the server passes a file system adapter, the web app a browser one,
+// tests an in-memory one. Gives the operations their Lake and apps their LakeStore.
+export const layer = (adapter: Adapter, options: Options) =>
+  Lake.layer(options.durability).pipe(Layer.provideMerge(opened(adapter, options)))

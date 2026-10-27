@@ -2,6 +2,11 @@
 // (docs/events.md). The events are the truth; the tables can be rebuilt from
 // them at any time.
 //
+// Exported only for what runs LiveStore itself: the web app's leader worker
+// (apps/web/src/lake/worker.ts) and the schema the web app adds its client
+// documents to. Code that reads or changes the Lake uses the queries and the
+// operations instead.
+//
 // An event's shape never changes under its name. A new shape is a new version,
 // and the old one keeps its materializer, so old histories still replay.
 // Adding a member to a union is not a new shape: every old event still decodes.
@@ -378,7 +383,14 @@ const materializers = State.SQLite.materializers(events, {
 
 export const tables = { objects, objectTypes, places, relationEnds }
 
-export const schema = makeSchema({
-  events,
-  state: State.SQLite.makeState({ tables, materializers })
-})
+// The Lake's schema with more tables beside its own: the web app adds the client documents that
+// hold what its screen shows (apps/web/src/screen/tables.ts). They are client-only, so the
+// synced history is the same on every device; only the browser's leader worker and its tabs need
+// the wider schema.
+export const makeLakeSchema = <Extra extends Record<string, State.SQLite.TableDefBase>>(extra: Extra) =>
+  makeSchema({
+    events,
+    state: State.SQLite.makeState({ tables: { ...tables, ...extra }, materializers })
+  })
+
+export const schema = makeLakeSchema({})

@@ -2,7 +2,6 @@
 // connect through LiveStore's own WebSocket client, as the browser does.
 import { NodeCrypto, NodeHttpServer } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Lake } from "@knowledge-os/lake/Lake"
 import * as LakeStore from "@knowledge-os/lake/LakeStore"
 import { allRows, lakeOn, type Provided } from "@knowledge-os/lake/testing"
 import { makeAdapter } from "@livestore/adapter-node"
@@ -13,6 +12,8 @@ import { createServer as createHttpServer } from "node:http"
 import { createConnection, createServer as createTcpServer, type Socket } from "node:net"
 import { SyncHistory } from "./SyncHistory.ts"
 import { SyncRoutes } from "./SyncServer.ts"
+import { Objects } from "@knowledge-os/lake/operations"
+import { Reads } from "@knowledge-os/lake/queries"
 
 // The sync server on a free port of this machine, with a fresh history, which
 // the test can read.
@@ -99,18 +100,18 @@ describe("Sync server", () => {
       const laptop = yield* device("laptop", laptopNet.port)
       const phone = yield* device("phone", port)
       const nameOn = (on: typeof laptop, id: string) =>
-        on(Lake.use((lake) => lake.get(id))).pipe(Effect.map((object) => object.name), Effect.orElseSucceed(() => ""))
+        on(Reads.get(id)).pipe(Effect.map((object) => object.name), Effect.orElseSucceed(() => ""))
       const same = Effect.gen(function*() {
         return JSON.stringify(yield* laptop(allRows)) === JSON.stringify(yield* phone(allRows))
       })
 
-      const dune = yield* laptop(Lake.use((lake) => lake.createObject({ name: "Dune" })))
+      const dune = yield* laptop(Objects.create({ name: "Dune" }))
       yield* eventually(Effect.map(nameOn(phone, dune.id), (name) => name === "Dune"))
 
       yield* laptopNet.cut
-      yield* laptop(Lake.use((lake) => lake.rename({ id: dune.id, name: "Dune (laptop)" })))
+      yield* laptop(Objects.rename({ id: dune.id, name: "Dune (laptop)" }))
       yield* Effect.sleep(Duration.millis(5))
-      yield* phone(Lake.use((lake) => lake.rename({ id: dune.id, name: "Dune (phone)" })))
+      yield* phone(Objects.rename({ id: dune.id, name: "Dune (phone)" }))
       yield* Effect.sleep(Duration.millis(300))
       assert.strictEqual(yield* nameOn(laptop, dune.id), "Dune (laptop)")
       assert.deepStrictEqual(yield* renames, ["phone"])

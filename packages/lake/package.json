@@ -4,7 +4,13 @@
   "type": "module",
   "description": "The Knowledge Lake on LiveStore: its events, the tables built from them, and the operations that check the rules before committing. Every device runs it.",
   "exports": {
-    "./*": "./src/*.ts"
+    "./LakeStore": "./src/LakeStore.ts",
+    "./operations": "./src/operations/index.ts",
+    "./queries": "./src/queries/index.ts",
+    "./Caller": "./src/Caller.ts",
+    "./SystemObjects": "./src/SystemObjects.ts",
+    "./Schema": "./src/Schema.ts",
+    "./testing": "./src/testing.ts"
   },
   "scripts": {
     "check": "tsc --noEmit",

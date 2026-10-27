@@ -1,12 +1,14 @@
 import { NodeFileSystem, NodePath } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Layer, Path } from "effect"
-import { Lake, type ObjectValues } from "./Lake.ts"
-import { LakeStore } from "./LakeStore.ts"
+import type { ObjectValues } from "./queries/index.ts"
+import { Store } from "./Store.ts"
 import { relationId } from "./RelationId.ts"
 import { events, relationEnds } from "./Schema.ts"
 import { SystemRelationClassId, SystemTypeId } from "./SystemObjects.ts"
 import { allRows, commit, head, inMemory, names, onDisk, refusal, remote, unchanged } from "./testing.ts"
+import { Objects, Properties, RelationClasses, Relations, Types, Values } from "./operations/index.ts"
+import { Reads } from "./queries/index.ts"
 
 const { fields } = SystemRelationClassId
 
@@ -16,26 +18,25 @@ const valuesIn = (values: ObjectValues, propertyId: string) =>
   [...values.fields, ...values.extra].find((entry) => entry.property.id === propertyId)?.values.map((value) => value.object.name)
 
 const orderKey = (id: string, place: 0 | 1) =>
-  LakeStore.use(({ store }) => Effect.sync(() => store.query(relationEnds.where({ relationId: id, place }).first())?.order))
+  Store.use((store) => Effect.sync(() => store.query(relationEnds.where({ relationId: id, place }).first())?.order))
 
 // Books, a book and a few relation classes whose first place is a value on it.
 const shelf = Effect.gen(function*() {
-  const lake = yield* Lake
-  const books = yield* lake.createType({ name: "books" })
-  const dune = yield* lake.createObject({ name: "Dune", typeId: books.id })
+  const books = yield* Types.create({ name: "books" })
+  const dune = yield* Objects.create({ name: "Dune", typeId: books.id })
   const relationClass = (name: string) =>
-    lake.createRelationClass({ name, places: [{ name }, { name: `${name} of` }] })
+    RelationClasses.create({ name, places: [{ name }, { name: `${name} of` }] })
   const property = (name: string) => Effect.map(relationClass(name), (created) => ({ ...created.properties[0], classId: created.relationClass.id }))
   // Links a new object as a value of `prop` on `on`.
   const value = (prop: { readonly classId: string }, on: { readonly id: string }, name: string) =>
     Effect.gen(function*() {
-      const object = yield* lake.createObject({ name })
-      return yield* lake.link({ relationClassId: prop.classId, objectIds: [object.id, on.id] })
+      const object = yield* Objects.create({ name })
+      return yield* Relations.link({ relationClassId: prop.classId, objectIds: [object.id, on.id] })
     })
   const record = (prop: { readonly id: string }, on: { readonly id: string }) =>
-    lake.link({ relationClassId: fields, objectIds: [prop.id, on.id] })
-  const values = Effect.suspend(() => lake.valuesOf(dune.id))
-  return { lake, books, dune, property, value, record, values }
+    Relations.link({ relationClassId: fields, objectIds: [prop.id, on.id] })
+  const values = Effect.suspend(() => Reads.valuesOf(dune.id))
+  return { books, dune, property, value, record, values }
 })
 
 // Every block commits and waits for the leader to write to disk, which runs on
@@ -43,91 +44,87 @@ const shelf = Effect.gen(function*() {
 describe("Several types per object", () => {
   it.live("adds and removes types, keeps at least one, and commits nothing when nothing changes", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const books = yield* lake.createType({ name: "books" })
-      const films = yield* lake.createType({ name: "films" })
-      const dune = yield* lake.createObject({ name: "Dune", typeId: books.id })
+      const books = yield* Types.create({ name: "books" })
+      const films = yield* Types.create({ name: "films" })
+      const dune = yield* Objects.create({ name: "Dune", typeId: books.id })
 
-      assert.deepStrictEqual((yield* lake.addType({ id: dune.id, typeId: films.id })).typeIds, [books.id, films.id])
-      yield* unchanged(lake.addType({ id: dune.id, typeId: films.id }))
-      assert.deepStrictEqual((yield* lake.removeType({ id: dune.id, typeId: books.id })).typeIds, [films.id])
-      yield* unchanged(lake.removeType({ id: dune.id, typeId: books.id }))
-      assert.include((yield* refusal(lake.removeType({ id: dune.id, typeId: films.id }))).message, "at least one type")
+      assert.deepStrictEqual((yield* Objects.addType({ id: dune.id, typeId: films.id })).typeIds, [books.id, films.id])
+      yield* unchanged(Objects.addType({ id: dune.id, typeId: films.id }))
+      assert.deepStrictEqual((yield* Objects.removeType({ id: dune.id, typeId: books.id })).typeIds, [films.id])
+      yield* unchanged(Objects.removeType({ id: dune.id, typeId: books.id }))
+      assert.include((yield* refusal(Objects.removeType({ id: dune.id, typeId: films.id }))).message, "at least one type")
       // A new type goes at the end.
-      assert.deepStrictEqual((yield* lake.addType({ id: dune.id, typeId: books.id })).typeIds, [films.id, books.id])
+      assert.deepStrictEqual((yield* Objects.addType({ id: dune.id, typeId: books.id })).typeIds, [films.id, books.id])
       // Both lists show it.
-      assert.include(names(yield* lake.elementsOf(books.id)), "Dune")
-      assert.include(names(yield* lake.elementsOf(films.id)), "Dune")
+      assert.include(names(yield* Reads.elementsOf(books.id)), "Dune")
+      assert.include(names(yield* Reads.elementsOf(films.id)), "Dune")
 
-      yield* refusal(lake.addType({ id: dune.id, typeId: SystemTypeId.number }))
-      yield* refusal(lake.addType({ id: dune.id, typeId: SystemTypeId.object }))
-      yield* refusal(lake.addType({ id: dune.id, typeId: "missing" }))
-      yield* refusal(lake.addType({ id: books.id, typeId: films.id }))
-      yield* refusal(lake.removeType({ id: books.id, typeId: SystemTypeId.type }))
+      yield* refusal(Objects.addType({ id: dune.id, typeId: SystemTypeId.number }))
+      yield* refusal(Objects.addType({ id: dune.id, typeId: SystemTypeId.object }))
+      yield* refusal(Objects.addType({ id: dune.id, typeId: "missing" }))
+      yield* refusal(Objects.addType({ id: books.id, typeId: films.id }))
+      yield* refusal(Objects.removeType({ id: books.id, typeId: SystemTypeId.type }))
 
       // A type in the trash can't be added, but can still be removed.
-      yield* lake.trash({ id: films.id })
-      const poems = yield* lake.createType({ name: "poems" })
-      yield* refusal(lake.addType({ id: dune.id, typeId: films.id }))
-      assert.deepStrictEqual((yield* lake.removeType({ id: dune.id, typeId: films.id })).typeIds, [books.id])
-      yield* refusal(lake.addType({ id: poems.id, typeId: books.id }))
+      yield* Objects.trash({ id: films.id })
+      const poems = yield* Types.create({ name: "poems" })
+      yield* refusal(Objects.addType({ id: dune.id, typeId: films.id }))
+      assert.deepStrictEqual((yield* Objects.removeType({ id: dune.id, typeId: films.id })).typeIds, [books.id])
+      yield* refusal(Objects.addType({ id: poems.id, typeId: books.id }))
     })))
 
   it.live("replaces every type with one", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const books = yield* lake.createType({ name: "books" })
-      const films = yield* lake.createType({ name: "films" })
-      const people = yield* lake.createType({ name: "people" })
-      const dune = yield* lake.createObject({ name: "Dune", typeId: books.id })
-      yield* lake.addType({ id: dune.id, typeId: films.id })
-      assert.deepStrictEqual((yield* lake.replaceType({ id: dune.id, typeId: people.id })).typeIds, [people.id])
+      const books = yield* Types.create({ name: "books" })
+      const films = yield* Types.create({ name: "films" })
+      const people = yield* Types.create({ name: "people" })
+      const dune = yield* Objects.create({ name: "Dune", typeId: books.id })
+      yield* Objects.addType({ id: dune.id, typeId: films.id })
+      assert.deepStrictEqual((yield* Objects.setType({ id: dune.id, typeId: people.id })).typeIds, [people.id])
       // Replacing with a type it already has keeps that one and drops the rest.
-      yield* lake.addType({ id: dune.id, typeId: books.id })
-      assert.deepStrictEqual((yield* lake.replaceType({ id: dune.id, typeId: books.id })).typeIds, [books.id])
-      yield* unchanged(lake.replaceType({ id: dune.id, typeId: books.id }))
+      yield* Objects.addType({ id: dune.id, typeId: books.id })
+      assert.deepStrictEqual((yield* Objects.setType({ id: dune.id, typeId: books.id })).typeIds, [books.id])
+      yield* unchanged(Objects.setType({ id: dune.id, typeId: books.id }))
     })))
 
   // Two devices that each remove a different one of an object's two types.
   it.live("keeps the last type when two merged removals would take both", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const books = yield* lake.createType({ name: "books" })
-      const films = yield* lake.createType({ name: "films" })
-      const dune = yield* lake.createObject({ name: "Dune", typeId: books.id })
-      yield* lake.addType({ id: dune.id, typeId: films.id })
+      const books = yield* Types.create({ name: "books" })
+      const films = yield* Types.create({ name: "films" })
+      const dune = yield* Objects.create({ name: "Dune", typeId: books.id })
+      yield* Objects.addType({ id: dune.id, typeId: films.id })
       yield* commit(
         events.objectTypeRemoved({ id: dune.id, typeId: books.id, ...remote(1) }),
         events.objectTypeRemoved({ id: dune.id, typeId: films.id, ...remote(2) })
       )
       // Films was removed last, so its removal is the one without effect. It
       // holds whichever removal arrives first.
-      assert.deepStrictEqual((yield* lake.get(dune.id)).typeIds, [films.id])
-      const poems = yield* lake.createType({ name: "poems" })
+      assert.deepStrictEqual((yield* Reads.get(dune.id)).typeIds, [films.id])
+      const poems = yield* Types.create({ name: "poems" })
       // Adding a type here keeps the one the object shows.
-      assert.deepStrictEqual((yield* lake.addType({ id: dune.id, typeId: poems.id })).typeIds, [films.id, poems.id])
+      assert.deepStrictEqual((yield* Objects.addType({ id: dune.id, typeId: poems.id })).typeIds, [films.id, poems.id])
     })))
 
   it.live("adds a type once when two devices add it, and keeps the later order", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const books = yield* lake.createType({ name: "books" })
-      const films = yield* lake.createType({ name: "films" })
-      const dune = yield* lake.createObject({ name: "Dune", typeId: books.id })
+      const books = yield* Types.create({ name: "books" })
+      const films = yield* Types.create({ name: "films" })
+      const dune = yield* Objects.create({ name: "Dune", typeId: books.id })
       yield* commit(
         events.objectTypeAdded({ id: dune.id, typeId: films.id, order: "Zz", ...remote(4) }),
         events.objectTypeAdded({ id: dune.id, typeId: films.id, order: "a6", ...remote(3) })
       )
       // The add stamped later puts films before books, whichever arrived last.
-      assert.deepStrictEqual((yield* lake.get(dune.id)).typeIds, [films.id, books.id])
+      assert.deepStrictEqual((yield* Reads.get(dune.id)).typeIds, [films.id, books.id])
       const rows = (yield* allRows).objectTypes.filter((row) => row.objectId === dune.id)
       assert.lengthOf(rows, 2)
     })))
 
   it.live("shows the fields of each type in the order of the types, each property once", () =>
     inMemory(Effect.gen(function*() {
-      const { books, dune, lake, property, record, values } = yield* shelf
-      const films = yield* lake.createType({ name: "films" })
+      const { books, dune, property, record, values } = yield* shelf
+      const films = yield* Types.create({ name: "films" })
       const author = yield* property("Author")
       const director = yield* property("Director")
       const year = yield* property("Year")
@@ -135,9 +132,9 @@ describe("Several types per object", () => {
       yield* record(year, books)
       yield* record(director, films)
       yield* record(year, films)
-      yield* lake.addType({ id: dune.id, typeId: films.id })
+      yield* Objects.addType({ id: dune.id, typeId: films.id })
       assert.deepStrictEqual(fieldNames(yield* values), ["Author", "Year", "Director"])
-      yield* lake.replaceType({ id: dune.id, typeId: films.id })
+      yield* Objects.setType({ id: dune.id, typeId: films.id })
       assert.deepStrictEqual(fieldNames(yield* values), ["Director", "Year"])
     })))
 })
@@ -145,13 +142,13 @@ describe("Several types per object", () => {
 describe("Linking and the trash", () => {
   it.live("refuses a link to an object in the trash, and applies one from another device", () =>
     inMemory(Effect.gen(function*() {
-      const { dune, lake, property, values } = yield* shelf
+      const { dune, property, values } = yield* shelf
       const author = yield* property("Author")
-      const herbert = yield* lake.createObject({ name: "Frank Herbert" })
-      yield* lake.trash({ id: herbert.id })
-      const error = yield* refusal(lake.link({ relationClassId: author.classId, objectIds: [herbert.id, dune.id] }))
+      const herbert = yield* Objects.create({ name: "Frank Herbert" })
+      yield* Objects.trash({ id: herbert.id })
+      const error = yield* refusal(Relations.link({ relationClassId: author.classId, objectIds: [herbert.id, dune.id] }))
       assert.include(error.message, "in the trash")
-      yield* refusal(lake.link({ relationClassId: author.classId, objectIds: [dune.id, herbert.id] }))
+      yield* refusal(Relations.link({ relationClassId: author.classId, objectIds: [dune.id, herbert.id] }))
 
       // The other device linked before it saw the trashing.
       const id = relationId(author.classId, herbert.id, dune.id)
@@ -165,12 +162,12 @@ describe("Linking and the trash", () => {
 describe("Field records and extra fields", () => {
   it.live("records nothing when a value goes into a field its type records", () =>
     inMemory(Effect.gen(function*() {
-      const { books, dune, lake, property, record, value, values } = yield* shelf
+      const { books, dune, property, record, value, values } = yield* shelf
       const author = yield* property("Author")
       yield* record(author, books)
       const only = yield* value(author, dune, "Frank Herbert")
-      yield* lake.removeValue({ id: dune.id, relationId: only.id })
-      assert.isUndefined(yield* LakeStore.use(({ store }) => Effect.sync(() =>
+      yield* Values.remove({ id: dune.id, relationId: only.id })
+      assert.isUndefined(yield* Store.use((store) => Effect.sync(() =>
         store.query(relationEnds.where({ relationId: relationId(fields, author.id, dune.id) }).first()))))
       // The type's field stays, empty.
       assert.deepStrictEqual(valuesIn(yield* values, author.id), [])
@@ -178,7 +175,7 @@ describe("Field records and extra fields", () => {
 
   it.live("shows an empty extra field once it has a record, and keeps a field with values when its record is trashed", () =>
     inMemory(Effect.gen(function*() {
-      const { dune, lake, property, record, value, values } = yield* shelf
+      const { dune, property, record, value, values } = yield* shelf
       const rating = yield* property("Rating")
       const recordRelation = yield* record(rating, dune)
       const shown = (yield* values).extra
@@ -187,7 +184,7 @@ describe("Field records and extra fields", () => {
       assert.deepStrictEqual(fieldNames(yield* values), [])
 
       yield* value(rating, dune, "5 stars")
-      yield* lake.trash({ id: recordRelation.id })
+      yield* Objects.trash({ id: recordRelation.id })
       const after = (yield* values).extra
       assert.deepStrictEqual(after.map((extra) => [extra.property.name, extra.recordId]), [["Rating", null]])
       assert.deepStrictEqual(valuesIn(yield* values, rating.id), ["5 stars"])
@@ -195,7 +192,7 @@ describe("Field records and extra fields", () => {
 
   it.live("orders extra fields: recorded ones by key, then the rest by their earliest relation, trash included", () =>
     inMemory(Effect.gen(function*() {
-      const { dune, lake, property, record, value, values } = yield* shelf
+      const { dune, property, record, value, values } = yield* shelf
       const a = yield* property("A")
       const b = yield* property("B")
       const c = yield* property("C")
@@ -205,7 +202,7 @@ describe("Field records and extra fields", () => {
       const oldC = yield* value(c, dune, "c1")
       yield* value(b, dune, "b1")
       yield* value(c, dune, "c2")
-      yield* lake.trash({ id: oldC.id })
+      yield* Objects.trash({ id: oldC.id })
       yield* value(a, dune, "a1")
       assert.deepStrictEqual(extraNames(yield* values), ["C", "B", "A"])
       // A recorded extra field comes first.
@@ -218,19 +215,19 @@ describe("Field records and extra fields", () => {
   // the same earliest relation.
   it.live("breaks a tie in first relations by the lower property ID", () =>
     inMemory(Effect.gen(function*() {
-      const { dune, lake, values } = yield* shelf
-      const { properties, relationClass } = yield* lake.createRelationClass({
+      const { dune, values } = yield* shelf
+      const { properties, relationClass } = yield* RelationClasses.create({
         name: "sequel",
         places: [{ name: "Sequel" }, { name: "Prequel" }]
       })
-      yield* lake.link({ relationClassId: relationClass.id, objectIds: [dune.id, dune.id] })
+      yield* Relations.link({ relationClassId: relationClass.id, objectIds: [dune.id, dune.id] })
       const byId = [...properties].sort((a, b) => (a.id < b.id ? -1 : 1))
       assert.deepStrictEqual(extraNames(yield* values), names(byId))
     })))
 
   it.live("moves an extra field, recording the unrecorded ones at their current positions first", () =>
     inMemory(Effect.gen(function*() {
-      const { dune, lake, property, record, value, values } = yield* shelf
+      const { dune, property, record, value, values } = yield* shelf
       const a = yield* property("A")
       const b = yield* property("B")
       const c = yield* property("C")
@@ -241,35 +238,35 @@ describe("Field records and extra fields", () => {
       yield* value(c, dune, "c1")
       assert.deepStrictEqual(extraNames(yield* values), ["D", "A", "B", "C"])
 
-      yield* lake.moveExtraField({ id: dune.id, propertyId: c.id, after: d.id })
+      yield* Properties.moveExtra({ id: dune.id, propertyId: c.id, after: d.id })
       const moved = (yield* values).extra
       assert.deepStrictEqual(moved.map((extra) => extra.property.name), ["D", "C", "A", "B"])
       assert.isTrue(moved.every((extra) => extra.recordId !== null))
       // Already there: nothing to commit.
-      yield* unchanged(lake.moveExtraField({ id: dune.id, propertyId: c.id, after: d.id }))
-      yield* lake.moveExtraField({ id: dune.id, propertyId: d.id, after: b.id })
+      yield* unchanged(Properties.moveExtra({ id: dune.id, propertyId: c.id, after: d.id }))
+      yield* Properties.moveExtra({ id: dune.id, propertyId: d.id, after: b.id })
       assert.deepStrictEqual(extraNames(yield* values), ["C", "A", "B", "D"])
 
-      yield* refusal(lake.moveExtraField({ id: dune.id, propertyId: "missing", after: null }))
-      yield* refusal(lake.moveExtraField({ id: dune.id, propertyId: c.id, after: c.id }))
-      yield* refusal(lake.moveExtraField({ id: dune.id, propertyId: c.id, after: "missing" }))
-      yield* refusal(lake.moveExtraField({ id: SystemTypeId.thing, propertyId: c.id, after: null }))
+      yield* refusal(Properties.moveExtra({ id: dune.id, propertyId: "missing", after: null }))
+      yield* refusal(Properties.moveExtra({ id: dune.id, propertyId: c.id, after: c.id }))
+      yield* refusal(Properties.moveExtra({ id: dune.id, propertyId: c.id, after: "missing" }))
+      yield* refusal(Properties.moveExtra({ id: SystemTypeId.thing, propertyId: c.id, after: null }))
     })))
 
   it.live("refuses to move a type's field on the object", () =>
     inMemory(Effect.gen(function*() {
-      const { books, dune, lake, property, record, value } = yield* shelf
+      const { books, dune, property, record, value } = yield* shelf
       const author = yield* property("Author")
       const extra = yield* property("Extra")
       yield* record(author, books)
       yield* value(extra, dune, "e")
-      yield* refusal(lake.moveExtraField({ id: dune.id, propertyId: author.id, after: null }))
-      yield* refusal(lake.moveExtraField({ id: dune.id, propertyId: extra.id, after: author.id }))
+      yield* refusal(Properties.moveExtra({ id: dune.id, propertyId: author.id, after: null }))
+      yield* refusal(Properties.moveExtra({ id: dune.id, propertyId: extra.id, after: author.id }))
     })))
 
   it.live("keeps an extra field, empty and in place, when its last value is removed", () =>
     inMemory(Effect.gen(function*() {
-      const { dune, lake, property, value, values } = yield* shelf
+      const { dune, property, value, values } = yield* shelf
       const a = yield* property("A")
       const b = yield* property("B")
       const c = yield* property("C")
@@ -279,42 +276,42 @@ describe("Field records and extra fields", () => {
       const secondA = yield* value(a, dune, "a2")
 
       // Not the last value: nothing is recorded.
-      yield* lake.removeValue({ id: dune.id, relationId: secondA.id })
+      yield* Values.remove({ id: dune.id, relationId: secondA.id })
       assert.isTrue((yield* values).extra.every((extra) => extra.recordId === null))
 
-      yield* lake.removeValue({ id: dune.id, relationId: onlyB.id })
+      yield* Values.remove({ id: dune.id, relationId: onlyB.id })
       const after = (yield* values).extra
       assert.deepStrictEqual(after.map((extra) => [extra.property.name, extra.values.length]), [["A", 1], ["B", 0], ["C", 1]])
       // B and every unrecorded field before it got a record; C didn't need one.
       assert.deepStrictEqual(after.map((extra) => extra.recordId !== null), [true, true, false])
-      assert.isTrue((yield* lake.get(onlyB.id)).trashed)
+      assert.isTrue((yield* Reads.get(onlyB.id)).trashed)
       // Removing it again changes nothing.
-      yield* unchanged(lake.removeValue({ id: dune.id, relationId: onlyB.id }))
+      yield* unchanged(Values.remove({ id: dune.id, relationId: onlyB.id }))
     })))
 
   it.live("doesn't keep the field on the other object, and refuses what isn't a value on the object", () =>
     inMemory(Effect.gen(function*() {
-      const { dune, lake, property, value } = yield* shelf
+      const { dune, property, value } = yield* shelf
       const author = yield* property("Author")
       const relation = yield* value(author, dune, "Frank Herbert")
-      const herbert = (yield* lake.valuesOf(dune.id)).extra[0]!.values[0]!.object
+      const herbert = (yield* Reads.valuesOf(dune.id)).extra[0]!.values[0]!.object
       // Removed from Herbert's side, so Herbert's field goes, and Dune's
       // field, on the other side, goes too.
-      yield* lake.removeValue({ id: herbert.id, relationId: relation.id })
-      assert.deepStrictEqual((yield* lake.valuesOf(herbert.id)).extra.map((extra) => extra.property.name), ["Author of"])
-      assert.deepStrictEqual((yield* lake.valuesOf(dune.id)).extra, [])
+      yield* Values.remove({ id: herbert.id, relationId: relation.id })
+      assert.deepStrictEqual((yield* Reads.valuesOf(herbert.id)).extra.map((extra) => extra.property.name), ["Author of"])
+      assert.deepStrictEqual((yield* Reads.valuesOf(dune.id)).extra, [])
 
-      const other = yield* lake.createObject({ name: "Other" })
-      yield* refusal(lake.removeValue({ id: other.id, relationId: relation.id }))
-      yield* refusal(lake.removeValue({ id: dune.id, relationId: dune.id }))
-      yield* refusal(lake.removeValue({ id: dune.id, relationId: "missing" }))
+      const other = yield* Objects.create({ name: "Other" })
+      yield* refusal(Values.remove({ id: other.id, relationId: relation.id }))
+      yield* refusal(Values.remove({ id: dune.id, relationId: dune.id }))
+      yield* refusal(Values.remove({ id: dune.id, relationId: "missing" }))
     })))
 })
 
 describe("Order keys from another device", () => {
   it.live("counts a key fractional indexing doesn't accept as missing, and gives fresh keys on the next link or move", () =>
     inMemory(Effect.gen(function*() {
-      const { dune, lake, property, value, values } = yield* shelf
+      const { dune, property, value, values } = yield* shelf
       const author = yield* property("Author")
       const a = yield* value(author, dune, "A")
       const b = yield* value(author, dune, "B")
@@ -329,20 +326,19 @@ describe("Order keys from another device", () => {
 
       yield* commit(events.relationMoved({ id: b.id, place: 0, order: "", ...remote(7) }))
       assert.deepStrictEqual(valuesIn(yield* values, author.id), ["A", "C", "B"])
-      yield* lake.moveRelation({ id: b.id, place: 0, after: a.id })
+      yield* Relations.move({ id: b.id, place: 0, after: a.id })
       assert.deepStrictEqual(valuesIn(yield* values, author.id), ["A", "B", "C"])
     })))
 
   it.live("counts a bad key among an object's types as missing", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const books = yield* lake.createType({ name: "books" })
-      const films = yield* lake.createType({ name: "films" })
-      const poems = yield* lake.createType({ name: "poems" })
-      const dune = yield* lake.createObject({ name: "Dune", typeId: books.id })
+      const books = yield* Types.create({ name: "books" })
+      const films = yield* Types.create({ name: "films" })
+      const poems = yield* Types.create({ name: "poems" })
+      const dune = yield* Objects.create({ name: "Dune", typeId: books.id })
       yield* commit(events.objectTypeAdded({ id: dune.id, typeId: films.id, order: "??", ...remote(8) }))
-      assert.deepStrictEqual((yield* lake.get(dune.id)).typeIds, [books.id, films.id])
-      assert.deepStrictEqual((yield* lake.addType({ id: dune.id, typeId: poems.id })).typeIds, [books.id, poems.id, films.id])
+      assert.deepStrictEqual((yield* Reads.get(dune.id)).typeIds, [books.id, films.id])
+      assert.deepStrictEqual((yield* Objects.addType({ id: dune.id, typeId: poems.id })).typeIds, [books.id, poems.id, films.id])
     })))
 })
 
@@ -354,18 +350,18 @@ describe("Field records on disk", () => {
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "knowledge-os-lake-" })
 
       const written = yield* onDisk(dir)(Effect.gen(function*() {
-        const { dune, lake, property, record, value, values } = yield* shelf
-        const films = yield* lake.createType({ name: "films" })
-        yield* lake.addType({ id: dune.id, typeId: films.id })
+        const { dune, property, record, value, values } = yield* shelf
+        const films = yield* Types.create({ name: "films" })
+        yield* Objects.addType({ id: dune.id, typeId: films.id })
         const a = yield* property("A")
         const b = yield* property("B")
         yield* record(a, films)
         yield* value(b, dune, "b1")
         const c = yield* property("C")
         const onlyC = yield* value(c, dune, "c1")
-        yield* lake.moveExtraField({ id: dune.id, propertyId: c.id, after: null })
-        yield* lake.removeValue({ id: dune.id, relationId: onlyC.id })
-        yield* lake.removeType({ id: dune.id, typeId: films.id })
+        yield* Properties.moveExtra({ id: dune.id, propertyId: c.id, after: null })
+        yield* Values.remove({ id: dune.id, relationId: onlyC.id })
+        yield* Objects.removeType({ id: dune.id, typeId: films.id })
         return { dune: dune.id, rows: yield* allRows, head: yield* head, values: yield* values }
       }))
       // A was recorded only on #films. Once #films is removed, nothing records
@@ -373,7 +369,7 @@ describe("Field records on disk", () => {
       assert.deepStrictEqual(extraNames(written.values), ["C", "B"])
 
       const reopened = yield* onDisk(dir)(Effect.gen(function*() {
-        return { dune: written.dune, rows: yield* allRows, head: yield* head, values: yield* (yield* Lake).valuesOf(written.dune) }
+        return { dune: written.dune, rows: yield* allRows, head: yield* head, values: yield* Reads.valuesOf(written.dune) }
       }))
       assert.deepStrictEqual(reopened, written)
 

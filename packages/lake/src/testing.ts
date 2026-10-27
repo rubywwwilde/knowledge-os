@@ -1,22 +1,26 @@
-// Layers and helpers shared by the Lake tests.
+// Layers and helpers shared by the Lake tests, in this package and in apps/server. Exported for
+// tests only: it gives raw access to the store (`commit`, `allRows`), which the apps never get.
 import { NodeCrypto } from "@effect/platform-node"
 import { assert } from "@effect/vitest"
 import { makeAdapter } from "@livestore/adapter-node"
+import type { LiveStoreEvent } from "@livestore/livestore"
 import { Effect, Layer } from "effect"
 import { Caller, owner } from "./Caller.ts"
 import type { Timestamp } from "./Hlc.ts"
-import { Lake } from "./Lake.ts"
+import type { Lake } from "./Lake.ts"
 import * as LakeStore from "./LakeStore.ts"
-import { objects, objectTypes, places, relationEnds } from "./Schema.ts"
+import { objects, objectTypes, places, relationEnds, type schema } from "./Schema.ts"
+import * as Queries from "./queries/index.ts"
+import { Store } from "./Store.ts"
 
 // The tests call as the web app unless a test provides another caller.
 export const webApp = Layer.succeed(Caller, { channel: "ui", client: null, person: owner })
 
-// The Lake on `adapter`, as a device runs it.
+// The Lake on `adapter`, as the server runs it: an operation returns once its events are on disk.
 export const lakeOn = (adapter: ReturnType<typeof makeAdapter>) =>
-  Lake.layer.pipe(Layer.provideMerge(LakeStore.layer(adapter)), Layer.provide(NodeCrypto.layer), Layer.merge(webApp))
+  LakeStore.layer(adapter, { durability: "disk" }).pipe(Layer.provide(NodeCrypto.layer), Layer.merge(webApp))
 
-export type Provided = Lake | LakeStore.LakeStore | Caller
+export type Provided = Lake | LakeStore.LakeStore | Store | Caller
 
 // A fresh Lake in memory for each test.
 export const inMemory = <A, E>(effect: Effect.Effect<A, E, Provided>) =>
@@ -44,7 +48,7 @@ const sorted = <A>(rows: ReadonlyArray<A>) =>
 
 // Every row of every table, in a fixed order, so two states compare equal
 // exactly when the tables hold the same rows.
-export const allRows = LakeStore.LakeStore.use(({ store }) =>
+export const allRows = Store.use((store) =>
   Effect.sync(() => ({
     objects: sorted(store.query(objects)),
     objectTypes: sorted(store.query(objectTypes)),
@@ -54,10 +58,11 @@ export const allRows = LakeStore.LakeStore.use(({ store }) =>
 
 // The local head moves with every committed event, so an unchanged head means
 // the operation committed nothing.
-export const head = LakeStore.LakeStore.use(({ store }) => Effect.sync(() => store.syncStatus().localHead))
+export const head = Store.use((store) => Effect.sync(() => store.syncStatus().localHead))
 
 // Commits events directly, as another device's events arrive.
-export const { commit } = LakeStore.LakeStore
+export const commit = (...events: ReadonlyArray<LiveStoreEvent.Input.ForSchema<typeof schema>>) =>
+  Store.use((store) => Effect.sync(() => store.commit(...(events as Array<never>))))
 
 // Runs an operation that must be refused and returns its error.
 export const refusal = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -75,6 +80,17 @@ export const unchanged = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     const result = yield* effect
     assert.strictEqual(yield* head, before, "the operation commits nothing")
     return result
+  })
+
+// Runs `effect` and returns its result with the number of commits it made to the Lake's tables,
+// counted by a live query (LakeStore.ts, `live`), which runs once per commit.
+export const countingCommits = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function*() {
+    const store = yield* LakeStore.LakeStore
+    let runs = -1
+    const stop = store.subscribe(store.live(Queries.properties), () => runs++)
+    const result = yield* effect.pipe(Effect.ensuring(Effect.sync(stop)))
+    return { result, commits: runs }
   })
 
 export const names = (rows: ReadonlyArray<{ readonly name: string }>) => rows.map((row) => row.name)

@@ -5,12 +5,13 @@ import { Effect, FileSystem, Layer, Path } from "effect"
 import { DatabaseSync } from "node:sqlite"
 import { Caller, owner } from "./Caller.ts"
 import { isLater, key, tick, type Timestamp, zero } from "./Hlc.ts"
-import { Lake } from "./Lake.ts"
-import { LakeStore } from "./LakeStore.ts"
+import { Store } from "./Store.ts"
 import { relationId } from "./RelationId.ts"
 import { events, relationEnds, type schema } from "./Schema.ts"
 import { SystemTypeId } from "./SystemObjects.ts"
 import { allRows, commit, inMemory, madeAt, onDisk, remote } from "./testing.ts"
+import { Objects, RelationClasses, Relations, Types } from "./operations/index.ts"
+import { Reads } from "./queries/index.ts"
 
 type EventInput = LiveStoreEvent.Input.ForSchema<typeof schema>
 
@@ -18,7 +19,7 @@ const at = (time: number, device: string, counter = 0): Timestamp => ({ time, co
 const by = (time: number, device: string) => madeAt(at(time, device))
 
 const orderKey = (id: string, place: 0 | 1) =>
-  LakeStore.use(({ store }) => Effect.sync(() => store.query(relationEnds.where({ relationId: id, place }).first())?.order))
+  Store.use((store) => Effect.sync(() => store.query(relationEnds.where({ relationId: id, place }).first())?.order))
 
 describe("Hybrid logical clock", () => {
   it("moves forward with the device's clock, and raises the counter when the clock stands still or goes back", () => {
@@ -54,15 +55,14 @@ describe("What every event records", () => {
       const path = yield* Path.Path
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "knowledge-os-lake-" })
       const device = yield* onDisk(dir)(Effect.gen(function*() {
-        const lake = yield* Lake
-        const books = yield* lake.createType({ name: "books" })
-        const films = yield* lake.createType({ name: "films" })
-        const dune = yield* lake.createObject({ name: "Dune", typeId: books.id })
+        const books = yield* Types.create({ name: "books" })
+        const films = yield* Types.create({ name: "films" })
+        const dune = yield* Objects.create({ name: "Dune", typeId: books.id })
         // Two events in one commit.
-        yield* lake.replaceType({ id: dune.id, typeId: films.id }).pipe(
+        yield* Objects.setType({ id: dune.id, typeId: films.id }).pipe(
           Effect.provideService(Caller, { channel: "mcp", client: "Claude Code", person: "person:someone" })
         )
-        return yield* LakeStore.use(({ store }) => Effect.sync(() => `${store.clientId}/${store.sessionId}`))
+        return yield* Store.use((store) => Effect.sync(() => `${store.clientId}/${store.sessionId}`))
       }))
 
       const store = path.join(dir, (yield* fs.readDirectory(dir))[0]!)
@@ -99,41 +99,39 @@ describe("The later change wins", () => {
   // The laptop's event reaches this device last but loses.
   it.live("keeps the later name, supertype and trash mark, whatever arrives last", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const books = yield* lake.createType({ name: "books" })
-      const media = yield* lake.createType({ name: "media" })
-      const resources = yield* lake.createType({ name: "resources" })
-      const dune = yield* lake.createObject({ name: "Dune", typeId: books.id })
+      const books = yield* Types.create({ name: "books" })
+      const media = yield* Types.create({ name: "media" })
+      const resources = yield* Types.create({ name: "resources" })
+      const dune = yield* Objects.create({ name: "Dune", typeId: books.id })
       const morning = 4_000_000_000_000
       const evening = morning + 10 * 3600_000
       yield* commit(events.objectRenamed({ id: dune.id, name: "Dune (phone)", ...by(evening, "phone") }))
       yield* commit(events.objectRenamed({ id: dune.id, name: "Dune (laptop)", ...by(morning, "laptop") }))
-      assert.strictEqual((yield* lake.get(dune.id)).name, "Dune (phone)")
+      assert.strictEqual((yield* Reads.get(dune.id)).name, "Dune (phone)")
 
       yield* commit(events.typeSupertypeChanged({ id: books.id, supertypeId: media.id, ...by(evening, "phone") }))
       yield* commit(events.typeSupertypeChanged({ id: books.id, supertypeId: resources.id, ...by(morning, "laptop") }))
-      assert.strictEqual((yield* lake.get(books.id)).supertypeId, media.id)
+      assert.strictEqual((yield* Reads.get(books.id)).supertypeId, media.id)
 
       yield* commit(events.objectTrashed({ id: dune.id, ...by(evening, "phone") }))
       yield* commit(events.objectRestored({ id: dune.id, ...by(morning, "laptop") }))
-      assert.isTrue((yield* lake.get(dune.id)).trashed)
+      assert.isTrue((yield* Reads.get(dune.id)).trashed)
 
       // Same time on two devices: the device ID decides.
       yield* commit(events.objectRenamed({ id: dune.id, name: "from b", ...by(evening + 1, "b") }))
       yield* commit(events.objectRenamed({ id: dune.id, name: "from a", ...by(evening + 1, "a") }))
-      assert.strictEqual((yield* lake.get(dune.id)).name, "from b")
+      assert.strictEqual((yield* Reads.get(dune.id)).name, "from b")
     })))
 
   it.live("keeps the later order key on each side", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const { properties: [author], relationClass } = yield* lake.createRelationClass({
+      const { properties: [author], relationClass } = yield* RelationClasses.create({
         name: "authorship",
         places: [{ name: "Author" }, { name: "Books" }]
       })
-      const dune = yield* lake.createObject({ name: "Dune" })
-      const herbert = yield* lake.createObject({ name: "Frank Herbert" })
-      const relation = yield* lake.link({ relationClassId: relationClass.id, objectIds: [herbert.id, dune.id] })
+      const dune = yield* Objects.create({ name: "Dune" })
+      const herbert = yield* Objects.create({ name: "Frank Herbert" })
+      const relation = yield* Relations.link({ relationClassId: relationClass.id, objectIds: [herbert.id, dune.id] })
       yield* commit(events.relationMoved({ id: relation.id, place: 0, order: "a7", ...by(4_000_000_000_002, "phone") }))
       yield* commit(events.relationMoved({ id: relation.id, place: 0, order: "a5", ...by(4_000_000_000_001, "laptop") }))
       assert.strictEqual(yield* orderKey(relation.id, 0), "a7")
@@ -145,17 +143,16 @@ describe("The later change wins", () => {
 
   it.live("keeps a removed type removed when an older add arrives later", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const books = yield* lake.createType({ name: "books" })
-      const films = yield* lake.createType({ name: "films" })
-      const dune = yield* lake.createObject({ name: "Dune", typeId: books.id })
-      yield* lake.addType({ id: dune.id, typeId: films.id })
+      const books = yield* Types.create({ name: "books" })
+      const films = yield* Types.create({ name: "films" })
+      const dune = yield* Objects.create({ name: "Dune", typeId: books.id })
+      yield* Objects.addType({ id: dune.id, typeId: films.id })
       yield* commit(events.objectTypeRemoved({ id: dune.id, typeId: films.id, ...by(4_000_000_000_002, "phone") }))
       yield* commit(events.objectTypeAdded({ id: dune.id, typeId: films.id, order: "a9", ...by(4_000_000_000_001, "laptop") }))
-      assert.deepStrictEqual((yield* lake.get(dune.id)).typeIds, [books.id])
+      assert.deepStrictEqual((yield* Reads.get(dune.id)).typeIds, [books.id])
       // A later add brings it back.
       yield* commit(events.objectTypeAdded({ id: dune.id, typeId: films.id, order: "a9", ...by(4_000_000_000_003, "laptop") }))
-      assert.deepStrictEqual((yield* lake.get(dune.id)).typeIds, [books.id, films.id])
+      assert.deepStrictEqual((yield* Reads.get(dune.id)).typeIds, [books.id, films.id])
     })))
 
   // A device whose clock runs ahead stamps its changes far in the future. This
@@ -163,12 +160,11 @@ describe("The later change wins", () => {
   // timestamp it has seen.
   it.live("lets a change made here win over a stored change from a clock that runs ahead", () =>
     inMemory(Effect.gen(function*() {
-      const lake = yield* Lake
-      const dune = yield* lake.createObject({ name: "Dune" })
+      const dune = yield* Objects.create({ name: "Dune" })
       yield* commit(events.objectRenamed({ id: dune.id, name: "from the future", ...remote(1) }))
-      assert.strictEqual((yield* lake.rename({ id: dune.id, name: "Dune" })).name, "Dune")
-      yield* lake.trash({ id: dune.id })
-      assert.isTrue((yield* lake.get(dune.id)).trashed)
+      assert.strictEqual((yield* Objects.rename({ id: dune.id, name: "Dune" })).name, "Dune")
+      yield* Objects.trash({ id: dune.id })
+      assert.isTrue((yield* Reads.get(dune.id)).trashed)
     })))
 })
 
@@ -228,8 +224,7 @@ describe("Order of arrival", () => {
         inMemory(Effect.gen(function*() {
           yield* commit(...shared)
           for (const event of order) yield* commit(event)
-          const lake = yield* Lake
-          return { rows: yield* allRows, dune: yield* lake.get(ids.dune), r1: yield* lake.get(r1) }
+          return { rows: yield* allRows, dune: yield* Reads.get(ids.dune), r1: yield* Reads.get(r1) }
         })), { concurrency: 8 })
       for (const result of results.slice(1)) assert.deepStrictEqual(result.rows, results[0]!.rows)
       const { dune, r1: first } = results[0]!

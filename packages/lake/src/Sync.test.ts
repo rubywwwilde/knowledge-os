@@ -8,8 +8,9 @@ import { makeAdapter } from "@livestore/adapter-node"
 import { IsOfflineError, type SyncBackend } from "@livestore/common"
 import { makeMockSyncBackend, type MockSyncBackend } from "@livestore/common/sync"
 import { Duration, Effect, Layer, Schedule, Stream, SubscriptionRef } from "effect"
-import { Lake } from "./Lake.ts"
 import { allRows, lakeOn, type Provided } from "./testing.ts"
+import { Objects } from "./operations/index.ts"
+import { Reads } from "./queries/index.ts"
 
 // A device on `backend` that can go offline by itself. While it is offline,
 // its pushes fail as a real connection's would, and the events it would pull
@@ -57,16 +58,16 @@ describe("Sync", () => {
       // rebases its own onto the first one's.
       const laptop = yield* device(backend, "laptop")
       const phone = yield* device(backend, "phone")
-      const nameOn = (on: typeof laptop, id: string) => on.run(Lake.use((lake) => lake.get(id)).pipe(Effect.map((object) => object.name)))
+      const nameOn = (on: typeof laptop, id: string) => on.run(Reads.get(id).pipe(Effect.map((object) => object.name)))
 
-      const dune = yield* laptop.run(Lake.use((lake) => lake.createObject({ name: "Dune" })))
-      yield* eventually(phone.run(Lake.use((lake) => lake.get(dune.id))).pipe(Effect.as(true), Effect.orElseSucceed(() => false)))
+      const dune = yield* laptop.run(Objects.create({ name: "Dune" }))
+      yield* eventually(phone.run(Reads.get(dune.id)).pipe(Effect.as(true), Effect.orElseSucceed(() => false)))
 
       yield* laptop.online(false)
-      yield* laptop.run(Lake.use((lake) => lake.rename({ id: dune.id, name: "Dune (laptop)" })))
+      yield* laptop.run(Objects.rename({ id: dune.id, name: "Dune (laptop)" }))
       // A later millisecond, so the phone's clock is ahead of the laptop's.
       yield* Effect.sleep(Duration.millis(5))
-      yield* phone.run(Lake.use((lake) => lake.rename({ id: dune.id, name: "Dune (phone)" })))
+      yield* phone.run(Objects.rename({ id: dune.id, name: "Dune (phone)" }))
       assert.strictEqual(yield* nameOn(laptop, dune.id), "Dune (laptop)")
 
       yield* laptop.online(true)

@@ -7,7 +7,7 @@ import type { TypeId } from "./schema.ts"
 import { A, type RouteSectionProps, useLocation } from "@solidjs/router"
 import { Brain, ChevronRight, LibraryBig, Pickaxe } from "lucide-solid"
 import { For, type JSX, Match, Show, Switch } from "solid-js"
-import { lakeFailure, lakeInMemory, lakeReady } from "./lake.ts"
+import { lakeFailure, lakeInMemory, lakeReady, lakeStopped } from "./lake/runtime.ts"
 import { nameOf, objectById } from "./objects.ts"
 import { isLibraryPath, LIBRARY_PATH, objectIdInPath, typeIdInPath, typePath } from "./paths.ts"
 import { subtypesOf, typeById } from "./schema.ts"
@@ -206,6 +206,13 @@ function LakeGate(props: { readonly children: JSX.Element }) {
         )}
       </Match>
       <Match when={lakeReady()}>
+        <Show when={lakeStopped()}>
+          {(message) => (
+            <div role="alert" class="kos-alert">
+              <p>{message()}</p>
+            </div>
+          )}
+        </Show>
         <Show when={lakeInMemory()}>
           <div role="alert" class="kos-alert">
             <p>This browser isn't saving the Knowledge Lake, as in a private window. Everything here is lost when the page reloads.</p>

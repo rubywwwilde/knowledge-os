@@ -1,0 +1,110 @@
+// The Knowledge Lake in this browser. The browser keeps its own copy of the history and the
+// tables (packages/lake on LiveStore) and syncs it through the server (worker.ts). Clearing the
+// site's data deletes this copy and the changes it hasn't sent yet.
+//
+// Operations run synchronously here: in the browser an operation returns once its events are in
+// this tab's tables, without waiting for the disk (packages/lake, `Durability`), so a key press
+// is handled before the next one. LiveStore warns before the page is left while events are still
+// on their way to the disk.
+import * as BrowserCrypto from "@effect/platform-browser/BrowserCrypto"
+import { Caller, owner } from "@knowledge-os/lake/Caller"
+import * as LakeStore from "@knowledge-os/lake/LakeStore"
+import type { Lake } from "@knowledge-os/lake/operations"
+import { makePersistedAdapter } from "@livestore/adapter-web"
+import LiveStoreSharedWorker from "@livestore/adapter-web/shared-worker?sharedworker"
+import { Effect, Layer, ManagedRuntime, Predicate } from "effect"
+import { batch, createSignal } from "solid-js"
+import { schema } from "./schema.ts"
+import LakeWorker from "./worker.ts?worker"
+
+const adapter = makePersistedAdapter({
+  storage: { type: "opfs" },
+  worker: LakeWorker,
+  sharedWorker: LiveStoreSharedWorker
+})
+
+// Every change made here comes from the web app, on the owner's behalf.
+const webApp = Layer.succeed(Caller, { channel: "ui", client: null, person: owner })
+
+// What the screen commands' handlers can use.
+export type Services = Lake | LakeStore.LakeStore | Caller
+
+const runtime = ManagedRuntime.make(
+  LakeStore.layer(adapter, { durability: "local", schema, batchUpdates: batch }).pipe(
+    Layer.provide(BrowserCrypto.layer),
+    Layer.merge(webApp)
+  )
+)
+
+type LakeState =
+  | { readonly state: "starting" }
+  // `persisted` is false when the browser offers no private file system, as in a private
+  // window: LiveStore then keeps everything in memory, and a reload loses it.
+  | { readonly state: "ready"; readonly persisted: boolean }
+  | { readonly state: "failed"; readonly message: string }
+  // The store stopped after it opened, so changes made from now on aren't saved.
+  | { readonly state: "stopped"; readonly message: string }
+
+const [state, setState] = createSignal<LakeState>({ state: "starting" })
+
+export const lakeReady = (): boolean => {
+  const current = state().state
+  return current === "ready" || current === "stopped"
+}
+
+// The reason this browser couldn't open the Lake, otherwise undefined.
+export const lakeFailure = (): string | undefined => {
+  const current = state()
+  return current.state === "failed" ? current.message : undefined
+}
+
+// Why this browser stopped saving changes to the Lake, otherwise undefined.
+export const lakeStopped = (): string | undefined => {
+  const current = state()
+  return current.state === "stopped" ? current.message : undefined
+}
+
+export const lakeInMemory = (): boolean => {
+  const current = state()
+  return current.state === "ready" && !current.persisted
+}
+
+let opened: LakeStore.LakeStore["Service"] | undefined
+
+// The open Lake. Call it only once the Lake is ready (Layout draws the pages only then).
+export const lake = (): LakeStore.LakeStore["Service"] => {
+  if (opened === undefined) throw new Error("The Lake isn't open yet")
+  return opened
+}
+
+// What a stopped store says about why, for people.
+const whyStopped = (stopped: LakeStore.Stopped): string => {
+  const tag = Predicate.hasProperty(stopped, "_tag") ? String(stopped._tag) : ""
+  if (tag.includes("BackendIdMismatch")) {
+    return "The server's history was replaced, so this browser stopped syncing. Its changes are kept; clear the site's data to sync again."
+  }
+  const detail = Predicate.hasProperty(stopped, "message") ? String(stopped.message) : tag
+  return `This browser stopped saving the Knowledge Lake${detail === "" ? "" : ` (${detail})`}. Changes made from now on aren't saved; reload the page.`
+}
+
+void runtime.runPromise(Effect.gen(function*() {
+  return yield* LakeStore.LakeStore
+})).then(
+  (store) => {
+    opened = store
+    setState({ state: "ready", persisted: store.persisted })
+    void runtime.runPromise(store.stopped).then((stopped) => {
+      console.error("The Lake stopped", stopped)
+      setState({ state: "stopped", message: whyStopped(stopped) })
+    })
+  },
+  (error: unknown) => {
+    console.error(error)
+    setState({ state: "failed", message: error instanceof Error ? error.message : String(error) })
+  }
+)
+
+// Runs `effect` on the Lake at once and returns how it ended. It must not wait for anything: an
+// operation in the browser is synchronous, so an effect that would wait ends as a defect.
+export const runNow = <A, E>(effect: Effect.Effect<A, E, Services>) =>
+  runtime.runSyncExit(effect.pipe(Effect.withSpan("web.runNow")))

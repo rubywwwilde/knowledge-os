@@ -1,13 +1,14 @@
 // The Lake page, a type's page with its tabs, and the not-found page. The Library, where types are created, is
 // in src/library.tsx. A type is renamed in place in either (src/inlineText.tsx).
-import type { LakeObject } from "@knowledge-os/lake/Lake"
+import * as Queries from "@knowledge-os/lake/queries"
+import type { LakeObject } from "@knowledge-os/lake/queries"
 import type { Type } from "./schema.ts"
 import { A, type RouteSectionProps, useParams } from "@solidjs/router"
 import { CircleArrowRight, List, Plus, Search, Settings, Type as TextIcon } from "lucide-solid"
 import { createMemo, createSignal, For, type JSX, Show } from "solid-js"
 import { type ColumnSpec, createDataTable, DataTableView, focusFromCell, RowCells } from "./dataTable.tsx"
 import { FieldValues, TypeProperties } from "./fields.tsx"
-import { read } from "./lake.ts"
+import { live } from "./lake/live.ts"
 import { kindIcon } from "./typeMarks.tsx"
 import { createObject, nameOf, objectById, renameObject, type ValueKind, valueKindOf } from "./objects.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
@@ -109,7 +110,7 @@ export function TypePage(props: RouteSectionProps) {
               <A href={typePath(type().id)} end class="kos-segment kos-tab" activeClass="kos-segment-on" inactiveClass="">
                 <List size={15} aria-hidden="true" />
                 Objects
-                <span class="kos-count">{read((lake) => lake.elementsOf(type().id))?.length ?? 0}</span>
+                <span class="kos-count">{live(Queries.elementsOf, type().id).length}</span>
               </A>
               <A
                 href={typeSettingsPath(type().id)}
@@ -174,8 +175,9 @@ function TypeTitle(props: { readonly type: Type }) {
 // with the cursor in it; naming the row creates the object with this type, and Escape or an
 // empty name takes the row away (docs/model.md, "Inline editing").
 function ObjectList(props: { readonly type: Type; readonly descendants: ReadonlyArray<Type> }): JSX.Element {
-  const objects = createMemo(() => read((lake) => lake.elementsOf(props.type.id)) ?? [])
-  const fields = () => read((lake) => lake.fieldsOf(props.type.id)) ?? []
+  // A memo, so the rows stay subscribed: TanStack reads them outside Solid's tracking.
+  const objects = createMemo(() => live(Queries.elementsOf, props.type.id))
+  const fields = () => live(Queries.fieldsOf, props.type.id)
   const data = createDataTable<LakeObject>({
     rows: objects,
     rowId: (object) => object.id,
@@ -237,7 +239,7 @@ const fieldColumn = (propertyId: string, name: string): ColumnSpec<LakeObject> =
 }
 
 const sortValueOf = (objectId: string, propertyId: string, kind: ValueKind): string | number | undefined => {
-  const values = read((lake) => lake.valuesOf(objectId))?.fields
+  const values = live(Queries.valuesOf, objectId)?.fields
     .find((entry) => entry.property.id === propertyId)?.values ?? []
   if (values.length === 0) return undefined
   if (kind === "numbers") return Number(values[0]?.object.name)
@@ -246,7 +248,7 @@ const sortValueOf = (objectId: string, propertyId: string, kind: ValueKind): str
 
 // An object's row. Its values are read once for all its cells.
 function ObjectRow(props: { readonly id: string; readonly columns: () => ReadonlyArray<string> }): JSX.Element {
-  const values = createMemo(() => read((lake) => lake.valuesOf(props.id)))
+  const values = () => live(Queries.valuesOf, props.id)
   const entry = (propertyId: string) => values()?.fields.find((each) => each.property.id === propertyId)
   return (
     <tr class="kos-row">

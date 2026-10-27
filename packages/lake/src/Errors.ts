@@ -5,7 +5,11 @@ import { Schema } from "effect"
 export class ObjectNotFound extends Schema.TaggedError<ObjectNotFound>()("ObjectNotFound", {
   message: Schema.String,
   id: Schema.String
-}) {}
+}) {
+  static of(id: string): ObjectNotFound {
+    return new ObjectNotFound({ id, message: `No object has the ID ${id}.` })
+  }
+}
 
 export class InvalidName extends Schema.TaggedError<InvalidName>()("InvalidName", {
   message: Schema.String,

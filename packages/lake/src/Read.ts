@@ -1,13 +1,14 @@
-// Synchronous reads of this device's tables. The operations in Lake.ts use them
-// for their checks before commit and for the reads they offer.
+// Synchronous reads of this device's tables, and the rules for reading what a merge left behind
+// (`liveTypes`, `lineage`). The operations use them for their checks before commit, and the
+// queries (queries/) for what the web app and MCP show, so the rules are in one place.
+import type { LiveStoreSchema, Store as LiveStore } from "@livestore/livestore"
 import { Schema } from "effect"
 import { fromKey, type Timestamp } from "./Hlc.ts"
-import type { LakeStore } from "./LakeStore.ts"
 import { byKey, byOrder, compare } from "./Order.ts"
 import { objects, objectTypes, type ObjectRow, type ObjectTypeRow, places, relationEndId, relationEnds } from "./Schema.ts"
 import { isSystemObject, SystemPropertyId, SystemTypeId } from "./SystemObjects.ts"
 
-type Store = LakeStore["Service"]["store"]
+type Store = Pick<LiveStore<LiveStoreSchema>, "query">
 
 // An object with its types, in their order.
 export type LakeObject = ObjectRow & { readonly typeIds: ReadonlyArray<string> }
@@ -214,6 +215,10 @@ export const makeRead = (store: Store) => {
     return values
   }
 
+  // The values of one property shown on an object, in order.
+  const valuesOfProperty = (objectId: string, propertyId: string): Array<Value> =>
+    valuesByProperty(objectId).get(propertyId) ?? []
+
   // For each property, when the earliest relation that has the object in the
   // place opposite the property was created, trash included.
   const firstRelationTimes = (objectId: string): Map<string, string> => {
@@ -345,6 +350,7 @@ export const makeRead = (store: Store) => {
     endsOf,
     fieldsOf,
     valuesOf,
+    valuesOfProperty,
     siblings,
     elementsOf
   }
