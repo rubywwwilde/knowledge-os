@@ -2,7 +2,7 @@
 
 How Knowledge OS is put together, and why. The words for what the app holds (object, type, property, value) are the ones in [model.md](model.md); the events are in [events.md](events.md), the MCP tools in [mcp-schema.md](mcp-schema.md).
 
-The shape is teloi's (Ruby's earlier LiveStore and Solid app, `~/projects/teloi`, `docs/web-architecture.md`), adapted to what Knowledge OS has and teloi doesn't: MCP, and a server with its own copy of the Lake. It came in with MAR-138.
+The shape is teloi's (Ruby's earlier LiveStore and Solid app, described in its `docs/web-architecture.md`), adapted to what Knowledge OS has and teloi doesn't: MCP, and a server with its own copy of the Lake. It came in with MAR-138.
 
 ```
 key or click → KeyEventBus → CommandBus (screen command)

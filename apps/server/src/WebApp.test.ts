@@ -33,7 +33,7 @@ const build = Effect.gen(function*() {
 // ALLOWED_HOST can't change a test.
 const config = (env: Record<string, string>) => ConfigProvider.layer(ConfigProvider.fromUnknown(env))
 
-const allowedHost = "mnemosyne.example"
+const allowedHost = "knowledge.example"
 
 // A route the pages must not take over, as `/sync` and `/mcp` are. The real ones run
 // further down, on a real server.

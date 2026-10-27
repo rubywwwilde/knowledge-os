@@ -31,11 +31,11 @@ A web page open in your browser can still send requests to `127.0.0.1`, so the s
 To use the development web app on another device, such as an iPhone, the Mac shares it through Tailscale Serve: a private `https` address that only devices signed in to your Tailscale account can reach. Safari keeps the Lake on the device only for an `https` address, so plain `http://192.168.…` would leave the iPhone with a copy in memory.
 
 1. Sign in to Tailscale on the Mac and on the iPhone, with the same account.
-2. On the Mac, run `tailscale serve --bg http://localhost:5173`. It prints the address, such as `https://ruby-mbp.tail1234.ts.net`. `tailscale serve status` shows it again.
+2. On the Mac, run `tailscale serve --bg http://localhost:5173`. It prints the address, such as `https://mac-name.tail1234.ts.net`. `tailscale serve status` shows it again.
 3. Start Knowledge OS with that name, without `https://`, in `ALLOWED_HOST`:
 
    ```sh
-   ALLOWED_HOST=ruby-mbp.tail1234.ts.net pnpm dev
+   ALLOWED_HOST=mac-name.tail1234.ts.net pnpm dev
    ```
 
 4. Open the address on the iPhone.
