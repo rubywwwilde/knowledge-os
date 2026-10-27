@@ -1,0 +1,199 @@
+# Deployment
+
+How to run an installed copy of Knowledge OS for daily use on a Mac that is always on, separate from the development setup in [development.md](development.md). The installed copy has its own clone of the repository at one commit, its own data outside the repository, and changes only when its owner updates it.
+
+## Before you start: who can reach it
+
+Knowledge OS has no sign-in yet. Whoever reaches its address can read and change everything in the Lake, and call the MCP tools. So the address must be reachable only by the owner's devices. Don't expose it to the internet.
+
+A name that resolves only inside a private network is not enough on its own: anyone who knows the Mac's public IP can still connect to an open port. What keeps others out is where the proxy listens. Either it listens on `127.0.0.1` and a private network such as Tailscale passes connections on to it (Tailscale Serve does this), or it listens only on the Mac's address in that private network. See "HTTPS and the reverse proxy" below.
+
+The server itself listens on `127.0.0.1` only and answers only requests addressed to `localhost`, `127.0.0.1`, `[::1]` or the one name in `ALLOWED_HOST` (`apps/server/src/LocalOnly.ts`). A reverse proxy on the same Mac carries requests from the other devices to it.
+
+## What runs
+
+One server process answers everything on one port:
+
+- the built web app, from `WEB_DIR` (`apps/server/src/WebApp.ts`)
+- `/sync`, a WebSocket through which every browser syncs its copy of the Lake
+- `/mcp`, the MCP endpoint for agents such as Claude Code
+
+The server runs its TypeScript directly with Node, without a build step. Only the web app is built.
+
+| Variable | What it is | Example |
+|---|---|---|
+| `PORT` | The port on `127.0.0.1` | `8100` |
+| `DATA_DIR` | The sync history and the server's copy of the Lake | `/Users/<user>/Library/Application Support/Knowledge OS` |
+| `WEB_DIR` | The build of the web app | `/Users/<user>/Applications/knowledge-os/apps/web/dist` |
+| `ALLOWED_HOST` | The name the other devices use, without `https://` | `knowledge.example.com` |
+
+All paths must be absolute: launchd doesn't expand `~`.
+
+## Install
+
+The commands in this document are for bash or zsh. If the Mac's login shell is another one, such as fish, run `bash` first.
+
+### Node and pnpm
+
+Knowledge OS needs the Node major that `engines.node` in `package.json` names. If the Mac's default Node is older, or other services rely on it, give Knowledge OS its own Node instead of upgrading the shared one.
+
+Homebrew's versioned formula, such as `node@24`, installs next to the default Node but shares Homebrew's libraries with it (`libuv`, `simdjson`, `sqlite` and others). Installing it can upgrade those libraries under the Node that is already there. Node's official build for macOS links against no Homebrew library, so it can't break anything else:
+
+```sh
+V=v24.x.y   # the latest 24.x from https://nodejs.org/dist/
+D=~/.local/share/knowledge-os
+mkdir -p $D/downloads && cd $D/downloads
+curl -fsSLO https://nodejs.org/dist/$V/node-$V-darwin-arm64.tar.gz
+curl -fsSLO https://nodejs.org/dist/$V/SHASUMS256.txt
+grep " node-$V-darwin-arm64.tar.gz\$" SHASUMS256.txt | shasum -a 256 -c -
+tar -xzf node-$V-darwin-arm64.tar.gz -C $D
+ln -sfn node-$V-darwin-arm64 $D/node
+```
+
+pnpm comes through Corepack, which uses the version in `package.json`. The build scripts call `pnpm` by name, so it has to be on `PATH`:
+
+```sh
+export PATH=$D/bin:$D/node/bin:$PATH
+export COREPACK_HOME=$D/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+mkdir -p $D/bin && corepack enable pnpm --install-directory $D/bin
+```
+
+The commands below assume this `PATH` and `COREPACK_HOME`.
+
+### The app
+
+```sh
+git clone <repository URL> ~/Applications/knowledge-os
+cd ~/Applications/knowledge-os
+git checkout <commit>
+pnpm install --frozen-lockfile
+pnpm build
+```
+
+### The LaunchAgent
+
+A LaunchAgent starts the server when the user's session starts (`RunAtLoad`) and starts it again whenever it stops (`KeepAlive`). Save this as `~/Library/LaunchAgents/<label>.plist`, with your own label, user name and host name:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.knowledge-os</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/USER/.local/share/knowledge-os/node/bin/node</string>
+    <string>apps/server/src/main.ts</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/USER/Applications/knowledge-os</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PORT</key>
+    <string>8100</string>
+    <key>DATA_DIR</key>
+    <string>/Users/USER/Library/Application Support/Knowledge OS</string>
+    <key>WEB_DIR</key>
+    <string>/Users/USER/Applications/knowledge-os/apps/web/dist</string>
+    <key>ALLOWED_HOST</key>
+    <string>knowledge.example.com</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/USER/Library/Logs/Knowledge OS/server.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/USER/Library/Logs/Knowledge OS/server.log</string>
+</dict>
+</plist>
+```
+
+Create the log folder, then load the agent:
+
+```sh
+mkdir -p ~/Library/Logs/Knowledge\ OS
+plutil -lint ~/Library/LaunchAgents/<label>.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist
+```
+
+The server creates `DATA_DIR` on first start. It refuses to start when `WEB_DIR` holds no `index.html`, and the log says why.
+
+### Check it before the other devices use it
+
+On the Mac, `curl -s -o /dev/null -w "%{http_code}\n" -H "accept: text/html" http://127.0.0.1:8100/` prints 200. From another machine, an SSH tunnel (`ssh -L 8100:127.0.0.1:8100 <mac>`) lets you open `http://localhost:8100` and try the pages, sync between two browser profiles, and MCP before any address points at the server.
+
+Changes made during this check stay in the history. To start empty, stop the agent with `launchctl bootout gui/$(id -u)/<label>`, delete `DATA_DIR`, and load the agent again. Then clear the site data of every browser that synced during the check: a browser that synced with the old history stops syncing until its copy is cleared ([development.md](development.md), "Data").
+
+### HTTPS and the reverse proxy
+
+The other devices need an `https` address: Safari keeps the Lake on the device only for `https`, and a plain `http` address leaves it with a copy in memory. Put a reverse proxy on the same Mac in front of the server. It must:
+
+- end HTTPS with a certificate the devices trust
+- keep the request's `Host` header, so the server sees the name in `ALLOWED_HOST`
+- pass WebSocket connections on, for `/sync`
+
+It must also accept connections only from the private network ("Before you start" above). Two setups do all of this.
+
+**Tailscale Serve alone.** `tailscale serve --bg http://127.0.0.1:8100` gives the server an `https` address under the Mac's Tailscale name, such as `mac-name.tail1234.ts.net`, with a certificate Tailscale provides. Only devices in the same Tailscale network reach it. Put that name in `ALLOWED_HOST`. This is the simplest setup and the one development uses ([development.md](development.md), "Other devices").
+
+**Your own domain.** For a name of your own, such as `knowledge.example.com`, point its DNS at the Mac's Tailscale address, let Tailscale Serve pass TCP port 443 on to a reverse proxy on `127.0.0.1`, and let the proxy end HTTPS. Let's Encrypt's usual challenges need the name to be reachable from the internet, which a private name isn't, so the certificate has to come through the DNS challenge. With Caddy that takes a build with your DNS provider's module and an API token for that provider:
+
+```
+{
+  default_bind 127.0.0.1
+  https_port 9443
+  auto_https disable_redirects
+}
+
+knowledge.example.com {
+  tls {
+    dns <provider> {env.DNS_API_TOKEN}
+  }
+  reverse_proxy 127.0.0.1:8100
+}
+```
+
+Caddy keeps the `Host` header and passes WebSockets on by default. Keep the API token out of the Caddyfile and out of any repository.
+
+## After a crash or a restart
+
+If the server stops, launchd starts it again within seconds.
+
+A LaunchAgent runs only inside a user's session, so after a restart the server, and a reverse proxy or VPN running as LaunchAgents, start only once that user is logged in. For a Mac that should come back on its own after a power cut, turn on automatic login for that user. macOS doesn't allow automatic login while FileVault is on, so this means choosing between the two: with FileVault on, the Mac waits at the password screen after every restart until someone logs in at the machine. A planned restart can skip that once with `sudo fdesetup authrestart`.
+
+Check the result with a real restart.
+
+## Update
+
+An update installs one commit of `main`. Write down the running commit first, as the way back:
+
+```sh
+cd ~/Applications/knowledge-os
+git log --oneline -1                       # the running commit
+git fetch && git checkout <commit>
+pnpm install --frozen-lockfile && pnpm build
+launchctl kickstart -k gui/$(id -u)/<label>
+```
+
+The server restarts in a few seconds. Every device loads the new version the next time it reloads the page, because the server asks browsers to check every file for changes.
+
+## Going back
+
+Run the update with the commit written down before it.
+
+The data stays as it is. A newer version may have written events that the older one can't read, and then the older one can't load the history. For a safe way back, stop the server before the update and copy `DATA_DIR`. Going back then means the older commit plus that copy, and every change made after the update is lost.
+
+## A new device
+
+The first time a device opens the app, it downloads the whole history. Let it finish before reloading. A reload in the middle can leave that device's copy empty for good (MAR-137).
+
+Agents connect to `/mcp` on the same address, for example Claude Code:
+
+```sh
+claude mcp add --scope user --transport http knowledge-os https://knowledge.example.com/mcp
+```
+
+The endpoint refuses requests that carry an `Origin` header, so command-line and desktop clients work and web pages don't ([mcp-schema.md](mcp-schema.md) describes the tools).
