@@ -74,6 +74,29 @@ const latestStampQuery = `SELECT max(at) AS at FROM (${
 })`
 const LatestStamp = Schema.Array(Schema.Struct({ at: Schema.NullOr(Schema.String) }))
 
+// The objects in place 0 linked to `objectId` in place 1 by relations of `relationClassId` that
+// show (Read, `shownRelations`): neither the relation nor its class is in the trash. One query
+// for a read the web app makes for every row on a page, such as a property's expected types.
+const linkedInPlace0Query = `SELECT e0."objectId" AS "objectId", e0."order" AS "order", e0."relationId" AS "relationId"
+  FROM relation_ends e1
+  JOIN relation_ends e0 ON e0."relationId" = e1."relationId" AND e0.place = 0
+  JOIN objects r ON r.id = e1."relationId" AND r.trashed = 0
+  JOIN object_types t ON t."objectId" = e1."relationId" AND t."typeId" = $relationClassId AND t.removed = 0
+  JOIN objects c ON c.id = $relationClassId AND c.trashed = 0
+  WHERE e1."objectId" = $objectId AND e1.place = 1`
+const LinkedRows = Schema.Array(Schema.Struct({ objectId: Schema.String, order: Schema.String, relationId: Schema.String }))
+
+// An object with a name, as a list of names shows it.
+export interface Named {
+  readonly id: string
+  readonly name: string
+}
+
+// A type, as the type tree shows it.
+export interface TypeRow extends Named {
+  readonly supertypeId: string | null
+}
+
 export const makeRead = (store: Store) => {
   const withTypes = (rows: ReadonlyArray<ObjectRow>): Array<LakeObject> => {
     if (rows.length === 0) return []
@@ -100,6 +123,12 @@ export const makeRead = (store: Store) => {
   const findAll = (ids: Iterable<string>): Map<string, LakeObject> =>
     new Map(withTypes(store.query(objects.where("id", "IN", [...new Set(ids)]))).map((object) => [object.id, object]))
 
+  // The IDs of the objects in place 0 linked to `objectId` (see `linkedInPlace0Query`), in order.
+  const linkedInPlace0 = (relationClassId: string, objectId: string): Array<string> =>
+    [...store.query({ query: linkedInPlace0Query, bindValues: { relationClassId, objectId }, schema: LinkedRows })]
+      .sort(byOrder)
+      .map((row) => row.objectId)
+
   // Whether every one of the object's types is removed, so it shows only the
   // type removed last (see `liveTypes`).
   const keepsOnlyRemovedType = (objectId: string): boolean => {
@@ -116,8 +145,17 @@ export const makeRead = (store: Store) => {
     store.query(objectTypes.where({ objectId })).map((row) => row.order)
 
   // Every type's direct supertype. `#object` has none and isn't in the map.
+  // Nearly every rule asks for it, so a Read reads it once: each query run and
+  // each operation gets its own Read, and an operation forgets it once it has
+  // committed (`forget`), so it is never older than the tables.
+  let supertypes: Map<string, string | null> | undefined
   const directSupertypes = () =>
-    new Map(store.query(objects.where("supertypeId", "!=", null)).map((row) => [row.id, row.supertypeId]))
+    supertypes ??= new Map(
+      store.query(objects.select("id", "supertypeId").where("supertypeId", "!=", null)).map((row) => [row.id, row.supertypeId])
+    )
+  const forget = () => {
+    supertypes = undefined
+  }
 
   // A type and its supertypes, nearest first. A merge of two offline moves can
   // make a loop (docs/events.md, "What a merge can break"), so the walk stops at
@@ -307,6 +345,27 @@ export const makeRead = (store: Store) => {
     }).sort(byOrder)
   }
 
+  // The types people made: every type under `#thing` (see `isThingType`), trash left out, in
+  // creation order. Only types have a direct supertype, so they are the objects in that map.
+  const thingTypes = (): Array<TypeRow> => {
+    const ids = [...directSupertypes().keys()].filter((id) => !isSystemObject(id) && isThingType(id))
+    return store.query(objects.select("id", "name", "supertypeId", "trashed", "createdAt").where("id", "IN", ids))
+      .filter((type) => !type.trashed)
+      .sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id))
+      .map((type) => ({ id: type.id, name: type.name, supertypeId: type.supertypeId }))
+  }
+
+  // The properties people made, trash left out, in creation order. A property's type is always
+  // `#property` itself (Schema.ts, a relation class's places), so its rows in `object_types` find
+  // them all.
+  const propertyNames = (): Array<Named> => {
+    const ids = store.query(objectTypes.select("objectId").where({ typeId: SystemTypeId.property, removed: false }))
+    return store.query(objects.select("id", "name", "trashed", "createdAt").where("id", "IN", ids))
+      .filter((property) => !property.trashed && !isSystemObject(property.id))
+      .sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id))
+      .map((property) => ({ id: property.id, name: property.name }))
+  }
+
   // The objects of a type and of its subtypes, trash left out, in creation
   // order. Relations are left out unless the type is `#relation` or under it.
   const elementsOf = (typeId: string): Array<LakeObject> => {
@@ -331,6 +390,7 @@ export const makeRead = (store: Store) => {
   }
 
   return {
+    forget,
     find,
     findAll,
     latestStamp,
@@ -351,6 +411,9 @@ export const makeRead = (store: Store) => {
     fieldsOf,
     valuesOf,
     valuesOfProperty,
+    linkedInPlace0,
+    thingTypes,
+    propertyNames,
     siblings,
     elementsOf
   }

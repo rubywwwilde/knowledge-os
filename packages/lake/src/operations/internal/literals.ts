@@ -2,7 +2,7 @@
 // device has commits nothing, and two devices that create the same one make one object.
 import { Effect } from "effect"
 import { InvalidValue } from "../../Errors.ts"
-import { draft, type Draft, type Lake } from "../../Lake.ts"
+import { draft, type Draft, type LakeService } from "../../Lake.ts"
 import type { Read } from "../../Read.ts"
 import { SystemTypeId } from "../../SystemObjects.ts"
 import { dateId, normalizeDate, normalizeNumber, numberId } from "../../Value.ts"
@@ -29,7 +29,7 @@ export const literalEvents = Effect.fnUntraced(function*(read: Read, kind: Liter
 
 // The operation's body for Values.number and Values.date.
 export const ensureLiteral = (kind: LiteralKind) =>
-  Effect.fnUntraced(function*(lake: Lake["Service"], input: { readonly value: string }) {
+  Effect.fnUntraced(function*(lake: LakeService, input: { readonly value: string }) {
     const made = yield* literalEvents(lake.read, kind, input.value)
     yield* lake.commit(...made.events)
     return yield* require(lake.read, made.id).pipe(Effect.orDie)

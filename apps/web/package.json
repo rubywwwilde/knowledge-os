@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "tsc --noEmit && tsc --noEmit -p e2e",
-    "test": "playwright test"
+    "test": "playwright test",
+    "perf": "playwright test -c playwright.perf.config.ts"
   },
   "dependencies": {
     "@effect/platform-browser": "catalog:",

@@ -112,6 +112,13 @@ const NoTracer = Layer.succeed(OtelTracer.OtelTracer, trace.getTracer("knowledge
 export interface Options {
   // When an operation returns (Lake.ts, `Durability`).
   readonly durability: Durability
+  // Whether this device creates the built-in objects it doesn't have when it boots (the default),
+  // or leaves that to the server and receives them by sync, as the web app does: a browser
+  // always opens the app from its server, whose copy of the Lake creates them first
+  // (apps/server/src/ServerLake.ts). Creating them in a browser that hasn't synced yet raced its
+  // first pull, and in LiveStore 0.5 a push the leader refused during that race could stay
+  // unsent until another device changed something.
+  readonly builtIns?: "create" | "receive" | undefined
   // The Lake's schema with the app's client documents (Schema.ts, `makeLakeSchema`); the Lake's
   // own by default.
   readonly schema?: LiveStoreSchema | undefined
@@ -129,23 +136,25 @@ const opened = (adapter: Adapter, options: Options) =>
       schema,
       storeId: firstSpaceId,
       adapter,
-      boot: (store) => createSystemObjects(store),
+      boot: (store) => options.builtIns === "receive" ? Effect.void : createSystemObjects(store),
       // Devtools would start a Vite server.
       disableDevtools: true,
       batchUpdates: options.batchUpdates ?? ((run) => run()),
       shutdownDeferred: shutdown
     })
-    const read = makeRead(store)
+    // Each run reads afresh (Read.ts keeps what it reads for the length of one run).
+    const run = <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A>, ...args: Args): A =>
+      query.run(makeRead(store), ...args)
     const live = <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A>, ...args: Args): LiveQueryDef<A> =>
       computed((get) => {
         get(lakeChanged)
-        return query.run(read, ...args)
+        return run(query, ...args)
       }, { label: query.name, deps: [query.name, ...args] })
     const lakeStore = LakeStore.of({
       clientId: store.clientId,
       sessionId: store.sessionId,
       persisted: store.storageMode === "persisted",
-      run: (query, ...args) => query.run(read, ...args),
+      run,
       live,
       read: (query) => store.query(query),
       subscribe: (query, onUpdate) => store.subscribe(query, onUpdate),

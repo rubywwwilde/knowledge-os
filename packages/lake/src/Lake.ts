@@ -29,11 +29,20 @@ export type Draft = EventInput extends infer E ? E extends { readonly name: infe
 export const draft = <N extends Draft["name"]>(name: N, args: Extract<Draft, { readonly name: N }>["args"]): Draft =>
   ({ name, args }) as Draft
 
-export class Lake extends Context.Service<Lake, {
-  // This device's tables, read synchronously, for the checks before a commit.
+// What an operation's body works with (operations/internal/operation.ts): a Read of its own for
+// the checks before its commit, `commit`, and new IDs.
+export interface LakeService {
   readonly read: Read
-  // Stamps the drafts and commits them as one commit (see `layer`).
+  // Stamps the drafts and commits them as one commit (see `Lake.layer`).
   readonly commit: (...drafts: ReadonlyArray<Draft>) => Effect.Effect<void, never, Caller>
+  readonly newId: Effect.Effect<string>
+}
+
+export class Lake extends Context.Service<Lake, {
+  // A Read of this device's tables, read synchronously. A Read keeps what nearly every rule asks
+  // for, so each operation takes a fresh one.
+  readonly makeRead: () => Read
+  readonly commit: LakeService["commit"]
   readonly newId: Effect.Effect<string>
   // Runs an operation alone: no other operation on this device can commit between its checks
   // and its own commit. Operations never call each other, so it is never taken twice.
@@ -45,7 +54,7 @@ export class Lake extends Context.Service<Lake, {
       Effect.gen(function*() {
         const store = yield* Store
         const crypto = yield* Crypto.Crypto
-        const read = makeRead(store)
+        const clockRead = makeRead(store)
         const writes = yield* Semaphore.make(1)
 
         // The hybrid logical clock (docs/events.md, "The clock"). The device ID
@@ -58,7 +67,7 @@ export class Lake extends Context.Service<Lake, {
         // clock runs ahead.
         const nextAt = Effect.gen(function*() {
           const now = yield* Clock.currentTimeMillis
-          const seen = read.latestStamp() ?? zero
+          const seen = clockRead.latestStamp() ?? zero
           return yield* Ref.modify(lastMade, (made) => {
             const at = tick(later(made, seen), now, device)
             return [at, at]
@@ -109,7 +118,7 @@ export class Lake extends Context.Service<Lake, {
         })
 
         return Lake.of({
-          read,
+          makeRead: () => makeRead(store),
           commit,
           newId: crypto.randomUUIDv7().pipe(Effect.orDie),
           exclusive: writes.withPermit
@@ -117,8 +126,6 @@ export class Lake extends Context.Service<Lake, {
       })
     )
 }
-
-export type LakeService = Lake["Service"]
 
 // Sync status heads are strings in LiveStore's notation. Only the global part
 // orders events across the leader boundary.

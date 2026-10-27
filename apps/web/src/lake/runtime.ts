@@ -10,18 +10,23 @@ import * as BrowserCrypto from "@effect/platform-browser/BrowserCrypto"
 import { Caller, owner } from "@knowledge-os/lake/Caller"
 import * as LakeStore from "@knowledge-os/lake/LakeStore"
 import type { Lake } from "@knowledge-os/lake/operations"
+import * as Queries from "@knowledge-os/lake/queries"
+import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { makePersistedAdapter } from "@livestore/adapter-web"
 import LiveStoreSharedWorker from "@livestore/adapter-web/shared-worker?sharedworker"
 import { Effect, Layer, ManagedRuntime, Predicate } from "effect"
 import { batch, createSignal } from "solid-js"
 import { schema } from "./schema.ts"
+import { claimSession } from "./session.ts"
 import LakeWorker from "./worker.ts?worker"
 
-const adapter = makePersistedAdapter({
-  storage: { type: "opfs" },
-  worker: LakeWorker,
-  sharedWorker: LiveStoreSharedWorker
-})
+// The Lake on this tab's own session (session.ts).
+const LakeLive = Layer.unwrap(Effect.promise(claimSession).pipe(Effect.map((sessionId) =>
+  LakeStore.layer(
+    makePersistedAdapter({ storage: { type: "opfs" }, worker: LakeWorker, sharedWorker: LiveStoreSharedWorker, sessionId }),
+    { durability: "local", builtIns: "receive", schema, batchUpdates: batch }
+  )
+)))
 
 // Every change made here comes from the web app, on the owner's behalf.
 const webApp = Layer.succeed(Caller, { channel: "ui", client: null, person: owner })
@@ -29,12 +34,7 @@ const webApp = Layer.succeed(Caller, { channel: "ui", client: null, person: owne
 // What the screen commands' handlers can use.
 export type Services = Lake | LakeStore.LakeStore | Caller
 
-const runtime = ManagedRuntime.make(
-  LakeStore.layer(adapter, { durability: "local", schema, batchUpdates: batch }).pipe(
-    Layer.provide(BrowserCrypto.layer),
-    Layer.merge(webApp)
-  )
-)
+const runtime = ManagedRuntime.make(LakeLive.pipe(Layer.provide(BrowserCrypto.layer), Layer.merge(webApp)))
 
 type LakeState =
   | { readonly state: "starting" }
@@ -92,7 +92,19 @@ void runtime.runPromise(Effect.gen(function*() {
 })).then(
   (store) => {
     opened = store
-    setState({ state: "ready", persisted: store.persisted })
+    // The built-in objects come from the server (packages/lake, LakeStore.ts, `builtIns`). A
+    // browser that has them opens at once; a new one waits for its first sync.
+    const ready = () => setState({ state: "ready", persisted: store.persisted })
+    const builtIn = store.live(Queries.object, SystemTypeId.object)
+    if (store.read(builtIn) !== undefined) ready()
+    else {
+      let stop: (() => void) | undefined
+      stop = store.subscribe(builtIn, (found) => {
+        if (found === undefined || state().state !== "starting") return
+        ready()
+        queueMicrotask(() => stop?.())
+      })
+    }
     void runtime.runPromise(store.stopped).then((stopped) => {
       console.error("The Lake stopped", stopped)
       setState({ state: "stopped", message: whyStopped(stopped) })

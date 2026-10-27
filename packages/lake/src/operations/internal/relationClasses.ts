@@ -2,7 +2,7 @@
 // expected types: one `v1.ObjectCreated` makes the three objects, so a relation class never
 // exists with only one property (Schema.ts).
 import { Effect } from "effect"
-import { draft, type Draft, type Lake } from "../../Lake.ts"
+import { draft, type Draft, type LakeService } from "../../Lake.ts"
 import { RequiredName, TypeName } from "../../Name.ts"
 import { SystemRelationClassId, SystemTypeId } from "../../SystemObjects.ts"
 import { decodeName, requireExpectedType } from "./checks.ts"
@@ -20,7 +20,7 @@ export interface RelationClassInput {
 }
 
 export const relationClassEvents = Effect.fnUntraced(
-  function*(lake: Lake["Service"], input: RelationClassInput, pending: Pending) {
+  function*(lake: LakeService, input: RelationClassInput, pending: Pending) {
     // A relation class is a type, so its name follows the type rules.
     const name = yield* decodeName(input.name, TypeName)
     const names = [yield* decodeName(input.places[0].name, RequiredName), yield* decodeName(input.places[1].name, RequiredName)]

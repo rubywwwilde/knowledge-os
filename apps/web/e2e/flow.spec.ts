@@ -113,6 +113,20 @@ test("two browsers sync through the server", async ({ browser, open, page }) => 
   }
 })
 
+// A new browser joining a Lake with a long history used to keep its own events unsent: it made
+// the built-in objects before its first pull, and the push LiveStore's leader refused in that race
+// stayed parked until another device changed something (packages/lake, LakeStore.ts, `builtIns`).
+test("a new browser opening a Lake with a long history sends what it changes", async ({ lake, open, page }) => {
+  test.setTimeout(90_000)
+  const books = await lake.mcp.call("create_type", { name: "books" })
+  for (let i = 0; i < 300; i++) await lake.mcp.call("create_object", { name: `object ${i}`, typeId: books.id })
+  await open(`/types/${books.id}`)
+  await expect(page.getByRole("link", { name: /^Objects/ })).toContainText("300", { timeout: 15_000 })
+  await createObject(page, "Dune")
+  await expect.poll(async () => (await lake.mcp.call("list_objects", { typeId: books.id })).objects.length, { timeout: 15_000 })
+    .toBe(301)
+})
+
 test("what an agent makes through MCP shows in the open page, and the reverse", async ({ lake, open, page }) => {
   await open("/")
   const books = await lake.mcp.call("create_type", { name: "books" })

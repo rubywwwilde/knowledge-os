@@ -23,7 +23,7 @@ export interface Type {
 
 const byName = new Intl.Collator(undefined, { sensitivity: "base", numeric: true })
 
-const toTypes = (all: ReadonlyArray<Queries.LakeObject>): Array<Type> =>
+const toTypes = (all: ReadonlyArray<Queries.TypeRow>): Array<Type> =>
   all
     .map((type) => ({
       id: type.id,

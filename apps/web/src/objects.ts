@@ -24,7 +24,7 @@ export const individuals = (): ReadonlyArray<LakeObject> => live(Queries.element
 
 // The properties people made, trash left out. The built-in ones belong to the schema's own
 // fields and aren't offered.
-export const properties = (): ReadonlyArray<LakeObject> => live(Queries.properties)
+export const properties = (): ReadonlyArray<Queries.Named> => live(Queries.properties)
 
 // What a property's values are, from its expected types: numbers or dates when it expects
 // `#number` or `#date`, otherwise objects. The web app makes each property expect at most one
