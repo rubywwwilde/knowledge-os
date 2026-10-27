@@ -11,6 +11,15 @@ pnpm start   # only the server, without file watching
 
 `pnpm dev` restarts the server when a server file changes. To restart it by hand, stop it with Ctrl+C and run the command again.
 
+The server can also serve the built web app itself, as the installed copy does ([deployment.md](deployment.md)). Build it, then name the build in `WEB_DIR`, as an absolute path:
+
+```sh
+pnpm build
+WEB_DIR=$PWD/apps/web/dist pnpm start   # the web app, sync and MCP on http://127.0.0.1:8100
+```
+
+Without `WEB_DIR` the server serves no pages. With it, every path that isn't `/sync` or `/mcp` is a file of the build, and a page of the app such as `/types/…` gets `index.html` (`apps/server/src/WebApp.ts`). The server refuses to start when `WEB_DIR` holds no `index.html`.
+
 Open the web app at http://localhost:5173. The web app keeps the Knowledge Lake in the browser and syncs it through the server (see Data).
 
 The server listens on `127.0.0.1` only, because there is no authentication yet. `PORT` changes the port.

@@ -6,6 +6,7 @@ import { McpRoutes } from "./Mcp.ts"
 import * as ServerLake from "./ServerLake.ts"
 import { SyncHistory } from "./SyncHistory.ts"
 import { SyncRoutes } from "./SyncServer.ts"
+import * as WebApp from "./WebApp.ts"
 
 // The sync history, and the server's copy of the Lake that syncs through it.
 // The copy has caught up with the history before the server takes requests.
@@ -14,7 +15,8 @@ const LakeLive = ServerLake.layerConfig.pipe(
   Layer.provide(NodeServices.layer)
 )
 
-const ServerLive = HttpRouter.serve(Layer.mergeAll(McpRoutes, SyncRoutes)).pipe(
+// MCP, sync, and the built web app when WEB_DIR names one (WebApp.ts).
+const ServerLive = HttpRouter.serve(Layer.mergeAll(McpRoutes, SyncRoutes, WebApp.layerConfig)).pipe(
   Layer.provide(LakeLive),
   Layer.provide(NodeHttpServer.layerConfig(createServer, {
     // Only this machine can connect: there is no authentication yet.
