@@ -125,9 +125,13 @@ interface WorkerFixtures {
   readonly web: string
 }
 
+// The test's server, started with an empty Lake before the page opens.
+export interface Lake {
+  readonly mcp: Mcp
+}
+
 interface TestFixtures {
-  // The test's server, started with an empty Lake before the page opens.
-  readonly lake: { readonly mcp: Mcp }
+  readonly lake: Lake
   // Opens a path of the app and waits until the page has opened the Lake.
   readonly open: (path: string, page?: Page) => Promise<void>
 }
