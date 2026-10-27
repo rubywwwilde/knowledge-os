@@ -1,6 +1,6 @@
 # MCP tools
 
-An agent over MCP reads and changes the same Knowledge Lake as the web app, through the same operations (`packages/lake`). The tools work on the server's own copy of the Lake, which syncs with the browsers like any device, so an agent's change shows in every browser and a browser's change shows in the agent's next read. The words below are the ones in [the model](model.md).
+An agent over MCP reads and changes the same Knowledge Lake as the web app, through the same operations (`packages/lake/src/operations/`): each tool calls one, the one the web app's screen commands call ([architecture.md](architecture.md)). The tools work on the server's own copy of the Lake, which syncs with the browsers like any device, so an agent's change shows in every browser and a browser's change shows in the agent's next read. The words below are the ones in [the model](model.md).
 
 The endpoint and the Claude Code setup are in [development.md](development.md#connect-claude-code).
 
@@ -38,7 +38,7 @@ Tools take IDs, never names. Names may repeat; an ID identifies exactly one obje
 An object in a result has its `id`, `name`, `typeIds` in order, `supertypeId` (set for types only) and `trashed`. A property has its `propertyId`, `name` and `expectedTypeIds`; with values, each value has the `relationId` that links it and the value's object.
 
 - `valueKind` is `objects`, `numbers` or `dates`. A property of numbers expects `#number`, one of dates expects `#date`, and one of objects expects `expectedTypeId` or, without it, any object. `expectedTypeId` with numbers or dates is refused.
-- `create_property` makes a relation class with two properties, as the web app does: the new property, and its partner named after it with " of". It then records the property on the type or object, so it shows there even while empty.
+- `create_property` makes a relation class with two properties, as the web app does: the new property, and its partner named after it with " of". It records the property on the type or object too, so it shows there even while empty, all in one commit: a refused call leaves no relation class behind.
 - A number is written in digits with an optional `-` and a decimal point, such as `-3` or `0.1`; a date as `YYYY-MM-DD`. Two equal numbers or dates are the same object.
 - `remove_value` moves the relation to the trash. The value's object stays, and the value also leaves the partner on the other object.
 - Trashing a property trashes its relation class and its partner with it. The built-in objects, whose IDs start with `system:`, can't be renamed or trashed, and numbers and dates can't be renamed or trashed.

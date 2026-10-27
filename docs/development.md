@@ -1,6 +1,6 @@
 # Development
 
-How to run Knowledge OS on your machine. You need Node 24 or later and pnpm (the version is in `package.json`). Run `pnpm install` once after cloning.
+How to run Knowledge OS on your machine. You need Node 24 or later and pnpm (the version is in `package.json`). Run `pnpm install` once after cloning. How the code is put together is in [architecture.md](architecture.md).
 
 ## Start and restart
 
@@ -86,7 +86,27 @@ The tools, their inputs and results, refusals and retry rules are in [mcp-schema
 
 ```sh
 pnpm check   # type check and the Effect language service
-pnpm test    # tests
+pnpm test    # every package's tests, the web app's end-to-end tests included
 ```
+
+The web app's end-to-end tests drive the production build in the installed Google Chrome, against a server started for each test with an empty Lake ([architecture.md](architecture.md#tests)). To run them alone, or some of them:
+
+```sh
+cd apps/web
+pnpm exec vitest run                          # the unit tests
+pnpm exec playwright test                     # the end-to-end tests
+pnpm exec playwright test e2e/values.spec.ts  # one file
+pnpm exec playwright test --workers=4         # fewer browsers at once, on a machine with few cores
+```
+
+A failed test keeps a Playwright trace and the server's output in `apps/web/test-results/`; `pnpm exec playwright show-trace <trace.zip>` replays it.
+
+The speed check is apart from the tests, since timings on shared machines say little. Run it on a quiet machine:
+
+```sh
+pnpm -F @knowledge-os/web perf
+```
+
+It prints each check's main-thread work and its time from the key to the paint, and fails when a run's work goes over 16 ms or what the key shows misses the next frame. `PROFILE=/tmp/run.cpuprofile` writes the last run's CPU profile for Chrome's DevTools; `TASKS=1` prints the main thread's tasks of each run. The protocol and the results so far are in [architecture.md](architecture.md#the-speed-check).
 
 CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs `pnpm install --frozen-lockfile`, `pnpm check`, `pnpm test` and `pnpm build` on every push to `main` and every pull request, on the oldest Node major that `engines.node` in `package.json` allows.

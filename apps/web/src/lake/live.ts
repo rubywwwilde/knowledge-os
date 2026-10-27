@@ -4,12 +4,13 @@
 // ended once none does. Outside a computation, as in an event handler, it reads once.
 //
 // Results are immutable, and a new result shares every part that didn't change with the one
-// before (`share`): an unchanged result is the same value, so it notifies nobody, and an object
+// before (share.ts): an unchanged result is the same value, so it notifies nobody, and an object
 // that is still there keeps its identity, so rows keyed by it stay in the page and keep their
 // drafts and focus.
 import type { Argument, Query } from "@knowledge-os/lake/queries"
 import { type Accessor, createSignal, getListener, getOwner, onCleanup } from "solid-js"
 import { lake } from "./runtime.ts"
+import { share } from "./share.ts"
 
 interface Subscription {
   readonly value: Accessor<unknown>
@@ -18,40 +19,6 @@ interface Subscription {
 }
 
 const subscriptions = new Map<string, Subscription>()
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-
-const idOf = (value: unknown): unknown => isRecord(value) ? value["id"] : undefined
-
-// `next`, with every part equal to the matching part of `before` replaced by that part, so
-// unchanged parts keep their identity; `before` itself when nothing changed. Items of a list are
-// matched by their `id` when they have one, otherwise by position.
-export const share = (before: unknown, next: unknown): unknown => {
-  if (Object.is(before, next)) return before
-  if (Array.isArray(before) && Array.isArray(next)) {
-    const byId = new Map(before.filter((item) => idOf(item) !== undefined).map((item) => [idOf(item), item]))
-    let same = before.length === next.length
-    const shared = next.map((item, index) => {
-      const id = idOf(item)
-      const kept = share(id !== undefined && byId.has(id) ? byId.get(id) : before[index], item)
-      if (kept !== before[index]) same = false
-      return kept
-    })
-    return same ? before : shared
-  }
-  if (isRecord(before) && isRecord(next)) {
-    const keys = Object.keys(next)
-    let same = keys.length === Object.keys(before).length
-    const shared: Record<string, unknown> = {}
-    for (const key of keys) {
-      shared[key] = share(before[key], next[key])
-      if (shared[key] !== before[key]) same = false
-    }
-    return same ? before : shared
-  }
-  return next
-}
 
 const subscribe = <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A>, args: Args): Subscription => {
   const store = lake()

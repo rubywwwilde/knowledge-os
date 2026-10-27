@@ -102,27 +102,31 @@ This is the one event that comes from neither of teloi's event sets. Teloi sets 
 
 ## Operations and the events they commit
 
+The operations are in `packages/lake/src/operations/`, one file each, named here as the code names them. The web app's screen commands and the MCP tools call them ([architecture.md](architecture.md)). Each checks its rules, then commits all its events in one commit, or refuses and commits nothing.
+
 "Link" below means: if the relation's computed ID is in the trash, `ObjectRestored` on it; if the relation doesn't exist, `ObjectCreated` for it; if it exists and isn't in the trash, nothing.
 
 | Operation | Events |
 |---|---|
-| Create an object | `ObjectCreated` with type `#thing` and an empty name |
-| Name or rename anything | `ObjectRenamed` |
-| Replace an object's type (the web app, for now) | `ObjectTypeAdded` for the new type, then `ObjectTypeRemoved` for the old one |
-| Add or remove a type | `ObjectTypeAdded` or `ObjectTypeRemoved` |
-| Create a type | `ObjectCreated` with type `#type` |
-| Move a type | `TypeSupertypeChanged` |
-| Create a relation class | `ObjectCreated` with both places, then a link of *expected types* per expected type |
-| Add a property to a type | a link of *fields* |
-| Reorder a type's properties | `RelationMoved` on the *fields* relation |
-| Remove a property from a type | `ObjectTrashed` on the *fields* relation |
-| Add an empty extra property to an object | a link of *fields* between the property and the object |
-| Reorder an object's extra properties | a link of *fields* for each extra property of the object without one, at its current position, then `RelationMoved` on the moved property's record |
-| Change a property's expected types | a link of *expected types*, or `ObjectTrashed` on one |
-| Add a value | `ObjectCreated` for a new text object, or for a number or date that doesn't exist yet, then a link |
-| Reorder values | `RelationMoved` |
-| Remove a value | `ObjectTrashed` on the relation; if it was the last value of an extra property without a record, first a link of *fields* at the property's current position |
-| Trash or restore anything | `ObjectTrashed` or `ObjectRestored` |
+| `Objects.create`: create an object | `ObjectCreated` with its type, `#thing` by default, and its name, empty by default |
+| `Objects.rename`: name or rename anything | `ObjectRenamed` |
+| `Objects.setType`: replace an object's types with one (the web app, for now) | `ObjectTypeAdded` for the new type, then `ObjectTypeRemoved` for each other |
+| `Objects.addType`, `Objects.removeType` | `ObjectTypeAdded` or `ObjectTypeRemoved` |
+| `Types.create` | `ObjectCreated` with type `#type` |
+| `Types.move` | `TypeSupertypeChanged` |
+| `RelationClasses.create` | `ObjectCreated` with both places, then a link of *expected types* per expected type |
+| `Properties.create`: create a property on a type or an object | as `RelationClasses.create`, for the property and its partner "*name* of", then a link of *fields* between the property and the type or object |
+| `Properties.record`: add a property that exists to a type, or an empty extra property to an object | a link of *fields* |
+| `Relations.move` on a *fields* relation: reorder a type's properties | `RelationMoved` |
+| `Values.remove` on a *fields* relation: remove a property from a type | `ObjectTrashed` on the relation |
+| `Properties.moveExtra`: reorder an object's extra properties | a link of *fields* for each extra property of the object without one, at its current position, then `RelationMoved` on the moved property's record |
+| `Properties.setExpectedType`: give a property one expected type, or none | for a new type, `ObjectCreated` with type `#type` under `#thing`; a link of *expected types*; `ObjectTrashed` on the property's other *expected types* relations |
+| `Values.add` | `ObjectCreated` for a new object, named as given and of the property's expected type, or for a number or date that doesn't exist yet; then a link |
+| `Values.number`, `Values.date` | `ObjectCreated` for the number or date, if it doesn't exist yet |
+| `Relations.link` | a link |
+| `Relations.move`: reorder values | `RelationMoved` |
+| `Values.remove` | `ObjectTrashed` on the relation; if it was the last value of an extra property without a record, first a link of *fields* at the property's current position |
+| `Objects.trash`, `Objects.restore`: trash or restore anything | `ObjectTrashed` or `ObjectRestored` |
 
 ## Where teloi's events went
 
