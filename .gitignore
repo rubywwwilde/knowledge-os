@@ -4,6 +4,10 @@ node_modules/
 # Build output (apps/web)
 dist/
 
+# Playwright's results of the end-to-end tests (apps/web/e2e)
+test-results/
+playwright-report/
+
 # Knowledge OS data: the SQLite database (see docs/development.md)
 /data/
 

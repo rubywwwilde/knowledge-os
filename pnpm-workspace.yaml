@@ -27,6 +27,7 @@ catalog:
   typescript: 7.0.2
   vitest: 5.0.4
   "@types/node": 24.19.2
+  "@playwright/test": 1.64.1
 
 # LiveStore lists every Effect platform package as a peer, and pnpm installs
 # the newest ones it isn't given. These keep them on the catalog's Effect version.

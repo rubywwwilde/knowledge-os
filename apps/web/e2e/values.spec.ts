@@ -1,0 +1,125 @@
+// Values: picking an object, creating one on the spot, numbers and refusals, removing a value,
+// and editing values in a type's table.
+import type { Page } from "@playwright/test"
+import { expect, test } from "./fixtures.ts"
+import { choice, choices, createObject, createType, enterNewProperty, openObject, openType, row, typePicker } from "./steps.ts"
+
+// Types `books` and `people`, Frank Herbert in people, and Dune in books with the property Author
+// for people; Dune's page is open.
+const authorOfDune = async (page: Page, open: (path: string) => Promise<void>) => {
+  await open("/")
+  await createType(page, "books")
+  await createType(page, "people")
+  await openType(page, "people")
+  await createObject(page, "Frank Herbert")
+  await createObject(page, "Herbert Hoover")
+  await openType(page, "books")
+  await createObject(page, "Dune")
+  await createObject(page, "Herbie")
+  await openObject(page, "Dune")
+  await enterNewProperty(page, "Dune", "Author")
+  await typePicker(page, "Author").fill("people")
+  await page.keyboard.press("Enter")
+  await expect(page.getByRole("button", { name: "Add a value to Author" })).toBeFocused()
+}
+
+test("the value picker offers the expected type's objects first; Enter takes one and focus comes back", async ({ open, page }) => {
+  await authorOfDune(page, open)
+  const add = page.getByRole("button", { name: "Add a value to Author" })
+  await page.keyboard.press("Enter")
+  const picker = page.getByRole("combobox", { name: "New value of Author" })
+  await expect(picker).toBeFocused()
+  await picker.fill("her")
+  // People first (the expected type), then the rest, then Create.
+  await expect(choices(page, "New value of Author")).toHaveText([/^Frank Herbert/, /^Herbert Hoover/, /^Herbie/, "Create “her”"])
+  await picker.fill("her fr")
+  await expect(choices(page, "New value of Author")).toHaveText([/^Frank Herbert/, "Create “her fr”"])
+  // "her fr" isn't a name, so Create is marked; Up moves to Frank Herbert.
+  await page.keyboard.press("ArrowUp")
+  await page.keyboard.press("Enter")
+  await expect(row(page, "Author").getByRole("link", { name: "Frank Herbert" })).toBeVisible()
+  await expect(add).toBeFocused()
+  // The partner property shows the value the other way round.
+  await row(page, "Author").getByRole("link", { name: "Frank Herbert" }).click()
+  await expect(row(page, "Author of").getByRole("link", { name: "Dune" })).toBeVisible()
+})
+
+test("Create in the value picker makes an object of the expected type", async ({ open, page }) => {
+  await authorOfDune(page, open)
+  await page.keyboard.press("Enter")
+  await page.getByRole("combobox", { name: "New value of Author" }).fill("Brian Herbert")
+  await expect(choice(page, "New value of Author", "Create “Brian Herbert”")).toHaveAttribute("aria-selected", "true")
+  await page.keyboard.press("Enter")
+  await expect(row(page, "Author").getByRole("link", { name: "Brian Herbert" })).toBeVisible()
+  await openType(page, "people")
+  await expect(page.getByRole("link", { name: "Open Brian Herbert" })).toBeVisible()
+})
+
+test("a value is removed with its button", async ({ open, page }) => {
+  await authorOfDune(page, open)
+  await page.keyboard.press("Enter")
+  await page.getByRole("combobox", { name: "New value of Author" }).fill("Frank Herbert")
+  await page.keyboard.press("Enter")
+  await expect(row(page, "Author").getByRole("link", { name: "Frank Herbert" })).toBeVisible()
+  await page.getByRole("button", { name: "Remove Frank Herbert from Author" }).click()
+  await expect(row(page, "Author").getByRole("link", { name: "Frank Herbert" })).toHaveCount(0)
+  await expect(row(page, "Author")).toContainText("Empty")
+})
+
+test("a number property takes numbers, refuses other text and keeps it", async ({ open, page }) => {
+  await open("/")
+  await createType(page, "books")
+  await openType(page, "books")
+  await createObject(page, "Dune")
+  await openObject(page, "Dune")
+  await enterNewProperty(page, "Dune", "Pages")
+  await typePicker(page, "Pages").fill("number")
+  await page.keyboard.press("Enter")
+  await expect(page.getByRole("button", { name: "Add a value to Pages" })).toBeFocused()
+  await page.keyboard.press("Enter")
+  const picker = page.getByRole("combobox", { name: "New value of Pages" })
+  await picker.fill("many")
+  await page.keyboard.press("Enter")
+  await expect(row(page, "Pages").getByRole("alert")).toContainText("isn't a number")
+  await expect(picker).toHaveValue("many")
+  await expect(picker).toBeFocused()
+  await picker.fill("412")
+  await expect(row(page, "Pages").getByRole("alert")).toHaveCount(0)
+  await page.keyboard.press("Enter")
+  await expect(row(page, "Pages")).toContainText("412")
+  await expect(page.getByRole("button", { name: "Add a value to Pages" })).toBeFocused()
+})
+
+test("Escape and leaving close the value picker without a value", async ({ open, page }) => {
+  await authorOfDune(page, open)
+  const add = page.getByRole("button", { name: "Add a value to Author" })
+  await page.keyboard.press("Enter")
+  const picker = page.getByRole("combobox", { name: "New value of Author" })
+  await picker.fill("Frank")
+  await page.keyboard.press("Escape")
+  await expect(picker).toHaveCount(0)
+  await expect(add).toBeFocused()
+  await add.click()
+  await picker.fill("Frank")
+  await page.getByRole("heading", { level: 1 }).click()
+  await expect(picker).toHaveCount(0)
+  await expect(row(page, "Author")).toContainText("Empty")
+})
+
+test("a value added in a type's table shows on the object's page", async ({ open, page }) => {
+  await authorOfDune(page, open)
+  await openType(page, "books")
+  await page.getByRole("link", { name: "Settings" }).click()
+  // Author is on Dune only; recording it on #books makes it a column.
+  await page.getByRole("button", { name: "Add a property to #books" }).click()
+  await page.getByRole("combobox", { name: "Name of the new property" }).fill("Author")
+  await page.keyboard.press("Enter")
+  await page.getByRole("link", { name: /^Objects/ }).click()
+  const herbieRow = page.getByRole("row").filter({ has: page.getByRole("link", { name: "Open Herbie", exact: true }) })
+  await herbieRow.getByRole("button", { name: "Add a value to Author" }).click()
+  await page.getByRole("combobox", { name: "New value of Author" }).fill("Herbert Hoover")
+  await page.keyboard.press("Enter")
+  await expect(herbieRow.getByRole("link", { name: "Herbert Hoover" })).toBeVisible()
+  await openObject(page, "Herbie")
+  await expect(row(page, "Author").getByRole("link", { name: "Herbert Hoover" })).toBeVisible()
+})
