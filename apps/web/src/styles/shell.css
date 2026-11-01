@@ -1076,24 +1076,46 @@
   }
 
   /* The objects on a type's page: the grid's rows, without the tree's columns. A field's cell
-     holds its values as the object's page does, wrapping onto more lines when there are many,
-     so a row grows rather than hiding a value. Each value is a control and starts at the cell's
-     edge, so its text lines up with the header's. An empty field's "Empty" shows only on the
-     row under the pointer or with focus, as Notion's cells do, and stays as wide as the cell,
-     so a press anywhere in it adds a value. */
+     lists its values one under another, as a list of links does, and a long name is cut with an
+     ellipsis, so a row is as tall as its field with the most values: one line for an object
+     with one value or none in each. Its cells start at the top, so a row's name and the first
+     value of each field share its first line. Each value is a control and starts at the cell's
+     edge, so its text lines up with the header's.
+
+     A field's `+` sits at the right end of the first line, which the first value leaves free,
+     so it never takes a line of its own, shown or hidden. An empty field's "Empty" shows only
+     on the row under the pointer or with focus, as Notion's cells do, and stays as wide as the
+     cell, so a press anywhere in it adds a value. The picker that adds one opens under the
+     values, as wide as the cell. */
   .kos-new.kos-new-object {
     padding-left: var(--row-inset);
+  }
+  .kos-object-grid .kos-row > td {
+    vertical-align: top;
   }
   .kos-grid td.kos-values-cell {
     padding: 2px 0;
   }
   .kos-cell-values {
+    position: relative;
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+    flex-direction: column;
+    align-items: flex-start;
     gap: 2px;
     min-width: 0;
     font-size: var(--text);
+  }
+  .kos-cell-values > :first-child:not(.kos-value-add) {
+    max-width: calc(100% - var(--h) - 2px);
+  }
+  .kos-cell-values > .kos-value-add:not(.kos-value-add-empty) {
+    position: absolute;
+    top: 0;
+    right: 0;
+  }
+  .kos-cell-values > .kos-value-add-empty,
+  .kos-cell-values > .kos-adder-open > .kos-picker {
+    align-self: stretch;
   }
   .kos-cell-values > .kos-value-add-empty {
     color: transparent;

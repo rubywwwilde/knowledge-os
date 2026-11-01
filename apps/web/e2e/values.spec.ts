@@ -1,6 +1,6 @@
 // Values: picking an object, creating one on the spot, numbers and refusals, removing a value,
 // and editing values in a type's table.
-import type { Page } from "@playwright/test"
+import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "./fixtures.ts"
 import { choice, choices, createObject, createType, enterNewProperty, openObject, openType, row, typePicker } from "./steps.ts"
 
@@ -122,4 +122,49 @@ test("a value added in a type's table shows on the object's page", async ({ open
   await expect(herbieRow.getByRole("link", { name: "Herbert Hoover" })).toBeVisible()
   await openObject(page, "Herbie")
   await expect(row(page, "Author").getByRole("link", { name: "Herbert Hoover" })).toBeVisible()
+})
+
+// A row is as tall as its field with the most values: a long name is cut rather than pushing the
+// field's `+` onto a line of its own, and two values stand one under the other, from the top.
+test("a type's table lists a field's values one per line and keeps the + on the first", async ({ open, page }) => {
+  await authorOfDune(page, open)
+  await openType(page, "books")
+  await createObject(page, "Plain")
+  await page.getByRole("link", { name: "Settings" }).click()
+  await page.getByRole("button", { name: "Add a property to #books" }).click()
+  await page.getByRole("combobox", { name: "Name of the new property" }).fill("Author")
+  await page.keyboard.press("Enter")
+  await page.getByRole("link", { name: /^Objects/ }).click()
+  const rowOf = (name: string) =>
+    page.getByRole("row").filter({ has: page.getByRole("link", { name: `Open ${name}`, exact: true }) })
+  const addTo = async (object: string, value: string) => {
+    await rowOf(object).getByRole("button", { name: "Add a value to Author" }).click()
+    await page.getByRole("combobox", { name: "New value of Author" }).fill(value)
+    await page.keyboard.press("Enter")
+    await expect(rowOf(object).getByRole("link", { name: value })).toBeVisible()
+  }
+  const long = "The International Society of Twentieth Century Scholars"
+  await addTo("Herbie", long)
+  await addTo("Dune", "Frank Herbert")
+  await addTo("Dune", "Herbert Hoover")
+  const box = async (locator: Locator) => {
+    const found = await locator.boundingBox()
+    expect(found).not.toBeNull()
+    return found!
+  }
+  const middle = (found: { y: number; height: number }) => found.y + found.height / 2
+  const plain = await box(rowOf("Plain"))
+  const herbie = await box(rowOf("Herbie"))
+  const value = await box(rowOf("Herbie").getByRole("link", { name: long }))
+  const add = await box(rowOf("Herbie").getByRole("button", { name: "Add a value to Author" }))
+  expect(herbie.height).toBe(plain.height)
+  expect(Math.abs(middle(add) - middle(value))).toBeLessThan(1)
+  expect(add.x).toBeGreaterThanOrEqual(value.x + value.width)
+  const dune = await box(rowOf("Dune"))
+  const name = await box(rowOf("Dune").getByLabel("Name of Dune"))
+  const first = await box(rowOf("Dune").getByRole("link", { name: "Frank Herbert" }))
+  const second = await box(rowOf("Dune").getByRole("link", { name: "Herbert Hoover" }))
+  expect(second.y).toBeGreaterThan(first.y + first.height)
+  expect(dune.height).toBeGreaterThan(plain.height)
+  expect(Math.abs(middle(name) - middle(first))).toBeLessThan(1)
 })
