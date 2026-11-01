@@ -234,7 +234,7 @@ function TypeRow(props: {
         >
           <ChevronRight size={14} aria-hidden="true" />
         </button>
-        <div class="kos-name-cell" onMouseDown={(event) => focusFromCell(event, input)}>
+        <div class="kos-control kos-name-cell" onMouseDown={(event) => focusFromCell(event, input)}>
           <TypeTile type={type()} size="sm" />
           <InlineText
             field={name}
@@ -323,7 +323,7 @@ function NewTypeRow(props: {
     <td class="kos-tree-cell" style={{ "--depth": depthOf(props.row.parentId) }}>
       <div class="kos-tree-line">
         <span class="kos-disclosure-slot" aria-hidden="true" />
-        <div class="kos-name-cell" onMouseDown={(event) => focusFromCell(event, input)}>
+        <div class="kos-control kos-name-cell" onMouseDown={(event) => focusFromCell(event, input)}>
           <span class="kos-tile-slot" aria-hidden="true" />
           <InlineText
             field={name}

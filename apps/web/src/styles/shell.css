@@ -934,8 +934,9 @@
     outline-offset: -2px;
   }
   /* Inline editing (src/inlineText.tsx): a field that reads as the text around it until it's
-     hovered or edited. Each place gives it its outline: the name cell, the page title. The
-     outline stands in for the focus ring, in the same colour. */
+     hovered or edited. The place that holds it is a control, or the page title, so it takes a
+     control's three looks (above): raised on hover, the track while you type. The track stands
+     in for the focus ring. */
   .kos-inline {
     min-width: 0;
     background: transparent;
@@ -955,27 +956,16 @@
   }
 
   /* A name cell, as in Craft's tables: the tile, the name, and the open arrow at the right
-     edge. The whole cell is the field: it's outlined on hover and while the name is edited,
-     and red while a refused name waits to be fixed. It hangs 5px into the gap after the
-     arrow, so the tile stays in its column (above) and the cell starts where the arrow's
+     edge. The whole cell is the field, and a control (above), as a field's name on an object's
+     page is: raised on hover, the track while the name is edited, and the danger fill while a
+     refused name waits to be fixed. It fills its column, and hangs 5px into the gap after
+     the arrow, so the tile stays in its column (above) and the cell starts where the arrow's
      button ends. */
   .kos-name-cell {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    height: 32px;
     margin: 2px 0 2px -5px;
     padding: 0 4px 0 5px;
-    border-radius: var(--control-radius);
     cursor: text;
-    transition: box-shadow 120ms, background-color 120ms;
-  }
-  .kos-name-cell:has(.kos-inline:focus) {
-    background: var(--paper);
-    box-shadow: inset 0 0 0 2px var(--focus);
-  }
-  .kos-name-cell:has(.kos-inline[aria-invalid="true"]) {
-    box-shadow: inset 0 0 0 2px var(--danger);
   }
   .kos-cell-input {
     flex: 1;
@@ -1002,8 +992,10 @@
     cursor: pointer;
     transition: color 120ms, background-color 120ms, opacity 120ms;
   }
-  .kos-open:hover {
-    background: var(--hover);
+  /* Under the pointer or reached with Tab, the arrow is a small hollow in the raised cell, as
+     the outline a control's contents lose (above) would otherwise leave it unmarked. */
+  .kos-open:is(:hover, :focus-visible) {
+    background: var(--track);
     color: var(--ink);
   }
   /* The open arrow, and the disclosure arrow of a collapsed type without subtypes, show on
@@ -1113,8 +1105,12 @@
     top: 0;
     right: 0;
   }
+  /* "Empty" and the picker fill the cell's width. In the cell's column, `flex: 1` would be
+     height rather than width, and squash "Empty" below a control's height, so it is undone:
+     "Empty" is the same 32px control as the name cell beside it. */
   .kos-cell-values > .kos-value-add-empty,
   .kos-cell-values > .kos-adder-open > .kos-picker {
+    flex: none;
     align-self: stretch;
   }
   .kos-cell-values > .kos-value-add-empty {
@@ -1305,11 +1301,14 @@
     width: var(--h);
     padding: 0;
   }
+  /* "Empty" is where you type the field's first value, so it takes the text cursor, as a name
+     cell does. */
   .kos-value-add-empty {
     flex: 1;
     justify-content: flex-start;
     width: auto;
     padding: 0 var(--pad);
+    cursor: text;
   }
   @media (hover: hover) {
     :is(.kos-ref, .kos-literal) > .kos-value-x {

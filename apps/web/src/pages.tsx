@@ -303,7 +303,7 @@ function ObjectNameCell(props: { readonly id: string }): JSX.Element {
   }
   return (
     <td>
-      <div class="kos-name-cell" onMouseDown={(event) => focusFromCell(event, input)}>
+      <div class="kos-control kos-name-cell" onMouseDown={(event) => focusFromCell(event, input)}>
         <ObjectTile type={type()} size="sm" />
         <InlineText
           field={name}
@@ -331,7 +331,7 @@ function NewObjectRow(props: { readonly typeId: string; readonly span: number })
   return (
     <tr class="kos-row">
       <td colSpan={props.span}>
-        <div class="kos-name-cell">
+        <div class="kos-control kos-name-cell">
           <InlineText
             field={name}
             label="Name of the new object"

@@ -125,7 +125,8 @@ test("a value added in a type's table shows on the object's page", async ({ open
 })
 
 // A row is as tall as its field with the most values: a long name is cut rather than pushing the
-// field's `+` onto a line of its own, and two values stand one under the other, from the top.
+// field's `+` onto a line of its own, and two values stand one under the other, from the top. An
+// empty field's "Empty" is a control as tall as the name cell beside it, on the same line.
 test("a type's table lists a field's values one per line and keeps the + on the first", async ({ open, page }) => {
   await authorOfDune(page, open)
   await openType(page, "books")
@@ -167,4 +168,8 @@ test("a type's table lists a field's values one per line and keeps the + on the 
   expect(second.y).toBeGreaterThan(first.y + first.height)
   expect(dune.height).toBeGreaterThan(plain.height)
   expect(Math.abs(middle(name) - middle(first))).toBeLessThan(1)
+  const plainName = await box(rowOf("Plain").getByLabel("Name of Plain"))
+  const empty = await box(rowOf("Plain").getByRole("button", { name: "Add a value to Author" }))
+  expect(empty.height).toBe(plainName.height)
+  expect(empty.y).toBe(plainName.y)
 })
