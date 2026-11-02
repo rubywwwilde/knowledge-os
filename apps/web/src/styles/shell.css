@@ -1074,8 +1074,8 @@
      value of each field share its first line. Each value is a control and starts at the cell's
      edge, so its text lines up with the header's.
 
-     A field's `+` sits at the right end of the first line, which the first value leaves free,
-     so it never takes a line of its own, shown or hidden. An empty field's "Empty" shows only
+     A field's `+` lies over the right end of the last line, which the last value leaves free, so
+     it says "add one more below these" and never takes a line of its own, shown or hidden. An empty field's "Empty" shows only
      on the row under the pointer or with focus, as Notion's cells do, and stays as wide as the
      cell, so a press anywhere in it adds a value. The picker that adds one opens under the
      values, as wide as the cell. */
@@ -1097,13 +1097,13 @@
     min-width: 0;
     font-size: var(--text);
   }
-  .kos-cell-values > :first-child:not(.kos-value-add) {
+  .kos-cell-values > :has(+ .kos-value-add:not(.kos-value-add-empty)) {
     max-width: calc(100% - var(--h) - 2px);
   }
   .kos-cell-values > .kos-value-add:not(.kos-value-add-empty) {
     position: absolute;
-    top: 0;
     right: 0;
+    bottom: 0;
   }
   /* "Empty" and the picker fill the cell's width. In the cell's column, `flex: 1` would be
      height rather than width, and squash "Empty" below a control's height, so it is undone:
