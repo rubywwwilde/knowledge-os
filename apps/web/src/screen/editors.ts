@@ -43,6 +43,16 @@ export const closePicker = (key: string, refocus: boolean) =>
     return refocus ? { ...closed, focus: open.returnTo } : released(closed, key)
   })
 
+// Closes the picker `from` and opens `to` in its place, with focus, as the value picker moves to
+// the line under the value just added. Escape in it gives focus to `returnTo`.
+export const movePicker = (from: string, to: string, returnTo: string | null) =>
+  update((tab) => ({
+    ...tab,
+    pickers: { ...without(tab.pickers, from), [to]: { returnTo } },
+    refusals: without(tab.refusals, from),
+    focus: to
+  }))
+
 export const refuse = (key: string, text: string, message: string) =>
   update((tab) => ({ ...tab, refusals: { ...tab.refusals, [key]: { text, message } } }))
 

@@ -78,7 +78,13 @@ describe("value:add", () => {
       const picker = keys.values("cell", books.id, made.property.id)
       yield* run(new ScreenCommands.OpenPicker({ key: picker, returnTo: keys.addValue("cell", books.id, made.property.id) }))
       const { commits } = yield* counting(run(
-        new Values.Add({ editor: { key: picker, text: "many " }, objectId: books.id, propertyId: made.property.id, value: { number: "many" } })
+        new Values.Add({
+          editor: { key: picker, text: "many " },
+          place: "cell",
+          objectId: books.id,
+          propertyId: made.property.id,
+          value: { number: "many" }
+        })
       ))
       assert.strictEqual(commits, 0)
       const state = yield* tab
@@ -87,20 +93,30 @@ describe("value:add", () => {
       assert.include(state.refusals[picker]?.message, "isn't a number")
     })))
 
-  it.live("a value taken keeps the picker open, with focus, for the next one", () =>
+  it.live("a value taken opens the next picker under it, with focus, in one commit and one screen write", () =>
     inBrowser(Effect.gen(function*() {
       const books = yield* Types.create({ name: "books" })
       const made = yield* Properties.create({ id: books.id, name: "Pages", expectedTypeIds: [SystemTypeId.number] })
       const picker = keys.values("cell", books.id, made.property.id)
       yield* run(new ScreenCommands.OpenPicker({ key: picker, returnTo: keys.addValue("cell", books.id, made.property.id) }))
-      const { commits } = yield* counting(run(
-        new Values.Add({ editor: { key: picker, text: "412" }, objectId: books.id, propertyId: made.property.id, value: { number: "412" } })
+      const { commits, result, writes } = yield* counting(Effect.andThen(
+        run(new Values.Add({
+          editor: { key: picker, text: "412" },
+          place: "cell",
+          objectId: books.id,
+          propertyId: made.property.id,
+          value: { number: "412" }
+        })),
+        LakeStore.LakeStore.use((store) => Effect.sync(() => store.run(Queries.valuesOf, books.id)))
       ))
       assert.strictEqual(commits, 1)
+      assert.strictEqual(writes, 1)
+      const relationId = result?.extra[0]?.values[0]?.relationId ?? ""
+      const next = keys.values("cell", books.id, made.property.id, { after: relationId })
       const state = yield* tab
-      assert.isDefined(state.pickers[picker])
-      assert.isUndefined(state.refusals[picker])
-      assert.strictEqual(state.focus, picker)
+      assert.isUndefined(state.pickers[picker])
+      assert.deepStrictEqual(state.pickers[next], { returnTo: keys.addValue("cell", books.id, made.property.id, relationId) })
+      assert.strictEqual(state.focus, next)
     })))
 })
 

@@ -8,10 +8,18 @@
 // or a type's Settings card.
 export type Place = "sheet" | "cell" | "card"
 
+// Where a value picker adds: right after or right before a value, named by its relation.
+// Without one, at the end, as "Empty" adds the first value.
+export type Anchor = { readonly after: string } | { readonly before: string }
+
 export const keys = {
-  // A property's value picker, and the button that opens it.
-  values: (place: Place, objectId: string, propertyId: string) => `values/${place}/${objectId}/${propertyId}`,
-  addValue: (place: Place, objectId: string, propertyId: string) => `addValue/${place}/${objectId}/${propertyId}`,
+  // A property's value picker, by where it adds, and the button that opens it: "Empty", or the
+  // `+` after a value, by its relation.
+  values: (place: Place, objectId: string, propertyId: string, anchor?: Anchor) =>
+    `values/${place}/${objectId}/${propertyId}` +
+    (anchor === undefined ? "" : "after" in anchor ? `/after/${anchor.after}` : `/before/${anchor.before}`),
+  addValue: (place: Place, objectId: string, propertyId: string, relationId?: string) =>
+    `addValue/${place}/${objectId}/${propertyId}` + (relationId === undefined ? "" : `/${relationId}`),
   // The row that names a new property on an object or a type, and "+ Add property".
   newProperty: (targetId: string) => `newProperty/${targetId}`,
   addProperty: (targetId: string) => `addProperty/${targetId}`,

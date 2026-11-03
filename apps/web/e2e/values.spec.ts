@@ -37,7 +37,8 @@ const authorOfDune = async (page: Page, open: (path: string) => Promise<void>) =
 
 test("the value picker offers the expected type's objects first; Enter takes one and the picker stays for the next", async ({ open, page }) => {
   await authorOfDune(page, open)
-  const add = page.getByRole("button", { name: "Add a value to Author" })
+  // "Empty", which goes once the field has a value.
+  const add = page.getByRole("button", { name: "Add a value to Author", exact: true })
   await page.keyboard.press("Enter")
   const picker = page.getByRole("combobox", { name: "New value of Author" })
   await expect(picker).toBeFocused()
@@ -59,7 +60,9 @@ test("the value picker offers the expected type's objects first; Enter takes one
   await expect(picker).toHaveValue("")
   await page.keyboard.press("Enter")
   await expect(picker).toHaveCount(0)
-  await expect(add).toBeFocused()
+  await expect(add).toHaveCount(0)
+  // Focus goes to the `+` of the value added last.
+  await expect(page.getByRole("button", { name: "Add a value to Author after Herbert Hoover", exact: true })).toBeFocused()
   // A value's tile opens its page, where the partner property shows the value the other way round.
   await row(page, "Author").getByRole("link", { name: "Open Frank Herbert" }).click()
   await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Frank Herbert")
@@ -182,7 +185,7 @@ test("a number property takes numbers, refuses other text and keeps it", async (
   await page.keyboard.press("Enter")
   await page.keyboard.press("Escape")
   await expect.poll(valuesOf(literals(page, "Pages"))).toEqual(["412", "10"])
-  await expect(page.getByRole("button", { name: "Add a value to Pages" })).toBeFocused()
+  await expect(page.getByRole("button", { name: "Add a value to Pages after 10", exact: true })).toBeFocused()
   // A number is edited in place: the one typed takes the old one's place, and text is refused.
   await literals(page, "Pages").first().fill("lots")
   await page.keyboard.press("Enter")
@@ -192,6 +195,66 @@ test("a number property takes numbers, refuses other text and keeps it", async (
   await expect.poll(valuesOf(literals(page, "Pages"))).toEqual(["500", "10"])
   await expect(literals(page, "Pages").first()).toBeFocused()
   await expect(row(page, "Pages").getByRole("alert")).toHaveCount(0)
+})
+
+test("a value's + adds right after it, and with Alt right before it", async ({ open, page }) => {
+  await open("/")
+  await createType(page, "books")
+  await openType(page, "books")
+  await createObject(page, "Dune")
+  await openObject(page, "Dune")
+  await enterNewProperty(page, "Dune", "Pages")
+  await typePicker(page, "Pages").fill("number")
+  await page.keyboard.press("Enter")
+  await page.keyboard.press("Enter")
+  const picker = page.getByRole("combobox", { name: "New value of Pages" })
+  const enter = async (...numbers: ReadonlyArray<string>) => {
+    for (const number of numbers) {
+      await picker.fill(number)
+      await page.keyboard.press("Enter")
+      await expect(picker).toHaveValue("")
+    }
+    await page.keyboard.press("Escape")
+  }
+  const shown = valuesOf(literals(page, "Pages"))
+  const plus = (value: string) => row(page, "Pages").getByRole("button", { name: `Add a value to Pages after ${value}`, exact: true })
+  await enter("1", "3")
+  await expect.poll(shown).toEqual(["1", "3"])
+
+  // Under the pointer, a line shows its own `+`, and the last line's shows too.
+  await literals(page, "Pages").first().hover()
+  await expect(plus("1")).toHaveCSS("opacity", "1")
+  await expect(plus("3")).toHaveCSS("opacity", "1")
+  await literals(page, "Pages").last().hover()
+  await expect(plus("1")).toHaveCSS("opacity", "0")
+
+  // A click adds right after the value, and the next one after that.
+  await plus("1").click()
+  await enter("2", "2.5")
+  await expect.poll(shown).toEqual(["1", "2", "2.5", "3"])
+  await expect(plus("2.5")).toBeFocused()
+
+  // While Alt is held, the `+` shows the add-above arrow, and a click adds right before.
+  await literals(page, "Pages").first().hover()
+  await expect(plus("1").locator(".kos-add-below")).toBeVisible()
+  await expect(plus("1").locator(".kos-add-above")).toBeHidden()
+  await page.keyboard.down("Alt")
+  await expect(plus("1").locator(".kos-add-above")).toBeVisible()
+  await expect(plus("1").locator(".kos-add-below")).toBeHidden()
+  await plus("1").click({ modifiers: ["Alt"] })
+  await page.keyboard.up("Alt")
+  await expect(plus("1").locator(".kos-add-below")).toBeVisible()
+  await enter("0")
+  await expect.poll(shown).toEqual(["0", "1", "2", "2.5", "3"])
+
+  // From the keyboard: Enter on a `+` adds after, Alt+Enter before.
+  await plus("3").focus()
+  await page.keyboard.press("Alt+Enter")
+  await enter("2.9")
+  await plus("0").focus()
+  await page.keyboard.press("Enter")
+  await enter("0.5")
+  await expect.poll(shown).toEqual(["0", "0.5", "1", "2", "2.5", "2.9", "3"])
 })
 
 test("Escape and leaving close the value picker without a value", async ({ open, page }) => {
@@ -275,9 +338,12 @@ test("a type's table lists a field's values one per line and keeps the + on the 
   expect(second.y).toBeGreaterThan(first.y + first.height)
   expect(dune.height).toBeGreaterThan(plain.height)
   expect(Math.abs(middle(name) - middle(first))).toBeLessThan(1)
-  const duneAdd = await box(rowOf("Dune").getByRole("button", { name: "Add a value to Author" }))
-  expect(Math.abs(middle(duneAdd) - middle(second))).toBeLessThan(1)
-  expect(duneAdd.x).toBeGreaterThanOrEqual(second.x + second.width)
+  // Each value's `+` is on its own line, after it.
+  for (const [field, value] of [[first, "Frank Herbert"], [second, "Herbert Hoover"]] as const) {
+    const plus = await box(rowOf("Dune").getByRole("button", { name: `Add a value to Author after ${value}`, exact: true }))
+    expect(Math.abs(middle(plus) - middle(field))).toBeLessThan(1)
+    expect(plus.x).toBeGreaterThanOrEqual(field.x + field.width)
+  }
   const plainName = await box(rowOf("Plain").getByLabel("Name of Plain"))
   const empty = await box(rowOf("Plain").getByRole("button", { name: "Add a value to Author" }))
   expect(empty.height).toBe(plainName.height)

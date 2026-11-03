@@ -157,6 +157,51 @@ describe("Values.add", () => {
       yield* Objects.trash({ id: emma.id })
       yield* refusal(Values.add({ id: dune.id, propertyId: property.id, value: { objectId: emma.id } }))
     })))
+
+  it.live("puts a value right after another, or first, in one commit", () =>
+    inMemory(Effect.gen(function*() {
+      const dune = yield* Objects.create({ name: "Dune" })
+      const { property: pages } = yield* Properties.create({ id: dune.id, name: "Pages", expectedTypeIds: [SystemTypeId.number] })
+      const add = (number: string, after?: string | null) =>
+        Effect.map(Values.add({ id: dune.id, propertyId: pages.id, value: { number }, after }), (added) => added.relation)
+      const shown = Effect.map(
+        Reads.valuesOf(dune.id),
+        (values) => names(values.extra.find((entry) => entry.property.id === pages.id)!.values.map((value) => value.object))
+      )
+      const one = yield* add("1")
+      const three = yield* add("3")
+      const { commits } = yield* countingCommits(add("2", one.id))
+      assert.strictEqual(commits, 1)
+      assert.deepStrictEqual(yield* shown, ["1", "2", "3"])
+      yield* add("0", null)
+      assert.deepStrictEqual(yield* shown, ["0", "1", "2", "3"])
+      // After the last value is the end, as without `after`.
+      yield* add("4", three.id)
+      assert.deepStrictEqual(yield* shown, ["0", "1", "2", "3", "4"])
+      // A value the property already has moves there; already there, nothing changes.
+      yield* add("4", null)
+      assert.deepStrictEqual(yield* shown, ["4", "0", "1", "2", "3"])
+      yield* unchanged(add("4", null))
+      yield* unchanged(add("4"))
+      // A removed value comes back where it is put.
+      yield* Values.remove({ id: dune.id, relationId: one.id })
+      yield* add("1", three.id)
+      assert.deepStrictEqual(yield* shown, ["4", "0", "2", "3", "1"])
+    })))
+
+  it.live("refuses to put a value after one that isn't a value of the property on the object", () =>
+    inMemory(Effect.gen(function*() {
+      const dune = yield* Objects.create({ name: "Dune" })
+      const emma = yield* Objects.create({ name: "Emma" })
+      const { property: pages } = yield* Properties.create({ id: dune.id, name: "Pages", expectedTypeIds: [SystemTypeId.number] })
+      const theirs = yield* Values.add({ id: emma.id, propertyId: pages.id, value: { number: "7" } })
+      const ours = yield* Values.add({ id: dune.id, propertyId: pages.id, value: { number: "1" } })
+      yield* Values.remove({ id: dune.id, relationId: ours.relation.id })
+      for (const after of [theirs.relation.id, ours.relation.id, "missing"]) {
+        const refused = yield* refusal(Values.add({ id: dune.id, propertyId: pages.id, value: { number: "2" }, after }))
+        assert.include(refused.message, "can't go after it")
+      }
+    })))
 })
 
 describe("Values.replace", () => {

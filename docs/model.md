@@ -73,8 +73,8 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 - A number or a date shown as a value is edited in place as well, as text, but the edit replaces the value on this object: the number or date you type takes the old one's place in the order, and the old one's relation goes to the trash. The number itself never changes. Numbers and dates are shared objects whose ID comes from their value, such as `number:412`, so renaming one would change every object that has it.
 - Under the pointer or keyboard focus, a value shows × over its right end, which removes the value as under Relation: its relation goes to the trash, never the object. Without a pointer that hovers, × shows inside every value. To put another object in a value's place, remove it and add the other.
 - A property's values stand one per line, each as wide as the values' column. A long name is cut with an ellipsis and scrolls inside its field while you edit it. A table row is as tall as its property with the most values.
-- A `+` over the right end of a property's last line adds a value; the last value stops short of it, so its × sits just left of the `+`. The `+` takes no height, and shows on the row under the pointer, on the row with focus, and always without a pointer that hovers. A property with no values shows "Empty" instead, and clicking it adds the first value; in a type's table, "Empty" shows only on the row under the pointer or with focus, and always without a pointer that hovers.
-- Adding opens the picker on the line under the values. After you pick a value, the picker stays open, empty, for the next one. Enter with nothing typed, Escape, or leaving the picker stops adding.
+- Every value's line ends in a `+` that adds a value right after it; Alt-click, or Alt+Enter on it, adds right before it. While Alt is held, the `+` shows an add-above arrow instead. The `+` has its own slot at the right end of the line, so it covers nothing and takes no height. It shows on the line under the pointer or with focus, and the last line's also on the row under the pointer or with focus. Without a pointer that hovers, only the last line has a `+`, always shown. A property with no values shows "Empty" instead, and clicking it adds the first value; in a type's table, "Empty" shows only on the row under the pointer or with focus, and always without a pointer that hovers.
+- Adding opens the picker as a line of its own where the value will go. After you pick a value, an empty picker opens on the line under it, for the next one. Enter with nothing typed, Escape, or leaving the picker stops adding; after Escape, focus is on the `+` of the value added last.
 - Every name and value is a control with three looks: nothing at rest, raised under the pointer or keyboard focus, and the darker track while you type. A name cell's name is heavier than a value's, so the row's object stands out.
 
 ## Objects
@@ -214,7 +214,7 @@ The app uses the one word for the property in the schema and for the property as
 **Value order.** The values of a property on an object keep the order you give them.
 
 - Each relation holds two order keys, one per place: where it stands among the values on the object in the other place. Keys are fractional index strings, so a value moves without renumbering the others.
-- A new value goes at the end.
+- A new value goes at the end, unless it is added right after or before a given value. On the new value's own object, it goes at the end.
 - A replaced value takes the old value's place. Replacing a value links the new one and moves the old one's relation to the trash, in one change. A value the property already has on the object moves into that place, and replacing a value with itself changes nothing. On the new value's own object, the relation goes at the end, as a new value does.
 - Two values with the same key are ordered by relation ID, so every device shows the same order.
 

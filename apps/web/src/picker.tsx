@@ -9,10 +9,9 @@
 //   current one, or else on the first fallback, such as "Create", or else on the first. So Enter
 //   never takes a mere look-alike while there is a fallback.
 // - A refused choice keeps the text and shows the refusal's message until the text changes.
-// - Escape, or leaving the field, closes the picker. A choice that worked closes it too, unless
-//   its command keeps it open, as a value's does so you can add the next one (docs/model.md,
-//   "Inline editing"): then the picker starts afresh, empty. Enter with nothing typed and no
-//   choice listed closes it, as Escape does.
+// - Escape, or leaving the field, closes the picker, and so does a choice that worked; a value's
+//   choice opens an empty picker under the new value in its place (src/commands/value/add.ts).
+//   Enter with nothing typed and no choice listed closes it, as Escape does.
 //
 // Whether the picker is open, and a refusal with its text, are the tab's state, under the
 // picker's key (src/screen/), so a reload keeps them. A choice is the screen command it
@@ -30,7 +29,7 @@ import { dispatch } from "./screen/CommandBus.ts"
 import type { Editor } from "./screen/editors.ts"
 import { screenElement } from "./screen/element.ts"
 import { onKey } from "./screen/KeyEventBus.ts"
-import { pickerOpen, refusalOf } from "./screen/tab.ts"
+import { refusalOf } from "./screen/tab.ts"
 
 export type { Editor } from "./screen/editors.ts"
 
@@ -109,16 +108,6 @@ export function Picker(props: {
     return undefined
   }
 
-  // Takes a choice. If it worked and the picker is still open, the next choice starts from
-  // nothing.
-  const take = (command: Command) => {
-    dispatch(command)
-    if (pickerOpen(props.editor) && refusal() === undefined) {
-      setText("")
-      setMoved(null)
-    }
-  }
-
   const onKeyDown = (event: KeyboardEvent) =>
     onKey(event, {
       ArrowDown: () => move(1),
@@ -127,7 +116,7 @@ export function Picker(props: {
         choices()[marked()]?.command ??
           (text().trim() === "" ? new ClosePicker({ key: props.editor, refocus: true }) : undefined),
       Escape: () => new ClosePicker({ key: props.editor, refocus: true })
-    }, take)
+    })
 
   const optionId = (index: number) => `${id}-${index}`
   const line = () => props.look === "line"
@@ -167,7 +156,7 @@ export function Picker(props: {
               // On mousedown, before the field loses focus and closes the picker.
               onMouseDown={(event) => {
                 event.preventDefault()
-                take(choice.command)
+                dispatch(choice.command)
               }}
             >
               <Show when={choice.icon}>{(icon) => icon()()}</Show>

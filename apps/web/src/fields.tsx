@@ -15,12 +15,13 @@ import * as Queries from "@knowledge-os/lake/queries"
 import type { ObjectValues, PropertyValues } from "@knowledge-os/lake/queries"
 import { isSystemObject, SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { A } from "@solidjs/router"
-import { Plus, Trash2, X } from "lucide-solid"
+import { ArrowUpToLine, Plus, Trash2, X } from "lucide-solid"
 import { createMemo, For, type JSX, Show } from "solid-js"
 import { OpenPicker } from "./commands/screen/index.ts"
 import { Add, Remove } from "./commands/value/index.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { live } from "./lake/live.ts"
+import { altKeyName } from "./altKey.ts"
 import { focusFromCell } from "./dataTable.tsx"
 import { AddField } from "./newField.tsx"
 import { individuals, isLiteral, matchesWords, nameOf, preferredValueIds, valueKindOf } from "./objects.ts"
@@ -29,7 +30,7 @@ import { type Choice, type Editor, Picker } from "./picker.tsx"
 import { type Type, typeById } from "./schema.ts"
 import { dispatch } from "./screen/CommandBus.ts"
 import { screenElement } from "./screen/element.ts"
-import { keys, type Place } from "./screen/keys.ts"
+import { type Anchor, keys, type Place } from "./screen/keys.ts"
 import { pickerOpen } from "./screen/tab.ts"
 import { familyOf, KindIcon, ObjectTile, ObjectTypeMark, OpenTile, TypeTile, ValueTypeMark } from "./typeMarks.tsx"
 import { TypePicker } from "./typePicker.tsx"
@@ -271,9 +272,11 @@ function FieldRow(props: {
   )
 }
 
-// A field's values, then the button that adds one: beside the field's name on an object's page
-// (`place` "sheet"), and in the field's cell in a type's table ("cell"), so a value is added and
-// removed the same way in both.
+// A field's values, one per line, each with the `+` that adds a value right after it, or right
+// before it with Alt; an empty field shows "Empty" instead (docs/model.md, "Inline editing").
+// Beside the field's name on an object's page (`place` "sheet"), and in the field's cell in a
+// type's table ("cell"), so a value is added and removed the same way in both. A picker opens as
+// a line of its own where it adds: under or above its value, or in place of "Empty".
 export function FieldValues(props: {
   readonly place: Extract<Place, "sheet" | "cell">
   readonly objectId: string
@@ -284,13 +287,25 @@ export function FieldValues(props: {
   const relationIds = createMemo(() => props.entry()?.values.map((value) => value.relationId) ?? [], [], { equals: sameIds })
   const value = (relationId: string) => props.entry()?.values.find((each) => each.relationId === relationId)
   const kind = () => valueKindOf(props.propertyId)
-  const add = (editor: Editor, value: Add["value"]) =>
-    new Add({ editor, objectId: props.objectId, propertyId: props.propertyId, value })
-  const choices = (text: string, editor: Editor): ReadonlyArray<Choice> => {
+  const editorAt = (anchor?: Anchor) => keys.values(props.place, props.objectId, props.propertyId, anchor)
+  // Where a picker's value goes, as Values.add takes it: after its value, or after the one before
+  // its value (first when there is none), or at the end.
+  const afterOf = (anchor: Anchor | undefined): string | null | undefined => {
+    if (anchor === undefined) return undefined
+    if ("after" in anchor) return anchor.after
+    const ids = relationIds()
+    return ids[ids.indexOf(anchor.before) - 1] ?? null
+  }
+  const choicesAt = (anchor: Anchor | undefined) => (text: string, editor: Editor): ReadonlyArray<Choice> => {
+    const add = (value: Add["value"]) =>
+      new Add({ editor, place: props.place, objectId: props.objectId, propertyId: props.propertyId, value, after: afterOf(anchor) })
+    return choices(text, add)
+  }
+  const choices = (text: string, add: (value: Add["value"]) => Add): ReadonlyArray<Choice> => {
     const current = kind()
     if (current !== "objects") {
       const literal = current === "numbers" ? { number: text } : { date: text }
-      return [{ key: "add", label: `Add ${text}`, fallback: true, command: add(editor, literal) }]
+      return [{ key: "add", label: `Add ${text}`, fallback: true, command: add(literal) }]
     }
     return [
       // The elements of the field's expected type first, as the picker promises.
@@ -302,45 +317,103 @@ export function FieldValues(props: {
         key: object.id,
         label: nameOf(object),
         detail: () => <ObjectTypeMark typeIds={object.typeIds} />,
-        command: add(editor, { objectId: object.id })
+        command: add({ objectId: object.id })
       })),
-      { key: "create", label: `Create “${text}”`, fallback: true, command: add(editor, { newObject: text }) }
+      { key: "create", label: `Create “${text}”`, fallback: true, command: add({ newObject: text }) }
     ]
   }
   const placeholder = () => ({ objects: "Name", numbers: "A number, such as 3 or 0.1", dates: "A day, as YYYY-MM-DD" })[kind()]
-  // An empty field says "Empty", as Notion's do, and pressing it adds a value; a field with values
-  // only shows a `+` after them. Screen readers hear what adding gives it.
-  const addLabel = () => ({ objects: "Add a value", numbers: "Add a number", dates: "Add a date" })[kind()]
-  const empty = () => relationIds().length === 0
+  const pickerAt = (anchor?: Anchor) => (
+    <Show when={pickerOpen(editorAt(anchor))}>
+      <div class="kos-adder-open">
+        <Picker
+          editor={editorAt(anchor)}
+          label={`New value of ${name()}`}
+          placeholder={placeholder()}
+          choices={choicesAt(anchor)}
+        />
+      </div>
+    </Show>
+  )
   return (
     <>
       <For each={relationIds()}>
         {(relationId) => (
           <Show when={value(relationId)}>
-            {(shown) => <ValueItem place={props.place} objectId={props.objectId} fieldName={name()} value={shown()} />}
+            {(shown) => (
+              <>
+                {pickerAt({ before: relationId })}
+                <div class="kos-value-line">
+                  <ValueItem place={props.place} objectId={props.objectId} fieldName={name()} value={shown()} />
+                  <AddNext
+                    place={props.place}
+                    objectId={props.objectId}
+                    propertyId={props.propertyId}
+                    relationId={relationId}
+                    label={`Add a value to ${name()} after ${nameOf(shown().object)}`}
+                  />
+                </div>
+                {pickerAt({ after: relationId })}
+              </>
+            )}
           </Show>
         )}
       </For>
-      <Adder
-        editor={keys.values(props.place, props.objectId, props.propertyId)}
-        opener={keys.addValue(props.place, props.objectId, props.propertyId)}
-        name={`Add a value to ${name()}`}
-        class={empty() ? "kos-control kos-value-add kos-value-add-empty" : "kos-control kos-value-add"}
-        title={empty() ? undefined : addLabel()}
-        picker={() => (
-          <Picker
-            editor={keys.values(props.place, props.objectId, props.propertyId)}
-            label={`New value of ${name()}`}
-            placeholder={placeholder()}
-            choices={choices}
-          />
-        )}
-      >
-        <Show when={empty()} fallback={<Plus size={16} aria-hidden="true" />}>
+      {/* An empty field says "Empty", as Notion's do, and pressing it adds the first value. */}
+      <Show when={relationIds().length === 0} fallback={pickerAt()}>
+        <Adder
+          editor={editorAt()}
+          opener={keys.addValue(props.place, props.objectId, props.propertyId)}
+          name={`Add a value to ${name()}`}
+          class="kos-control kos-value-add kos-value-add-empty"
+          picker={() => (
+            <Picker editor={editorAt()} label={`New value of ${name()}`} placeholder={placeholder()} choices={choicesAt(undefined)} />
+          )}
+        >
           Empty
-        </Show>
-      </Adder>
+        </Adder>
+      </Show>
     </>
+  )
+}
+
+// The `+` after a value: a click adds a value right after it, and an Alt-click, or Alt+Enter,
+// right before it. While Alt is held its `+` turns into the add-above arrow (src/altKey.ts), so
+// the hidden half says what it does before the click.
+function AddNext(props: {
+  readonly place: Extract<Place, "sheet" | "cell">
+  readonly objectId: string
+  readonly propertyId: string
+  readonly relationId: string
+  readonly label: string
+}): JSX.Element {
+  const opener = keys.addValue(props.place, props.objectId, props.propertyId, props.relationId)
+  const button = screenElement(opener)
+  const open = (above: boolean) =>
+    dispatch(
+      new OpenPicker({
+        key: keys.values(props.place, props.objectId, props.propertyId, above ? { before: props.relationId } : { after: props.relationId }),
+        returnTo: opener
+      })
+    )
+  return (
+    <button
+      ref={button.ref}
+      type="button"
+      class="kos-control kos-value-add"
+      aria-label={props.label}
+      aria-keyshortcuts="Alt+Enter"
+      title={`Add below · ${altKeyName}-click to add above`}
+      onClick={(event) => open(event.altKey)}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" || !event.altKey) return
+        event.preventDefault()
+        open(true)
+      }}
+    >
+      <Plus class="kos-add-below" size={16} aria-hidden="true" />
+      <ArrowUpToLine class="kos-add-above" size={16} aria-hidden="true" />
+    </button>
   )
 }
 

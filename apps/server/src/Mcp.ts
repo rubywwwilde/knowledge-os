@@ -206,11 +206,17 @@ const LinkedValue = Schema.Struct({
 
 const AddValue = Tool.make("add_value", {
   description: "Add a value to a property of an object: another object, a number or a date. " +
-    "Adding a value the property already has changes nothing. To add a new object as a value, create it first.",
+    "It goes at the end of the property's values, or where `after` says. " +
+    "Adding a value the property already has changes nothing, unless `after` says where it goes: then it moves there. " +
+    "To add a new object as a value, create it first.",
   parameters: Schema.Struct({
     id: Id("The object whose property gets the value."),
     propertyId: Id("The property's ID."),
-    value: ValueParameter
+    value: ValueParameter,
+    after: Schema.optionalKey(Schema.NullOr(Schema.String).annotate({
+      description: "The relation of the value to put the new one right after, from get_object, or null to put it first. " +
+        "Omit it to add at the end."
+    }))
   }),
   success: LinkedValue,
   failure: Refusal,
@@ -362,9 +368,9 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
       })),
     rename: (input) => asChange(Objects.rename(input).pipe(Effect.map(view))),
     set_type: (input) => asChange(Objects.setType(input).pipe(Effect.map(view))),
-    add_value: ({ id, propertyId, value }) =>
+    add_value: ({ after, id, propertyId, value }) =>
       asChange(Effect.gen(function*() {
-        const added = yield* Values.add({ id, propertyId, value: valueOf(value) })
+        const added = yield* Values.add({ id, propertyId, value: valueOf(value), after })
         return { relationId: added.relation.id, value: view(added.value) }
       })),
     replace_value: ({ id, relationId, value }) =>

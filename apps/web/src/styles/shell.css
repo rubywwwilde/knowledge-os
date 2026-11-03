@@ -1210,13 +1210,12 @@
      table alike: one per line, each a control as wide as the values' column, so a long name is
      cut with an ellipsis and scrolls inside its field while you edit it.
 
-     The field's `+` lies over the right end of the last line, which the last value leaves free,
-     so it says "add one more below these" and never takes a line of its own, shown or hidden.
-     The last value leaves it free while the picker is open too, so its × stays where it was when
-     the picker closes under a press.
-     "Empty", and the picker that adds a value, fill the column's width; the picker opens on the
-     line under the values. In the column, `flex: 1` would be height rather than width and squash
-     "Empty" below a control's height, so it is undone. */
+     Every line ends in its value's `+`, which adds a value right after it, or right before it
+     with Alt. It keeps its slot shown or hidden, so the value beside it never moves and the `+`
+     never takes a line of its own. "Empty", and a picker that adds a value, fill the column's
+     width; a picker is a line of its own, under or above its value. In the column, `flex: 1`
+     would be height rather than width and squash "Empty" below a control's height, so it is
+     undone. */
   :is(.kos-sheet-values, .kos-cell-values) {
     position: relative;
     display: flex;
@@ -1225,13 +1224,18 @@
     min-width: 0;
     font-size: var(--text);
   }
-  :is(.kos-sheet-values, .kos-cell-values) > .kos-value:not(:has(+ .kos-value)) {
-    max-width: calc(100% - var(--h) - 2px);
+  .kos-value-line {
+    display: flex;
+    align-items: flex-start;
+    gap: 2px;
+    min-width: 0;
   }
-  :is(.kos-sheet-values, .kos-cell-values) > .kos-value-add:not(.kos-value-add-empty) {
-    position: absolute;
-    right: 0;
-    bottom: 0;
+  .kos-value-line > .kos-value {
+    flex: 1;
+    min-width: 0;
+  }
+  .kos-value-line > .kos-value-add {
+    flex: none;
   }
   :is(.kos-sheet-values, .kos-cell-values) > .kos-value-add-empty,
   :is(.kos-sheet-values, .kos-cell-values) > .kos-adder-open > .kos-picker {
@@ -1289,9 +1293,13 @@
     font-size: var(--text-s);
   }
   /* Removing a value, and adding one. The remove button shows on the value under the pointer and
-     on focus; `+` shows on the row under the pointer and the row with focus. Hidden, they still
-     take focus and are still read out. Without a pointer that hovers, they always show. An empty
-     field always shows "Empty", and pressing it adds a value.
+     on focus. A value's `+` shows on its line under the pointer or with focus, and the last
+     line's also on the row under the pointer or with focus, so adding at the end is as easy to
+     find as before. Hidden, they still take focus and are still read out. Without a pointer
+     that hovers, the remove buttons and the last line's `+` always show, and the other lines
+     have none: adding in the middle on touch waits for a way of its own. An empty field always
+     shows "Empty", and pressing it adds a value. While Alt is held (src/altKey.ts), every `+`
+     shows the add-above arrow, which is what a click on it does then.
 
      With a pointer that hovers, the remove button lies over the value's right end, fading the
      text under it, as a field's settings will lie over its name. Without one, it takes its
@@ -1319,6 +1327,18 @@
     justify-content: center;
     width: var(--h);
     padding: 0;
+  }
+  .kos-value-add > .kos-add-above,
+  :root[data-alt] .kos-value-add > .kos-add-below {
+    display: none;
+  }
+  :root[data-alt] .kos-value-add > .kos-add-above {
+    display: block;
+  }
+  @media not (hover: hover) {
+    .kos-value-line:has(~ .kos-value-line) > .kos-value-add {
+      display: none;
+    }
   }
   /* "Empty" is where you type the field's first value, so it takes the text cursor, as a name
      cell does. */
@@ -1349,7 +1369,8 @@
     }
     :is(.kos-ref, .kos-literal):is(:hover, :focus-within) > .kos-value-x,
     .kos-props-row:is(:hover, :focus-within) .kos-value-remove,
-    :is(.kos-sheet-row, .kos-row):is(:hover, :focus-within) .kos-value-add {
+    .kos-value-line:is(:hover, :focus-within) > .kos-value-add,
+    :is(.kos-sheet-row, .kos-row):is(:hover, :focus-within) .kos-value-line:not(:has(~ .kos-value-line)) > .kos-value-add {
       opacity: 1;
     }
     /* While you type in a value, the remove button gives the field its whole width; Tab still

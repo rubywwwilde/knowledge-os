@@ -30,7 +30,7 @@ Tools take IDs, never names. Names may repeat; an ID identifies exactly one obje
 | `add_property` | `id`, `propertyId` | The property, now recorded on the type or object |
 | `rename` | `id`, `name` | The object, type or property |
 | `set_type` | `id`, `typeId` | The object, with that type in place of the types it had |
-| `add_value` | `id`, `propertyId`, `value`: `{"objectId"}`, `{"number"}` or `{"date"}` | The `relationId` that links the value, and the value |
+| `add_value` | `id`, `propertyId`, `value`: `{"objectId"}`, `{"number"}` or `{"date"}`; optional `after`: a value's `relationId`, or `null` for first | The `relationId` that links the value, and the value |
 | `replace_value` | `id`, `relationId`, `value` as in `add_value` | The `relationId` that links the new value, and the value |
 | `remove_value` | `id`, `relationId` | The object, read again |
 | `trash` | `id` | The object, marked as in the trash |
@@ -41,6 +41,7 @@ An object in a result has its `id`, `name`, `typeIds` in order, `supertypeId` (s
 - `valueKind` is `objects`, `numbers` or `dates`. A property of numbers expects `#number`, one of dates expects `#date`, and one of objects expects `expectedTypeId` or, without it, any object. `expectedTypeId` with numbers or dates is refused.
 - `create_property` makes a relation class with two properties, as the web app does: the new property, and its partner named after it with " of". It records the property on the type or object too, so it shows there even while empty, all in one commit: a refused call leaves no relation class behind.
 - A number is written in digits with an optional `-` and a decimal point, such as `-3` or `0.1`; a date as `YYYY-MM-DD`. Two equal numbers or dates are the same object.
+- `add_value` puts the value at the end of the property's values, or right after the value whose `relationId` is `after`, or first when `after` is `null`. A value the property already has stays where it is, unless `after` is given: then it moves there. It refuses an `after` that isn't a value of the property on the object, or is in the trash.
 - `remove_value` moves the relation to the trash. The value's object stays, and the value also leaves the partner on the other object.
 - `replace_value` links the new value where the old one stood among the property's values and moves the old relation to the trash, in one commit. It is how a number or a date changes, since a number or a date itself never does. The same value commits nothing; a value the property already has moves into the old one's place. It refuses a relation in the trash, one that isn't a value on the object, a built-in relation, and a new value in the trash.
 - Trashing a property trashes its relation class and its partner with it. The built-in objects, whose IDs start with `system:`, can't be renamed or trashed, and numbers and dates can't be renamed or trashed. Nothing in the trash can be renamed: `restore` it first.
@@ -59,7 +60,7 @@ Every event an MCP call commits records the channel `mcp`, the client's name as 
 
 ## Repeating a call
 
-The tool hints say which tools only read, which only add, and which change nothing more when repeated. `add_property`, `add_value`, `rename`, `set_type`, `remove_value`, `trash` and `restore` can be repeated safely: adding a value the property has, or renaming to the current name, commits nothing. `replace_value` isn't marked so: after it, the old relation is in the trash, and a second call is refused.
+The tool hints say which tools only read, which only add, and which change nothing more when repeated. `add_property`, `add_value`, `rename`, `set_type`, `remove_value`, `trash` and `restore` can be repeated safely: adding a value the property has where it already stands, or renaming to the current name, commits nothing. `replace_value` isn't marked so: after it, the old relation is in the trash, and a second call is refused.
 
 `create_object`, `create_type` and `create_property` make a new object each time. After an unclear result, read with `list_objects`, `list_types` or `get_properties` before creating again.
 

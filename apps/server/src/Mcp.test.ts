@@ -260,9 +260,14 @@ describe("MCP endpoint", () => {
         yield* mcp.refused("replace_value", { id: dune.id, relationId: pagesValue.relationId, value: { number: "900" } }),
         "trash"
       )
+      // `after` puts a value right after another, or first with null.
+      yield* mcp.call(AddedValue)("add_value", { id: dune.id, propertyId: pages.property.propertyId, value: { number: "1" }, after: null })
+      yield* mcp.call(AddedValue)("add_value", {
+        id: dune.id, propertyId: pages.property.propertyId, value: { number: "2" }, after: replaced.relationId
+      })
 
       const values = (yield* details(dune.id)).properties.map((property) => [property.name, property.values.map((value) => value.object.name)])
-      assert.deepStrictEqual(values, [["Author", ["Frank Herbert"]], ["Published", ["1965-08-01"]], ["Pages", ["896"]]])
+      assert.deepStrictEqual(values, [["Author", ["Frank Herbert"]], ["Published", ["1965-08-01"]], ["Pages", ["1", "896", "2"]]])
       // Frank Herbert shows the partner, which no type of his records.
       const partner = (yield* details(frank.id)).extraProperties
       assert.deepStrictEqual(partner.map((property) => [property.propertyId, property.name, property.values.map((value) => value.object.id)]), [
