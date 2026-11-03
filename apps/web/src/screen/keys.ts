@@ -20,6 +20,8 @@ export const keys = {
   typeButton: (place: Place, targetId: string, propertyId: string) => `typeButton/${place}/${targetId}/${propertyId}`,
   // An inline name field: `where` says which page or table, `ids` what it names.
   name: (where: string, ...ids: ReadonlyArray<string>) => `name/${where}/${ids.join("/")}`,
+  // A value's own field, by its relation: an object's name, or a number or date's text.
+  valueName: (place: Place, objectId: string, relationId: string) => `valueName/${place}/${objectId}/${relationId}`,
   // The Library's unsaved row of a new type, and the "+ New type" or "+ New subtype" line that
   // adds such rows under a parent.
   newType: (rowId: string) => `newType/${rowId}`,

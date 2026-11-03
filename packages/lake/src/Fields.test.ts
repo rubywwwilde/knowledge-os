@@ -190,6 +190,20 @@ describe("Field records and extra fields", () => {
       assert.deepStrictEqual(valuesIn(yield* values, rating.id), ["5 stars"])
     })))
 
+  it.live("keeps an extra field without a record in its place when its only value is replaced, recording nothing", () =>
+    inMemory(Effect.gen(function*() {
+      const { dune, property, value, values } = yield* shelf
+      const a = yield* property("A")
+      const b = yield* property("B")
+      const only = yield* value(a, dune, "a1")
+      yield* value(b, dune, "b1")
+      const other = yield* Objects.create({ name: "a2" })
+      yield* Values.replace({ id: dune.id, relationId: only.id, value: { objectId: other.id } })
+      const after = (yield* values).extra
+      assert.deepStrictEqual(after.map((extra) => [extra.property.name, extra.recordId]), [["A", null], ["B", null]])
+      assert.deepStrictEqual(valuesIn(yield* values, a.id), ["a2"])
+    })))
+
   it.live("orders extra fields: recorded ones by key, then the rest by their earliest relation, trash included", () =>
     inMemory(Effect.gen(function*() {
       const { dune, property, record, value, values } = yield* shelf

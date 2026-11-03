@@ -52,14 +52,14 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 **Library.** The Library is the page of the Knowledge Lake section where the schema is kept, with a Types tab and a Properties tab.
 
 - The Types tab lists every type in tree order, each followed by its subtypes, with its direct supertype. Types are created there, and renamed by inline editing.
-- A type's name cell is never a link. Clicking anywhere in it edits the name; a round arrow at its right edge opens the type's page.
+- A type's name cell is never a link. Clicking anywhere in it edits the name; its tile opens the type's page (see Inline editing).
 - An arrow before a type's tile expands and collapses it. Collapsing a type hides everything under it; whatever was typed there is still there when it is expanded again. The arrow tells screen readers whether the type is expanded. A type without subtypes shows its arrow only on hover or keyboard focus, unless it is expanded.
 - An expanded type ends with "+ New subtype", and the table ends with "+ New type". Each adds an unsaved row with the cursor in its name, just above itself. Naming the row creates the type, under that type or at the top level. Escape, or leaving the row empty, removes the row and creates nothing.
 - A type starts expanded when it has subtypes and collapsed when it has none. Once a type is expanded or collapsed, it stays that way in this browser, after a reload and whether or not it gains subtypes.
 - IDs are not shown.
 - Each tab has its own address: `/library/types` and `/library/properties`. `/library` and `/schema` open the Types tab.
 
-**Inline editing.** Inline editing is the web app's one way to change a value: the value is edited where it is shown, by clicking it, with no Rename button, edit mode or dialog. Every editable value in the web app works this way and follows the same rules. *For now*, it covers a type's name, in the Library and as the title of the type's page, an individual object's name, as the title of its page and in the new row on its type's page, and a property's name on an object's page. Renaming a property there renames it on every object that shows it.
+**Inline editing.** Inline editing is the web app's one way to change a name or a value: you change it where it is shown, by clicking it, with no Rename button, edit mode or dialog. Every editable name and value in the web app works this way and follows the same rules. It covers the name of a type or an individual object, as its page's title, in its name cell in the Library's Types table or a type's Objects table, and as a value; a property's name on an object's page and on a type's Settings card; and a property's values. Renaming a property renames it on every object that shows it.
 
 - Enter or leaving the field saves. Nothing is saved while you type, because every save commits an event and a half-typed name can be another item's name.
 - Escape puts the saved value back.
@@ -67,6 +67,15 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 - A refused value stays in the field, marked in red with the refusal's message, until it is fixed or Escape puts the saved value back.
 - *For now*, a new item starts as an unsaved row and is created once it has a name, so a press that is never named creates nothing.
 - Navigation lists, such as the sidebar and the type chips, are links: clicking them opens the item.
+- An object shown by its name, as a page's title, in a table's name cell or as a value of a property, is that object. Clicking the name renames the object everywhere, as its page's title does. Clicking its tile opens its page. Under the pointer or keyboard focus the tile keeps its shape and family colour and shows an open arrow in place of its mark; screen readers hear it as "Open" and the name. On touch, tapping the tile opens the page.
+- The rule covers a name that stands for its object. A type shown as a tag to choose from, as an object's type on its page and a property's type on a Settings card, opens the type list, and a column's header opens its menu.
+- A name that can't be renamed is plain text: clicking it does nothing, so the app never offers an edit only to refuse it. This holds for the system objects, such as `#thing`, and for objects in the trash. An object in the trash also has a plain tile, because its page isn't shown.
+- A number or a date shown as a value is edited in place as well, as text, but the edit replaces the value on this object: the number or date you type takes the old one's place in the order, and the old one's relation goes to the trash. The number itself never changes. Numbers and dates are shared objects whose ID comes from their value, such as `number:412`, so renaming one would change every object that has it.
+- Under the pointer or keyboard focus, a value shows × over its right end, which removes the value as under Relation: its relation goes to the trash, never the object. Without a pointer that hovers, × shows inside every value. To put another object in a value's place, remove it and add the other.
+- A property's values stand one per line, each as wide as the values' column. A long name is cut with an ellipsis and scrolls inside its field while you edit it. A table row is as tall as its property with the most values.
+- A `+` over the right end of a property's last line adds a value; the last value stops short of it, so its × sits just left of the `+`. The `+` takes no height, and shows on the row under the pointer, on the row with focus, and always without a pointer that hovers. A property with no values shows "Empty" instead, and clicking it adds the first value; in a type's table, "Empty" shows only on the row under the pointer or with focus, and always without a pointer that hovers.
+- Adding opens the picker on the line under the values. After you pick a value, the picker stays open, empty, for the next one. Enter with nothing typed, Escape, or leaving the picker stops adding.
+- Every name and value is a control with three looks: nothing at rest, raised under the pointer or keyboard focus, and the darker track while you type. A name cell's name is heavier than a value's, so the row's object stands out.
 
 ## Objects
 
@@ -94,7 +103,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 - Every object has a name, except relations and text objects.
 - Surrounding whitespace is dropped. The names of types, relation classes and properties can't be empty. The name of any other object can be empty: a new object starts unnamed and shows "Untitled".
-- Any object with a name can be renamed, except the system objects, numbers and dates.
+- Any object with a name can be renamed, except the system objects, numbers, dates and anything in the trash, a type or property included. An object in the trash is restored first.
 - Names are never unique. Names of types, relation classes and properties may repeat. A repeated name gets a dim, non-blocking warning; nothing is refused because of it. The warning appears next to the item in the Library and on its page, while creating or renaming, and in MCP create or rename results.
 - The duplicate-name warning compares trimmed names ignoring case in every script: `Books` and `books` match, so do `Книги` and `книги`, `ΟΣ` and `οσ`, `Straße` and `STRASSE`. Similar-looking letters from different alphabets, such as Latin `C` and Cyrillic `С`, are different letters and get no warning.
 - A rename to the name the thing already has changes nothing and commits no event. A rename that changes only the case is a change.
@@ -206,6 +215,7 @@ The app uses the one word for the property in the schema and for the property as
 
 - Each relation holds two order keys, one per place: where it stands among the values on the object in the other place. Keys are fractional index strings, so a value moves without renumbering the others.
 - A new value goes at the end.
+- A replaced value takes the old value's place. Replacing a value links the new one and moves the old one's relation to the trash, in one change. A value the property already has on the object moves into that place, and replacing a value with itself changes nothing. On the new value's own object, the relation goes at the end, as a new value does.
 - Two values with the same key are ordered by relation ID, so every device shows the same order.
 
 **Text, number and date.** `#text`, `#number` and `#date` are the system types of objects that exist only to be values.

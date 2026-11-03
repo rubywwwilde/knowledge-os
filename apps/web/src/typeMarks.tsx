@@ -8,7 +8,7 @@
 // type. An object with no type yet (`#thing`) has no family, so its tile is neutral.
 import { type Type, typeById } from "./schema.ts"
 import { A } from "@solidjs/router"
-import { Binary, Calendar, FileText, Hash, Link2, type LucideProps } from "lucide-solid"
+import { ArrowUpRight, Binary, Calendar, FileText, Hash, Link2, type LucideProps } from "lucide-solid"
 import { type JSX, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { expectedTypeOf, type ValueKind, valueKindOf } from "./objects.ts"
@@ -31,12 +31,21 @@ export const familyOf = (type: Type): string => {
 
 const ICON_SIZE = { xs: 10, sm: 12, md: 14, lg: 24 } as const
 
+// A tile in an OpenTile (below) also holds the open arrow, which shows in place of its own mark
+// while its card is hovered or the tile is focused.
+const OpenMark = (props: { readonly size: keyof typeof ICON_SIZE; readonly open: boolean | undefined }) => (
+  <Show when={props.open === true}>
+    <ArrowUpRight class="kos-tile-open" size={ICON_SIZE[props.size] + 2} stroke-width={2.4} />
+  </Show>
+)
+
 // A square in the family's tint with `#` in the family's ink. Decorative: the type's name is
 // always written next to it.
-export function TypeTile(props: { readonly type: Type; readonly size: keyof typeof ICON_SIZE }) {
+export function TypeTile(props: { readonly type: Type; readonly size: keyof typeof ICON_SIZE; readonly open?: boolean }) {
   return (
     <span class={`kos-tile kos-tile-${props.size}`} data-family={familyOf(props.type)} aria-hidden="true">
       <Hash size={ICON_SIZE[props.size]} stroke-width={2.4} />
+      <OpenMark size={props.size} open={props.open} />
     </span>
   )
 }
@@ -52,7 +61,11 @@ export function SystemTypeTile(props: { readonly size: keyof typeof ICON_SIZE })
 }
 
 // Decorative too: the object's name is always written next to it.
-export function ObjectTile(props: { readonly type: Type | undefined; readonly size: keyof typeof ICON_SIZE }) {
+export function ObjectTile(props: {
+  readonly type: Type | undefined
+  readonly size: keyof typeof ICON_SIZE
+  readonly open?: boolean
+}) {
   return (
     <span
       class={`kos-tile kos-tile-${props.size} kos-tile-object`}
@@ -60,7 +73,20 @@ export function ObjectTile(props: { readonly type: Type | undefined; readonly si
       aria-hidden="true"
     >
       <FileText size={ICON_SIZE[props.size]} stroke-width={2.2} />
+      <OpenMark size={props.size} open={props.open} />
     </span>
+  )
+}
+
+// An object's tile that opens its page (docs/model.md, "Inline editing"): the name beside it is
+// renamed by clicking it, so the tile is the way to the page. Hovering its card or focusing the
+// tile swaps its mark for an open arrow without changing its shape or colour. Screen readers
+// hear "Open Dune". `children` is the tile, made with `open`.
+export function OpenTile(props: { readonly href: string; readonly name: string; readonly children: JSX.Element }) {
+  return (
+    <A href={props.href} class="kos-open-tile" aria-label={`Open ${props.name}`} title={`Open ${props.name}`}>
+      {props.children}
+    </A>
   )
 }
 

@@ -5,7 +5,7 @@ import { events } from "./Schema.ts"
 import { systemObjectIds, systemTypes, SystemTypeId } from "./SystemObjects.ts"
 import { key, zero } from "./Hlc.ts"
 import { allRows, commit, head, inMemory, madeAt, names, onDisk, refusal, remote } from "./testing.ts"
-import { Objects, Types } from "./operations/index.ts"
+import { Objects, Properties, Types } from "./operations/index.ts"
 import { Reads } from "./queries/index.ts"
 
 // Every block commits and waits for the leader to write to disk, which runs on
@@ -80,6 +80,22 @@ describe("Lake", () => {
       assert.strictEqual(yield* head, before)
       // An ordinary object's name can be empty again.
       assert.strictEqual((yield* Objects.rename({ id: dune.id, name: "" })).name, "")
+    })))
+
+  it.live("refuses to rename an object, a type or a property in the trash until it is restored", () =>
+    inMemory(Effect.gen(function*() {
+      const dune = yield* Objects.create({ name: "Dune" })
+      const books = yield* Types.create({ name: "books" })
+      const { property } = yield* Properties.create({ id: books.id, name: "Author" })
+      for (const id of [dune.id, books.id, property.id]) yield* Objects.trash({ id })
+      assert.strictEqual(
+        (yield* refusal(Objects.rename({ id: dune.id, name: "Dune Messiah" }))).message,
+        `"Dune" (${dune.id}) is in the trash, so it can't be renamed. Restore it first.`
+      )
+      assert.include((yield* refusal(Objects.rename({ id: books.id, name: "novels" }))).message, "#books")
+      assert.include((yield* refusal(Objects.rename({ id: property.id, name: "Writer" }))).message, "in the trash")
+      yield* Objects.restore({ id: dune.id })
+      assert.strictEqual((yield* Objects.rename({ id: dune.id, name: "Dune Messiah" })).name, "Dune Messiah")
     })))
 
   it.live("refuses to rename, move or trash a system type", () =>

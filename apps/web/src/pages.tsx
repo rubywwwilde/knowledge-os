@@ -4,7 +4,7 @@ import * as Queries from "@knowledge-os/lake/queries"
 import type { LakeObject } from "@knowledge-os/lake/queries"
 import type { Type } from "./schema.ts"
 import { A, type RouteSectionProps, useParams } from "@solidjs/router"
-import { CircleArrowRight, List, Plus, Search, Settings, Type as TextIcon } from "lucide-solid"
+import { List, Plus, Search, Settings, Type as TextIcon } from "lucide-solid"
 import { createMemo, For, type JSX, Show } from "solid-js"
 import { NewRow } from "./commands/object/index.ts"
 import { type ColumnSpec, createDataTable, DataTableView, focusFromCell, RowCells } from "./dataTable.tsx"
@@ -20,7 +20,7 @@ import { screenElement } from "./screen/element.ts"
 import { keys } from "./screen/keys.ts"
 import { newObjectOpen } from "./screen/tab.ts"
 import { parentOf, tagList, treeRows } from "./typeTree.ts"
-import { ObjectTile, TypeChip, TypeTile } from "./typeMarks.tsx"
+import { ObjectTile, OpenTile, TypeChip, TypeTile } from "./typeMarks.tsx"
 
 export function LakePage() {
   return (
@@ -283,8 +283,9 @@ function ObjectRow(props: { readonly id: string; readonly columns: () => Readonl
 }
 
 // An object's name cell works as a type's does in the Library: clicking anywhere in it edits the
-// name, and the round arrow at its right edge opens the object's page. Its tile is an object's
-// (src/typeMarks.tsx), in its type's colour, which tells the objects of a subtype from the rest.
+// name, and its tile opens the object's page (docs/model.md, "Inline editing"). The tile is an
+// object's (src/typeMarks.tsx), in its type's colour, which tells the objects of a subtype from
+// the rest.
 function ObjectNameCell(props: { readonly id: string }): JSX.Element {
   let input: HTMLInputElement | undefined
   const object = () => objectById(props.id)
@@ -304,7 +305,9 @@ function ObjectNameCell(props: { readonly id: string }): JSX.Element {
   return (
     <td>
       <div class="kos-control kos-name-cell" onMouseDown={(event) => focusFromCell(event, input)}>
-        <ObjectTile type={type()} size="sm" />
+        <OpenTile href={objectPath(props.id)} name={label()}>
+          <ObjectTile type={type()} size="sm" open />
+        </OpenTile>
         <InlineText
           field={name}
           label={`Name of ${label()}`}
@@ -312,9 +315,6 @@ function ObjectNameCell(props: { readonly id: string }): JSX.Element {
           class="kos-cell-input"
           ref={(element) => (input = element)}
         />
-        <A href={objectPath(props.id)} aria-label={`Open ${label()}`} title={`Open ${label()}`} class="kos-open">
-          <CircleArrowRight size={17} aria-hidden="true" />
-        </A>
       </div>
       <InlineTextError field={name} />
     </td>

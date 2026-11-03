@@ -57,26 +57,29 @@ export type Pending = Map<string, string>
 // goes at the end on both sides: after the last key either side has given
 // out, trash included, so a restored value never shares a key with a new
 // one. Keys on that side that count as missing get fresh ones first, in
-// the order they show in. `at`, when given, is the key in place 0, for a record
-// that must land at a field's current position.
+// the order they show in. `at`, when given, is the key on one side instead: for a record that
+// must land at a field's current position, or a value that takes a replaced value's place. The
+// relation gets it whether it is new, restored or already linked.
 export const linkEvents = (
   read: Read,
   relationClassId: string,
   objectIds: readonly [string, string],
   pending: Pending,
-  at?: string
+  at?: { readonly place: 0 | 1; readonly key: string }
 ): { readonly id: string; readonly events: Array<Draft> } => {
   const id = relationId(relationClassId, objectIds[0], objectIds[1])
   const existing = read.find(id)
   if (existing !== undefined) {
     const out: Array<Draft> = existing.trashed ? [draft("v1.ObjectRestored", { id })] : []
-    const current = read.endsOf([id]).find((end) => end.place === 0)?.order
-    if (at !== undefined && at !== current) out.push(draft("v1.RelationMoved", { id, place: 0, order: at }))
+    if (at !== undefined) {
+      const current = read.endsOf([id]).find((end) => end.place === at.place)?.order
+      if (at.key !== current) out.push(draft("v1.RelationMoved", { id, place: at.place, order: at.key }))
+    }
     return { id, events: out }
   }
   const out: Array<Draft> = []
   const key = (place: 0 | 1) => {
-    if (place === 0 && at !== undefined) return at
+    if (at !== undefined && place === at.place) return at.key
     const other = place === 0 ? objectIds[1] : objectIds[0]
     const slot = JSON.stringify([relationClassId, place, other])
     const last = pending.get(slot)
@@ -118,7 +121,7 @@ export const recordEvents = (
     const key = keys.get(extra.property.id)
     if (key === undefined) continue
     if (extra.recordId === null) {
-      created.push(...linkEvents(read, SystemRelationClassId.fields, [extra.property.id, objectId], pending, key).events)
+      created.push(...linkEvents(read, SystemRelationClassId.fields, [extra.property.id, objectId], pending, { place: 0, key }).events)
     } else {
       moved.push(draft("v1.RelationMoved", { id: extra.recordId, place: 0, order: key }))
     }

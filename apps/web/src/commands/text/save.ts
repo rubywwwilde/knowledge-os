@@ -5,10 +5,14 @@
 // and shown. A text equal to the saved one saves nothing and drops the refusal. A refused save
 // keeps the text with the refusal's message (src/screen/tables.ts, `refusals`).
 //
+// A number or a date shown as a value is replaced by the one typed, in its place among the
+// values (Values.replace). Its field goes with the old value; after Enter, focus goes to the new
+// value's field.
+//
 // A new row saved blank creates nothing and goes away; named, it creates its type or object and
 // goes away, its new row taking its place. After Enter, focus goes back to the line that added
 // the row, so another is one press away.
-import { Objects, Types } from "@knowledge-os/lake/operations"
+import { Objects, Types, Values } from "@knowledge-os/lake/operations"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Data, Effect } from "effect"
 import { currentRefusal, endAll, focus, forgetRefusal, releaseFocus, settle } from "../../screen/editors.ts"
@@ -36,6 +40,17 @@ export class Save extends Data.TaggedClass(tag)<{
       if (text === null) return
       if (text === command.saved) return yield* forgetRefusal(key)
       return yield* settle(editor, Objects.rename({ id: target.rename, name: text }), () => Effect.void)
+    }
+    if ("replace" in target) {
+      if (text === null) return
+      if (text.trim() === command.saved) return yield* forgetRefusal(key)
+      const { place, objectId, relationId, kind } = target.replace
+      const value = kind === "number" ? { number: text } : { date: text }
+      return yield* settle(
+        editor,
+        Values.replace({ id: objectId, relationId, value }),
+        (replaced) => command.keep ? focus(keys.valueName(place, objectId, replaced.relation.id)) : Effect.void
+      )
     }
     const line = "newType" in target ? keys.newTypeLine(target.newType.parentId) : keys.newObjectLine(target.newObject)
     const done = Effect.andThen(endAll(key), command.keep ? focus(line) : Effect.void)

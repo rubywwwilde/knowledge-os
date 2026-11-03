@@ -2,7 +2,19 @@
 // and editing values in a type's table.
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "./fixtures.ts"
-import { choice, choices, createObject, createType, enterNewProperty, openObject, openType, row, typePicker } from "./steps.ts"
+import {
+  choice,
+  choices,
+  createObject,
+  createType,
+  enterNewProperty,
+  literals,
+  openObject,
+  openType,
+  row,
+  typePicker,
+  valuesOf
+} from "./steps.ts"
 
 // Types `books` and `people`, Frank Herbert in people, and Dune in books with the property Author
 // for people; Dune's page is open.
@@ -23,7 +35,7 @@ const authorOfDune = async (page: Page, open: (path: string) => Promise<void>) =
   await expect(page.getByRole("button", { name: "Add a value to Author" })).toBeFocused()
 }
 
-test("the value picker offers the expected type's objects first; Enter takes one and focus comes back", async ({ open, page }) => {
+test("the value picker offers the expected type's objects first; Enter takes one and the picker stays for the next", async ({ open, page }) => {
   await authorOfDune(page, open)
   const add = page.getByRole("button", { name: "Add a value to Author" })
   await page.keyboard.press("Enter")
@@ -37,11 +49,91 @@ test("the value picker offers the expected type's objects first; Enter takes one
   // "her fr" isn't a name, so Create is marked; Up moves to Frank Herbert.
   await page.keyboard.press("ArrowUp")
   await page.keyboard.press("Enter")
-  await expect(row(page, "Author").getByRole("link", { name: "Frank Herbert" })).toBeVisible()
+  await expect(row(page, "Author").getByRole("link", { name: "Open Frank Herbert" })).toBeVisible()
+  // The picker stays, empty, for the next value; Enter with nothing typed closes it.
+  await expect(picker).toBeFocused()
+  await expect(picker).toHaveValue("")
+  await picker.fill("Herbert Hoover")
+  await page.keyboard.press("Enter")
+  await expect(row(page, "Author").getByRole("link", { name: "Open Herbert Hoover" })).toBeVisible()
+  await expect(picker).toHaveValue("")
+  await page.keyboard.press("Enter")
+  await expect(picker).toHaveCount(0)
   await expect(add).toBeFocused()
-  // The partner property shows the value the other way round.
-  await row(page, "Author").getByRole("link", { name: "Frank Herbert" }).click()
-  await expect(row(page, "Author of").getByRole("link", { name: "Dune" })).toBeVisible()
+  // A value's tile opens its page, where the partner property shows the value the other way round.
+  await row(page, "Author").getByRole("link", { name: "Open Frank Herbert" }).click()
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Frank Herbert")
+  await expect(row(page, "Author of").getByRole("link", { name: "Open Dune" })).toBeVisible()
+})
+
+test("a card's open arrow appears over its name as well as its tile", async ({ open, page }) => {
+  await authorOfDune(page, open)
+  await page.keyboard.press("Enter")
+  await page.getByRole("combobox", { name: "New value of Author" }).fill("Frank Herbert")
+  await page.keyboard.press("Enter")
+  await page.keyboard.press("Escape")
+
+  const checkArrow = async (name: Locator, tile: Locator) => {
+    const arrow = tile.locator(".kos-tile-open")
+    const mark = tile.locator(".kos-tile > svg:not(.kos-tile-open)")
+    await page.getByRole("heading", { level: 1 }).hover()
+    await expect(arrow).toBeHidden()
+    await expect(mark).toBeVisible()
+    await name.hover()
+    await expect(arrow).toBeVisible()
+    await expect(mark).toBeHidden()
+    await tile.hover()
+    await expect(arrow).toBeVisible()
+    await page.getByRole("heading", { level: 1 }).hover()
+    await expect(arrow).toBeHidden()
+    // The tile still shows its action when reached with the keyboard.
+    await name.focus()
+    await page.keyboard.press("Shift+Tab")
+    await expect(tile).toBeFocused()
+    await expect(arrow).toBeVisible()
+    await name.focus()
+    await expect(arrow).toBeHidden()
+  }
+
+  await checkArrow(
+    row(page, "Author").getByRole("textbox", { name: "Name of Frank Herbert" }),
+    row(page, "Author").getByRole("link", { name: "Open Frank Herbert" })
+  )
+  await openType(page, "books")
+  await checkArrow(
+    page.getByRole("textbox", { name: "Name of Dune", exact: true }),
+    page.getByRole("link", { name: "Open Dune", exact: true })
+  )
+})
+
+test("a value's name renames its object everywhere, unless it is in the trash", async ({ lake, open, page }) => {
+  await authorOfDune(page, open)
+  await page.keyboard.press("Enter")
+  await page.getByRole("combobox", { name: "New value of Author" }).fill("Frank Herbert")
+  await page.keyboard.press("Enter")
+  await page.keyboard.press("Escape")
+  const name = row(page, "Author").getByRole("textbox", { name: "Name of Frank Herbert" })
+  await name.click()
+  await name.fill("Frank P. Herbert")
+  await page.keyboard.press("Enter")
+  await expect(row(page, "Author").getByRole("textbox", { name: "Name of Frank P. Herbert" })).toBeFocused()
+  await openType(page, "people")
+  await expect(page.getByLabel("Name of Frank P. Herbert")).toHaveValue("Frank P. Herbert")
+  // In the trash, the name is plain text and the tile opens nothing.
+  // The server has the rename once it has synced.
+  const herbertId = async (): Promise<string | undefined> => {
+    const people = (await lake.mcp.call("list_types", {})).types.find((type: { name: string }) => type.name === "people")
+    if (people === undefined) return undefined
+    return (await lake.mcp.call("list_objects", { typeId: people.id })).objects
+      .find((object: { name: string }) => object.name === "Frank P. Herbert")?.id
+  }
+  await expect.poll(herbertId, { timeout: 15_000 }).toBeDefined()
+  await lake.mcp.call("trash", { id: await herbertId() })
+  await openType(page, "books")
+  await openObject(page, "Dune")
+  await expect(row(page, "Author")).toContainText("In trash")
+  await expect(row(page, "Author").getByRole("textbox", { name: "Name of Frank P. Herbert" })).toHaveCount(0)
+  await expect(row(page, "Author").getByRole("link", { name: "Open Frank P. Herbert" })).toHaveCount(0)
 })
 
 test("Create in the value picker makes an object of the expected type", async ({ open, page }) => {
@@ -86,8 +178,20 @@ test("a number property takes numbers, refuses other text and keeps it", async (
   await picker.fill("412")
   await expect(row(page, "Pages").getByRole("alert")).toHaveCount(0)
   await page.keyboard.press("Enter")
-  await expect(row(page, "Pages")).toContainText("412")
+  await picker.fill("10")
+  await page.keyboard.press("Enter")
+  await page.keyboard.press("Escape")
+  await expect.poll(valuesOf(literals(page, "Pages"))).toEqual(["412", "10"])
   await expect(page.getByRole("button", { name: "Add a value to Pages" })).toBeFocused()
+  // A number is edited in place: the one typed takes the old one's place, and text is refused.
+  await literals(page, "Pages").first().fill("lots")
+  await page.keyboard.press("Enter")
+  await expect(row(page, "Pages").getByRole("alert")).toContainText("isn't a number")
+  await literals(page, "Pages").first().fill("500")
+  await page.keyboard.press("Enter")
+  await expect.poll(valuesOf(literals(page, "Pages"))).toEqual(["500", "10"])
+  await expect(literals(page, "Pages").first()).toBeFocused()
+  await expect(row(page, "Pages").getByRole("alert")).toHaveCount(0)
 })
 
 test("Escape and leaving close the value picker without a value", async ({ open, page }) => {
@@ -119,6 +223,7 @@ test("a value added in a type's table shows on the object's page", async ({ open
   await herbieRow.getByRole("button", { name: "Add a value to Author" }).click()
   await page.getByRole("combobox", { name: "New value of Author" }).fill("Herbert Hoover")
   await page.keyboard.press("Enter")
+  await page.keyboard.press("Escape")
   await expect(herbieRow.getByRole("link", { name: "Herbert Hoover" })).toBeVisible()
   await openObject(page, "Herbie")
   await expect(row(page, "Author").getByRole("link", { name: "Herbert Hoover" })).toBeVisible()
@@ -143,6 +248,7 @@ test("a type's table lists a field's values one per line and keeps the + on the 
     await rowOf(object).getByRole("button", { name: "Add a value to Author" }).click()
     await page.getByRole("combobox", { name: "New value of Author" }).fill(value)
     await page.keyboard.press("Enter")
+    await page.keyboard.press("Escape")
     await expect(rowOf(object).getByRole("link", { name: value })).toBeVisible()
   }
   const long = "The International Society of Twentieth Century Scholars"
@@ -157,7 +263,7 @@ test("a type's table lists a field's values one per line and keeps the + on the 
   const middle = (found: { y: number; height: number }) => found.y + found.height / 2
   const plain = await box(rowOf("Plain"))
   const herbie = await box(rowOf("Herbie"))
-  const value = await box(rowOf("Herbie").getByRole("link", { name: long }))
+  const value = await box(rowOf("Herbie").getByRole("textbox", { name: `Name of ${long}` }))
   const add = await box(rowOf("Herbie").getByRole("button", { name: "Add a value to Author" }))
   expect(herbie.height).toBe(plain.height)
   expect(Math.abs(middle(add) - middle(value))).toBeLessThan(1)
@@ -165,7 +271,7 @@ test("a type's table lists a field's values one per line and keeps the + on the 
   const dune = await box(rowOf("Dune"))
   const name = await box(rowOf("Dune").getByLabel("Name of Dune"))
   const first = await box(rowOf("Dune").getByRole("link", { name: "Frank Herbert" }))
-  const second = await box(rowOf("Dune").getByRole("link", { name: "Herbert Hoover" }))
+  const second = await box(rowOf("Dune").getByRole("textbox", { name: "Name of Herbert Hoover" }))
   expect(second.y).toBeGreaterThan(first.y + first.height)
   expect(dune.height).toBeGreaterThan(plain.height)
   expect(Math.abs(middle(name) - middle(first))).toBeLessThan(1)

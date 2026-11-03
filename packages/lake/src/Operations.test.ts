@@ -7,7 +7,7 @@ import { Objects, Properties, Types, Values } from "./operations/index.ts"
 import * as Queries from "./queries/index.ts"
 import { Reads } from "./queries/index.ts"
 import { SystemTypeId } from "./SystemObjects.ts"
-import { countingCommits, inMemory, names, refusal } from "./testing.ts"
+import { countingCommits, inMemory, names, refusal, unchanged } from "./testing.ts"
 
 const expectedTypes = (propertyId: string) =>
   LakeStore.use((store) => Effect.sync(() => store.run(Queries.expectedTypesOf, propertyId)))
@@ -156,5 +156,94 @@ describe("Values.add", () => {
       yield* refusal(Values.add({ id: dune.id, propertyId: emma.id, value: { objectId: emma.id } }))
       yield* Objects.trash({ id: emma.id })
       yield* refusal(Values.add({ id: dune.id, propertyId: property.id, value: { objectId: emma.id } }))
+    })))
+})
+
+describe("Values.replace", () => {
+  // A book with Pages, a property of numbers recorded on it, so an extra property.
+  const book = Effect.gen(function*() {
+    const dune = yield* Objects.create({ name: "Dune" })
+    const { property: pages } = yield* Properties.create({ id: dune.id, name: "Pages", expectedTypeIds: [SystemTypeId.number] })
+    const add = (number: string) => Effect.map(Values.add({ id: dune.id, propertyId: pages.id, value: { number } }), (added) => added.relation)
+    const shown = Effect.map(
+      Reads.valuesOf(dune.id),
+      (values) => names(values.extra.find((entry) => entry.property.id === pages.id)!.values.map((value) => value.object))
+    )
+    return { dune, pages, add, shown }
+  })
+
+  it.live("puts the new value in the old one's place and trashes the old relation, in one commit", () =>
+    inMemory(Effect.gen(function*() {
+      const { add, dune, shown } = yield* book
+      yield* add("1")
+      const middle = yield* add("2")
+      yield* add("3")
+      const { commits, result } = yield* countingCommits(Values.replace({ id: dune.id, relationId: middle.id, value: { number: "5" } }))
+      assert.strictEqual(commits, 1)
+      assert.strictEqual(result.value.name, "5")
+      assert.deepStrictEqual(yield* shown, ["1", "5", "3"])
+      assert.isTrue((yield* Reads.get(middle.id)).trashed)
+      // The new value has a key of its own: the old one, restored, stands just before it.
+      yield* Objects.restore({ id: middle.id })
+      assert.deepStrictEqual(yield* shown, ["1", "2", "5", "3"])
+    })))
+
+  it.live("changes nothing for the same value, and moves a value the property already has into the old place", () =>
+    inMemory(Effect.gen(function*() {
+      const { add, dune, shown } = yield* book
+      const first = yield* add("1")
+      yield* add("2")
+      yield* add("3")
+      const same = yield* unchanged(Values.replace({ id: dune.id, relationId: first.id, value: { number: "01.0" } }))
+      assert.strictEqual(same.relation.id, first.id)
+      yield* Values.replace({ id: dune.id, relationId: first.id, value: { number: "3" } })
+      assert.deepStrictEqual(yield* shown, ["3", "2"])
+    })))
+
+  it.live("refuses a relation in the trash, one that isn't a value on the object, and a bad number, committing nothing", () =>
+    inMemory(Effect.gen(function*() {
+      const { add, dune, pages } = yield* book
+      const removed = yield* add("1")
+      const kept = yield* add("2")
+      yield* Values.remove({ id: dune.id, relationId: removed.id })
+      assert.include(
+        (yield* refusal(Values.replace({ id: dune.id, relationId: removed.id, value: { number: "5" } }))).message,
+        "is in the trash, so it can't be replaced"
+      )
+      const emma = yield* Objects.create({ name: "Emma" })
+      assert.include((yield* refusal(Values.replace({ id: emma.id, relationId: kept.id, value: { number: "5" } }))).message, "isn't a value on")
+      assert.include((yield* refusal(Values.replace({ id: dune.id, relationId: pages.id, value: { number: "5" } }))).message, "isn't a relation")
+      assert.include((yield* refusal(Values.replace({ id: dune.id, relationId: kept.id, value: { number: "many" } }))).message, "isn't a number")
+      yield* refusal(Values.replace({ id: dune.id, relationId: "missing", value: { number: "5" } }))
+    })))
+
+  it.live("refuses an object in the trash; the new value goes at the end on its own side", () =>
+    inMemory(Effect.gen(function*() {
+      const books = yield* Types.create({ name: "books" })
+      const people = yield* Types.create({ name: "people" })
+      const dune = yield* Objects.create({ name: "Dune", typeId: books.id })
+      const emma = yield* Objects.create({ name: "Emma", typeId: books.id })
+      const herbert = yield* Objects.create({ name: "Frank Herbert", typeId: people.id })
+      const brian = yield* Objects.create({ name: "Brian Herbert", typeId: people.id })
+      const { partner, property: author } = yield* Properties.create({ id: books.id, name: "Author", expectedTypeIds: [people.id] })
+      const authored = (id: string) =>
+        Effect.map(Reads.valuesOf(id), (values) => values.extra.flatMap((entry) => entry.property.id === partner.id ? names(entry.values.map((value) => value.object)) : []))
+      const byFrank = yield* Values.add({ id: dune.id, propertyId: author.id, value: { objectId: herbert.id } })
+      yield* Values.add({ id: emma.id, propertyId: author.id, value: { objectId: brian.id } })
+
+      const ghost = yield* Objects.create({ name: "Ghost", typeId: people.id })
+      yield* Objects.trash({ id: ghost.id })
+      assert.include(
+        (yield* refusal(Values.replace({ id: dune.id, relationId: byFrank.relation.id, value: { objectId: ghost.id } }))).message,
+        "in the trash"
+      )
+
+      yield* Values.replace({ id: dune.id, relationId: byFrank.relation.id, value: { objectId: brian.id } })
+      assert.deepStrictEqual(yield* authored(brian.id), ["Emma", "Dune"])
+      assert.deepStrictEqual(yield* authored(herbert.id), [])
+      // A new object as the value gets the property's expected type.
+      const { relation } = yield* Values.add({ id: emma.id, propertyId: author.id, value: { objectId: herbert.id } })
+      const made = yield* Values.replace({ id: emma.id, relationId: relation.id, value: { newObject: "Kevin J. Anderson" } })
+      assert.deepStrictEqual(made.value.typeIds, [people.id])
     })))
 })

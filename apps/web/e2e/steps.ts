@@ -94,6 +94,10 @@ export const row = (page: Page, property: string) =>
   sheet(page).getByRole("term").filter({ has: page.getByRole("button", { name: `Change the type of ${property}`, exact: true }) })
     .locator("xpath=..")
 
+// The numbers or dates of a property in `scope` (an object's page, or a row of a type's table), in
+// order: each is a field, edited in place.
+export const literals = (scope: Page | Locator, property: string) => scope.getByRole("textbox", { name: `Value of ${property}` })
+
 // The names of the properties on an object's page, in order.
 export const propertyNames = (page: Page) => sheet(page).getByRole("textbox", { name: "Property name" })
 

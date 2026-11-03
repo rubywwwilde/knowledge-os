@@ -339,12 +339,13 @@ function ColumnsMenu<Data extends RowData>(props: { readonly data: DataTable<Dat
   )
 }
 
-// A name cell, as in Craft's tables, is the name's field: a press on the cell around the field
-// (the tile, the padding) edits the name too; a press on the field or the open arrow does what it
-// does anyway. The press doesn't take focus first, so a field already being edited keeps it: it
-// isn't saved, and an empty new row isn't removed.
+// A name cell, as in Craft's tables, is the name's field, and so is a value shown by its name: a
+// press on the control around the field (its padding) edits the name too; a press on the field,
+// the tile that opens the page or a button does what it does anyway. The press doesn't take focus
+// first, so a field already being edited keeps it: it isn't saved, and an empty new row isn't
+// removed.
 export const focusFromCell = (event: MouseEvent, input: HTMLInputElement | undefined) => {
-  if (event.target instanceof Element && event.target.closest("input, a") !== null) return
+  if (event.target instanceof Element && event.target.closest("input, a, button") !== null) return
   event.preventDefault()
   input?.focus()
 }

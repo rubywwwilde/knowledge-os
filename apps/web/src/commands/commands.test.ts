@@ -86,6 +86,22 @@ describe("value:add", () => {
       assert.strictEqual(state.refusals[picker]?.text, "many ")
       assert.include(state.refusals[picker]?.message, "isn't a number")
     })))
+
+  it.live("a value taken keeps the picker open, with focus, for the next one", () =>
+    inBrowser(Effect.gen(function*() {
+      const books = yield* Types.create({ name: "books" })
+      const made = yield* Properties.create({ id: books.id, name: "Pages", expectedTypeIds: [SystemTypeId.number] })
+      const picker = keys.values("cell", books.id, made.property.id)
+      yield* run(new ScreenCommands.OpenPicker({ key: picker, returnTo: keys.addValue("cell", books.id, made.property.id) }))
+      const { commits } = yield* counting(run(
+        new Values.Add({ editor: { key: picker, text: "412" }, objectId: books.id, propertyId: made.property.id, value: { number: "412" } })
+      ))
+      assert.strictEqual(commits, 1)
+      const state = yield* tab
+      assert.isDefined(state.pickers[picker])
+      assert.isUndefined(state.refusals[picker])
+      assert.strictEqual(state.focus, picker)
+    })))
 })
 
 describe("text:save", () => {

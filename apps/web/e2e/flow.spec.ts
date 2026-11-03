@@ -1,7 +1,19 @@
 // How the app holds up in use: fast typing, navigation, several tabs, two browsers, and an
 // agent working through MCP while the page is open.
 import { expect, test } from "./fixtures.ts"
-import { createObject, createType, openObject, openType, propertyNames, reload, row, sidebar, typePicker, valuesOf } from "./steps.ts"
+import {
+  createObject,
+  createType,
+  literals,
+  openObject,
+  openType,
+  propertyNames,
+  reload,
+  row,
+  sidebar,
+  typePicker,
+  valuesOf
+} from "./steps.ts"
 
 // A save in the browser is synchronous (src/lake/runtime.ts), so every key is handled after the
 // change before it. Before MAR-138 saves were asynchronous, and keys pressed while one ran went to
@@ -142,7 +154,7 @@ test("what an agent makes through MCP shows in the open page, and the reverse", 
   await page.getByRole("button", { name: "Add a value to Pages" }).click()
   await page.keyboard.type("412")
   await page.keyboard.press("Enter")
-  await expect(row(page, "Pages")).toContainText("412")
+  await expect(literals(page, "Pages")).toHaveValue("412")
   await expect.poll(async () => {
     const details = await lake.mcp.call("get_object", { id: dune.id })
     return details.properties.find((property: { name: string }) => property.name === "Pages")?.values.map((value: { object: { name: string } }) => value.object.name)
@@ -152,5 +164,5 @@ test("what an agent makes through MCP shows in the open page, and the reverse", 
   const refusal = await lake.mcp.refusal("add_value", { id: dune.id, propertyId: "nothing", value: { number: "1" } })
   expect(refusal).toContain("nothing")
   await reload(page)
-  await expect(row(page, "Pages")).toContainText("412")
+  await expect(literals(page, "Pages")).toHaveValue("412")
 })

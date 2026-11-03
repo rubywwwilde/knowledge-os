@@ -95,7 +95,7 @@ export function InlineText(props: {
   readonly field: InlineTextField
   readonly label: string
   readonly class: string
-  readonly placeholder?: string
+  readonly placeholder?: string | undefined
   readonly ref?: (element: HTMLInputElement) => void
 }): JSX.Element {
   return (

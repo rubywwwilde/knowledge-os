@@ -190,27 +190,48 @@ const SetType = Tool.make("set_type", {
   dependencies
 }).annotateMerge(changes)
 
+// A value as an agent gives it: an object that exists, a number or a date.
+const ValueParameter = Schema.Union([
+  Schema.Struct({ objectId: Id("An object's ID.") }),
+  Schema.Struct({
+    number: Schema.String.annotate({ description: "Digits with an optional \"-\" and a decimal point, such as -3 or 0.1." })
+  }),
+  Schema.Struct({ date: Schema.String.annotate({ description: "A calendar day as YYYY-MM-DD, such as 1965-08-01." }) })
+])
+
+const LinkedValue = Schema.Struct({
+  relationId: Schema.String.annotate({ description: "The relation that links the value. Pass it to remove_value." }),
+  value: ObjectView
+})
+
 const AddValue = Tool.make("add_value", {
   description: "Add a value to a property of an object: another object, a number or a date. " +
     "Adding a value the property already has changes nothing. To add a new object as a value, create it first.",
   parameters: Schema.Struct({
     id: Id("The object whose property gets the value."),
     propertyId: Id("The property's ID."),
-    value: Schema.Union([
-      Schema.Struct({ objectId: Id("An object's ID.") }),
-      Schema.Struct({
-        number: Schema.String.annotate({ description: "Digits with an optional \"-\" and a decimal point, such as -3 or 0.1." })
-      }),
-      Schema.Struct({ date: Schema.String.annotate({ description: "A calendar day as YYYY-MM-DD, such as 1965-08-01." }) })
-    ])
+    value: ValueParameter
   }),
-  success: Schema.Struct({
-    relationId: Schema.String.annotate({ description: "The relation that links the value. Pass it to remove_value." }),
-    value: ObjectView
-  }),
+  success: LinkedValue,
   failure: Refusal,
   dependencies
 }).annotateMerge(adds).annotate(Tool.Idempotent, true)
+
+// Not marked as safe to repeat: the old relation is in the trash after the first call, so a
+// second one is refused, though it changes nothing.
+const ReplaceValue = Tool.make("replace_value", {
+  description: "Replace one value of a property of an object with another object, a number or a date, " +
+    "keeping its place among the property's values. The old value's relation goes to the trash; its object stays. " +
+    "To change a number or a date, replace it: a number or a date itself never changes.",
+  parameters: Schema.Struct({
+    id: Id("The object whose property has the value."),
+    relationId: Id("The relation of the value to replace, from get_object."),
+    value: ValueParameter
+  }),
+  success: LinkedValue,
+  failure: Refusal,
+  dependencies
+}).annotateMerge(closed)
 
 const RemoveValue = Tool.make("remove_value", {
   description: "Remove a value from a property of an object. The value's object stays; only the relation that " +
@@ -243,7 +264,8 @@ const Restore = Tool.make("restore", {
 
 export const LakeTools = Toolkit.make(
   GetObject, ListObjects, ListTypes, GetProperties,
-  CreateObject, CreateType, CreateProperty, AddProperty, Rename, SetType, AddValue, RemoveValue, Trash, Restore
+  CreateObject, CreateType, CreateProperty, AddProperty, Rename, SetType, AddValue, ReplaceValue, RemoveValue, Trash,
+  Restore
 )
 
 const view = (object: Queries.LakeObject): typeof ObjectView.Type => ({
@@ -316,7 +338,7 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
     return { property: describe(made.property), partnerPropertyId: made.partner.id }
   })
 
-  const valueOf = (value: typeof AddValue.parametersSchema.Type["value"]): Values.ValueInput =>
+  const valueOf = (value: typeof ValueParameter.Type): Values.ValueInput =>
     "objectId" in value ? { objectId: value.objectId } : "number" in value ? { number: value.number } : { date: value.date }
 
   return LakeTools.of({
@@ -344,6 +366,11 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
       asChange(Effect.gen(function*() {
         const added = yield* Values.add({ id, propertyId, value: valueOf(value) })
         return { relationId: added.relation.id, value: view(added.value) }
+      })),
+    replace_value: ({ id, relationId, value }) =>
+      asChange(Effect.gen(function*() {
+        const replaced = yield* Values.replace({ id, relationId, value: valueOf(value) })
+        return { relationId: replaced.relation.id, value: view(replaced.value) }
       })),
     remove_value: (input) =>
       asChange(Effect.gen(function*() {

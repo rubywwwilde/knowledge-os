@@ -167,7 +167,7 @@ const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Sc
 const readTools = ["get_object", "list_objects", "list_types", "get_properties"]
 const addingTools = ["create_object", "create_type", "create_property", "add_property", "add_value", "restore"]
 const repeatableTools = [...readTools, "add_property", "add_value", "rename", "set_type", "remove_value", "trash", "restore"]
-const allTools = [...readTools, ...addingTools, "rename", "set_type", "remove_value", "trash"]
+const allTools = [...readTools, ...addingTools, "rename", "set_type", "replace_value", "remove_value", "trash"]
 
 describe("MCP endpoint", () => {
   it.live("lists the tools with strict inputs and hints that say what each one does", () =>
@@ -250,10 +250,19 @@ describe("MCP endpoint", () => {
       })
       assert.strictEqual(again.relationId, byFrank.relationId)
       yield* mcp.call(AddedValue)("add_value", { id: dune.id, propertyId: published.property.propertyId, value: { date: "1965-08-01" } })
-      yield* mcp.call(AddedValue)("add_value", { id: dune.id, propertyId: pages.property.propertyId, value: { number: "412" } })
+      const pagesValue = yield* mcp.call(AddedValue)("add_value", { id: dune.id, propertyId: pages.property.propertyId, value: { number: "412" } })
+      // A number never changes: an edit replaces it with another.
+      const replaced = yield* mcp.call(AddedValue)("replace_value", {
+        id: dune.id, relationId: pagesValue.relationId, value: { number: "896" }
+      })
+      assert.strictEqual(replaced.value.name, "896")
+      assert.include(
+        yield* mcp.refused("replace_value", { id: dune.id, relationId: pagesValue.relationId, value: { number: "900" } }),
+        "trash"
+      )
 
       const values = (yield* details(dune.id)).properties.map((property) => [property.name, property.values.map((value) => value.object.name)])
-      assert.deepStrictEqual(values, [["Author", ["Frank Herbert"]], ["Published", ["1965-08-01"]], ["Pages", ["412"]]])
+      assert.deepStrictEqual(values, [["Author", ["Frank Herbert"]], ["Published", ["1965-08-01"]], ["Pages", ["896"]]])
       // Frank Herbert shows the partner, which no type of his records.
       const partner = (yield* details(frank.id)).extraProperties
       assert.deepStrictEqual(partner.map((property) => [property.propertyId, property.name, property.values.map((value) => value.object.id)]), [
@@ -303,6 +312,7 @@ describe("MCP endpoint", () => {
       yield* mcp.invalid("rename", { id: dune.id, name: "Dune", typeId: books.id })
       yield* mcp.invalid("create_property", { id: books.id, name: "Year", valueKind: "text" })
       yield* mcp.invalid("add_value", { id: dune.id, propertyId: pages.property.propertyId, value: { number: "1", date: "1965-08-01" } })
+      yield* mcp.invalid("replace_value", { id: dune.id, relationId: "x", value: { newObject: "Paul" } })
       yield* mcp.invalid("list_types", { unexpected: true })
       assert.strictEqual((yield* serverEvents(history)).length, trashed)
     })), 60_000)

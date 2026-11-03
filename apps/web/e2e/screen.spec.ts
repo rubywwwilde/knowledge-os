@@ -8,6 +8,7 @@ import {
   createObject,
   createType,
   enterNewProperty,
+  literals,
   openObject,
   openType,
   propertyNames,
@@ -45,8 +46,10 @@ test("a reload keeps an open picker with its refused text, and its focus", async
   // It still works as a picker.
   await picker.fill("412")
   await page.keyboard.press("Enter")
-  await expect(row(page, "Pages")).toContainText("412")
-  await expect(page.getByRole("button", { name: "Add a value to Pages" })).toBeFocused()
+  await expect(literals(page, "Pages")).toHaveValue("412")
+  // It stays open, empty, for the next value.
+  await expect(picker).toHaveValue("")
+  await expect(picker).toBeFocused()
 })
 
 test("a duplicated tab starts with nothing open", async ({ context, open, page }) => {

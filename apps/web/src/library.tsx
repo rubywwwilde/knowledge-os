@@ -3,7 +3,7 @@
 // section switcher draws its segments.
 import type { Type, TypeId } from "./schema.ts"
 import { A, type RouteSectionProps } from "@solidjs/router"
-import { ChevronRight, CircleArrowRight, CornerLeftUp, Hash, List, Plus } from "lucide-solid"
+import { ChevronRight, CornerLeftUp, Hash, List, Plus } from "lucide-solid"
 import { createMemo, For, onCleanup, Show } from "solid-js"
 import { NewType } from "./commands/library/index.ts"
 import { type ColumnSpec, createDataTable, DataTableView, focusFromCell, RowCells } from "./dataTable.tsx"
@@ -16,7 +16,7 @@ import { keys } from "./screen/keys.ts"
 import { newTypeRows } from "./screen/tab.ts"
 import { isExpanded, toggle } from "./typeExpansion.ts"
 import { ancestorsOf, parentOf } from "./typeTree.ts"
-import { TypeChip, TypeTile } from "./typeMarks.tsx"
+import { OpenTile, TypeChip, TypeTile } from "./typeMarks.tsx"
 
 export function LibraryPage(props: RouteSectionProps) {
   return (
@@ -204,8 +204,8 @@ const depthOf = (parentId: TypeId | null): number => {
 }
 
 // The name cell works like a cell in Craft's tables: the name is never a link. Clicking
-// anywhere in the cell edits the name, and the round arrow at the cell's right edge opens the
-// type's page. The disclosure arrow before the cell expands and collapses the type's subtypes.
+// anywhere in the cell edits the name, and the type's tile opens its page (docs/model.md, "Inline
+// editing"). The disclosure arrow before the cell expands and collapses the type's subtypes.
 function TypeRow(props: {
   readonly type: Type
   readonly columns: () => ReadonlyArray<string>
@@ -235,21 +235,15 @@ function TypeRow(props: {
           <ChevronRight size={14} aria-hidden="true" />
         </button>
         <div class="kos-control kos-name-cell" onMouseDown={(event) => focusFromCell(event, input)}>
-          <TypeTile type={type()} size="sm" />
+          <OpenTile href={typePath(type().id)} name={`#${type().name}`}>
+            <TypeTile type={type()} size="sm" open />
+          </OpenTile>
           <InlineText
             field={name}
             label={`Name of #${type().name}`}
             class="kos-cell-input"
             ref={(element) => (input = element)}
           />
-          <A
-            href={typePath(type().id)}
-            aria-label={`Open #${type().name}`}
-            title={`Open #${type().name}`}
-            class="kos-open"
-          >
-            <CircleArrowRight size={17} aria-hidden="true" />
-          </A>
         </div>
       </div>
       <InlineTextError field={name} />

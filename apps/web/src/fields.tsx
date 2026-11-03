@@ -13,6 +13,7 @@
 // two pickers. The buttons that open them dispatch screen commands, and so do the choices.
 import * as Queries from "@knowledge-os/lake/queries"
 import type { ObjectValues, PropertyValues } from "@knowledge-os/lake/queries"
+import { isSystemObject, SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { A } from "@solidjs/router"
 import { Plus, Trash2, X } from "lucide-solid"
 import { createMemo, For, type JSX, Show } from "solid-js"
@@ -20,6 +21,7 @@ import { OpenPicker } from "./commands/screen/index.ts"
 import { Add, Remove } from "./commands/value/index.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { live } from "./lake/live.ts"
+import { focusFromCell } from "./dataTable.tsx"
 import { AddField } from "./newField.tsx"
 import { individuals, isLiteral, matchesWords, nameOf, preferredValueIds, valueKindOf } from "./objects.ts"
 import { objectPath, typeSettingsPath } from "./paths.ts"
@@ -29,7 +31,7 @@ import { dispatch } from "./screen/CommandBus.ts"
 import { screenElement } from "./screen/element.ts"
 import { keys, type Place } from "./screen/keys.ts"
 import { pickerOpen } from "./screen/tab.ts"
-import { familyOf, KindIcon, ObjectTile, ObjectTypeMark, TypeTile, ValueTypeMark } from "./typeMarks.tsx"
+import { familyOf, KindIcon, ObjectTile, ObjectTypeMark, OpenTile, TypeTile, ValueTypeMark } from "./typeMarks.tsx"
 import { TypePicker } from "./typePicker.tsx"
 import { ancestorsOf } from "./typeTree.ts"
 
@@ -110,21 +112,56 @@ export function ObjectFields(props: { readonly id: string; readonly name: string
 
 type FieldValue = PropertyValues["values"][number]
 
-// One value of a field. An object is its tile (src/typeMarks.tsx) and a link to its page. One in
-// the trash
-// says so in words and isn't a link, because its page isn't shown. A number or a date is its
-// value, as text: it has no page. Either way, a button takes the value off the field; it shows on
-// hover and focus.
+// One value of a field, a control as wide as the field's values (docs/model.md, "Inline
+// editing"). An object is that object: its tile opens its page (src/typeMarks.tsx), and clicking
+// its name renames it everywhere, as its page's title does. A name that can't be renamed (a system
+// object's, or one in the trash) is plain text, so the field never offers an edit only to refuse
+// it; an object in the trash also says so in words, and its tile opens nothing, because its page
+// isn't shown. A number or a date is its text, edited in place: the edit replaces the value on this
+// object, in its place, since the number itself never changes. Either way, a button takes the
+// value off the field; it shows on hover and focus.
 function ValueItem(props: {
+  readonly place: Extract<Place, "sheet" | "cell">
   readonly objectId: string
   readonly fieldName: string
   readonly value: FieldValue
 }): JSX.Element {
+  let input: HTMLInputElement | undefined
   const object = () => props.value.object
   const type = () => {
     const typeId = object().typeIds[0]
     return typeId === undefined ? undefined : typeById(typeId)
   }
+  const key = keys.valueName(props.place, props.objectId, props.value.relationId)
+  // A value's object never changes (a relation's objects are fixed), so whether it is a number or
+  // a date is read once.
+  const literal = isLiteral(props.value.object)
+  const field = createInlineText({
+    key,
+    saved: () => object().name,
+    target: literal
+      ? {
+        replace: {
+          place: props.place,
+          objectId: props.objectId,
+          relationId: props.value.relationId,
+          kind: props.value.object.typeIds.includes(SystemTypeId.number) ? "number" : "date"
+        }
+      }
+      : { rename: props.value.object.id }
+  })
+  const renamable = () => !object().trashed && !isSystemObject(object().id)
+  // The label is read inside the field's props, so a rename updates it rather than drawing the
+  // field anew, which would drop focus from it.
+  const nameField = (label: () => string, placeholder?: string) => (
+    <InlineText
+      field={field}
+      label={label()}
+      placeholder={placeholder}
+      class="kos-value-input"
+      ref={(element) => (input = element)}
+    />
+  )
   const remove = () => (
     <button
       type="button"
@@ -137,32 +174,40 @@ function ValueItem(props: {
     </button>
   )
   return (
-    <Show
-      when={!isLiteral(object())}
-      fallback={
-        <span class="kos-control kos-literal">
-          <span class="kos-literal-text">{object().name}</span>
+    <div class="kos-value">
+      <Show
+        when={!literal}
+        fallback={
+          <span class="kos-control kos-literal" onMouseDown={(event) => focusFromCell(event, input)}>
+            {nameField(() => `Value of ${props.fieldName}`)}
+            {remove()}
+          </span>
+        }
+      >
+        <span
+          class="kos-control kos-ref"
+          classList={{ "kos-ref-trashed": object().trashed, "kos-ref-fixed": !renamable() }}
+          onMouseDown={(event) => renamable() && focusFromCell(event, input)}
+        >
+          <Show when={!object().trashed} fallback={<ObjectTile type={type()} size="xs" />}>
+            <OpenTile href={objectPath(object().id)} name={nameOf(object())}>
+              <ObjectTile type={type()} size="xs" open />
+            </OpenTile>
+          </Show>
+          <Show when={renamable()} fallback={<span class="kos-ref-name">{nameOf(object())}</span>}>
+            {nameField(() => `Name of ${nameOf(object())}`, "Untitled")}
+          </Show>
+          <Show when={object().trashed}>
+            <span class="kos-ref-trash">
+              <Trash2 size={12} aria-hidden="true" />
+              In trash
+            </span>
+          </Show>
           {remove()}
         </span>
-      }
-    >
-      <span class="kos-control kos-ref" classList={{ "kos-ref-trashed": object().trashed }}>
-        <ObjectTile type={type()} size="xs" />
-        <Show
-          when={!object().trashed}
-          fallback={<span class="kos-ref-name">{nameOf(object())}</span>}
-        >
-          <A href={objectPath(object().id)} class="kos-ref-name">{nameOf(object())}</A>
-        </Show>
-        <Show when={object().trashed}>
-          <span class="kos-ref-trash">
-            <Trash2 size={12} aria-hidden="true" />
-            In trash
-          </span>
-        </Show>
-        {remove()}
-      </span>
-    </Show>
+      </Show>
+      <InlineTextError field={field} />
+    </div>
   )
 }
 
@@ -272,7 +317,7 @@ export function FieldValues(props: {
       <For each={relationIds()}>
         {(relationId) => (
           <Show when={value(relationId)}>
-            {(shown) => <ValueItem objectId={props.objectId} fieldName={name()} value={shown()} />}
+            {(shown) => <ValueItem place={props.place} objectId={props.objectId} fieldName={name()} value={shown()} />}
           </Show>
         )}
       </For>

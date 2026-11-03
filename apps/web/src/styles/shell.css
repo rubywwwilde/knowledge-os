@@ -582,6 +582,32 @@
     background: var(--track);
     color: var(--muted);
   }
+  /* A tile that opens its object's page (OpenTile in typeMarks.tsx): hovering anywhere on its
+     control, or focusing the tile, swaps its mark for an open arrow in the same colours. Focus
+     also rings it, since a control hides the focus ring of what it holds. */
+  .kos-open-tile {
+    display: inline-grid;
+    flex: none;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .kos-tile > .kos-tile-open {
+    display: none;
+  }
+  .kos-control:hover > .kos-open-tile > .kos-tile > :not(.kos-tile-open),
+  .kos-open-tile:is(:hover, :focus-visible) > .kos-tile > :not(.kos-tile-open) {
+    display: none;
+  }
+  .kos-control:hover > .kos-open-tile > .kos-tile > .kos-tile-open,
+  .kos-open-tile:is(:hover, :focus-visible) > .kos-tile > .kos-tile-open {
+    display: block;
+  }
+  .kos-open-tile:focus-visible {
+    outline: none;
+  }
+  .kos-open-tile:focus-visible > .kos-tile {
+    box-shadow: 0 0 0 2px var(--focus);
+  }
   /* A long name is cut with an ellipsis; the chip never grows past its container. */
   .kos-chip {
     display: inline-block;
@@ -955,12 +981,12 @@
     margin: 4px 0 8px;
   }
 
-  /* A name cell, as in Craft's tables: the tile, the name, and the open arrow at the right
-     edge. The whole cell is the field, and a control (above), as a field's name on an object's
-     page is: raised on hover, the track while the name is edited, and the danger fill while a
-     refused name waits to be fixed. It fills its column, and hangs 5px into the gap after
-     the arrow, so the tile stays in its column (above) and the cell starts where the arrow's
-     button ends. */
+  /* A name cell, as in Craft's tables: the tile, which opens the page, and the name. The whole
+     cell is the field, and a control (above), as a field's name on an object's page is: raised
+     on hover, the track while the name is edited, and the danger fill while a refused name
+     waits to be fixed. It fills its column, and hangs 5px into the gap after the disclosure
+     arrow, so the tile stays in its column (above) and the cell starts where the arrow's button
+     ends. */
   .kos-name-cell {
     display: flex;
     margin: 2px 0 2px -5px;
@@ -981,35 +1007,16 @@
     border: 1px dashed var(--line-strong);
     border-radius: 5px;
   }
-  .kos-open {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 26px;
-    height: 26px;
-    border-radius: 999px;
-    color: var(--muted);
-    cursor: pointer;
-    transition: color 120ms, background-color 120ms, opacity 120ms;
-  }
-  /* Under the pointer or reached with Tab, the arrow is a small hollow in the raised cell, as
-     the outline a control's contents lose (above) would otherwise leave it unmarked. */
-  .kos-open:is(:hover, :focus-visible) {
-    background: var(--track);
-    color: var(--ink);
-  }
-  /* The open arrow, and the disclosure arrow of a collapsed type without subtypes, show on
-     the row under the pointer and on the row that has focus, so they aren't repeated down
-     the table. A disclosure arrow with subtypes to show or hide, or one that is open, always
-     shows. Hidden, they still take focus and are still read out. Without a pointer that
-     hovers, they always show. */
+  /* The disclosure arrow of a collapsed type without subtypes shows on the row under the
+     pointer and on the row that has focus, so it isn't repeated down the table. A disclosure
+     arrow with subtypes to show or hide, or one that is open, always shows. Hidden, it still
+     takes focus and is still read out. Without a pointer that hovers, it always shows. */
   @media (hover: hover) {
-    .kos-open,
     .kos-disclosure-leaf[aria-expanded="false"] {
       opacity: 0;
     }
-    .kos-row:hover :is(.kos-open, .kos-disclosure),
-    .kos-row:focus-within :is(.kos-open, .kos-disclosure) {
+    .kos-row:hover .kos-disclosure,
+    .kos-row:focus-within .kos-disclosure {
       opacity: 1;
     }
   }
@@ -1068,17 +1075,12 @@
   }
 
   /* The objects on a type's page: the grid's rows, without the tree's columns. A field's cell
-     lists its values one under another, as a list of links does, and a long name is cut with an
-     ellipsis, so a row is as tall as its field with the most values: one line for an object
-     with one value or none in each. Its cells start at the top, so a row's name and the first
-     value of each field share its first line. Each value is a control and starts at the cell's
-     edge, so its text lines up with the header's.
-
-     A field's `+` lies over the right end of the last line, which the last value leaves free, so
-     it says "add one more below these" and never takes a line of its own, shown or hidden. An empty field's "Empty" shows only
-     on the row under the pointer or with focus, as Notion's cells do, and stays as wide as the
-     cell, so a press anywhere in it adds a value. The picker that adds one opens under the
-     values, as wide as the cell. */
+     lays out its values as the object's page does ("A field's values", below), so a row is as
+     tall as its field with the most values: one line for an object with one value or none in
+     each. Its cells start at the top, so a row's name and the first value of each field share
+     its first line. Each value starts at the cell's edge, so its text lines up with the
+     header's. An empty field's "Empty" shows only on the row under the pointer or with focus,
+     as Notion's cells do; without a pointer that hovers, it always shows. */
   .kos-new.kos-new-object {
     padding-left: var(--row-inset);
   }
@@ -1089,35 +1091,12 @@
     padding: 2px 0;
   }
   .kos-cell-values {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
     gap: 2px;
-    min-width: 0;
-    font-size: var(--text);
   }
-  .kos-cell-values > :has(+ .kos-value-add:not(.kos-value-add-empty)) {
-    max-width: calc(100% - var(--h) - 2px);
-  }
-  .kos-cell-values > .kos-value-add:not(.kos-value-add-empty) {
-    position: absolute;
-    right: 0;
-    bottom: 0;
-  }
-  /* "Empty" and the picker fill the cell's width. In the cell's column, `flex: 1` would be
-     height rather than width, and squash "Empty" below a control's height, so it is undone:
-     "Empty" is the same 32px control as the name cell beside it. */
-  .kos-cell-values > .kos-value-add-empty,
-  .kos-cell-values > .kos-adder-open > .kos-picker {
-    flex: none;
-    align-self: stretch;
-  }
-  .kos-cell-values > .kos-value-add-empty {
-    color: transparent;
-  }
-  .kos-row:is(:hover, :focus-within) .kos-cell-values > .kos-value-add-empty {
-    color: var(--muted);
+  @media (hover: hover) {
+    .kos-row:not(:hover, :focus-within) .kos-cell-values > .kos-value-add-empty {
+      color: transparent;
+    }
   }
 
   /* An object's page (src/objectPage.tsx and src/fields.tsx): the title, the type as a tag under
@@ -1204,13 +1183,8 @@
     height: 100%;
     color: inherit;
   }
-  /* Values wrap onto more lines when there are many; each line is a control's height. */
   .kos-sheet-values {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
     gap: var(--inset);
-    min-width: 0;
     min-height: var(--h);
   }
   .kos-sheet-row > .kos-inline-error {
@@ -1232,28 +1206,73 @@
     }
   }
 
-  /* A value. An object is its tile and its name, a link to its page; a number or a date is its
-     text. Either is a control, so it raises under the pointer like a field's name. */
+  /* A field's values (docs/model.md, "Inline editing"), on an object's page and in a type's
+     table alike: one per line, each a control as wide as the values' column, so a long name is
+     cut with an ellipsis and scrolls inside its field while you edit it.
+
+     The field's `+` lies over the right end of the last line, which the last value leaves free,
+     so it says "add one more below these" and never takes a line of its own, shown or hidden.
+     The last value leaves it free while the picker is open too, so its × stays where it was when
+     the picker closes under a press.
+     "Empty", and the picker that adds a value, fill the column's width; the picker opens on the
+     line under the values. In the column, `flex: 1` would be height rather than width and squash
+     "Empty" below a control's height, so it is undone. */
+  :is(.kos-sheet-values, .kos-cell-values) {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    min-width: 0;
+    font-size: var(--text);
+  }
+  :is(.kos-sheet-values, .kos-cell-values) > .kos-value:not(:has(+ .kos-value)) {
+    max-width: calc(100% - var(--h) - 2px);
+  }
+  :is(.kos-sheet-values, .kos-cell-values) > .kos-value-add:not(.kos-value-add-empty) {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+  }
+  :is(.kos-sheet-values, .kos-cell-values) > .kos-value-add-empty,
+  :is(.kos-sheet-values, .kos-cell-values) > .kos-adder-open > .kos-picker {
+    flex: none;
+  }
+
+  /* A value. An object is its tile, which opens its page, and its name, which you rename by
+     clicking it; a number or a date is its text, which you replace by editing it. Either is a
+     control, so it raises under the pointer like a field's name, and is the track while you
+     type. A name that can't be renamed is plain text, and a press on it does nothing. */
+  .kos-value > .kos-control {
+    display: flex;
+  }
   .kos-ref,
   .kos-literal {
     position: relative;
     max-width: 100%;
     color: var(--ink);
+    cursor: text;
   }
   .kos-ref:is(:hover, :focus-within),
   .kos-literal:is(:hover, :focus-within) {
     color: var(--ink);
   }
+  .kos-ref-fixed {
+    cursor: default;
+  }
+  .kos-value-input {
+    flex: 1;
+    height: 100%;
+    color: inherit;
+  }
   .kos-ref-name {
+    flex: 1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  a.kos-ref-name:hover {
-    text-decoration: underline;
-    text-decoration-color: var(--hairline);
-    text-underline-offset: 3px;
+  .kos-value > .kos-inline-error {
+    margin: 4px var(--pad) 4px;
   }
   /* A value in the trash says so in words, "In trash", with its name and tile faded. */
   .kos-ref-trashed {
@@ -1332,6 +1351,11 @@
     .kos-props-row:is(:hover, :focus-within) .kos-value-remove,
     :is(.kos-sheet-row, .kos-row):is(:hover, :focus-within) .kos-value-add {
       opacity: 1;
+    }
+    /* While you type in a value, the remove button gives the field its whole width; Tab still
+       reaches it, and shows it. */
+    :is(.kos-ref, .kos-literal):has(input:focus) > .kos-value-x {
+      opacity: 0;
     }
   }
   /* "+ Add property", the sheet's last line: a field's name in waiting, as wide as the name column,

@@ -80,7 +80,7 @@ Checked before commit: the type exists and isn't in the trash; the name follows 
 
 ### `v1.ObjectRenamed`
 
-Sets the name of an object that has one. Checked before commit: the object exists, has a name and isn't a system object; the name follows the naming rules. Renaming to the current name commits nothing.
+Sets the name of an object that has one. Checked before commit: the object exists, has a name, isn't a system object and isn't in the trash; the name follows the naming rules. Renaming to the current name commits nothing.
 
 ### `v1.ObjectTypeAdded` and `v1.ObjectTypeRemoved`
 
@@ -126,6 +126,7 @@ The operations are in `packages/lake/src/operations/`, one file each, named here
 | `Relations.link` | a link |
 | `Relations.move`: reorder values | `RelationMoved` |
 | `Values.remove` | `ObjectTrashed` on the relation; if it was the last value of an extra property without a record, first a link of *fields* at the property's current position |
+| `Values.replace`: replace one value, keeping its place | as `Values.add`, but the link gives the new relation, on the value's side, a key just after the old relation's, in `ObjectCreated` for a new relation or `RelationMoved` for one that exists or is restored; then `ObjectTrashed` on the old relation. Nothing for the same value |
 | `Objects.trash`, `Objects.restore`: trash or restore anything | `ObjectTrashed` or `ObjectRestored` |
 
 ## Where teloi's events went
