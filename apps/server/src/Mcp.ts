@@ -388,8 +388,30 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
   })
 }))
 
-// The MCP endpoint without the Lake, so tests and main.ts can provide it. Only requests
-// from this machine reach it (see LocalOnly.ts). On top of that, `allowedOrigins: []`
+// What an agent gets on connecting, before any tool: how the tools fit together. Claude Code
+// puts it in the model's context. Each tool's own rules stay in its description, so this
+// says only what no single description can: where to start, how to find an existing
+// property across types, and which calls create on every call. An agent that has only the
+// address is pointed here by the front page and apps/web/public/llms.txt.
+export const instructions = [
+  "Knowledge OS is a personal knowledge base. These tools read and change its Knowledge Lake: individual objects " +
+  "such as books and people, the types that class them, and properties, whose values are other objects such as " +
+  "people, numbers and dates. The owner's web app changes the same Lake through the same operations, so the " +
+  "owner sees every change you make.",
+  "",
+  "- Tools find everything by ID, never by name, and names can repeat. Read the IDs you need before you change " +
+  "anything: start with list_types, then list_objects and get_properties for the types you work with.",
+  "- A property recorded on a type shows on every object of the type, and one property can be recorded on " +
+  "several types. Before create_property, look for a property with the name you need: get_properties for the " +
+  `type, list_objects with typeId ${SystemTypeId.property} for every property. Record one that exists with ` +
+  "add_property rather than make a second.",
+  "- create_object, create_type and create_property make something new on every call. After an unclear result, " +
+  "read before creating again.",
+  "- A refused call changes nothing, and its message names what was wrong."
+].join("\n")
+
+// The MCP endpoint without the Lake, so tests and main.ts can provide it. Only the
+// owner's devices reach it (see LocalOnly.ts). On top of that, `allowedOrigins: []`
 // rejects every request that carries an Origin header, so no web page can call the
 // tools, not even one on this machine; CLI clients such as Claude Code send none.
 export const McpRoutes = Layer.mergeAll(
@@ -397,6 +419,7 @@ export const McpRoutes = Layer.mergeAll(
   McpServer.layerHttp({
     name: "knowledge-os",
     version: "0.0.0",
+    instructions,
     path: "/mcp",
     protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26],
     allowedOrigins: []

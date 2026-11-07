@@ -1,0 +1,9 @@
+# Knowledge OS
+
+> A personal knowledge base of typed objects: individual objects such as books and people, the types that class them, and properties whose values link them. People use the web app at this address. AI agents use the MCP tools at `/mcp` on the same address.
+
+## Connecting over MCP
+
+- The endpoint is `/mcp` on the address you read this file from, over Streamable HTTP. For Claude Code: `claude mcp add --transport http knowledge-os <this address>/mcp`.
+- There is no sign-in yet. Only the owner's devices can reach this address, and the endpoint refuses every request that carries an `Origin` header, so command-line and desktop clients can connect and web pages can't.
+- Once connected, the server's `instructions` and the tool descriptions explain the Knowledge Lake and how to change it.

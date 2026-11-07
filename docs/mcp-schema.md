@@ -4,6 +4,8 @@ An agent over MCP reads and changes the same Knowledge Lake as the web app, thro
 
 The endpoint and the Claude Code setup are in [development.md](development.md#connect-claude-code).
 
+When an agent connects, the server sends `instructions` in its `initialize` result: a short overview of how the tools fit together, written in `apps/server/src/Mcp.ts`. Each tool's own rules stay in its description, and the instructions say only what no single description can: where to start, how to find an existing property before creating one, and which tools create on every call. The field is optional in MCP, so whether the model sees it is up to the client; Claude Code puts it in the model's context.
+
 ## A concrete example
 
 To record that Frank Herbert wrote *Dune*, an agent makes separate calls:

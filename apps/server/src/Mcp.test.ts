@@ -8,7 +8,7 @@ import * as LakeStore from "@knowledge-os/lake/LakeStore"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { type Context, Effect, FileSystem, Layer, Predicate, Schema, type Scope } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
-import { McpRoutes } from "./Mcp.ts"
+import { instructions, McpRoutes } from "./Mcp.ts"
 import * as ServerLake from "./ServerLake.ts"
 import type { SyncHistory } from "./SyncHistory.ts"
 import { browser, eventually, freshHistory, serverCopy, syncEndpoint } from "./testing.ts"
@@ -37,6 +37,7 @@ const ToolList = Schema.Struct({
   }))
 })
 const InvalidParams = Schema.Struct({ code: Schema.Literals([-32602]), message: Schema.String })
+const Initialized = Schema.Struct({ result: Schema.Struct({ instructions: Schema.optional(Schema.String) }) })
 
 const ObjectView = Schema.Struct({
   id: Schema.String,
@@ -115,6 +116,10 @@ const connect = Effect.fnUntraced(function*(context: Context.Context<Lake | Lake
     params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: clientName, version: "1" } }
   })
   sessionId = initialized.headers.get("mcp-session-id") ?? undefined
+  const initializeResult = yield* Effect.promise(() => initialized.json()).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Initialized)),
+    Effect.map((body) => body.result)
+  )
   yield* post({ method: "notifications/initialized" })
 
   const callTool = Effect.fnUntraced(function*(name: string, args: object) {
@@ -144,7 +149,7 @@ const connect = Effect.fnUntraced(function*(context: Context.Context<Lake | Lake
   const listTools = request("tools/list", {}).pipe(
     Effect.flatMap((response) => Schema.decodeUnknownEffect(ToolList)(response.result))
   )
-  return { post, call, refused, invalid, listTools }
+  return { initializeResult, post, call, refused, invalid, listTools }
 })
 
 // The events the server's copy has pushed for its callers, leaving out the
@@ -170,6 +175,17 @@ const repeatableTools = [...readTools, "add_property", "add_value", "rename", "s
 const allTools = [...readTools, ...addingTools, "rename", "set_type", "replace_value", "remove_value", "trash"]
 
 describe("MCP endpoint", () => {
+  it.live("tells an agent how the tools fit together when it connects", () =>
+    live(Effect.gen(function*() {
+      const { copy } = yield* server
+      const mcp = yield* connect(copy.context)
+      assert.strictEqual(mcp.initializeResult.instructions, instructions)
+      // Every tool the instructions name exists.
+      const { tools } = yield* mcp.listTools
+      const named = instructions.match(/\b[a-z]+_[a-z_]+\b/g) ?? []
+      assert.includeMembers(tools.map((tool) => tool.name), [...new Set(named)])
+    })), 60_000)
+
   it.live("lists the tools with strict inputs and hints that say what each one does", () =>
     live(Effect.gen(function*() {
       const { copy } = yield* server

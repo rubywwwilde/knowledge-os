@@ -40,7 +40,7 @@ To use the development web app on another device, such as an iPhone, the Mac sha
 
 4. Open the address on the iPhone.
 
-The server still listens on `127.0.0.1` only: Tailscale passes the requests to Vite on the Mac, and Vite passes `/sync` on to the server. `ALLOWED_HOST` makes the server and Vite accept requests for that one name (`apps/server/src/LocalOnly.ts`). There is no sign-in, so every device that reaches the address can read and change everything. `tailscale serve reset` stops sharing.
+The server still listens on `127.0.0.1` only: Tailscale passes the requests to Vite on the Mac, and Vite passes `/sync` and `/mcp` on to the server. `ALLOWED_HOST` makes the server and Vite accept requests for that one name (`apps/server/src/LocalOnly.ts`). There is no sign-in, so every device that reaches the address can read and change everything. `tailscale serve reset` stops sharing.
 
 The device has to be online to open the app, because nothing keeps the page for offline use yet. Once it is open, it works offline and sends its changes when it is back online.
 
@@ -68,7 +68,7 @@ An older data directory may still hold `knowledge-os.sqlite`, the database of th
 
 ## Connect Claude Code
 
-The MCP server is at `http://127.0.0.1:8100/mcp` while the server runs. Add it to Claude Code once:
+The MCP server is at `http://127.0.0.1:8100/mcp` while the server runs. With `pnpm dev`, Vite passes `/mcp` on as well, so the web app's address carries it too, as on an installed copy: `http://localhost:5173/mcp`. Add it to Claude Code once:
 
 ```sh
 claude mcp add --transport http knowledge-os http://127.0.0.1:8100/mcp
@@ -77,6 +77,8 @@ claude mcp add --transport http knowledge-os http://127.0.0.1:8100/mcp
 Then start the server and, in Claude Code, ask for example "create the type books with an Author property for people, and add Dune by Frank Herbert" or "list my books". `claude mcp list` shows whether Claude Code can reach the server.
 
 The MCP endpoint refuses every request that carries an `Origin` header (HTTP 403). Browsers always send one, command-line clients such as Claude Code don't, so a web page can't call the tools.
+
+The page has a line for agents, hidden from people, that points to `/mcp` and to `/llms.txt` (`apps/web/public/llms.txt`), which says how to connect. Claude Code, fetching the address with its shell, followed these to the endpoint in the runs tested for MAR-155; other clients' fetch tools are not checked. Claude Code's WebFetch switches `http://` to `https://`, so it can't reach a plain-HTTP development address. When it connects, the server sends it `instructions`, an overview of how the tools fit together, and Claude Code passes them to the model.
 
 MCP works on the server's copy of the Lake, so an agent's change shows in every open web app, and a change made in a browser shows in the agent's next read. Every event an agent commits records the channel `mcp`, the client name that Claude Code reports, and the owner as the person it acted for.
 

@@ -24,7 +24,7 @@ const ServerLive = HttpRouter.serve(Layer.mergeAll(McpRoutes, SyncRoutes, WebApp
   Layer.provide(NodeHttpServer.layerConfig(createServer, {
     // Only this machine can connect: there is no authentication yet.
     host: Config.succeed("127.0.0.1"),
-    // Vite's `/sync` proxy reads the same PORT (apps/web/vite.config.ts).
+    // Vite's proxy for `/sync` and `/mcp` reads the same PORT (apps/web/vite.config.ts).
     port: Config.Port("PORT").pipe(Config.withDefault(8100))
   })),
   Layer.provide(LakeLive)

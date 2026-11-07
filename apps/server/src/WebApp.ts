@@ -1,7 +1,7 @@
 // The built web app, served by the server itself, so that one address carries the pages,
 // sync and MCP. An installed copy works this way (docs/deployment.md): WEB_DIR names the
 // build, which `pnpm build` writes to apps/web/dist. In development WEB_DIR stays unset,
-// and Vite serves the pages and passes `/sync` on to the server.
+// and Vite serves the pages and passes `/sync` and `/mcp` on to the server.
 //
 // Every path that sync and MCP don't take is looked up in the build. A missing path without a
 // file extension, such as `/types/…`, is a page of the app: a request that accepts HTML, as
