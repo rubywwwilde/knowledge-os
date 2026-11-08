@@ -49,7 +49,7 @@ describe("Hybrid logical clock", () => {
 // Every block commits and waits for the leader to write to disk, which runs on
 // the real clock.
 describe("What every event records", () => {
-  it.live("stamps every event with its own timestamp, the device and the caller's channel, client and person", () =>
+  it.live("stamps every event with its own timestamp, the device, the caller and its operation", () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
@@ -58,10 +58,14 @@ describe("What every event records", () => {
         const books = yield* Types.create({ name: "books" })
         const films = yield* Types.create({ name: "films" })
         const dune = yield* Objects.create({ name: "Dune", typeId: books.id })
-        // Two events in one commit.
+        // Two events in one operation.
         yield* Objects.setType({ id: dune.id, typeId: films.id }).pipe(
-          Effect.provideService(Caller, { channel: "mcp", client: "Claude Code", person: "person:someone" })
+          Effect.provideService(Caller, { channel: "mcp", client: "Claude Code", person: "person:someone", run: null })
         )
+        // Two operations in one run of the folder watch.
+        const folder = { channel: "folder", client: null, person: owner, run: "run-1" } as const
+        yield* Objects.create({ name: "Dune.epub" }).pipe(Effect.provideService(Caller, folder))
+        yield* Objects.create({ name: "Dune.pdf" }).pipe(Effect.provideService(Caller, folder))
         return yield* Store.use((store) => Effect.sync(() => `${store.clientId}/${store.sessionId}`))
       }))
 
@@ -72,21 +76,37 @@ describe("What every event records", () => {
         .map((row) => ({ name: String(row["name"]), args: JSON.parse(String(row["argsJson"])) }))
       db.close()
 
-      // The built-in objects come first, all stamped alike, by no person.
+      // The built-in objects come first, all stamped alike, by no person, in no operation or run.
       const system = rows.filter((row) => row.args.channel === "system")
       assert.isNotEmpty(system)
       assert.isTrue(
-        system.every((row) => key(row.args.at) === key(zero) && row.args.client === null && row.args.person === null)
+        system.every((row) =>
+          key(row.args.at) === key(zero) && row.args.client === null && row.args.person === null &&
+          !("operation" in row.args) && !("run" in row.args)
+        )
       )
       const made = rows.filter((row) => row.args.channel !== "system")
       assert.deepStrictEqual(made.map((row) => row.name), [
-        "v1.ObjectCreated", "v1.ObjectCreated", "v1.ObjectCreated", "v1.ObjectTypeAdded", "v1.ObjectTypeRemoved"
+        "v1.ObjectCreated", "v1.ObjectCreated", "v1.ObjectCreated", "v1.ObjectTypeAdded", "v1.ObjectTypeRemoved",
+        "v1.ObjectCreated", "v1.ObjectCreated"
       ])
       assert.deepStrictEqual(made.map((row) => [row.args.channel, row.args.client, row.args.person]), [
         ["ui", null, owner], ["ui", null, owner], ["ui", null, owner],
-        ["mcp", "Claude Code", "person:someone"], ["mcp", "Claude Code", "person:someone"]
+        ["mcp", "Claude Code", "person:someone"], ["mcp", "Claude Code", "person:someone"],
+        ["folder", null, owner], ["folder", null, owner]
       ])
       assert.isTrue(made.every((row) => row.args.at.device === device))
+
+      // One operation per commit: setType's two events share one, every other event has its own.
+      const operations = made.map((row) => row.args.operation)
+      assert.isTrue(operations.every((operation) => typeof operation === "string"))
+      assert.strictEqual(operations[3], operations[4])
+      assert.strictEqual(new Set(operations).size, made.length - 1)
+      // Only the folder watch's events carry a run, the same for both of its operations.
+      assert.deepStrictEqual(made.map((row) => row.args.run), [
+        undefined, undefined, undefined, undefined, undefined, "run-1", "run-1"
+      ])
+      assert.isTrue(made.slice(0, 5).every((row) => !("run" in row.args)))
       // Every timestamp is later than the one before, also within one commit.
       for (let i = 1; i < made.length; i++) {
         assert.isTrue(isLater(key(made[i]!.args.at), key(made[i - 1]!.args.at)))

@@ -18,8 +18,8 @@ export type Durability = "local" | "disk"
 
 type EventInput = LiveStoreEvent.Input.ForSchema<typeof schema>
 
-// An event before `commit` stamps it with its timestamp, channel, client and
-// person.
+// An event before `commit` stamps it with its timestamp, channel, client,
+// person, operation and run.
 // The operations build drafts, so no event can leave without them.
 type Unstamped<A> = A extends unknown ? Omit<A, keyof Meta> : never
 export type Draft = EventInput extends infer E ? E extends { readonly name: infer N; readonly args: infer A }
@@ -56,6 +56,7 @@ export class Lake extends Context.Service<Lake, {
         const crypto = yield* Crypto.Crypto
         const clockRead = makeRead(store)
         const writes = yield* Semaphore.make(1)
+        const newId = crypto.randomUUIDv7().pipe(Effect.orDie)
 
         // The hybrid logical clock (docs/events.md, "The clock"). The device ID
         // is LiveStore's client ID with the session ID, because the browser tabs
@@ -87,20 +88,25 @@ export class Lake extends Context.Service<Lake, {
         // queue and concurrent subscribers split its updates (found in teloi).
         //
         // Each event gets its own timestamp from the clock, in commit order, and
-        // the caller's channel, client and person.
+        // the caller's channel, client and person. One commit is one operation
+        // (docs/events.md), so all its events share a new operation ID, and the
+        // caller's run when it has one.
         const commit = Effect.fnUntraced(function*(...drafts: ReadonlyArray<Draft>) {
           if (drafts.length === 0) return
           const caller = yield* Caller
+          const operation = yield* newId
+          const shared = {
+            channel: caller.channel,
+            client: caller.client,
+            person: caller.person,
+            operation,
+            ...(caller.run === null ? {} : { run: caller.run })
+          }
           const inputs: Array<EventInput> = []
           for (const { args, name } of drafts) {
             const at = yield* nextAt
-            // Adding the four fields a draft leaves out gives the event's args.
-            inputs.push(
-              {
-                name,
-                args: { ...args, at, channel: caller.channel, client: caller.client, person: caller.person }
-              } as EventInput
-            )
+            // Adding the fields a draft leaves out gives the event's args.
+            inputs.push({ name, args: { ...args, at, ...shared } } as EventInput)
           }
           const committed = yield* Effect.sync(() => {
             const before = globalSeq(store.syncStatus().localHead)
@@ -120,7 +126,7 @@ export class Lake extends Context.Service<Lake, {
         return Lake.of({
           makeRead: () => makeRead(store),
           commit,
-          newId: crypto.randomUUIDv7().pipe(Effect.orDie),
+          newId,
           exclusive: writes.withPermit
         })
       })

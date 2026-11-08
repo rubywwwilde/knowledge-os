@@ -33,7 +33,7 @@ Every device runs the same package: the browser, and the server for MCP and its 
 | `./LakeStore` | opening the Lake on a device, running and subscribing to queries, client documents; nothing in it that apps can call commits a Lake event (it commits only the built-in objects, when a device that creates them boots) |
 | `./operations` | every change, for the web app's screen commands and the MCP tools |
 | `./queries` | every read |
-| `./Caller` | who makes a change: the channel, the MCP client, the person |
+| `./Caller` | who makes a change: the channel, the MCP client, the person, and the run of the folder watch it is part of |
 | `./SystemObjects` | the built-in objects' IDs |
 | `./Schema` | the web app's schema: the Lake's with the web app's client documents (`apps/web/src/lake/schema.ts`), which its page and its LiveStore worker both load; the server opens its copy through `./LakeStore` and doesn't need it |
 | `./testing` | tests only: it gives raw `commit` and the tables, which apps never get |

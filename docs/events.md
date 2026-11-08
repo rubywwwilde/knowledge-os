@@ -17,11 +17,15 @@ A materializer can't refuse an event. The rules that need to look at the data ru
 ## Rules for every event
 
 - An event's name has a version, such as `v1.ObjectCreated`. Its shape never changes under that name. A new shape is a new version, and the old one keeps being understood, so old histories still replay.
+- Adding an optional field to an event is not a new shape, and neither is adding a member to a union. A device that runs older code ignores the new field, and a device that runs newer code reads an older event without it. *Example:* `operation` and `run` below were added to every event without new versions.
 - Events state facts in the model's terms. They don't name screens or buttons. One operation can commit several events at once, and LiveStore applies them together.
 - New IDs are UUIDv7, made on the device. Relations, numbers, dates and system objects have IDs computed from what they are, so every device makes the same ones. A relation's ID is a UUIDv5 of its class and its two objects.
 - An event that creates an object that already exists makes no second object. That is how two devices that create the same number, or both create the system objects, end up with one object. If the two creations differ, for example in a relation's order keys, the later one by the clock wins, field by field, like any other change.
 - Every event carries `at`, the hybrid logical clock timestamp of the moment it was made on its device.
-- Every event carries `channel`, `ui` for the web app or `mcp` for an agent, and `client`, the MCP client's name as the client reports it, or nothing for `ui`. The system objects created at startup carry the channel `system`. LiveStore records only which device and session committed an event, so these say who made the change.
+- Every event carries `channel`, `ui` for the web app, `mcp` for an agent or `folder` for the server's folder watch, and `client`, the MCP client's name as the client reports it, or nothing for `ui` and `folder`. The system objects created at startup carry the channel `system`. LiveStore records only which device and session committed an event, so these say who made the change.
+- An event can carry `operation`, the ID shared by every event of one operation. One operation is one commit (see "Operations and the events they commit" below), and each commit gets a new UUIDv7. *Example:* replacing a value commits a link and a trash; both carry one `operation`, so the history can show them as one replacement.
+- An event can carry `run`, the ID shared by every event of one run. The caller gives it, as it gives `channel` and `client`. *For now* only the channel `folder` has runs: one run is one reconcile pass of the folder, or one batch of changes the watch noticed, so everything one pass did can be found together. `ui` and `mcp` leave it out.
+- `operation` and `run` are left out when empty, never set to nothing. Events made before they existed don't have them, and neither do the system objects' events, which every device stamps alike.
 - Every event carries `person`, the ID of the person who made the change. An agent acting for a person records that person. Until there is sign-in, every operation acts on the owner's behalf (see Owner in [model.md](model.md)), so every change carries the owner's ID, `person:owner`. The system objects carry no person.
 
 ## The clock
@@ -102,7 +106,7 @@ This is the one event that comes from neither of teloi's event sets. Teloi sets 
 
 ## Operations and the events they commit
 
-The operations are in `packages/lake/src/operations/`, one file each, named here as the code names them. The web app's screen commands and the MCP tools call them ([architecture.md](architecture.md)). Each checks its rules, then commits all its events in one commit, or refuses and commits nothing.
+The operations are in `packages/lake/src/operations/`, one file each, named here as the code names them. The web app's screen commands and the MCP tools call them ([architecture.md](architecture.md)). Each checks its rules, then commits all its events in one commit, or refuses and commits nothing. All the events of that commit carry the same `operation`.
 
 "Link" below means: if the relation's computed ID is in the trash, `ObjectRestored` on it; if the relation doesn't exist, `ObjectCreated` for it; if it exists and isn't in the trash, nothing.
 

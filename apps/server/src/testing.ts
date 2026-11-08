@@ -57,7 +57,7 @@ export const serverCopy = Effect.fnUntraced(function*(
     ServerLake.layer(directory).pipe(Layer.provide(Layer.succeed(SyncHistory, history))),
     scope
   )
-  const caller = Context.make(Caller, { channel: "ui", client: null, person: owner })
+  const caller = Context.make(Caller, { channel: "ui", client: null, person: owner, run: null })
   const run: Device = (effect) => Effect.provideContext(effect, Context.merge(context, caller))
   return { context, run }
 })

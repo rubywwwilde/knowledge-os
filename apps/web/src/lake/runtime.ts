@@ -31,7 +31,7 @@ const LakeLive = Layer.unwrap(Effect.promise(claimSession).pipe(Effect.map((sess
 )))
 
 // Every change made here comes from the web app, on the owner's behalf.
-const webApp = Layer.succeed(Caller, { channel: "ui", client: null, person: owner })
+const webApp = Layer.succeed(Caller, { channel: "ui", client: null, person: owner, run: null })
 
 // What the command bus runs screen commands with (src/screen/CommandBus.ts); Crypto makes the
 // IDs of new rows.

@@ -288,7 +288,7 @@ const asMcpClient = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function*() {
     const request = yield* McpSchema.McpRequestContext
     return yield* effect.pipe(
-      Effect.provideService(Caller, { channel: "mcp", client: request.clientInfo?.name ?? null, person: owner })
+      Effect.provideService(Caller, { channel: "mcp", client: request.clientInfo?.name ?? null, person: owner, run: null })
     )
   })
 

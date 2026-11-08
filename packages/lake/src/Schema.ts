@@ -10,6 +10,8 @@
 // An event's shape never changes under its name. A new shape is a new version,
 // and the old one keeps its materializer, so old histories still replay.
 // Adding a member to a union is not a new shape: every old event still decodes.
+// Nor is adding an optional field: older code ignores it, and newer code reads
+// an older event without it (checked on Effect 4.0.4 and LiveStore 0.5.0).
 //
 // Payloads check only their shape, never product rules such as the naming
 // rules (Name.ts). LiveStore decodes every event it applies, and a failed
@@ -108,14 +110,21 @@ const firstOrder = "a0"
 
 // What every event carries besides its facts: when it was made, through which
 // channel and MCP client, and the person it was made by or for. `channel` is a
-// plain string here, not the operations' "ui" or "mcp", so a channel added
-// later, such as quarries, still decodes on a device that doesn't know it.
-// `person` is null only for the system objects, which no person makes.
+// plain string here, not the operations' "ui", "mcp" or "folder", so a channel
+// added later, such as quarries, still decodes on a device that doesn't know
+// it. `person` is null only for the system objects, which no person makes.
+//
+// `operation` is shared by every event one operation committed, and `run` by
+// every event of one run of the folder watch (Caller.ts). Both are absent when
+// empty, never null: events made before they existed lack them, and so do the
+// system objects' events, which every device stamps alike.
 export const Meta = Schema.Struct({
   at: Timestamp,
   channel: Schema.String,
   client: Schema.NullOr(Schema.String),
-  person: Schema.NullOr(Schema.String)
+  person: Schema.NullOr(Schema.String),
+  operation: Schema.optionalKey(Schema.String),
+  run: Schema.optionalKey(Schema.String)
 })
 export type Meta = typeof Meta.Type
 

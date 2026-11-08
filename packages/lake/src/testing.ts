@@ -14,7 +14,7 @@ import * as Queries from "./queries/index.ts"
 import { Store } from "./Store.ts"
 
 // The tests call as the web app unless a test provides another caller.
-export const webApp = Layer.succeed(Caller, { channel: "ui", client: null, person: owner })
+export const webApp = Layer.succeed(Caller, { channel: "ui", client: null, person: owner, run: null })
 
 // The Lake on `adapter`, as the server runs it: an operation returns once its events are on disk.
 export const lakeOn = (adapter: ReturnType<typeof makeAdapter>) =>
