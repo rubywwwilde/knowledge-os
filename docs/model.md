@@ -10,7 +10,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 ## The app
 
-**Knowledge Lake.** The Knowledge Lake is the store of all objects: individual objects such as books and people, and the types, relation classes, properties, relations and values that describe them. The section of the app where you browse and search it has the same name. *Not to be confused with:* Quarries, which bring material in but store no objects.
+**Knowledge Lake.** The Knowledge Lake is the store of all objects: records of individual things such as books and people, and the types, relation classes, properties, relations and values that describe them. The books and people themselves are in the world, not in the Lake. The section of the app where you browse and search it has the same name. *Not to be confused with:* Quarries, which bring material in but store no objects.
 
 **Space.** A space is a part of the Knowledge Lake with its own objects and, optionally, its own schema. *For now*, there are no spaces: the whole Lake has one schema.
 
@@ -79,7 +79,9 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 ## Objects
 
-**Object.** An object is anything in the Knowledge Lake: a book, a person, a type, a relation class, a property, a relation, a number, a date or a text object. Two objects are the same object exactly when they have the same ID, so an object stays the same object when it is renamed or edited.
+**Object.** An object is anything the Knowledge Lake keeps: a record of a book or a person, a type, a relation class, a property, a relation, a number, a date or a text object. Two objects are the same object exactly when they have the same ID, so an object stays the same object when it is renamed or edited.
+
+- Each thing in the world has at most one record in the Lake. Two records stand for two things until it turns out they stand for one; then they are merged into one. *Open question:* how a merge works: which ID remains, and how the other ID still finds the record.
 
 - Every object has one or more types, kept in order. These are its direct types: through the supertypes of `#books`, *Dune* is also an element of `#resources`, `#thing` and `#object`. An object always keeps at least one type.
 - *For now*, the web app shows an object's types but doesn't offer adding a second one. Changing the type on an object's page replaces it. Reordering an object's types isn't offered yet.

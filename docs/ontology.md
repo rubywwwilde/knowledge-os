@@ -131,7 +131,7 @@ Knowledge OS takes the second. It is the only one that keeps types as objects, s
 | Value | a role | What an object is when a relation links it to a property on another object |
 | Number | class of classes | As in ISO 15926-2. Its ID is computed from the number |
 | Date | individual: a period | A calendar day is all of space for one day. Its ID is computed from the day |
-| History | signs: records of events | It records when a change was made, not when what changed was true. The Lake has no temporal parts except those modelled explicitly, such as the versions of a file |
+| History | signs: records of events | It records when a change was made, not when what changed was true. The Lake has no temporal parts except those modelled explicitly, such as the versions of a file. A record's history is the changes to everything its page shows: its name, its types and its values, including relations set from other records' pages. Each change is dated by when the Lake recorded it, and any point in the list shows the page as it then was. The relations stay objects of their own, not parts of the record. A file's versions keep their own dates from the file system, and the two times are never put on one timeline |
 | Trash | a mark on an object | Not a place and not a type |
 
 ## Departures from the foundational ontology
