@@ -91,7 +91,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 **Individual object.** An individual object is an element of `#thing`: an object that is not a type, relation class, property, relation, number or date. *Example:* the book *Dune*. A document, such as a text, is an individual object too.
 
-- An individual object has properties with values, and a body.
+- An individual object has properties with values. Only a document has a body (see Body).
 - Only individual objects gain or lose types. A document's types are set by the Lake, except its format (see Document).
 - An individual object's current values are in the tables. Earlier values are in the history, which records when a change was made, not when the value was true.
 
@@ -229,7 +229,7 @@ The app uses the one word for the property in the schema and for the property as
 - A new text is made as a value: adding a value to a property makes a new text with the words and the format given, in one commit. Each text gets its own ID, even when its words are the same as another's. If two books have the description "A novel", these are two texts, and changing one doesn't change the other.
 - A text's words are kept exactly as given: no trimming and no Unicode normalisation. Line breaks and tabs are allowed. A text can't be empty, and can't contain the NUL character or half of a UTF-16 surrogate pair. *For now*, a text has at most 4096 characters, counted as Unicode code points. A refusal never repeats the text.
 - A text's words can change. It stays the same object, so every object it is a value of shows the new words, and the history keeps the old ones. The same words again change nothing; the same words in another Unicode form are a change.
-- A text's words are in the history, in the event that sets them, like a name; they aren't an Automerge document, as a body is. When two devices change the same text offline, the later change wins whole, and the other stays only in the history.
+- A text's words are in the history, in the event that sets them, like a name, not in an Automerge document. When two devices change the same text offline, the later change wins whole, and the other stays only in the history.
 - A text keeps `#text` for good, and its only other type is its format. Nothing else changes its types, and no text is made as an ordinary object.
 - A text can be moved to the trash and restored. A text in the trash can't change its words or its format until it is restored.
 - In the web app, a property that expects `#text` takes what is typed as a new text in `#plaintext`, and a text is edited in place. A text with a line break shows as written and isn't edited in place yet, because a one-line field would drop its line breaks.
@@ -245,12 +245,12 @@ The app uses the one word for the property in the schema and for the property as
 - A date is an element of `#date`, a calendar day with no time. Its ID is `date:` followed by `YYYY-MM-DD`.
 - A number's or date's name is its value, in the same form as in its ID: `0.1`, `1965-08-01`. Its page shows that name.
 - A number's or date's value never changes. It can't be renamed or moved to the trash. To change a value, link another number or date.
-**Body.** A body is the Markdown text of an individual object.
 
-- Each body is its own Automerge document, found by its object's ID and kept outside the events. When two devices edit the same body offline, both edits are kept and merged.
-- *For now*, a body is plain Markdown. A richer format that holds objects inside the text may replace Markdown later, by converting each body.
-- It is rendered with raw HTML turned off and unsafe link schemes such as `javascript:` blocked.
+**Body.** A body is the written content of a document, and only a document has one. A text's body is its words. *Example:* a note about *Dune* is a text of its own, linked to *Dune* by a property; it isn't a part of *Dune*.
+
+- A text in `#markdown` or a variant of it is rendered with raw HTML turned off and unsafe link schemes such as `javascript:` blocked. *For now* the web app shows every text as written, without rendering Markdown.
 - A link to `/objects/<id>` opens that object.
+- *Open question:* keeping a text's words in an Automerge document, so that two devices' offline changes to the same text are merged rather than the later one winning.
 
 **Inline creation.** Inline creation is creating a property or an object while filling in a value.
 
@@ -330,13 +330,13 @@ The app uses the one word for the property in the schema and for the property as
 
 **Keyword search.** Keyword search is search that matches words and their forms, ranked by BM25 (a score of how often and how distinctively a word occurs), with Russian and English stemming, so "книги" finds "книга". *Not to be confused with:* semantic search.
 
-- It searches names, bodies and texts.
+- It searches names and texts.
 
 **Semantic search.** Semantic search is search by meaning, using a local embedding model, so a note can be found by an idea it expresses in other words.
 
-**Chunk.** A chunk is a piece of a body that the search index stores and matches separately.
+**Chunk.** A chunk is a piece of a text that the search index stores and matches separately.
 
-- A body is split at headings, then at paragraphs. Small pieces are merged, and a piece over the upper bound on size is split at sentence boundaries.
+- A text is split at headings, then at paragraphs. Small pieces are merged, and a piece over the upper bound on size is split at sentence boundaries.
 
 **Snippet.** A snippet is the short piece of matching text shown under a search result, so you can see why it came up.
 
@@ -352,7 +352,7 @@ The app uses the one word for the property in the schema and for the property as
 - Every property line includes the property's name and ID, even when no names repeat: it starts with the name as a Markdown link to `/objects/<property-id>`, followed by `::` and the values. Properties are objects, so they are linked the same way as values.
 - *Open question:* how a name is encoded in the link text so that any name, including one with `[`, `]`, `\` or `*`, reads back exactly. No additional property-name restrictions are settled.
 
-The example below illustrates the heading, property lines, values and body.
+The example below illustrates the heading, property lines and values.
 
 ```markdown
 # [Dune](/objects/0199e3a2-7c4b-7f3e-9a1d-2b5c8e4f6a10) #books
@@ -362,8 +362,6 @@ The example below illustrates the heading, property lines, values and body.
 [Genres](/objects/0199e3a2-…)::
   - [Science fiction](/objects/0199e3a2-…)
   - [Classic](/objects/0199e3a2-…) (in trash)
-
-The body, in Markdown…
 ```
 
 - The heading holds the name, linked to the object's URL, and the object's types as tags. Every `::` line is a property, whatever it is called.

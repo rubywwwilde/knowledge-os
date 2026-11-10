@@ -72,5 +72,5 @@ The tool hints say which tools only read, which only add, and which change nothi
 ## Current limits
 
 - The server's copy can be a moment behind a browser, so a rule checked over MCP can pass while a browser makes a conflicting change. The merge then applies both (see "What a merge can break" in [events.md](events.md)).
-- There are no tools yet to reorder values or properties, to move a type under another type, to add or remove one of several types on an object, or to find objects by words in their names (MAR-99). Objects have no body yet.
+- There are no tools yet to reorder values or properties, to move a type under another type, to add or remove one of several types on an object, or to find objects by words in their names (MAR-99).
 - Duplicate names get no warning yet (MAR-115).
