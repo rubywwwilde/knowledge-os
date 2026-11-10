@@ -33,7 +33,7 @@ export const remove = operation("Values.remove", Effect.fnUntraced(function*(lak
   const recorded: Array<Draft> = []
   // Only an individual object keeps an empty extra field. On the other
   // object of the relation, the field goes when its last value does.
-  if (read.isThing(object)) {
+  if (read.isIndividual(object)) {
     const propertyId = read.placesOf(relation.typeIds[0] ?? "")[1 - own.place]
     const extras = read.valuesOf(object).extra
     const index = extras.findIndex((extra) => extra.property.id === propertyId)

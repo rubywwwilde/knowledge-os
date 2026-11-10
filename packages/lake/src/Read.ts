@@ -218,6 +218,11 @@ export const makeRead = (store: Store) => {
   // change only through the document operations, so it isn't one of these.
   const isThing = (object: LakeObject) => object.typeIds.some(isThingType)
 
+  // An individual object: an element of `#thing`, a document included. Its
+  // properties work alike: it keeps an empty extra property, and its extra
+  // properties are placed by records on it.
+  const isIndividual = (object: LakeObject) => hasTypeUnder(object, SystemTypeId.thing)
+
   // A relation class's two properties, by place.
   const placesOf = (relationClassId: string): Array<string> =>
     store.query(places.where({ relationClassId }).orderBy("place", "asc")).map((row) => row.propertyId)
@@ -327,7 +332,7 @@ export const makeRead = (store: Store) => {
     const values = valuesByProperty(object.id)
     const placed = new Set(typeFields.map((field) => field.id))
     const recorded: Array<ExtraField> = []
-    if (isThing(object)) {
+    if (isIndividual(object)) {
       for (const { object: property, relationId } of values.get(SystemPropertyId.fields) ?? []) {
         if (placed.has(property.id) || property.trashed || !isProperty(property)) continue
         placed.add(property.id)
@@ -427,6 +432,7 @@ export const makeRead = (store: Store) => {
     formatOf,
     isThingType,
     isThing,
+    isIndividual,
     placesOf,
     placeOf,
     endsOf,

@@ -7,7 +7,7 @@ import { events } from "./Schema.ts"
 import { SystemTypeId } from "./SystemObjects.ts"
 import { Objects, Properties, Texts, Types, Values } from "./operations/index.ts"
 import { Reads } from "./queries/index.ts"
-import { commit, head, ids, inMemory, onDisk, refusal, unchanged } from "./testing.ts"
+import { commit, head, ids, inMemory, names, onDisk, refusal, unchanged } from "./testing.ts"
 
 const systemMeta = { at: zero, channel: "system", client: null, person: null }
 
@@ -121,6 +121,24 @@ describe("Texts", () => {
       // A type people make can't go under #document or a type under it, for now.
       yield* refusal(Types.create({ name: "notes", supertypeId: SystemTypeId.document }))
       yield* refusal(Types.move({ id: books.id, supertypeId: SystemTypeId.text }))
+    })))
+
+  it.live("a text has properties as any individual object does", () =>
+    inMemory(Effect.gen(function*() {
+      const { description, dune } = yield* book
+      const text = (yield* Values.add({ id: dune.id, propertyId: description.id, value: plain("a") })).value
+      const { property: source } = yield* Properties.create({ id: text.id, name: "Source" })
+      const extra = () => Reads.valuesOf(text.id).pipe(Effect.map((values) => values.extra.map((entry) => entry.property)))
+      // The record places Source while it is empty, before the extra property without a record;
+      // it isn't a value of the text's Fields.
+      assert.deepStrictEqual(names(yield* extra()), ["Source", "Description of"])
+      const wikipedia = yield* Values.add({ id: text.id, propertyId: source.id, value: { newObject: "Wikipedia" } })
+      // Removing the last value keeps the property, empty, as on any individual object.
+      yield* Values.remove({ id: text.id, relationId: wikipedia.relation.id })
+      assert.deepStrictEqual(names(yield* extra()), ["Source", "Description of"])
+      const partner = (yield* extra())[1]!
+      yield* Properties.moveExtra({ id: text.id, propertyId: source.id, after: partner.id })
+      assert.deepStrictEqual(names(yield* extra()), ["Description of", "Source"])
     })))
 
   it.live("a text in the trash keeps its text until it is restored", () =>

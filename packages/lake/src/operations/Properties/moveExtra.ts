@@ -21,7 +21,7 @@ export interface MoveExtraInput {
 export const moveExtra = operation("Properties.moveExtra", Effect.fnUntraced(function*(lake: LakeService, input: MoveExtraInput) {
   const read = lake.read
   const object = yield* require(read, input.id)
-  if (!read.isThing(object)) {
+  if (!read.isIndividual(object)) {
     return yield* new ChangeRefused({
       id: object.id,
       message: `${label(read, object)} isn't an individual object, so its extra fields can't be moved.`

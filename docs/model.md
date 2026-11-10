@@ -231,6 +231,7 @@ The app uses the one word for the property in the schema and for the property as
 - A text's words can change. It stays the same object, so every object it is a value of shows the new words, and the history keeps the old ones. The same words again change nothing; the same words in another Unicode form are a change.
 - A text's words are in the history, in the event that sets them, like a name, not in an Automerge document. When two devices change the same text offline, the later change wins whole, and the other stays only in the history.
 - A text keeps `#text` for good, and its only other type is its format. Nothing else changes its types, and no text is made as an ordinary object.
+- A text has properties with values, as any individual object does: a property can be recorded on it and keeps its place while empty.
 - A text can be moved to the trash and restored. A text in the trash can't change its words or its format until it is restored.
 - In the web app, a property that expects `#text` takes what is typed as a new text in `#plaintext`, and a text is edited in place. A text with a line break shows as written and isn't edited in place yet, because a one-line field would drop its line breaks.
 
