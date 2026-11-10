@@ -10,7 +10,11 @@ export const SystemTypeId = {
   relationClass: "system:relation-class",
   relation: "system:relation",
   property: "system:property",
+  document: "system:document",
   text: "system:text",
+  plaintext: "system:plaintext",
+  markdown: "system:markdown",
+  commonmark: "system:commonmark",
   number: "system:number",
   date: "system:date"
 } as const
@@ -25,6 +29,11 @@ export interface SystemType {
 // the root and holds every object. `#thing` holds individual objects such as
 // books and people, and the types people create go under it. The other system
 // types hold objects that only their own operations make.
+//
+// `#document` is under `#thing`: a document is an individual. Its elements are
+// classified two independent ways (docs/model.md, "Document"): what kind of
+// document it is, `#text` for now, and its format, `#plaintext`, `#markdown` or
+// a variant of Markdown such as `#commonmark`. Every text has exactly one format.
 export const systemTypes: ReadonlyArray<SystemType> = [
   { id: SystemTypeId.object, name: "object", supertypeId: null },
   { id: SystemTypeId.thing, name: "thing", supertypeId: SystemTypeId.object },
@@ -32,10 +41,28 @@ export const systemTypes: ReadonlyArray<SystemType> = [
   { id: SystemTypeId.relationClass, name: "relation-class", supertypeId: SystemTypeId.type },
   { id: SystemTypeId.relation, name: "relation", supertypeId: SystemTypeId.object },
   { id: SystemTypeId.property, name: "property", supertypeId: SystemTypeId.object },
-  { id: SystemTypeId.text, name: "text", supertypeId: SystemTypeId.object },
+  { id: SystemTypeId.document, name: "document", supertypeId: SystemTypeId.thing },
+  { id: SystemTypeId.text, name: "text", supertypeId: SystemTypeId.document },
+  { id: SystemTypeId.plaintext, name: "plaintext", supertypeId: SystemTypeId.document },
+  { id: SystemTypeId.markdown, name: "markdown", supertypeId: SystemTypeId.document },
+  { id: SystemTypeId.commonmark, name: "commonmark", supertypeId: SystemTypeId.markdown },
   { id: SystemTypeId.number, name: "number", supertypeId: SystemTypeId.object },
   { id: SystemTypeId.date, name: "date", supertypeId: SystemTypeId.object }
 ]
+
+// The formats a document can have. Whoever creates a document names its format; there is no
+// default (docs/model.md, "Format").
+export const formatTypeIds: ReadonlySet<string> = new Set([
+  SystemTypeId.plaintext,
+  SystemTypeId.markdown,
+  SystemTypeId.commonmark
+])
+
+// System types whose direct supertype changed after installations already had them. Each device
+// that boots with the type elsewhere moves it (LakeStore.ts, `createSystemObjects`). `#text` was
+// under `#object` until texts became documents (MAR-152); it had no elements then, so the move
+// changes no object.
+export const movedSystemTypes: ReadonlyArray<SystemType> = systemTypes.filter((type) => type.id === SystemTypeId.text)
 
 // A type's fields are relations of *fields*: ⟨property, type⟩. A property's
 // expected types are relations of *expected types*: ⟨type, property⟩.

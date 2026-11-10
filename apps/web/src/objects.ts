@@ -7,8 +7,11 @@ import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { live } from "./lake/live.ts"
 import { typeById } from "./schema.ts"
 
-// A new object starts unnamed (docs/model.md, "Name").
-export const nameOf = (object: LakeObject): string => object.name === "" ? "Untitled" : object.name
+// A new object starts unnamed (docs/model.md, "Name"). A text has no name and shows its text.
+export const nameOf = (object: LakeObject): string =>
+  object.text !== null ? object.text : object.name === "" ? "Untitled" : object.name
+
+export const isText = (object: LakeObject): boolean => object.typeIds.includes(SystemTypeId.text)
 
 // Numbers and dates show their value and have no page of their own.
 export const isLiteral = (object: LakeObject): boolean =>
@@ -23,16 +26,22 @@ export const individuals = (): ReadonlyArray<LakeObject> => live(Queries.element
 // fields and aren't offered.
 export const properties = (): ReadonlyArray<Queries.Named> => live(Queries.properties)
 
-// What a property's values are, from its expected types: numbers or dates when it expects
-// `#number` or `#date`, otherwise objects. The web app makes each property expect at most one
-// type (src/typePicker.tsx).
-export type ValueKind = "objects" | "numbers" | "dates"
+// What a property's values are, from its expected types: numbers, dates or texts when it expects
+// `#number`, `#date` or `#text`, otherwise objects. The web app makes each property expect at most
+// one type (src/typePicker.tsx).
+export type ValueKind = "objects" | "numbers" | "dates" | "texts"
 
 const expectedTypesOf = (propertyId: string): ReadonlyArray<string> => live(Queries.expectedTypesOf, propertyId)
 
 export const valueKindOf = (propertyId: string): ValueKind => {
   const expected = expectedTypesOf(propertyId)
-  return expected.includes(SystemTypeId.number) ? "numbers" : expected.includes(SystemTypeId.date) ? "dates" : "objects"
+  return expected.includes(SystemTypeId.number)
+    ? "numbers"
+    : expected.includes(SystemTypeId.date)
+    ? "dates"
+    : expected.includes(SystemTypeId.text)
+    ? "texts"
+    : "objects"
 }
 
 // The type people made that a property's values are expected to have, such as `#people` for

@@ -8,7 +8,7 @@
 // type. An object with no type yet (`#thing`) has no family, so its tile is neutral.
 import { type Type, typeById } from "./schema.ts"
 import { A } from "@solidjs/router"
-import { ArrowUpRight, Binary, Calendar, FileText, Hash, Link2, type LucideProps } from "lucide-solid"
+import { ArrowUpRight, Binary, Calendar, FileText, Hash, LetterText, Link2, type LucideProps } from "lucide-solid"
 import { type JSX, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { expectedTypeOf, type ValueKind, valueKindOf } from "./objects.ts"
@@ -91,8 +91,8 @@ export function OpenTile(props: { readonly href: string; readonly name: string; 
 }
 
 // The type a property's values have, as its tile and name: the property's expected type, in its
-// family's colours, or else the system type the web app gives them, `#date`, `#number`, or
-// `#thing` for any object, neutral. Wherever a property is shown with what it holds (the Settings
+// family's colours, or else the system type the web app gives them, `#date`, `#number`, `#text`,
+// or `#thing` for any object, neutral. Wherever a property is shown with what it holds (the Settings
 // cards, the new-property chooser), this is how. With `link`, a type people made links to its
 // page; system types have none.
 export function ValueTypeMark(props: { readonly propertyId: string; readonly link?: boolean }): JSX.Element {
@@ -101,7 +101,7 @@ export function ValueTypeMark(props: { readonly propertyId: string; readonly lin
     const id = kind() === "objects" ? expectedTypeOf(props.propertyId) : undefined
     return id === undefined ? undefined : typeById(id)
   }
-  const systemName = () => ({ dates: "date", numbers: "number", objects: "thing" })[kind()]
+  const systemName = () => ({ dates: "date", numbers: "number", texts: "text", objects: "thing" })[kind()]
   return <TypeMark type={expected()} systemName={systemName()} link={props.link} />
 }
 
@@ -115,12 +115,13 @@ export function ObjectTypeMark(props: { readonly typeIds: ReadonlyArray<string> 
   return <TypeMark type={type()} systemName="thing" />
 }
 
-// The icon that says what a property holds: objects, numbers or dates. Beside a property's name
+// The icon that says what a property holds: objects, numbers, dates or texts. Beside a property's name
 // on an object's page and on a type's Settings card, and in a table's header.
 export const kindIcon: Record<ValueKind, (props: LucideProps) => JSX.Element> = {
   objects: Link2,
   numbers: Binary,
-  dates: Calendar
+  dates: Calendar,
+  texts: LetterText
 }
 
 export function KindIcon(props: { readonly kind: ValueKind }): JSX.Element {

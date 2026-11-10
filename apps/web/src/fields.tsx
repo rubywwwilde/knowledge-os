@@ -24,7 +24,7 @@ import { live } from "./lake/live.ts"
 import { altKeyName } from "./altKey.ts"
 import { focusFromCell } from "./dataTable.tsx"
 import { AddField } from "./newField.tsx"
-import { individuals, isLiteral, matchesWords, nameOf, preferredValueIds, valueKindOf } from "./objects.ts"
+import { individuals, isLiteral, isText, matchesWords, nameOf, preferredValueIds, valueKindOf } from "./objects.ts"
 import { objectPath, typeSettingsPath } from "./paths.ts"
 import { type Choice, type Editor, Picker } from "./picker.tsx"
 import { type Type, typeById } from "./schema.ts"
@@ -119,8 +119,11 @@ type FieldValue = PropertyValues["values"][number]
 // object's, or one in the trash) is plain text, so the field never offers an edit only to refuse
 // it; an object in the trash also says so in words, and its tile opens nothing, because its page
 // isn't shown. A number or a date is its text, edited in place: the edit replaces the value on this
-// object, in its place, since the number itself never changes. Either way, a button takes the
-// value off the field; it shows on hover and focus.
+// object, in its place, since the number itself never changes. A text is its words, edited in
+// place: the edit changes the text itself, so every object it is a value of shows the new words.
+// A text with a line break shows as it is and isn't edited here, since a one-line field would
+// drop its line breaks. Either way, a button takes the value off the field; it shows on hover and
+// focus.
 function ValueItem(props: {
   readonly place: Extract<Place, "sheet" | "cell">
   readonly objectId: string
@@ -134,13 +137,16 @@ function ValueItem(props: {
     return typeId === undefined ? undefined : typeById(typeId)
   }
   const key = keys.valueName(props.place, props.objectId, props.value.relationId)
-  // A value's object never changes (a relation's objects are fixed), so whether it is a number or
-  // a date is read once.
+  // A value's object never changes (a relation's objects are fixed), so whether it is a number, a
+  // date or a text is read once.
   const literal = isLiteral(props.value.object)
+  const text = isText(props.value.object)
   const field = createInlineText({
     key,
-    saved: () => object().name,
-    target: literal
+    saved: () => text ? object().text ?? "" : object().name,
+    target: text
+      ? { setText: props.value.object.id }
+      : literal
       ? {
         replace: {
           place: props.place,
@@ -174,13 +180,19 @@ function ValueItem(props: {
       <X size={12} aria-hidden="true" />
     </button>
   )
+  const editableText = () => !object().trashed && !/[\r\n]/.test(object().text ?? "")
   return (
     <div class="kos-value">
       <Show
-        when={!literal}
+        when={!literal && !text}
         fallback={
           <span class="kos-control kos-literal" onMouseDown={(event) => focusFromCell(event, input)}>
-            {nameField(() => `Value of ${props.fieldName}`)}
+            <Show
+              when={!text || editableText()}
+              fallback={<span class="kos-text-fixed">{object().text}</span>}
+            >
+              {nameField(() => `Value of ${props.fieldName}`)}
+            </Show>
             {remove()}
           </span>
         }
@@ -303,6 +315,10 @@ export function FieldValues(props: {
   }
   const choices = (text: string, add: (value: Add["value"]) => Add): ReadonlyArray<Choice> => {
     const current = kind()
+    // A text typed here is plain text: the field gives it no markup.
+    if (current === "texts") {
+      return [{ key: "add", label: `Add “${text}”`, fallback: true, command: add({ text, formatId: SystemTypeId.plaintext }) }]
+    }
     if (current !== "objects") {
       const literal = current === "numbers" ? { number: text } : { date: text }
       return [{ key: "add", label: `Add ${text}`, fallback: true, command: add(literal) }]
@@ -322,7 +338,8 @@ export function FieldValues(props: {
       { key: "create", label: `Create “${text}”`, fallback: true, command: add({ newObject: text }) }
     ]
   }
-  const placeholder = () => ({ objects: "Name", numbers: "A number, such as 3 or 0.1", dates: "A day, as YYYY-MM-DD" })[kind()]
+  const placeholder = () =>
+    ({ objects: "Name", numbers: "A number, such as 3 or 0.1", dates: "A day, as YYYY-MM-DD", texts: "Text" })[kind()]
   const pickerAt = (anchor?: Anchor) => (
     <Show when={pickerOpen(editorAt(anchor))}>
       <div class="kos-adder-open">

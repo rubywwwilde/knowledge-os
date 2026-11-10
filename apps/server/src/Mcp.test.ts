@@ -44,6 +44,7 @@ const ObjectView = Schema.Struct({
   name: Schema.String,
   typeIds: Schema.Array(Schema.String),
   supertypeId: Schema.NullOr(Schema.String),
+  text: Schema.NullOr(Schema.String),
   trashed: Schema.Boolean
 })
 const Property = Schema.Struct({ propertyId: Schema.String, name: Schema.String, expectedTypeIds: Schema.Array(Schema.String) })
@@ -171,8 +172,12 @@ const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Sc
 // repeated. The rest overwrite or remove.
 const readTools = ["get_object", "list_objects", "list_types", "get_properties"]
 const addingTools = ["create_object", "create_type", "create_property", "add_property", "add_value", "restore"]
-const repeatableTools = [...readTools, "add_property", "add_value", "rename", "set_type", "remove_value", "trash", "restore"]
-const allTools = [...readTools, ...addingTools, "rename", "set_type", "replace_value", "remove_value", "trash"]
+const repeatableTools = [
+  ...readTools, "add_property", "rename", "set_type", "remove_value", "set_text", "set_format", "trash", "restore"
+]
+const allTools = [
+  ...readTools, ...addingTools, "rename", "set_type", "replace_value", "remove_value", "set_text", "set_format", "trash"
+]
 
 describe("MCP endpoint", () => {
   it.live("tells an agent how the tools fit together when it connects", () =>
@@ -303,6 +308,45 @@ describe("MCP endpoint", () => {
       assert.isFalse((yield* mcp.call(Objects)("list_objects", { typeId: people.id })).objects.some((o) => o.id === frank.id))
       assert.isFalse((yield* object("restore", { id: frank.id })).trashed)
       assert.strictEqual((yield* object("rename", { id: author.property.propertyId, name: "Written by" })).name, "Written by")
+    })), 60_000)
+
+  it.live("adds a text as a value, with the format the agent names, and changes its words and its format", () =>
+    live(Effect.gen(function*() {
+      const { copy } = yield* server
+      const mcp = yield* connect(copy.context)
+      const dune = yield* mcp.call(ObjectView)("create_object", { name: "Dune" })
+      const description = yield* mcp.call(CreatedProperty)("create_property", { id: dune.id, name: "Description", valueKind: "texts" })
+      assert.deepStrictEqual(description.property.expectedTypeIds, [SystemTypeId.text])
+      const added = yield* mcp.call(AddedValue)("add_value", {
+        id: dune.id, propertyId: description.property.propertyId, value: { text: "A novel", formatId: SystemTypeId.plaintext }
+      })
+      assert.deepInclude(added.value, { name: "", text: "A novel", typeIds: [SystemTypeId.text, SystemTypeId.plaintext] })
+      // The same words again make a second text.
+      const second = yield* mcp.call(AddedValue)("add_value", {
+        id: dune.id, propertyId: description.property.propertyId, value: { text: "A novel", formatId: SystemTypeId.plaintext }
+      })
+      assert.notStrictEqual(second.value.id, added.value.id)
+
+      const edited = yield* mcp.call(ObjectView)("set_text", { id: added.value.id, text: "A novel about the desert" })
+      assert.strictEqual(edited.text, "A novel about the desert")
+      const markdown = yield* mcp.call(ObjectView)("set_format", { id: added.value.id, formatId: SystemTypeId.markdown })
+      assert.deepStrictEqual(markdown.typeIds, [SystemTypeId.text, SystemTypeId.markdown])
+      const shown = (yield* mcp.call(ObjectDetails)("get_object", { id: dune.id })).extraProperties[0]?.values
+      assert.deepStrictEqual(shown?.map((value) => value.object.text), ["A novel about the desert", "A novel"])
+
+      assert.include(yield* mcp.refused("set_text", { id: dune.id, text: "x" }), "isn't a text")
+      assert.include(yield* mcp.refused("rename", { id: added.value.id, name: "x" }), "no name")
+      assert.include(
+        yield* mcp.refused("add_value", {
+          id: dune.id, propertyId: description.property.propertyId, value: { text: "", formatId: SystemTypeId.plaintext }
+        }),
+        "can't be empty"
+      )
+      // A text needs a format, and only a format will do.
+      yield* mcp.invalid("add_value", { id: dune.id, propertyId: description.property.propertyId, value: { text: "x" } })
+      yield* mcp.invalid("add_value", {
+        id: dune.id, propertyId: description.property.propertyId, value: { text: "x", formatId: SystemTypeId.thing }
+      })
     })), 60_000)
 
   it.live("refuses invalid changes and malformed inputs, and commits nothing for them", () =>

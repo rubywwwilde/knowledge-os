@@ -79,7 +79,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 ## Objects
 
-**Object.** An object is anything the Knowledge Lake keeps: a record of a book or a person, a type, a relation class, a property, a relation, a number, a date or a text object. Two objects are the same object exactly when they have the same ID, so an object stays the same object when it is renamed or edited.
+**Object.** An object is anything the Knowledge Lake keeps: a record of a book or a person, a type, a relation class, a property, a relation, a number, a date or a text. Two objects are the same object exactly when they have the same ID, so an object stays the same object when it is renamed or edited.
 
 - Each thing in the world has at most one record in the Lake. Two records stand for two things until it turns out they stand for one; then they are merged into one. *Open question:* how a merge works: which ID remains, and how the other ID still finds the record.
 
@@ -89,21 +89,21 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 - Any object can be moved to the trash and restored, except the system objects, numbers and dates.
 - Relations are left out of lists of objects by default.
 
-**Individual object.** An individual object is an element of `#thing`: an object that is not a type, relation class, property, relation, text, number or date. *Example:* the book *Dune*.
+**Individual object.** An individual object is an element of `#thing`: an object that is not a type, relation class, property, relation, number or date. *Example:* the book *Dune*. A document, such as a text, is an individual object too.
 
 - An individual object has properties with values, and a body.
-- Only individual objects gain or lose types.
+- Only individual objects gain or lose types. A document's types are set by the Lake, except its format (see Document).
 - An individual object's current values are in the tables. Earlier values are in the history, which records when a change was made, not when the value was true.
 
 **ID.** An ID is the permanent identifier an object gets when it is created. The app treats two things as the same thing exactly when they have the same ID. An ID is a sign given to a thing, not what makes it that thing: two types with different IDs stay separate in the app even while they have the same elements.
 
 - A new object gets a UUIDv7, made on the device that creates it.
-- Relations, numbers, dates and system objects have IDs computed from what they are, so every device makes the same ones. The rules are under Relation, Text, number and date, and System objects.
+- Relations, numbers, dates and system objects have IDs computed from what they are, so every device makes the same ones. The rules are under Relation, Number and date, and System objects.
 - Order never comes from IDs: UUIDv7 values aren't strictly ordered within one millisecond. The order of changes comes from the history.
 
 **Name.** A name is the editable label of an object. It never identifies the thing; the ID does, so a rename changes nothing that refers to the thing.
 
-- Every object has a name, except relations and text objects.
+- Every object has a name, except relations and texts.
 - Surrounding whitespace is dropped. The names of types, relation classes and properties can't be empty. The name of any other object can be empty: a new object starts unnamed and shows "Untitled".
 - Any object with a name can be renamed, except the system objects, numbers, dates and anything in the trash, a type or property included. An object in the trash is restored first.
 - Names are never unique. Names of types, relation classes and properties may repeat. A repeated name gets a dim, non-blocking warning; nothing is refused because of it. The warning appears next to the item in the Library and on its page, while creating or renaming, and in MCP create or rename results.
@@ -119,7 +119,8 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 **Type.** A type is an object that is a class of objects, shown as a tag such as `#books`. The type of a type is `#type`. Two types with the same elements stay two types if their IDs differ.
 
 - `#object` is the root type. Every object is an element of `#object`.
-- `#thing` is the type of individual objects, such as books and people. It is a subtype of `#object`. Types, relation classes, properties, relations, and text, number and date objects aren't elements of `#thing`.
+- `#thing` is the type of individual objects, such as books and people. It is a subtype of `#object`. Types, relation classes, properties, relations, numbers and dates aren't elements of `#thing`.
+- `#document` is a system type under `#thing`; texts are its elements (see Document). *For now*, a type people make can't go under `#document` or a type under it.
 - Every type except `#object` has exactly one direct supertype, the type it sits directly under. Its supertypes are its direct supertype, that type's direct supertype, and so on up to `#object`. A type is a subtype of each of its supertypes. *Example:* `#books` has the direct supertype `#resources`, and its supertypes are `#resources`, `#thing` and `#object`.
 - A type's supertype is not its type: `#books` has the type `#type` and the direct supertype `#resources`.
 - A type created at the top level has the direct supertype `#thing`.
@@ -127,10 +128,10 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 - A type's direct supertype can change. A change that would put a type under itself or under one of its subtypes is refused, and the refusal names the type.
 - A type's name doesn't start with `#`, which belongs to the tag: the type shown as `#books` is named `books`. A name that starts with `#` is refused.
 - *For now*, a type's name has at most 100 characters.
-- A new individual object starts with the type `#thing`. Types can be added to it and removed from it: `#thing` or any type under it, in any direction.
+- A new individual object starts with the type `#thing`. Types can be added to it and removed from it: `#thing` or any type people made under it, in any direction.
 - Adding or removing a type writes no values and removes none. A property that has values on the object and that no remaining type records becomes an extra property. An empty property that nothing records any more disappears from the object.
 - A type gives its elements no default values. Creating an object or adding a type fills in no property. Default values aren't planned.
-- Types, relation classes, properties, relations, and text, number and date objects keep their type for good.
+- Types, relation classes, properties, relations, numbers and dates keep their type for good. A text keeps `#text` for good, and only its format changes.
 
 **Relation class.** A relation class is a type whose elements are relations, for example *authorship*. Its type is `#relation-class` and its direct supertype is `#relation`.
 
@@ -184,8 +185,8 @@ The app uses the one word for the property in the schema and for the property as
 - When you link a value, the picker offers elements of the expected types and their subtypes first. A property without expected types offers every object.
 - Expected types refuse nothing. A link to an object of any other type is allowed, and no link, type change or schema change is refused because of them.
 - Expected types are relations of the system relation class *expected types*, edited like any other value on the property's page. *Example:* ⟨`#people`, *Author*⟩ in *expected types*.
-- *For now*, a property in the web app expects one of: `#date`, `#number`, one type people made (such as `#people`), or nothing, which means any object and shows as `#thing`. The web app then takes its values as dates, as numbers or as objects.
-- The web app picks a property's type from one list: `#thing`, the types people made, `#date` and `#number`, with the current type marked. Typing filters it; Enter takes the type whose name is the text, or else the first that matches, so "pe" takes `#people`. "Create “#…”" makes a new type at the top level. The list opens where the property's values go: on an object's page by clicking the property's icon, on a type's Settings card by clicking its type. Changing the type keeps the values the property has.
+- *For now*, a property in the web app expects one of: `#text`, `#date`, `#number`, one type people made (such as `#people`), or nothing, which means any object and shows as `#thing`. The web app then takes its values as texts, as dates, as numbers or as objects.
+- The web app picks a property's type from one list: `#thing`, the types people made, `#text`, `#date` and `#number`, with the current type marked. Typing filters it; Enter takes the type whose name is the text, or else the first that matches, so "pe" takes `#people`. "Create “#…”" makes a new type at the top level. The list opens where the property's values go: on an object's page by clicking the property's icon, on a type's Settings card by clicking its type. Changing the type keeps the values the property has.
 - *For now*, the web app adds a property as a new row above "+ Add property", which looks like a finished row: the cursor in the name and a faint `#thing` where the values go (MAR-134). Typing lists, in a box under the name, the properties that exist and match it, then "Create". Enter takes the property whose name is the text, which adds it to the page, or else creates the property as `#thing`, and its row opens the type list where its values go. Escape or leaving the type list keeps `#thing`. Escape or leaving the name before Enter creates nothing.
 
 **Property record.** A property record is a relation of the system relation class *fields* that makes a type's elements, or one object, show a property even when it has no values. *Example:* ⟨*Author*, `#books`⟩ in *fields*. The system relation class keeps its stored name *fields* for now.
@@ -220,15 +221,31 @@ The app uses the one word for the property in the schema and for the property as
 - A replaced value takes the old value's place. Replacing a value links the new one and moves the old one's relation to the trash, in one change. A value the property already has on the object moves into that place, and replacing a value with itself changes nothing. On the new value's own object, the relation goes at the end, as a new value does.
 - Two values with the same key are ordered by relation ID, so every device shows the same order.
 
-**Text, number and date.** `#text`, `#number` and `#date` are the system types of objects that exist only to be values.
+**Document.** A document is an individual object that holds written content. *For now* every document is a text; files come with folder import. `#document` is under `#thing`, and its elements are classified in two independent ways: what kind of document it is, `#text`, and its format.
+
+**Text.** A text is a document whose words the Lake keeps itself: an element of `#text`. There is no text in the app outside a document. *Example:* the description "A novel about the desert" on *Dune*.
+
+- A text has no name. It shows its words.
+- A new text is made as a value: adding a value to a property makes a new text with the words and the format given, in one commit. Each text gets its own ID, even when its words are the same as another's. If two books have the description "A novel", these are two texts, and changing one doesn't change the other.
+- A text's words are kept exactly as given: no trimming and no Unicode normalisation. Line breaks and tabs are allowed. A text can't be empty, and can't contain the NUL character or half of a UTF-16 surrogate pair. *For now*, a text has at most 4096 characters, counted as Unicode code points. A refusal never repeats the text.
+- A text's words can change. It stays the same object, so every object it is a value of shows the new words, and the history keeps the old ones. The same words again change nothing; the same words in another Unicode form are a change.
+- A text's words are in the history, in the event that sets them, like a name; they aren't an Automerge document, as a body is. When two devices change the same text offline, the later change wins whole, and the other stays only in the history.
+- A text keeps `#text` for good, and its only other type is its format. Nothing else changes its types, and no text is made as an ordinary object.
+- A text can be moved to the trash and restored. A text in the trash can't change its words or its format until it is restored.
+- In the web app, a property that expects `#text` takes what is typed as a new text in `#plaintext`, and a text is edited in place. A text with a line break shows as written and isn't edited in place yet, because a one-line field would drop its line breaks.
+
+**Format.** A format is how a document is written: `#plaintext`, `#markdown`, or a variant of Markdown such as `#commonmark`, which sits under `#markdown`. The format types are under `#document`.
+
+- Every text has exactly one format. Whoever creates a text names its format, and there is no default: any text is valid Markdown (RFC 7763), and a variant says what its author meant, so the Lake can't tell a format from the words.
+- A format is an ordinary type of the text. Changing the format replaces that type, and the history keeps the change. *Open question:* recording the format for each stretch of the text's life instead, so the model says which format the text had at a given time (MAR-170).
+
+**Number and date.** `#number` and `#date` are the system types of objects that exist only to be values.
 
 - A number is an element of `#number`: a decimal number of any length, stored exactly, so 0.1 stays 0.1. Its ID is `number:` followed by the number in its shortest exact decimal form, for example `number:0.1` or `number:-3`. Two devices that create the same number create the same object. `1.5` and `1.50` are the same number.
 - A date is an element of `#date`, a calendar day with no time. Its ID is `date:` followed by `YYYY-MM-DD`.
 - A number's or date's name is its value, in the same form as in its ID: `0.1`, `1965-08-01`. Its page shows that name.
 - A number's or date's value never changes. It can't be renamed or moved to the trash. To change a value, link another number or date.
-- A text object is an unnamed element of `#text` with a body. Each text object gets its own ID, even when its body is the same as another's. If two books have the subtitle "A novel", these are two text objects, and editing one doesn't change the other.
-
-**Body.** A body is the Markdown text of an individual object or a text object.
+**Body.** A body is the Markdown text of an individual object.
 
 - Each body is its own Automerge document, found by its object's ID and kept outside the events. When two devices edit the same body offline, both edits are kept and merged.
 - *For now*, a body is plain Markdown. A richer format that holds objects inside the text may replace Markdown later, by converting each body.
@@ -264,11 +281,15 @@ The app uses the one word for the property in the schema and for the property as
 ```
 #object                  every object
 ├── #thing               individual objects; the types you create go under it
+│   └── #document        documents
+│       ├── #text        texts
+│       ├── #plaintext   documents in plain text
+│       └── #markdown    documents in Markdown
+│           └── #commonmark  documents in CommonMark
 ├── #type                every type
 │   └── #relation-class  every relation class
 ├── #relation            every relation; the direct supertype of every relation class
 ├── #property            every property
-├── #text
 ├── #number
 └── #date
 ```
@@ -281,7 +302,11 @@ The app uses the one word for the property in the schema and for the property as
 | `#relation-class` | `#type` | `#type` | every relation class |
 | `#relation` | `#type` | `#object` | every relation; the direct supertype of every relation class |
 | `#property` | `#type` | `#object` | every property |
-| `#text` | `#type` | `#object` | text objects |
+| `#document` | `#type` | `#thing` | documents |
+| `#text` | `#type` | `#document` | texts |
+| `#plaintext` | `#type` | `#document` | documents in plain text |
+| `#markdown` | `#type` | `#document` | documents in Markdown |
+| `#commonmark` | `#type` | `#markdown` | documents in Markdown that follows CommonMark |
 | `#number` | `#type` | `#object` | numbers |
 | `#date` | `#type` | `#object` | dates |
 | *fields* | `#relation-class` | `#relation` | place 0 *Fields* expects `#property`; place 1 *Field of* expects `#type` |
@@ -305,7 +330,7 @@ The app uses the one word for the property in the schema and for the property as
 
 **Keyword search.** Keyword search is search that matches words and their forms, ranked by BM25 (a score of how often and how distinctively a word occurs), with Russian and English stemming, so "книги" finds "книга". *Not to be confused with:* semantic search.
 
-- It searches names and bodies, including the bodies of text objects.
+- It searches names, bodies and texts.
 
 **Semantic search.** Semantic search is search by meaning, using a local embedding model, so a note can be found by an idea it expresses in other words.
 
@@ -344,4 +369,4 @@ The body, in Markdown…
 - The heading holds the name, linked to the object's URL, and the object's types as tags. Every `::` line is a property, whatever it is called.
 - Properties come in the order the object's page shows them: the properties its types record, then its extra properties.
 - Every property its types record gets a line, even when empty.
-- Values are Markdown links to `/objects/<id>`, except numbers and dates, which show their value. Several values go in a nested list.
+- Values are Markdown links to `/objects/<id>`, except numbers and dates, which show their value, and texts, which show their words. Several values go in a nested list.

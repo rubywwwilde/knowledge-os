@@ -9,13 +9,15 @@ import { isSystemObject } from "../../SystemObjects.ts"
 
 export const tag = (object: LakeObject) => `#${object.name} (${object.id})`
 
-// How a refusal names an object: a type as its tag, a relation by its ID, anything else by its
-// name.
+// How a refusal names an object: a type as its tag, a relation or a text by its ID, anything else
+// by its name. A text has no name, and a refusal never repeats its text, which can be long.
 export const label = (read: Read, object: LakeObject) =>
   read.isType(object)
     ? tag(object)
     : read.isRelation(object)
     ? `the relation ${object.id}`
+    : read.isText(object)
+    ? `the text ${object.id}`
     : `${JSON.stringify(object.name || "Untitled")} (${object.id})`
 
 export const require = Effect.fnUntraced(function*(read: Read, id: string) {
@@ -26,8 +28,8 @@ export const require = Effect.fnUntraced(function*(read: Read, id: string) {
   return object
 })
 
-// An existing type, not in the trash, that is `#thing` or under it.
-// `role` says what the caller wants it for, for the refusal.
+// An existing type, not in the trash, that is `#thing` or a type people made under it
+// (Read.ts, `isThingType`). `role` says what the caller wants it for, for the refusal.
 export const requireThingType = Effect.fnUntraced(function*(read: Read, typeId: string, role: string, id: string) {
   const type = yield* require(read, typeId)
   if (!read.isType(type)) {
@@ -37,7 +39,10 @@ export const requireThingType = Effect.fnUntraced(function*(read: Read, typeId: 
     return yield* new ChangeRefused({ id, message: `${tag(type)} is in the trash, so it can't be ${role}. Restore it first.` })
   }
   if (!read.isThingType(typeId)) {
-    return yield* new ChangeRefused({ id, message: `${tag(type)} isn't #thing or a type under it, so it can't be ${role}.` })
+    return yield* new ChangeRefused({
+      id,
+      message: `${tag(type)} isn't #thing or a type people made under it, so it can't be ${role}.`
+    })
   }
   return type
 })
@@ -52,6 +57,12 @@ export const requireNotTrashed = Effect.fnUntraced(function*(read: Read, object:
 })
 
 export const requireThing = Effect.fnUntraced(function*(read: Read, object: LakeObject) {
+  if (read.isText(object)) {
+    return yield* new ChangeRefused({
+      id: object.id,
+      message: `${label(read, object)} is a text: its types are #text and its format, and only its format changes.`
+    })
+  }
   if (!read.isThing(object)) {
     return yield* new ChangeRefused({
       id: object.id,

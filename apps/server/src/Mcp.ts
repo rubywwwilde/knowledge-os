@@ -6,7 +6,7 @@
 // docs/mcp-schema.md describes the tools.
 //
 // The inputs are written here rather than in packages/lake: they are shaped
-// for agents (descriptions, a value given as an object, a number or a date),
+// for agents (descriptions, a value given as an object, a number, a date or a text),
 // and each handler passes them to an operation, so the compiler checks them
 // against the operation's own input.
 import { Caller, owner } from "@knowledge-os/lake/Caller"
@@ -19,6 +19,7 @@ import {
   Objects,
   ObjectNotFound,
   Properties,
+  Texts,
   Types,
   Values
 } from "@knowledge-os/lake/operations"
@@ -31,12 +32,17 @@ import * as LocalOnly from "./LocalOnly.ts"
 const Id = (description: string) => Schema.String.annotate({ description })
 
 // An object as an agent sees it. A type has a direct supertype; every other
-// object has null.
+// object has null. A text has its text; every other object has null.
 const ObjectView = Schema.Struct({
   id: Schema.String,
-  name: Schema.String.annotate({ description: "Empty for an object that has no name yet. A number's or a date's name is its value." }),
-  typeIds: Schema.Array(Schema.String).annotate({ description: "The object's types, in order." }),
+  name: Schema.String.annotate({
+    description: "Empty for an object that has no name yet, and for a text, which has none. A number's or a date's name is its value."
+  }),
+  typeIds: Schema.Array(Schema.String).annotate({
+    description: `The object's types, in order. A text has ${SystemTypeId.text} and its format.`
+  }),
   supertypeId: Schema.NullOr(Schema.String).annotate({ description: "A type's direct supertype; null for other objects." }),
+  text: Schema.NullOr(Schema.String).annotate({ description: "A text's text, exactly as written; null for other objects." }),
   trashed: Schema.Boolean
 })
 
@@ -46,7 +52,7 @@ const Property = Schema.Struct({
   propertyId: Schema.String,
   name: Schema.String,
   expectedTypeIds: Schema.Array(Schema.String).annotate({
-    description: `The types the property's values are expected to have. ${SystemTypeId.number} means numbers, ${SystemTypeId.date} dates, none any object.`
+    description: `The types the property's values are expected to have. ${SystemTypeId.number} means numbers, ${SystemTypeId.date} dates, ${SystemTypeId.text} texts, none any object.`
   })
 })
 
@@ -148,7 +154,7 @@ const CreateProperty = Tool.make("create_property", {
   parameters: Schema.Struct({
     id: Id("The type, or the single object, that shows the property."),
     name: Schema.String,
-    valueKind: Schema.Literals(["objects", "numbers", "dates"]),
+    valueKind: Schema.Literals(["objects", "numbers", "dates", "texts"]),
     expectedTypeId: Schema.optionalKey(Id("For a property of objects only: the type its values are expected to have."))
   }),
   success: Schema.Struct({
@@ -190,13 +196,26 @@ const SetType = Tool.make("set_type", {
   dependencies
 }).annotateMerge(changes)
 
-// A value as an agent gives it: an object that exists, a number or a date.
+// A text's format, which whoever writes the text names: there is no default.
+const Format = Schema.Literals([SystemTypeId.plaintext, SystemTypeId.markdown, SystemTypeId.commonmark]).annotate({
+  description: `The text's format: ${SystemTypeId.plaintext} for plain text, ${SystemTypeId.markdown} for Markdown, ` +
+    `${SystemTypeId.commonmark} for Markdown that follows CommonMark.`
+})
+
+// A value as an agent gives it: an object that exists, a number, a date or a new text.
 const ValueParameter = Schema.Union([
   Schema.Struct({ objectId: Id("An object's ID.") }),
   Schema.Struct({
     number: Schema.String.annotate({ description: "Digits with an optional \"-\" and a decimal point, such as -3 or 0.1." })
   }),
-  Schema.Struct({ date: Schema.String.annotate({ description: "A calendar day as YYYY-MM-DD, such as 1965-08-01." }) })
+  Schema.Struct({ date: Schema.String.annotate({ description: "A calendar day as YYYY-MM-DD, such as 1965-08-01." }) }),
+  Schema.Struct({
+    text: Schema.String.annotate({
+      description: "A new text, kept exactly as written: up to 4096 characters, not empty, no NUL. " +
+        "Each call makes a new text, even when another text has the same words."
+    }),
+    formatId: Format
+  })
 ])
 
 const LinkedValue = Schema.Struct({
@@ -205,7 +224,7 @@ const LinkedValue = Schema.Struct({
 })
 
 const AddValue = Tool.make("add_value", {
-  description: "Add a value to a property of an object: another object, a number or a date. " +
+  description: "Add a value to a property of an object: another object, a number, a date or a new text. " +
     "It goes at the end of the property's values, or where `after` says. " +
     "Adding a value the property already has changes nothing, unless `after` says where it goes: then it moves there. " +
     "To add a new object as a value, create it first.",
@@ -221,14 +240,16 @@ const AddValue = Tool.make("add_value", {
   success: LinkedValue,
   failure: Refusal,
   dependencies
-}).annotateMerge(adds).annotate(Tool.Idempotent, true)
+  // Not marked as safe to repeat: a text is a new text on every call.
+}).annotateMerge(adds)
 
 // Not marked as safe to repeat: the old relation is in the trash after the first call, so a
 // second one is refused, though it changes nothing.
 const ReplaceValue = Tool.make("replace_value", {
-  description: "Replace one value of a property of an object with another object, a number or a date, " +
+  description: "Replace one value of a property of an object with another object, a number, a date or a new text, " +
     "keeping its place among the property's values. The old value's relation goes to the trash; its object stays. " +
-    "To change a number or a date, replace it: a number or a date itself never changes.",
+    "To change a number or a date, replace it: a number or a date itself never changes. To change the words of a " +
+    "text, use set_text instead, which keeps the same text.",
   parameters: Schema.Struct({
     id: Id("The object whose property has the value."),
     relationId: Id("The relation of the value to replace, from get_object."),
@@ -247,6 +268,26 @@ const RemoveValue = Tool.make("remove_value", {
     relationId: Id("The value's relation ID, from get_object.")
   }),
   success: ObjectDetails,
+  failure: Refusal,
+  dependencies
+}).annotateMerge(changes)
+
+const SetText = Tool.make("set_text", {
+  description: "Change the words of a text. It stays the same text, so every object it is a value of shows the new " +
+    "words, and the history keeps the old ones. Setting the words it has changes nothing.",
+  parameters: Schema.Struct({
+    id: Id("The text's ID."),
+    text: Schema.String.annotate({ description: "The new words, kept exactly as written: up to 4096 characters, not empty, no NUL." })
+  }),
+  success: ObjectView,
+  failure: Refusal,
+  dependencies
+}).annotateMerge(changes)
+
+const SetFormat = Tool.make("set_format", {
+  description: "Give a text another format in place of the one it has. Its words stay as they are.",
+  parameters: Schema.Struct({ id: Id("The text's ID."), formatId: Format }),
+  success: ObjectView,
   failure: Refusal,
   dependencies
 }).annotateMerge(changes)
@@ -270,8 +311,8 @@ const Restore = Tool.make("restore", {
 
 export const LakeTools = Toolkit.make(
   GetObject, ListObjects, ListTypes, GetProperties,
-  CreateObject, CreateType, CreateProperty, AddProperty, Rename, SetType, AddValue, ReplaceValue, RemoveValue, Trash,
-  Restore
+  CreateObject, CreateType, CreateProperty, AddProperty, Rename, SetType, AddValue, ReplaceValue, RemoveValue, SetText,
+  SetFormat, Trash, Restore
 )
 
 const view = (object: Queries.LakeObject): typeof ObjectView.Type => ({
@@ -279,6 +320,7 @@ const view = (object: Queries.LakeObject): typeof ObjectView.Type => ({
   name: object.name,
   typeIds: object.typeIds,
   supertypeId: object.supertypeId,
+  text: object.text,
   trashed: object.trashed
 })
 
@@ -327,16 +369,17 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
   // The value kind is how an agent says what a property holds; the operation
   // takes the expected types it stands for.
   const createProperty = Effect.fnUntraced(function*(input: typeof CreateProperty.parametersSchema.Type) {
-    if (input.valueKind !== "objects" && input.expectedTypeId !== undefined) {
+    const kindType = { numbers: SystemTypeId.number, dates: SystemTypeId.date, texts: SystemTypeId.text, objects: undefined }[
+      input.valueKind
+    ]
+    if (kindType !== undefined && input.expectedTypeId !== undefined) {
       return yield* new ChangeRefused({
         id: input.id,
-        message: `A property of ${input.valueKind} expects #${input.valueKind === "numbers" ? "number" : "date"}; expectedTypeId is only for a property of objects.`
+        message: `A property of ${input.valueKind} expects #${kindType.replace(/^system:/, "")}; expectedTypeId is only for a property of objects.`
       })
     }
-    const expectedTypeIds = input.valueKind === "numbers"
-      ? [SystemTypeId.number]
-      : input.valueKind === "dates"
-      ? [SystemTypeId.date]
+    const expectedTypeIds = kindType !== undefined
+      ? [kindType]
       : input.expectedTypeId === undefined
       ? []
       : [input.expectedTypeId]
@@ -345,7 +388,13 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
   })
 
   const valueOf = (value: typeof ValueParameter.Type): Values.ValueInput =>
-    "objectId" in value ? { objectId: value.objectId } : "number" in value ? { number: value.number } : { date: value.date }
+    "objectId" in value
+      ? { objectId: value.objectId }
+      : "number" in value
+      ? { number: value.number }
+      : "date" in value
+      ? { date: value.date }
+      : { text: value.text, formatId: value.formatId }
 
   return LakeTools.of({
     get_object: ({ id }) => asRead(details(id)),
@@ -383,6 +432,8 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
         yield* Values.remove(input)
         return yield* details(input.id)
       })),
+    set_text: (input) => asChange(Texts.set(input).pipe(Effect.map(view))),
+    set_format: (input) => asChange(Texts.setFormat(input).pipe(Effect.map(view))),
     trash: (input) => asChange(Objects.trash(input).pipe(Effect.map(view))),
     restore: (input) => asChange(Objects.restore(input).pipe(Effect.map(view)))
   })
@@ -396,7 +447,7 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
 export const instructions = [
   "Knowledge OS is a personal knowledge base. These tools read and change its Knowledge Lake: individual objects " +
   "such as books and people, the types that class them, and properties, whose values are other objects such as " +
-  "people, numbers and dates. The owner's web app changes the same Lake through the same operations, so the " +
+  "people, numbers, dates and texts. The owner's web app changes the same Lake through the same operations, so the " +
   "owner sees every change you make.",
   "",
   "- Tools find everything by ID, never by name, and names can repeat. Read the IDs you need before you change " +
@@ -405,8 +456,10 @@ export const instructions = [
   "several types. Before create_property, look for a property with the name you need: get_properties for the " +
   `type, list_objects with typeId ${SystemTypeId.property} for every property. Record one that exists with ` +
   "add_property rather than make a second.",
-  "- create_object, create_type and create_property make something new on every call. After an unclear result, " +
-  "read before creating again.",
+  "- A title, a description or a note is a text: add it with add_value as {text, formatId}, and change its words " +
+  "later with set_text.",
+  "- create_object, create_type and create_property make something new on every call, and so does add_value with " +
+  "a text. After an unclear result, read before creating again.",
   "- A refused call changes nothing, and its message names what was wrong."
 ].join("\n")
 

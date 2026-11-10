@@ -18,6 +18,7 @@ A materializer can't refuse an event. The rules that need to look at the data ru
 
 - An event's name has a version, such as `v1.ObjectCreated`. Its shape never changes under that name. A new shape is a new version, and the old one keeps being understood, so old histories still replay.
 - Adding an optional field to an event is not a new shape, and neither is adding a member to a union. A device that runs older code ignores the new field, and a device that runs newer code reads an older event without it. *Example:* `operation` and `run` below were added to every event without new versions.
+- Adding a table or a column changes LiveStore's schema hash. The first time new code opens a store, LiveStore logs "Schema hash mismatch" and rebuilds the tables from the history. That is expected and harmless.
 - Events state facts in the model's terms. They don't name screens or buttons. One operation can commit several events at once, and LiveStore applies them together.
 - New IDs are UUIDv7, made on the device. Relations, numbers, dates and system objects have IDs computed from what they are, so every device makes the same ones. A relation's ID is a UUIDv5 of its class and its two objects.
 - An event that creates an object that already exists makes no second object. That is how two devices that create the same number, or both create the system objects, end up with one object. If the two creations differ, for example in a relation's order keys, the later one by the clock wins, field by field, like any other change.
@@ -32,14 +33,14 @@ A materializer can't refuse an event. The rules that need to look at the data ru
 
 A hybrid logical clock timestamp is the device's time in milliseconds, a counter and the device's ID. A device's timestamps never go backwards: if its clock reads earlier than the last timestamp it made or received, it keeps that timestamp's time and raises the counter. Timestamps compare by time, then counter, then device ID, so two timestamps are never equal.
 
-- Every value that an event can change keeps the timestamp of its last change: an object's name, a type's direct supertype, an object's trash mark, each order key, and whether an object has a given type.
+- Every value that an event can change keeps the timestamp of its last change: an object's name, a type's direct supertype, an object's trash mark, each order key, whether an object has a given type, and a text's words.
 - A materializer applies a change only if its timestamp is later than the stored one, and otherwise skips it. Every device then ends up with the same tables, whatever order the events arrived in.
 - The comparison happens inside the SQL statement the materializer returns, so a materializer returns the same statements for the same event, whatever the tables hold. No statement uses the event's position in the history either. When a device that made changes offline syncs, LiveStore applies its events a second time, after the ones it pulled, and outside production it stops the store if the statements came out different.
 - *Example:* a laptop renames *Dune* offline in the morning, and a phone renames it in the evening. The laptop's event reaches the server last, but its timestamp is earlier, so the phone's name stays.
 - A device whose clock runs ahead can win changes it shouldn't. Nothing guards against that for now.
 - LiveStore records no time for an event, so this clock is Knowledge OS's own code.
 
-## The eight events
+## The nine events
 
 | Event | Payload | What it does |
 |---|---|---|
@@ -51,13 +52,15 @@ A hybrid logical clock timestamp is the device's time in milliseconds, a counter
 | `v1.ObjectTrashed` | `id` | moves an object to the trash |
 | `v1.ObjectRestored` | `id` | brings an object back from the trash |
 | `v1.RelationMoved` | `id`, `place`, `order` | moves a value within a property's values |
+| `v1.TextSet` | `id`, `text` | sets a text's words |
 
 ### `v1.ObjectCreated`
 
 One event creates an object together with its type and name, so no replay of the history ever passes through an object without them. *Proposed:* the payload has five shapes.
 
 ```ts
-// An object of an ordinary type, `#thing` included.
+// An object of an ordinary type, `#thing` and `#text` included.
+// A text's name is empty; `v1.TextSet` in the same commit gives it its words.
 { id, typeId, name }
 
 // A type. typeId is `#type`.
@@ -74,10 +77,9 @@ One event creates an object together with its type and name, so no replay of the
 // order[i] is the order key of objects[i] among the values on objects[1 - i].
 { id, typeId, objects: [objectId, objectId], order: [key, key] }
 
-// A text, number or date object. typeId is `#text`, `#number` or `#date`.
-// Numbers and dates carry their value, which is also their name.
-// A text object's content is its body, which these events don't carry.
-{ id, typeId, value? }
+// A number or a date. typeId is `#number` or `#date`.
+// Its value is also its name.
+{ id, typeId, value }
 ```
 
 Checked before commit: the type exists and isn't in the trash; the name follows the naming rules; a type's direct supertype exists and isn't in the trash; a relation's objects exist and aren't in the trash; place 0 of a *fields* relation holds a property, and place 0 of an *expected types* relation holds a type; a number's or date's ID matches its value.
@@ -88,15 +90,23 @@ Sets the name of an object that has one. Checked before commit: the object exist
 
 ### `v1.ObjectTypeAdded` and `v1.ObjectTypeRemoved`
 
-Add a type to an object and remove one. `order` is a fractional index key among the object's types; a new type goes at the end. Modelled on teloi's `v1.TypeAddedToNode` and `v1.TypeRemovedFromNode`. Checked before commit: the type exists, isn't in the trash, and is `#thing` or a type under it; the object is an element of `#thing`; a removal doesn't leave the object without a type. Adding a type the object has, or removing one it doesn't have, commits nothing. Reordering an object's types will need its own event later.
+Add a type to an object and remove one. `order` is a fractional index key among the object's types; a new type goes at the end. Modelled on teloi's `v1.TypeAddedToNode` and `v1.TypeRemovedFromNode`. Checked before commit: the type exists, isn't in the trash, and is `#thing` or a type people made under it; the object is an element of `#thing` and isn't a document, whose types change only through its own operations; a removal doesn't leave the object without a type. Adding a type the object has, or removing one it doesn't have, commits nothing. Reordering an object's types will need its own event later.
 
 ### `v1.TypeSupertypeChanged`
 
 Moves a type under another type. Checked before commit: both types exist; the new direct supertype isn't the type itself or one of its subtypes; the type isn't a system type or a relation class.
 
+A system type whose direct supertype changed in a later version is moved by every device when it boots, until its own tables have the move. So far that is `#text`, which moved from `#object` to `#document` when texts became documents. The move carries the same stamp on every device, time 0 with counter 1: later than the system objects' creation, so a creation under the old supertype arriving from an older device loses to it, and earlier than any change a person makes.
+
 ### `v1.ObjectTrashed` and `v1.ObjectRestored`
 
 Move an object to the trash and back. Removing a value is trashing its relation. Checked before commit: the object isn't a system object, a number or a date. Trashing something already in the trash, or restoring something that isn't, commits nothing.
+
+### `v1.TextSet`
+
+Sets a text's words, exactly as given. A new text gets its words from it in the same commit as its creation and its format, `ObjectCreated` with type `#text` and `ObjectTypeAdded` with the format; a change of words later is one more `TextSet`. Checked before commit: the object is a text and isn't in the trash; the words follow the rules for a text (see Text in [model.md](model.md)). The same words commit nothing. The payload checks only its shape, so the rules can change without a new version.
+
+A device that runs code from before `v1.TextSet` doesn't know it. LiveStore 0.5 skips an event it has no definition for, with a warning, and goes on (its default for unknown events, read in its source), so such a device, in practice a browser tab left open across an update, shows a new text without its words until it loads the new code. Then LiveStore rebuilds its tables from the history, `TextSet` included.
 
 ### `v1.RelationMoved`
 
@@ -125,7 +135,9 @@ The operations are in `packages/lake/src/operations/`, one file each, named here
 | `Values.remove` on a *fields* relation: remove a property from a type | `ObjectTrashed` on the relation |
 | `Properties.moveExtra`: reorder an object's extra properties | a link of *fields* for each extra property of the object without one, at its current position, then `RelationMoved` on the moved property's record |
 | `Properties.setExpectedType`: give a property one expected type, or none | for a new type, `ObjectCreated` with type `#type` under `#thing`; a link of *expected types*; `ObjectTrashed` on the property's other *expected types* relations |
-| `Values.add` | `ObjectCreated` for a new object, named as given and of the property's expected type, or for a number or date that doesn't exist yet; then a link |
+| `Values.add` | `ObjectCreated` for a new object, named as given and of the property's expected type, or for a number or date that doesn't exist yet; for a new text, `ObjectCreated` with type `#text`, `ObjectTypeAdded` with its format and `TextSet`; then a link |
+| `Texts.set`: change a text's words | `TextSet` |
+| `Texts.setFormat`: give a text another format | `ObjectTypeAdded` for the new format, then `ObjectTypeRemoved` for the old one |
 | `Values.number`, `Values.date` | `ObjectCreated` for the number or date, if it doesn't exist yet |
 | `Relations.link` | a link |
 | `Relations.move`: reorder values | `RelationMoved` |
@@ -158,6 +170,7 @@ The events above are built from teloi's two event sets, the four additions Ruby 
 | `object_types` | object and one of its types | `object_id`, `type_id`, `order`, `removed`; a removed type keeps its row, so an older add arriving later doesn't bring it back |
 | `places` | property | `property_id`, `relation_class_id`, `place` |
 | `relation_ends` | end of a relation | `relation_id`, `place`, `object_id`, `order` |
+| `texts` | text | `id`, `text`: its words now |
 
 `created_at` is the timestamp of the object's earliest creation event, so lists keep creation order, the same on every device. Next to each value listed under "The clock", a table keeps the timestamp of its last change.
 

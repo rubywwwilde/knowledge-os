@@ -9,7 +9,7 @@ import { Caller, owner } from "./Caller.ts"
 import type { Timestamp } from "./Hlc.ts"
 import type { Lake } from "./Lake.ts"
 import * as LakeStore from "./LakeStore.ts"
-import { objects, objectTypes, places, relationEnds, type schema } from "./Schema.ts"
+import { objects, objectTypes, places, relationEnds, type schema, texts } from "./Schema.ts"
 import * as Queries from "./queries/index.ts"
 import { Store } from "./Store.ts"
 
@@ -62,7 +62,8 @@ export const allRows = Store.use((store) =>
     objects: sorted(store.query(objects)),
     objectTypes: sorted(store.query(objectTypes)),
     places: sorted(store.query(places)),
-    relationEnds: sorted(store.query(relationEnds))
+    relationEnds: sorted(store.query(relationEnds)),
+    texts: sorted(store.query(texts))
   })))
 
 // The local head moves with every committed event, so an unchanged head means

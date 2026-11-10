@@ -1,15 +1,20 @@
 // The value Values.add and Values.replace link, from what the caller gave: an object that exists,
-// a number or a date (created if this device doesn't have it), or a new object made on the spot.
+// a number or a date (created if this device doesn't have it), a new text, or a new object made
+// on the spot.
 import { Effect } from "effect"
 import { draft, type Draft, type LakeService } from "../../Lake.ts"
 import type { LakeObject, Read } from "../../Read.ts"
 import { SystemPropertyId, SystemTypeId } from "../../SystemObjects.ts"
 import { literalEvents } from "./literals.ts"
+import { newText } from "./texts.ts"
 
 export type ValueInput =
   | { readonly objectId: string }
   | { readonly number: string }
   | { readonly date: string }
+  // A new text with this text and format, one of the format types (SystemObjects.ts). Each one
+  // is a new object, even when another text has the same text.
+  | { readonly text: string; readonly formatId: string }
   // A new object with this name.
   | { readonly newObject: string }
 
@@ -32,6 +37,11 @@ export const valueEvents = Effect.fnUntraced(function*(lake: LakeService, proper
     id = yield* lake.newId
     fresh.add(id)
     events.push(draft("v1.ObjectCreated", { id, typeId: typeForNewValue(lake.read, property), name: value.newObject.trim() }))
+  } else if ("text" in value) {
+    const text = yield* newText(lake.read, lake.newId, value, property.id)
+    id = text.id
+    fresh.add(id)
+    events.push(...text.events)
   } else {
     const literal = "number" in value
       ? yield* literalEvents(lake.read, "number", value.number)

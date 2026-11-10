@@ -77,11 +77,13 @@ describe("What every event records", () => {
       db.close()
 
       // The built-in objects come first, all stamped alike, by no person, in no operation or run.
+      // The move of a system type that moved is stamped one counter later (LakeStore.ts).
       const system = rows.filter((row) => row.args.channel === "system")
       assert.isNotEmpty(system)
       assert.isTrue(
         system.every((row) =>
-          key(row.args.at) === key(zero) && row.args.client === null && row.args.person === null &&
+          key(row.args.at) === key(row.name === "v1.TypeSupertypeChanged" ? { ...zero, counter: 1 } : zero) &&
+          row.args.client === null && row.args.person === null &&
           !("operation" in row.args) && !("run" in row.args)
         )
       )

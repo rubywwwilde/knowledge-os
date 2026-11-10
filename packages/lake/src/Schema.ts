@@ -104,6 +104,16 @@ export const relationEnds = State.SQLite.table({
 // Relation IDs are UUIDs and never contain "/", so a joined pair can't collide.
 export const relationEndId = (relationId: string, place: number): string => `${relationId}/${place}`
 
+// A text's text now (docs/model.md, "Text"), exactly as given. Earlier texts are in the history.
+export const texts = State.SQLite.table({
+  name: "texts",
+  columns: {
+    id: State.SQLite.text({ primaryKey: true }),
+    text: State.SQLite.text(),
+    textAt: State.SQLite.text()
+  }
+})
+
 // The order key of the type an object is created with. The first key a
 // fractional index gives out, so later types can go before or after it.
 const firstOrder = "a0"
@@ -160,8 +170,8 @@ export const RelationCreated = withMeta({
   order: Schema.Tuple([Schema.String, Schema.String])
 })
 
-// A number or a date. Its value is also its name. Text objects come later, with
-// bodies.
+// A number or a date. Its value is also its name. A text is created as an
+// ordinary object of `#text`, and `v1.TextSet` gives it its text.
 export const ValueCreated = withMeta({
   id: Schema.String,
   typeId: Schema.Literals([SystemTypeId.number, SystemTypeId.date]),
@@ -222,7 +232,9 @@ export const events = {
   relationMoved: Events.synced({
     name: "v1.RelationMoved",
     schema: withMeta({ id: Schema.String, place: Schema.Literals([0, 1]), order: Schema.String })
-  })
+  }),
+  // Sets a text's text. The rules for a text (Text.ts) run in the operations, not here.
+  textSet: Events.synced({ name: "v1.TextSet", schema: withMeta({ id: Schema.String, text: Schema.String }) })
 }
 
 const isTypeCreated = Schema.is(TypeCreated)
@@ -319,6 +331,17 @@ const setPlace = (propertyId: string, relationClassId: string, place: number) =>
     { propertyId, relationClassId, place }
   )
 
+// Sets the text of a text that exists, when the change is later than the stored one.
+const setText = (id: string, text: string, at: string) =>
+  statement(
+    "texts",
+    `INSERT INTO texts (id, text, textAt) SELECT $id, $text, $at WHERE EXISTS (SELECT 1 FROM objects WHERE id = $id)
+    ON CONFLICT (id) DO UPDATE SET
+      text = iif(excluded.textAt > textAt, excluded.text, text),
+      textAt = max(textAt, excluded.textAt)`,
+    { id, text, at }
+  )
+
 // Moves the object to the trash, or out of it.
 const setTrashed = (id: string, trashed: boolean, at: string) =>
   statement("objects", `UPDATE objects SET trashed = $trashed, trashedAt = $at WHERE id = $id AND $at > trashedAt`, {
@@ -387,10 +410,11 @@ const materializers = State.SQLite.materializers(events, {
       id: relationEndId(id, place),
       order,
       at: key(at)
-    })
+    }),
+  "v1.TextSet": ({ at, id, text }) => setText(id, text, key(at))
 })
 
-export const tables = { objects, objectTypes, places, relationEnds }
+export const tables = { objects, objectTypes, places, relationEnds, texts }
 
 // The Lake's schema with more tables beside its own: the web app adds the client documents that
 // hold what its screen shows (apps/web/src/screen/tables.ts). They are client-only, so the

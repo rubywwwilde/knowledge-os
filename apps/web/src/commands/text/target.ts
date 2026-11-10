@@ -1,7 +1,7 @@
 // What saving an inline text field means (src/inlineText.tsx): renaming an object (which can be
 // a type or a property), replacing a number or a date shown as a value with the one typed
-// (docs/model.md, "Inline editing"), or naming one of the unsaved rows that create a type or an
-// object.
+// (docs/model.md, "Inline editing"), changing a text's words, or naming one of the unsaved rows
+// that create a type or an object.
 import type { Place } from "../../screen/keys.ts"
 
 export type TextTarget =
@@ -15,5 +15,7 @@ export type TextTarget =
       readonly kind: "number" | "date"
     }
   }
+  // The text whose words the field changes.
+  | { readonly setText: string }
   | { readonly newType: { readonly rowId: string; readonly parentId: string | null } }
   | { readonly newObject: string }

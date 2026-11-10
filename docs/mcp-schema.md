@@ -32,15 +32,18 @@ Tools take IDs, never names. Names may repeat; an ID identifies exactly one obje
 | `add_property` | `id`, `propertyId` | The property, now recorded on the type or object |
 | `rename` | `id`, `name` | The object, type or property |
 | `set_type` | `id`, `typeId` | The object, with that type in place of the types it had |
-| `add_value` | `id`, `propertyId`, `value`: `{"objectId"}`, `{"number"}` or `{"date"}`; optional `after`: a value's `relationId`, or `null` for first | The `relationId` that links the value, and the value |
+| `add_value` | `id`, `propertyId`, `value`: `{"objectId"}`, `{"number"}`, `{"date"}` or `{"text", "formatId"}`; optional `after`: a value's `relationId`, or `null` for first | The `relationId` that links the value, and the value |
 | `replace_value` | `id`, `relationId`, `value` as in `add_value` | The `relationId` that links the new value, and the value |
 | `remove_value` | `id`, `relationId` | The object, read again |
+| `set_text` | `id` of a text, `text` | The text, with its new words |
+| `set_format` | `id` of a text, `formatId` | The text, with its new format |
 | `trash` | `id` | The object, marked as in the trash |
 | `restore` | `id` | The object, back from the trash |
 
-An object in a result has its `id`, `name`, `typeIds` in order, `supertypeId` (set for types only) and `trashed`. A property has its `propertyId`, `name` and `expectedTypeIds`; with values, each value has the `relationId` that links it and the value's object.
+An object in a result has its `id`, `name`, `typeIds` in order, `supertypeId` (set for types only), `text` (set for texts only) and `trashed`. A property has its `propertyId`, `name` and `expectedTypeIds`; with values, each value has the `relationId` that links it and the value's object.
 
-- `valueKind` is `objects`, `numbers` or `dates`. A property of numbers expects `#number`, one of dates expects `#date`, and one of objects expects `expectedTypeId` or, without it, any object. `expectedTypeId` with numbers or dates is refused.
+- `valueKind` is `objects`, `numbers`, `dates` or `texts`. A property of numbers expects `#number`, one of dates `#date`, one of texts `#text`, and one of objects expects `expectedTypeId` or, without it, any object. `expectedTypeId` with numbers, dates or texts is refused.
+- A text value is a new text on every call, even when another text has the same words: `{"text": "A novel", "formatId": "system:plaintext"}`. `formatId` is required and is one of `system:plaintext`, `system:markdown` and `system:commonmark`; the agent says what it wrote, since the Lake can't tell a format from the words. The words are kept exactly as given; an empty text, NUL, half of a surrogate pair or more than 4096 characters is refused. `set_text` changes a text's words and `set_format` its format; a text has no name, so `rename` refuses it.
 - `create_property` makes a relation class with two properties, as the web app does: the new property, and its partner named after it with " of". It records the property on the type or object too, so it shows there even while empty, all in one commit: a refused call leaves no relation class behind.
 - A number is written in digits with an optional `-` and a decimal point, such as `-3` or `0.1`; a date as `YYYY-MM-DD`. Two equal numbers or dates are the same object.
 - `add_value` puts the value at the end of the property's values, or right after the value whose `relationId` is `after`, or first when `after` is `null`. A value the property already has stays where it is, unless `after` is given: then it moves there. It refuses an `after` that isn't a value of the property on the object, or is in the trash.
@@ -62,9 +65,9 @@ Every event an MCP call commits records the channel `mcp`, the client's name as 
 
 ## Repeating a call
 
-The tool hints say which tools only read, which only add, and which change nothing more when repeated. `add_property`, `add_value`, `rename`, `set_type`, `remove_value`, `trash` and `restore` can be repeated safely: adding a value the property has where it already stands, or renaming to the current name, commits nothing. `replace_value` isn't marked so: after it, the old relation is in the trash, and a second call is refused.
+The tool hints say which tools only read, which only add, and which change nothing more when repeated. `add_property`, `rename`, `set_type`, `remove_value`, `set_text`, `set_format`, `trash` and `restore` can be repeated safely: renaming to the current name, or setting the words a text has, commits nothing. `replace_value` isn't marked so: after it, the old relation is in the trash, and a second call is refused. Nor is `add_value`: adding an object, a number or a date the property already has where it stands commits nothing, but a text is new on every call.
 
-`create_object`, `create_type` and `create_property` make a new object each time. After an unclear result, read with `list_objects`, `list_types` or `get_properties` before creating again.
+`create_object`, `create_type` and `create_property` make a new object each time, and so does `add_value` with a text. After an unclear result, read with `list_objects`, `list_types` or `get_properties` before creating again.
 
 ## Current limits
 

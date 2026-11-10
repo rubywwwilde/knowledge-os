@@ -7,12 +7,13 @@
 //
 // A number or a date shown as a value is replaced by the one typed, in its place among the
 // values (Values.replace). Its field goes with the old value; after Enter, focus goes to the new
-// value's field.
+// value's field. A text keeps its object and gets the words typed, exactly, spaces included
+// (Texts.set).
 //
 // A new row saved blank creates nothing and goes away; named, it creates its type or object and
 // goes away, its new row taking its place. After Enter, focus goes back to the line that added
 // the row, so another is one press away.
-import { Objects, Types, Values } from "@knowledge-os/lake/operations"
+import { Objects, Texts, Types, Values } from "@knowledge-os/lake/operations"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Data, Effect } from "effect"
 import { currentRefusal, endAll, focus, forgetRefusal, releaseFocus, settle } from "../../screen/editors.ts"
@@ -40,6 +41,11 @@ export class Save extends Data.TaggedClass(tag)<{
       if (text === null) return
       if (text === command.saved) return yield* forgetRefusal(key)
       return yield* settle(editor, Objects.rename({ id: target.rename, name: text }), () => Effect.void)
+    }
+    if ("setText" in target) {
+      if (text === null) return
+      if (text === command.saved) return yield* forgetRefusal(key)
+      return yield* settle(editor, Texts.set({ id: target.setText, text }), () => Effect.void)
     }
     if ("replace" in target) {
       if (text === null) return

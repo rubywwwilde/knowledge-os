@@ -5,13 +5,23 @@ import type { LiveStoreSchema, Store as LiveStore } from "@livestore/livestore"
 import { Schema } from "effect"
 import { fromKey, type Timestamp } from "./Hlc.ts"
 import { byKey, byOrder, compare } from "./Order.ts"
-import { objects, objectTypes, type ObjectRow, type ObjectTypeRow, places, relationEndId, relationEnds } from "./Schema.ts"
-import { isSystemObject, SystemPropertyId, SystemTypeId } from "./SystemObjects.ts"
+import {
+  objects,
+  objectTypes,
+  type ObjectRow,
+  type ObjectTypeRow,
+  places,
+  relationEndId,
+  relationEnds,
+  texts
+} from "./Schema.ts"
+import { formatTypeIds, isSystemObject, SystemPropertyId, SystemTypeId } from "./SystemObjects.ts"
 
 type Store = Pick<LiveStore<LiveStoreSchema>, "query">
 
-// An object with its types, in their order.
-export type LakeObject = ObjectRow & { readonly typeIds: ReadonlyArray<string> }
+// An object with its types, in their order, and a text's text: null for any other object, and
+// for a text whose text hasn't arrived yet.
+export type LakeObject = ObjectRow & { readonly typeIds: ReadonlyArray<string>; readonly text: string | null }
 
 // One value of a field on an object: the object the relation links to it.
 export interface Value {
@@ -67,7 +77,8 @@ const stampColumns = [
   ["objects", "supertypeAt"],
   ["objects", "trashedAt"],
   ["object_types", "at"],
-  ["relation_ends", "orderAt"]
+  ["relation_ends", "orderAt"],
+  ["texts", "textAt"]
 ] as const
 const latestStampQuery = `SELECT max(at) AS at FROM (${
   stampColumns.map(([table, column]) => `SELECT max("${column}") AS at FROM "${table}"`).join(" UNION ALL ")
@@ -101,10 +112,12 @@ export const makeRead = (store: Store) => {
   const withTypes = (rows: ReadonlyArray<ObjectRow>): Array<LakeObject> => {
     if (rows.length === 0) return []
     const typeRows = new Map<string, Array<ObjectTypeRow>>()
-    for (const row of store.query(objectTypes.where("objectId", "IN", rows.map((object) => object.id)))) {
+    const ids = rows.map((object) => object.id)
+    for (const row of store.query(objectTypes.where("objectId", "IN", ids))) {
       typeRows.set(row.objectId, [...(typeRows.get(row.objectId) ?? []), row])
     }
-    return rows.map((row) => ({ ...row, typeIds: liveTypes(typeRows.get(row.id) ?? []) }))
+    const textOf = new Map(store.query(texts.where("id", "IN", ids)).map((row) => [row.id, row.text]))
+    return rows.map((row) => ({ ...row, typeIds: liveTypes(typeRows.get(row.id) ?? []), text: textOf.get(row.id) ?? null }))
   }
 
   // The latest timestamp any stored value carries, from this device or another.
@@ -183,19 +196,26 @@ export const makeRead = (store: Store) => {
   const isProperty = (object: LakeObject) => hasTypeUnder(object, SystemTypeId.property)
   const isNumberOrDate = (object: LakeObject) =>
     object.typeIds.some((typeId) => typeId === SystemTypeId.number || typeId === SystemTypeId.date)
+  const isText = (object: LakeObject) => object.typeIds.includes(SystemTypeId.text)
+  // A text's format: the one of its types that is a format (SystemObjects.ts, `formatTypeIds`).
+  const formatOf = (object: LakeObject): string | undefined => object.typeIds.find((typeId) => formatTypeIds.has(typeId))
 
-  // `#thing` or a type under it: the types that hold individual objects, such
-  // as books and people. A type counts unless it is a system type or sits under
-  // one other than `#thing` and `#object`. That way a type left in a loop by two
-  // merged offline moves, and so under neither, still counts and can be moved
-  // out of the loop.
+  // `#thing` or a type under it that people can give an object: the types of
+  // individual objects such as books and people. A type counts unless it is a
+  // system type or sits under one other than `#thing` and `#object`. That way a
+  // type left in a loop by two merged offline moves, and so under neither, still
+  // counts and can be moved out of the loop. `#document` and the types under it
+  // are under `#thing` but don't count: only the document operations give them.
+  // A type people make can't go under them, for now.
   const isThingType = (typeId: string) => {
     if (typeId === SystemTypeId.thing) return true
     if (isSystemObject(typeId)) return false
     return !lineage(typeId).some((id) => isSystemObject(id) && id !== SystemTypeId.thing && id !== SystemTypeId.object)
   }
 
-  // An individual object: one with a type that is `#thing` or under it.
+  // An individual object whose types people choose: one with a type that
+  // `isThingType` counts. A document is an individual object too, but its types
+  // change only through the document operations, so it isn't one of these.
   const isThing = (object: LakeObject) => object.typeIds.some(isThingType)
 
   // A relation class's two properties, by place.
@@ -403,6 +423,8 @@ export const makeRead = (store: Store) => {
     isRelation,
     isProperty,
     isNumberOrDate,
+    isText,
+    formatOf,
     isThingType,
     isThing,
     placesOf,

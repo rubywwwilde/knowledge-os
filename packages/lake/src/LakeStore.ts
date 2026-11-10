@@ -21,13 +21,13 @@ import {
 } from "@livestore/livestore"
 import { trace } from "@opentelemetry/api"
 import { Context, Deferred, Effect, Layer, Schema } from "effect"
-import { zero } from "./Hlc.ts"
+import { key, zero } from "./Hlc.ts"
 import { type Durability, Lake } from "./Lake.ts"
 import type { Argument, Query } from "./queries/query.ts"
 import { makeRead } from "./Read.ts"
 import { events, type Meta, objects, schema as lakeSchema, tables } from "./Schema.ts"
 import { Store } from "./Store.ts"
-import { systemRelationClasses, systemRelations, systemTypes, SystemTypeId } from "./SystemObjects.ts"
+import { movedSystemTypes, systemRelationClasses, systemRelations, systemTypes, SystemTypeId } from "./SystemObjects.ts"
 
 export type { Durability } from "./Lake.ts"
 
@@ -74,6 +74,12 @@ export class LakeStore extends Context.Service<LakeStore, {
 // person made them.
 const systemMeta: Meta = { at: zero, channel: "system", client: null, person: null }
 
+// The stamp of a system type's move to its new supertype (SystemObjects.ts, `movedSystemTypes`).
+// The same on every device, so every device that moves the type commits the same event. Later
+// than `zero`, so it wins over the type's creation under its old supertype, which another
+// device's history may still bring, and earlier than any change a person makes.
+const movedMeta: Meta = { ...systemMeta, at: { ...zero, counter: 1 } }
+
 // Every device creates the built-in objects it doesn't have yet when its store
 // boots, before it has synced: the system types, then the relation classes
 // *fields* and *expected types* with their properties, then the built-in
@@ -90,7 +96,16 @@ const createSystemObjects = (store: Store["Service"]) =>
       ...systemRelationClasses.filter((relationClass) => missing(relationClass.id))
         .map((relationClass) => events.objectCreated({ ...relationClass, typeId: SystemTypeId.relationClass, ...systemMeta })),
       ...systemRelations.filter((relation) => missing(relation.id))
-        .map((relation) => events.objectCreated({ ...relation, ...systemMeta }))
+        .map((relation) => events.objectCreated({ ...relation, ...systemMeta })),
+      // Every device commits the move until its own tables have it, a device that creates the
+      // type now included: its creation under the new supertype carries the same stamp as an old
+      // creation under the old one, so only the move decides between them in every order.
+      ...movedSystemTypes.flatMap(({ id, supertypeId }) => {
+        const row = store.query(objects.where({ id }).first())
+        return supertypeId === null || (row !== undefined && row.supertypeAt >= key(movedMeta.at))
+          ? []
+          : [events.typeSupertypeChanged({ id, supertypeId, ...movedMeta })]
+      })
     ]
     if (created.length > 0) store.commit(...created)
   })

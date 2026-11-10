@@ -1,5 +1,5 @@
-// Renames an object, a type or a property. Numbers, dates and relations have no name of their
-// own to change. Nothing in the trash is renamed, a type or property included: restore it first.
+// Renames an object, a type or a property. Numbers, dates, relations and texts have no name of
+// their own to change. Nothing in the trash is renamed, a type or property included: restore it first.
 // This is the only operation that changes a name, so the rule holds everywhere.
 import { Effect } from "effect"
 import { ChangeRefused } from "../../Errors.ts"
@@ -19,6 +19,12 @@ export const rename = operation("Objects.rename", Effect.fnUntraced(function*(la
   yield* requireNotSystem(read, object, "renamed")
   if (read.isRelation(object)) {
     return yield* new ChangeRefused({ id: object.id, message: `${label(read, object)} has no name to change.` })
+  }
+  if (read.isText(object)) {
+    return yield* new ChangeRefused({
+      id: object.id,
+      message: `${label(read, object)} has no name to change. Change its text instead.`
+    })
   }
   if (read.isNumberOrDate(object)) {
     return yield* new ChangeRefused({

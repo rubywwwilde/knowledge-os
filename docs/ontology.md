@@ -131,6 +131,8 @@ Knowledge OS takes the second. It is the only one that keeps types as objects, s
 | Value | a role | What an object is when a relation links it to a property on another object |
 | Number | class of classes | As in ISO 15926-2. Its ID is computed from the number |
 | Date | individual: a period | A calendar day is all of space for one day. Its ID is computed from the day |
+| Text | individual | *Proposed:* a document whose words the Lake keeps itself, so the object and the document are one thing. Two texts with the same words are two individuals, members of one string |
+| Format | class | `#plaintext`, `#markdown` and its variants: classes of documents. A text's format is recorded on the text as a whole, though a format belongs to a state; MAR-170 keeps the alternative |
 | History | signs: records of events | It records when a change was made, not when what changed was true. The Lake has no temporal parts except those modelled explicitly, such as the versions of a file. A record's history is the changes to everything its page shows: its name, its types and its values, including relations set from other records' pages. Each change is dated by when the Lake recorded it, and any point in the list shows the page as it then was. The relations stay objects of their own, not parts of the record. A file's versions keep their own dates from the file system, and the two times are never put on one timeline |
 | Trash | a mark on an object | Not a place and not a type |
 
@@ -256,9 +258,9 @@ In BORO a name names one thing: "a name is only a name if it names something". W
 
 **The main name is a part of the object.** A Lake object is a sign. The name stored in it is an inscription, and that inscription is part of the object, the way a title printed on a library card is part of the card. So the main name needs no object of its own. A rename gives that part a new version, and the history keeps the old one.
 
-**Further names are aliases.** A second name, such as *Дюна*, is another inscription and needs somewhere to live. It is a value of a multi-valued property such as *Also known as*, held in a Text object as MAR-152 has every text. Only objects that have aliases get extra objects: one per alias.
+**Further names are aliases.** A second name, such as *Дюна*, is another inscription and needs somewhere to live. It is a value of a multi-valued property such as *Also known as*: a text, as every text in the Lake is. Only objects that have aliases get extra objects: one per alias.
 
-**The string is not a Lake object.** Two names with the same string are two inscriptions. Whether someone else has the same name is answered by comparing strings. Ontologically a string, like a byte sequence, is a class that many copies share; not making it a Lake object is a product choice, the same one MAR-152 makes for every text.
+**The string is not a Lake object.** Two names with the same string are two inscriptions. Whether someone else has the same name is answered by comparing strings. Ontologically a string, like a byte sequence, is a class that many copies share; not making it a Lake object is a product choice, the same one the Lake makes for every text: a text is a document, and its string is not an object.
 
 ## Open decisions
 

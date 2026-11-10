@@ -11,7 +11,7 @@ export class Cancel extends Data.TaggedClass(tag)<{ readonly key: string; readon
   static readonly tag = tag
   static readonly handle = Effect.fn(tag)(function*(command: Cancel) {
     const { key, target } = command
-    if ("rename" in target || "replace" in target) {
+    if ("rename" in target || "replace" in target || "setText" in target) {
       yield* forgetRefusal(key)
       return yield* releaseFocus(key)
     }

@@ -1,6 +1,6 @@
 // A property's type (docs/model.md, "Expected type"): the picker that sets it, in the line look,
 // where the property's values go. One list holds every type it can have: `#thing` for any object,
-// the types people made, `#date` and `#number`. The current type is marked; typing filters the
+// the types people made, `#text`, `#date` and `#number`. The current type is marked; typing filters the
 // list, and "Create “#…”" makes a new type at the top level. It opens in a property's row
 // (src/fields.tsx): right after the property is created there (src/newField.tsx), and later from
 // the property's icon on an object's page or its type on a type's Settings card. Every choice is
@@ -22,11 +22,12 @@ interface Offer {
   readonly type?: Type | undefined
 }
 
-// Every type the list offers, in its order: `#thing`, the types people made by name, `#date`,
-// `#number`.
+// Every type the list offers, in its order: `#thing`, the types people made by name, `#text`,
+// `#date`, `#number`.
 const offers = (): ReadonlyArray<Offer> => [
   { id: SystemTypeId.thing, name: "thing" },
   ...[...types()].sort((a, b) => a.name.localeCompare(b.name)).map((type) => ({ id: type.id, name: type.name, type })),
+  { id: SystemTypeId.text, name: "text" },
   { id: SystemTypeId.date, name: "date" },
   { id: SystemTypeId.number, name: "number" }
 ]
@@ -36,6 +37,7 @@ export const currentTypeId = (propertyId: string): string => {
   const kind = valueKindOf(propertyId)
   if (kind === "numbers") return SystemTypeId.number
   if (kind === "dates") return SystemTypeId.date
+  if (kind === "texts") return SystemTypeId.text
   return expectedTypeOf(propertyId) ?? SystemTypeId.thing
 }
 

@@ -4,7 +4,7 @@
 // it finds nothing to change.
 import { assert, describe, it } from "@effect/vitest"
 import * as LakeStore from "@knowledge-os/lake/LakeStore"
-import { Properties, Types } from "@knowledge-os/lake/operations"
+import { Objects, Properties, Types } from "@knowledge-os/lake/operations"
 import * as Queries from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { asInBrowser, countingCommits } from "@knowledge-os/lake/testing"
@@ -117,6 +117,37 @@ describe("value:add", () => {
       assert.isUndefined(state.pickers[picker])
       assert.deepStrictEqual(state.pickers[next], { returnTo: keys.addValue("cell", books.id, made.property.id, relationId) })
       assert.strictEqual(state.focus, next)
+    })))
+
+  it.live("a text typed in becomes a text value, and editing it in place changes the same text", () =>
+    inBrowser(Effect.gen(function*() {
+      const dune = yield* Objects.create({ name: "Dune" })
+      const made = yield* Properties.create({ id: dune.id, name: "Description", expectedTypeIds: [SystemTypeId.text] })
+      const picker = keys.values("sheet", dune.id, made.property.id)
+      yield* run(new ScreenCommands.OpenPicker({ key: picker, returnTo: null }))
+      yield* run(new Values.Add({
+        editor: { key: picker, text: "A novel" },
+        place: "sheet",
+        objectId: dune.id,
+        propertyId: made.property.id,
+        value: { text: "A novel", formatId: SystemTypeId.plaintext }
+      }))
+      const valuesOf = LakeStore.LakeStore.use((store) => Effect.sync(() => store.run(Queries.valuesOf, dune.id)))
+      const added = (yield* valuesOf)?.extra[0]?.values[0]
+      assert.deepStrictEqual(added?.object.typeIds, [SystemTypeId.text, SystemTypeId.plaintext])
+      const key = keys.valueName("sheet", dune.id, added!.relationId)
+      const { commits } = yield* counting(run(new Text.Save({
+        key,
+        target: { setText: added!.object.id },
+        text: " A novel about the desert ",
+        saved: "A novel",
+        keep: true
+      })))
+      assert.strictEqual(commits, 1)
+      const edited = (yield* valuesOf)?.extra[0]?.values[0]
+      assert.strictEqual(edited?.relationId, added!.relationId)
+      // Kept exactly as typed, spaces included.
+      assert.strictEqual(edited?.object.text, " A novel about the desert ")
     })))
 })
 

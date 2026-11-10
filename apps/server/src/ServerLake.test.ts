@@ -3,7 +3,7 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import * as LakeStore from "@knowledge-os/lake/LakeStore"
-import { systemRelationClasses, systemRelations, systemTypes } from "@knowledge-os/lake/SystemObjects"
+import { movedSystemTypes, systemRelationClasses, systemRelations, systemTypes } from "@knowledge-os/lake/SystemObjects"
 import { allRows } from "@knowledge-os/lake/testing"
 import { Effect, Exit, FileSystem, Scope } from "effect"
 import { browser, type Device, eventually, freshHistory, serverCopy, syncEndpoint } from "./testing.ts"
@@ -12,8 +12,8 @@ import { Objects } from "@knowledge-os/lake/operations"
 import { Reads } from "@knowledge-os/lake/queries"
 
 // Each device that boots before it has synced adds one creation event per
-// built-in object (LakeStore.ts).
-const systemEvents = systemTypes.length + systemRelationClasses.length + systemRelations.length
+// built-in object, and one move per system type that moved (LakeStore.ts).
+const systemEvents = systemTypes.length + systemRelationClasses.length + systemRelations.length + movedSystemTypes.length
 
 const eventCount = (history: SyncHistory["Service"]) =>
   history.read(LakeStore.firstSpaceId, 0, 100_000).pipe(Effect.map(({ events }) => events.length))

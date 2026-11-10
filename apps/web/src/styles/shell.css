@@ -1263,6 +1263,14 @@
   .kos-ref-fixed {
     cursor: default;
   }
+  /* A text with line breaks, shown as written and not edited in place. */
+  .kos-text-fixed {
+    flex: 1;
+    min-width: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    cursor: default;
+  }
   .kos-value-input {
     flex: 1;
     height: 100%;

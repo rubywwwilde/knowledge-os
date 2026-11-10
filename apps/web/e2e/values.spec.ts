@@ -197,6 +197,33 @@ test("a number property takes numbers, refuses other text and keeps it", async (
   await expect(row(page, "Pages").getByRole("alert")).toHaveCount(0)
 })
 
+test("a text property takes texts, kept as typed, and a text is edited in place", async ({ open, page }) => {
+  await open("/")
+  await createType(page, "books")
+  await openType(page, "books")
+  await createObject(page, "Dune")
+  await openObject(page, "Dune")
+  await enterNewProperty(page, "Dune", "Description")
+  await typePicker(page, "Description").fill("text")
+  await page.keyboard.press("Enter")
+  await expect(page.getByRole("button", { name: "Add a value to Description" })).toBeFocused()
+  await page.keyboard.press("Enter")
+  const picker = page.getByRole("combobox", { name: "New value of Description" })
+  await picker.fill("A novel")
+  await page.keyboard.press("Enter")
+  await page.keyboard.press("Escape")
+  await expect.poll(valuesOf(literals(page, "Description"))).toEqual(["A novel"])
+  // Edited in place, the text keeps its place and takes the words exactly as typed.
+  await literals(page, "Description").first().fill("A novel about the desert")
+  await page.keyboard.press("Enter")
+  await expect.poll(valuesOf(literals(page, "Description"))).toEqual(["A novel about the desert"])
+  await expect(literals(page, "Description").first()).toBeFocused()
+  // An empty text is refused, and what was typed stays.
+  await literals(page, "Description").first().fill("")
+  await page.keyboard.press("Enter")
+  await expect(row(page, "Description").getByRole("alert")).toContainText("can't be empty")
+})
+
 test("a value's + adds right after it, and with Alt right before it", async ({ open, page }) => {
   await open("/")
   await createType(page, "books")

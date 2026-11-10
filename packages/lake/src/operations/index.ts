@@ -8,6 +8,7 @@ export * as Objects from "./Objects/index.ts"
 export * as Properties from "./Properties/index.ts"
 export * as RelationClasses from "./RelationClasses/index.ts"
 export * as Relations from "./Relations/index.ts"
+export * as Texts from "./Texts/index.ts"
 export * as Types from "./Types/index.ts"
 export * as Values from "./Values/index.ts"
 
