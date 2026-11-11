@@ -17,6 +17,7 @@ One server process answers everything on one port:
 - the built web app, from `WEB_DIR` (`apps/server/src/WebApp.ts`)
 - `/sync`, a WebSocket through which every browser syncs its copy of the Lake
 - `/mcp`, the MCP endpoint for agents such as Claude Code
+- the folder watch, when `WATCH_DIR` names a folder: every file in that folder becomes a file in the Lake, and its bytes are copied to the blob store ([model.md](model.md), "Folder watch")
 
 The server runs its TypeScript directly with Node, without a build step. Only the web app is built.
 
@@ -26,6 +27,8 @@ The server runs its TypeScript directly with Node, without a build step. Only th
 | `DATA_DIR` | The sync history and the server's copy of the Lake | `/Users/<user>/Library/Application Support/Knowledge OS` |
 | `WEB_DIR` | The build of the web app | `/Users/<user>/Applications/knowledge-os/apps/web/dist` |
 | `ALLOWED_HOST` | The name the other devices use, without `https://` | `knowledge.example.com` |
+| `WATCH_DIR` | The watched folder. Unset, the server watches nothing | `/Users/<user>/Documents/Library` |
+| `BLOB_DIR` | The blob store. Unset, it is `blobs/` in `DATA_DIR` | `/Volumes/<disk>/Knowledge OS blobs` |
 
 All paths must be absolute: launchd doesn't expand `~`.
 
@@ -120,6 +123,18 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist
 ```
 
 The server creates `DATA_DIR` on first start. It refuses to start when `WEB_DIR` holds no `index.html`, and the log says why.
+
+### The watched folder
+
+Add `WATCH_DIR`, and `BLOB_DIR` if the bytes should be elsewhere than `DATA_DIR`, to `EnvironmentVariables` in the plist, then load the agent again.
+
+- The server only reads the watched folder. It never changes anything in it.
+- The blob store holds a copy of every version of every file, and nothing is deleted from it, so it grows to at least the size of the watched folder. On the same APFS disk as the folder a copy takes no room until the file changes. On another disk it takes the file's size.
+- Neither `DATA_DIR` nor the blob store can be inside the watched folder. The server refuses to start, and the log says why.
+- Back up the blob store together with `DATA_DIR`: the Lake names a file's bytes by their hash, and the bytes of earlier versions are nowhere else.
+- macOS lets a program read Desktop, Documents, Downloads, iCloud Drive or a removable disk only with the user's permission. If the log says `Folder watch can't read the watched folder ...: The server isn't allowed to read it.`, give the `node` binary named in the plist Full Disk Access in System Settings › Privacy & Security, then stop and load the agent again. Until then the server changes nothing in the Lake and tries again every minute.
+
+After the first start the log has one line such as `Folder watch: 1204 files in the folder; 1204 new, 0 moved or back, 0 new versions, 0 gone, 2 not read.`, followed by one line for each path it couldn't read, with the reason. A later pass writes its line only when it changed something or when the list of what it couldn't read changed.
 
 ### Check it before the other devices use it
 

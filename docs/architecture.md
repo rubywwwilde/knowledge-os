@@ -9,6 +9,7 @@ key or click → KeyEventBus → CommandBus (screen command)
                                ├─→ screen service → client documents (this tab, this browser)
                                └─→ operations (packages/lake) → events → LiveStore
 MCP tool (apps/server) ────────────→ operations
+folder watch (apps/server) ────────→ operations, and the file's bytes → blob store
 LiveStore → components subscribe to queries and client documents
 ```
 
@@ -16,7 +17,7 @@ LiveStore → components subscribe to queries and client documents
 
 Every device runs the same package: the browser, and the server for MCP and its own copy.
 
-**Operations** (`src/operations/`) are the only way to change the Lake, for the web app and MCP alike. There is one file per operation, in a folder per kind of thing: `Objects/rename.ts`, `Properties/create.ts`, `Values/add.ts`. Each runs alone on its device (no other operation commits between its checks and its commit), checks every rule against this device's tables, then commits all its events in one commit, or refuses and commits nothing. A change that used to be put together from several calls is one operation: `Properties.create` makes the relation class, both properties and the record on the type or object; `Values.add` can create the value's object too; `Properties.setExpectedType` can create the type. Which events each one commits is in [events.md](events.md#operations-and-the-events-they-commit).
+**Operations** (`src/operations/`) are the only way to change the Lake, for the web app, MCP and the folder watch alike. There is one file per operation, in a folder per kind of thing: `Objects/rename.ts`, `Properties/create.ts`, `Values/add.ts`. Each runs alone on its device (no other operation commits between its checks and its commit), checks every rule against this device's tables, then commits all its events in one commit, or refuses and commits nothing. A change that used to be put together from several calls is one operation: `Properties.create` makes the relation class, both properties and the record on the type or object; `Values.add` can create the value's object too; `Properties.setExpectedType` can create the type. Which events each one commits is in [events.md](events.md#operations-and-the-events-they-commit).
 
 **Results and refusals.** An operation returns what it made, typed, such as the new property's ID. A refusal is a typed error from `src/Errors.ts` with a message written for people and agents, naming what was wrong. MCP returns that message with `isError: true`; the web app's screen commands keep it with the field or picker that asked (below). Anything else that fails is a bug.
 
@@ -35,10 +36,30 @@ Every device runs the same package: the browser, and the server for MCP and its 
 | `./queries` | every read |
 | `./Caller` | who makes a change: the channel, the MCP client, the person, and the run of the folder watch it is part of |
 | `./SystemObjects` | the built-in objects' IDs |
+| `./File` | the rules for a file's path and version, and the form of a content ID and a modification time, for the server's folder watch and blob store |
 | `./Schema` | the web app's schema: the Lake's with the web app's client documents (`apps/web/src/lake/schema.ts`), which its page and its LiveStore worker both load; the server opens its copy through `./LakeStore` and doesn't need it |
 | `./testing` | tests only: it gives raw `commit` and the tables, which apps never get |
 
 MCP's descriptions stay on the tools (`apps/server/src/Mcp.ts`): they are wording for agents, and the compiler checks each tool's input against its operation's.
+
+## Files on the server (`apps/server`)
+
+The words are defined under File, Folder watch and Blob store in [model.md](model.md). Only the server has a watched folder and the bytes; every other device has the files' objects, versions and paths by sync.
+
+**Folder watch** (`src/FolderWatch.ts`). One pass has four steps, each in a file of its own:
+
+1. `FolderListing.ts` lists the folder: every file with its path, size and modification time, and what it couldn't read.
+2. `BlobStore.ts` takes in the bytes the Lake doesn't know yet, and says which content they are.
+3. `Reconcile.ts` compares the files the Lake has with the files in the folder and returns the changes, as calls of the file operations. It reads no disk and changes nothing, so its rules are tested with plain values.
+4. `FolderWatch.ts` makes each change through `Files.record`, `Files.place`, `Files.newVersion` and `Files.markGone` in `packages/lake`, with the channel `folder` and one run ID for the pass.
+
+What the file system reports about a change is used only as a sign that it is time to look. Every pass is the same full comparison, so a report that is late, doubled or missing can't mislead it, and the pass at start needs no code of its own. The cost is that every pass lists the whole folder; it reads a file's bytes only when its size or modification time differs from what the Lake has at that path.
+
+The rule that tells a file from its neighbours, which path or content makes it the same file, is in `Reconcile.ts` alone. The operations in `packages/lake` hold the rules of a file whoever calls them: two files are never at one path, a file that is gone gets no version.
+
+**Blob store** (`src/BlobStore.ts`). A directory of plain files, each named by the SHA-256 of its bytes. A file's bytes are copied in first and the copy is hashed, so a blob's name matches its bytes even when the file changes meanwhile. On a file system that can clone, as APFS can within one disk, the copy takes no time and no room until one of the two changes. A copy on its way in is in `incoming/` and moves to its name in one step, so a blob is never half-written.
+
+**What a refusal does.** A file the watch can't read, or an operation that refuses, takes that one path out of the pass: it is logged with the reason, and the Lake's file at that path stays as it is. A watched folder that can't be read at all fails the whole pass before any change, so an unplugged disk marks nothing as gone.
 
 ## The web app (`apps/web`)
 
@@ -90,7 +111,7 @@ The Library's expansion moved from `localStorage` to client documents; what brow
 `pnpm check` type-checks everything with the Effect language service; `pnpm test` runs every package's tests:
 
 - `packages/lake`: the operations (one commit each, refusals commit nothing), the queries, the clock, sync.
-- `apps/server`: MCP and the sync server.
+- `apps/server`: MCP, the sync server, and the folder watch: its rules with plain values (`Reconcile.test.ts`), and whole passes over a real temporary folder with a real blob store (`FolderWatch.test.ts`).
 - `apps/web`, unit (vitest, `src/**/*.test.ts`): the screen commands on an in-memory Lake with the web app's schema (one Lake commit and at most one screen write each, refusals kept with their editor, nothing written when nothing changes), the command bus's rules (commands don't nest, one dispatched during a render from elsewhere waits, a bug alerts, a focus meant for no element is dropped), and structural sharing on a live query across commits.
 - `apps/web`, end-to-end (Playwright, `e2e/*.spec.ts`): the production build in the installed Chrome, headless but drawn as a visible page, against a real server started for each test with an empty Lake in a temporary data directory. Tests drive only the page, by role and label, as a person does, and call MCP over HTTP. They cover creating types, objects, properties and values, refusals, Escape, leaving a field and where focus goes, typing faster than saves, navigation and Back, reload, two tabs, a duplicated tab, two browsers syncing, and changes from MCP showing in the page and the reverse. They were written before the move, against the app as it was, and passed before and after it. More than about four workers time out on a machine with few cores; CI uses two.
 
@@ -117,6 +138,10 @@ The check passes when all 30 runs pass. The time from the keydown to the paint i
 The structural side of the check is in the unit tests: Enter on 'Create' is one command, one Lake commit and one screen write (`apps/web/src/commands/commands.test.ts`), and an unchanged result stays the same value (`apps/web/src/lake/share.test.ts`).
 
 ## Known limits
+
+- The folder watch lists the whole watched folder on every pass. It hasn't been measured on a folder with tens of thousands of files.
+- A file edited and moved between two passes of the folder watch is recorded as a new file, and the old one as gone.
+- What the folder watch couldn't read is only in the server's log.
 
 - Every live query runs again after every Lake commit; only the results are compared. Finer invalidation would mean queries that say which rows they read.
 - Each tab ever opened leaves its document behind in the browser: LiveStore 0.5 client documents can be set but not deleted. They are small; clearing the documents of sessions whose lock nobody holds is a follow-up.

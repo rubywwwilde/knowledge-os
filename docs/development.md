@@ -62,6 +62,15 @@ The data directory is `data/` at the repository root, which is gitignored. `DATA
 DATA_DIR=/tmp/demo-a pnpm dev
 ```
 
+**Files.** `WATCH_DIR` names a folder for the server to watch ([model.md](model.md), "Folder watch"); without it the server watches nothing. The bytes go to `blobs/` in the data directory, or to `BLOB_DIR`. Neither the data directory nor the blob store can be inside the watched folder.
+
+```sh
+mkdir -p /tmp/demo-files && echo "# Notes" > /tmp/demo-files/notes.md
+DATA_DIR=/tmp/demo-a WATCH_DIR=/tmp/demo-files pnpm dev
+```
+
+The server's output says what each pass found, and the file is under `#file` in the web app. Deleting the data directory deletes the blob store in it too; the next start reads the watched folder again and records every file as new.
+
 To reset the server's data, stop the server and delete the data directory (`rm -r data`). The next start creates an empty sync history and an empty copy of the Lake; clear the site data of every browser that synced, as above.
 
 An older data directory may still hold `knowledge-os.sqlite`, the database of the model before LiveStore. Nothing reads it any more, and it can be deleted.
