@@ -20,7 +20,7 @@ import { dispatch } from "./screen/CommandBus.ts"
 import { screenElement } from "./screen/element.ts"
 import { keys } from "./screen/keys.ts"
 import { newObjectOpen } from "./screen/tab.ts"
-import { isTextType, parentOf, tagList, treeRows } from "./typeTree.ts"
+import { isFileType, isTextType, parentOf, tagList, treeRows } from "./typeTree.ts"
 import { ObjectTile, OpenTile, TypeChip, TypeTile } from "./typeMarks.tsx"
 
 export function LakePage() {
@@ -40,7 +40,7 @@ export function LakePage() {
           No types of your own yet. <A href={LIBRARY_TYPES_PATH}>Create the first one in the Library</A>.
         </p>
       </Show>
-      {/* Never empty: #text is always there (src/schema.ts). */}
+      {/* Never empty: #text and #file are always there (src/schema.ts). */}
       <h2 id="kos-browse" class="kos-h2 kos-section">Browse by type</h2>
       <ul class="kos-families" aria-labelledby="kos-browse">
           <For each={subtypesOf(null)}>
@@ -155,9 +155,9 @@ export function TypeSettingsTab(): JSX.Element {
   return <Show when={type()}>{(type) => <TypeProperties typeId={type().id} />}</Show>
 }
 
-// The title is the type's name, edited in place as in the Library; `#text`, which is built in,
-// only shows it. It is keyed by the type (above), so a draft never follows you to another type's
-// page.
+// The title is the type's name, edited in place as in the Library; `#text` and `#file`, which are
+// built in, only show it. It is keyed by the type (above), so a draft never follows you to
+// another type's page.
 function TypeTitle(props: { readonly type: Type }) {
   const type = (): Type => props.type
   if (type().builtIn) return <h1 class="kos-title">{type().name}</h1>
@@ -183,7 +183,8 @@ function TypeTitle(props: { readonly type: Type }) {
 // with the cursor in it; naming the row creates the object with this type, and Escape or an
 // empty name takes the row away (docs/model.md, "Inline editing"). In `#text` or a type under it
 // the object created is a text, in plain text, and its page takes its words. Whether the row is
-// open is the tab's state (src/screen/tables.ts, `newObjects`).
+// open is the tab's state (src/screen/tables.ts, `newObjects`). `#file` has no "+ New object": its
+// objects are the files the folder watch finds (docs/model.md, "File").
 function ObjectList(props: { readonly type: Type; readonly descendants: ReadonlyArray<Type> }): JSX.Element {
   // A memo, so the rows stay subscribed: TanStack reads them outside Solid's tracking.
   const objects = createMemo(() => live(Queries.elementsOf, props.type.id))
@@ -195,13 +196,14 @@ function ObjectList(props: { readonly type: Type; readonly descendants: Readonly
   })
   const adding = () => newObjectOpen(props.type.id)
   const line = screenElement(keys.newObjectLine(props.type.id))
+  const files = () => isFileType(props.type)
   return (
     <DataTableView data={data} caption={`Objects of #${props.type.name}`} class="kos-object-grid">
       <For each={data.rowIds()}>{(id) => <ObjectRow id={id} columns={data.columnIds} />}</For>
       <Show when={data.rowIds().length === 0 && !adding()}>
         <tr>
           <td colSpan={data.span()} class="kos-grid-empty">
-            No objects yet.
+            {files() ? "No files yet. They come from the folder the server watches." : "No objects yet."}
             <Show when={props.descendants.length > 0}>
               {" "}This list will include the objects of {tagList(props.descendants)} too.
             </Show>
@@ -211,19 +213,21 @@ function ObjectList(props: { readonly type: Type; readonly descendants: Readonly
       <Show when={adding()}>
         <NewObjectRow type={props.type} span={data.span()} />
       </Show>
-      <tr class="kos-new-row">
-        <td colSpan={data.span()}>
-          <button
-            ref={line.ref}
-            type="button"
-            class="kos-new kos-new-object"
-            onClick={() => dispatch(new NewRow({ typeId: props.type.id }))}
-          >
-            <Plus size={16} aria-hidden="true" />
-            New object
-          </button>
-        </td>
-      </tr>
+      <Show when={!files()}>
+        <tr class="kos-new-row">
+          <td colSpan={data.span()}>
+            <button
+              ref={line.ref}
+              type="button"
+              class="kos-new kos-new-object"
+              onClick={() => dispatch(new NewRow({ typeId: props.type.id }))}
+            >
+              <Plus size={16} aria-hidden="true" />
+              New object
+            </button>
+          </td>
+        </tr>
+      </Show>
     </DataTableView>
   )
 }

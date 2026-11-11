@@ -23,6 +23,10 @@ export const rootOf = (type: Type): Type => ancestorsOf(type)[0] ?? type
 // in it is a text (docs/model.md, "Text").
 export const isTextType = (type: Type): boolean => rootOf(type).id === SystemTypeId.text
 
+// Whether the type is `#file`: only the folder watch and uploads make its objects, and no type
+// goes under it (docs/model.md, "File").
+export const isFileType = (type: Type): boolean => type.id === SystemTypeId.file
+
 export interface TreeRow {
   readonly type: Type
   // 0 for the types directly under the starting parent.

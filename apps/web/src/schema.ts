@@ -1,7 +1,9 @@
 // The types people create, as the pages draw them, read from the Lake (Queries.thingTypes):
 // every type under `#thing`. `#thing` itself is the top level, so a type directly under it has no
-// parent here. Of the system types only `#text` is drawn, as one more top-level type: people make
-// types such as `#notes` under it, and create texts in it (docs/model.md, "Text").
+// parent here. Of the system types two are drawn, as two more top-level types. People make types
+// such as `#notes` under `#text`, and create texts in it (docs/model.md, "Text"). `#file` holds the
+// files, which the folder watch and uploads record; nothing is created in it or put under it
+// (docs/model.md, "File").
 //
 // The types live in a store that each read is merged into by ID. A type that is still there
 // keeps its object, so the rows drawn for it stay in the page: a rename redraws one name, and a
@@ -20,11 +22,14 @@ export interface Type {
   readonly name: string
   // The direct supertype, or null when it is `#thing`.
   readonly parentId: TypeId | null
-  // True for `#text`, the one type drawn that people didn't make, and can't rename.
+  // True for `#text` and `#file`, the types drawn that people didn't make, and can't rename.
   readonly builtIn: boolean
 }
 
-const textType: Type = { id: SystemTypeId.text, name: "text", parentId: null, builtIn: true }
+const builtInTypes: ReadonlyArray<Type> = [
+  { id: SystemTypeId.text, name: "text", parentId: null, builtIn: true },
+  { id: SystemTypeId.file, name: "file", parentId: null, builtIn: true }
+]
 
 const byName = new Intl.Collator(undefined, { sensitivity: "base", numeric: true })
 
@@ -52,12 +57,13 @@ createRoot(() =>
 // The types people made, sorted by name. Empty until the Lake is ready.
 export const types = (): ReadonlyArray<Type> => loaded.types
 
-// A type people made, or `#text`.
+// A type people made, `#text` or `#file`.
 export const typeById = (id: string): Type | undefined =>
-  id === textType.id ? textType : types().find((type) => type.id === id)
+  builtInTypes.find((type) => type.id === id) ?? types().find((type) => type.id === id)
 
-// The types directly under a type, or the top-level types, `#text` among them, sorted by name.
+// The types directly under a type, or the top-level types, `#text` and `#file` among them, sorted
+// by name.
 export const subtypesOf = (parentId: TypeId | null): ReadonlyArray<Type> => {
   const under = types().filter((type) => type.parentId === parentId)
-  return parentId === null ? [...under, textType].sort(inNameOrder) : under
+  return parentId === null ? [...under, ...builtInTypes].sort(inNameOrder) : under
 }

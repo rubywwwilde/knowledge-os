@@ -1,6 +1,7 @@
 // An individual object's page: its name, its type as a tag under it, and its fields with their
 // values as a sheet below (src/fields.tsx). A text's page shows its words under its name and type,
-// in a field of several lines that keeps their line breaks (docs/model.md, "Text").
+// in a field of several lines that keeps their line breaks (docs/model.md, "Text"). A file's page
+// shows where the file is and its current version there (docs/model.md, "File").
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { A, useParams } from "@solidjs/router"
 import { ChevronDown } from "lucide-solid"
@@ -10,14 +11,15 @@ import { ObjectFields } from "./fields.tsx"
 import { createInlineText, InlineText, InlineTextArea, InlineTextError } from "./inlineText.tsx"
 import * as Queries from "@knowledge-os/lake/queries"
 import { live } from "./lake/live.ts"
-import { isText, nameOf, objectById, shownTypeOf } from "./objects.ts"
+import { exactSize, modifiedTime, roundSize } from "./files.ts"
+import { isFile, isText, nameOf, objectById, shownTypeOf } from "./objects.ts"
 import { typeById } from "./schema.ts"
 import { dispatch } from "./screen/CommandBus.ts"
 import { screenElement } from "./screen/element.ts"
 import { keys } from "./screen/keys.ts"
 import { refusalOf } from "./screen/tab.ts"
 import { familyOf } from "./typeMarks.tsx"
-import { isTextType, treeRows } from "./typeTree.ts"
+import { isFileType, isTextType, treeRows } from "./typeTree.ts"
 
 export function ObjectPage(): JSX.Element {
   const params = useParams()
@@ -77,8 +79,58 @@ function ObjectView(props: { readonly id: string }): JSX.Element {
           <InlineTextError field={words} />
         </div>
       </Show>
+      <FileFacts id={props.id} />
       <ObjectFields id={props.id} name={label()} />
     </>
+  )
+}
+
+// What the Lake knows of a file: where it is in the watched folder, and its current version. A
+// file that is gone from the folder keeps its last path, and says so. An uploaded file has no
+// path. Nothing shows for an object that isn't a file.
+function FileFacts(props: { readonly id: string }): JSX.Element {
+  const file = () => live(Queries.file, props.id)
+  return (
+    <Show when={file()}>
+      {(file) => (
+        <dl class="kos-facts kos-file-facts" aria-label="File">
+          <Show when={file().path}>
+            {(path) => (
+              <div class="kos-fact">
+                <dt class="kos-fact-label">Path</dt>
+                <dd class="kos-fact-value kos-file-path">{path()}</dd>
+              </div>
+            )}
+          </Show>
+          <Show when={file().gone}>
+            <div class="kos-fact">
+              <dt class="kos-fact-label">In the folder</dt>
+              <dd class="kos-fact-value">Gone from the watched folder. Its data is kept.</dd>
+            </div>
+          </Show>
+          <Show when={file().version}>
+            {(version) => (
+              <>
+                <div class="kos-fact">
+                  <dt class="kos-fact-label">Size</dt>
+                  <dd class="kos-fact-value" title={exactSize(version().size)}>{roundSize(version().size)}</dd>
+                </div>
+                <div class="kos-fact">
+                  <dt class="kos-fact-label">Media type</dt>
+                  <dd class="kos-fact-value">{version().mediaType}</dd>
+                </div>
+                <div class="kos-fact">
+                  <dt class="kos-fact-label">Modified</dt>
+                  <dd class="kos-fact-value">
+                    <time dateTime={version().modifiedAt}>{modifiedTime(version().modifiedAt)}</time>
+                  </dd>
+                </div>
+              </>
+            )}
+          </Show>
+        </dl>
+      )}
+    </Show>
   )
 }
 
@@ -92,7 +144,7 @@ function ObjectView(props: { readonly id: string }): JSX.Element {
 //
 // A text is offered every type, and `#text` in place of `#thing`: it leaves the text with no type
 // people made. Any other object isn't offered `#text` or the types under it, which are only for
-// texts (docs/model.md, "Text").
+// texts (docs/model.md, "Text"). A file is offered `#file` the same way, and no other object is.
 function TypeChoice(props: { readonly id: string }): JSX.Element {
   const key = keys.typeChoice(props.id)
   const element = screenElement(key)
@@ -103,7 +155,12 @@ function TypeChoice(props: { readonly id: string }): JSX.Element {
     const shown = object()
     return shown !== undefined && isText(shown)
   }
-  const offered = () => text() ? treeRows() : treeRows().filter((row) => !isTextType(row.type))
+  const file = () => {
+    const shown = object()
+    return shown !== undefined && isFile(shown)
+  }
+  const offered = () =>
+    treeRows().filter((row) => isTextType(row.type) ? text() : isFileType(row.type) ? file() : true)
   const type = () => typeById(current())
   return (
     <div class="kos-type-choice-field">
@@ -123,7 +180,7 @@ function TypeChoice(props: { readonly id: string }): JSX.Element {
             select.value = current()
           }}
         >
-          <Show when={!text()}>
+          <Show when={!text() && !file()}>
             <option value={SystemTypeId.thing}>#thing (no type yet)</option>
           </Show>
           <For each={offered()}>

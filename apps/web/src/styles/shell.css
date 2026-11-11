@@ -716,6 +716,16 @@
     color: var(--muted);
   }
 
+  /* A file's facts on its page (src/objectPage.tsx). A path can be long: it wraps anywhere. */
+  .kos-file-facts .kos-fact {
+    align-items: baseline;
+  }
+  .kos-fact-value {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
   /* Tables (src/dataTable.tsx): header cells with a small icon, as in Tana and Craft. A table
      is as wide as its columns and never narrower than the page; wider, it scrolls on its own,
      as Notion's do. */
