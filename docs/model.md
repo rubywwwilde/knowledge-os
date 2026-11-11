@@ -92,7 +92,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 **Individual object.** An individual object is an element of `#thing`: an object that is not a type, relation class, property, relation, number or date. *Example:* the book *Dune*. A document, such as a text, is an individual object too.
 
 - An individual object has properties with values. Only a document has a body (see Body).
-- Only individual objects gain or lose types. A document's types are set by the Lake, except its format (see Document).
+- Only individual objects gain or lose types. A text keeps `#text` and its format whatever happens to its other types (see Text).
 - An individual object's current values are in the tables. Earlier values are in the history, which records when a change was made, not when the value was true.
 
 **ID.** An ID is the permanent identifier an object gets when it is created. The app treats two things as the same thing exactly when they have the same ID. An ID is a sign given to a thing, not what makes it that thing: two types with different IDs stay separate in the app even while they have the same elements.
@@ -103,7 +103,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 **Name.** A name is the editable label of an object. It never identifies the thing; the ID does, so a rename changes nothing that refers to the thing.
 
-- Every object has a name, except relations and texts.
+- Every object has a name, except relations.
 - Surrounding whitespace is dropped. The names of types, relation classes and properties can't be empty. The name of any other object can be empty: a new object starts unnamed and shows "Untitled".
 - Any object with a name can be renamed, except the system objects, numbers, dates and anything in the trash, a type or property included. An object in the trash is restored first.
 - Names are never unique. Names of types, relation classes and properties may repeat. A repeated name gets a dim, non-blocking warning; nothing is refused because of it. The warning appears next to the item in the Library and on its page, while creating or renaming, and in MCP create or rename results.
@@ -120,10 +120,10 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 - `#object` is the root type. Every object is an element of `#object`.
 - `#thing` is the type of individual objects, such as books and people. It is a subtype of `#object`. Types, relation classes, properties, relations, numbers and dates aren't elements of `#thing`.
-- `#document` is a system type under `#thing`; texts are its elements (see Document). *For now*, a type people make can't go under `#document` or a type under it.
+- `#document` is a system type under `#thing`; texts are its elements (see Document). A type people make can go under `#text`, as `#notes` does, and is then a type of texts (see Text). *For now*, it can't go under `#document` itself or under a format.
 - Every type except `#object` has exactly one direct supertype, the type it sits directly under. Its supertypes are its direct supertype, that type's direct supertype, and so on up to `#object`. A type is a subtype of each of its supertypes. *Example:* `#books` has the direct supertype `#resources`, and its supertypes are `#resources`, `#thing` and `#object`.
 - A type's supertype is not its type: `#books` has the type `#type` and the direct supertype `#resources`.
-- A type created at the top level has the direct supertype `#thing`.
+- A type created at the top level has the direct supertype `#thing`. A type people make sits under `#thing`, under `#text`, or under another type people made.
 - Every element of a subtype is also an element of each of its supertypes.
 - A type's direct supertype can change. A change that would put a type under itself or under one of its subtypes is refused, and the refusal names the type.
 - A type's name doesn't start with `#`, which belongs to the tag: the type shown as `#books` is named `books`. A name that starts with `#` is refused.
@@ -131,7 +131,7 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 - A new individual object starts with the type `#thing`. Types can be added to it and removed from it: `#thing` or any type people made under it, in any direction.
 - Adding or removing a type writes no values and removes none. A property that has values on the object and that no remaining type records becomes an extra property. An empty property that nothing records any more disappears from the object.
 - A type gives its elements no default values. Creating an object or adding a type fills in no property. Default values aren't planned.
-- Types, relation classes, properties, relations, numbers and dates keep their type for good. A text keeps `#text` for good, and only its format changes.
+- Types, relation classes, properties, relations, numbers and dates keep their type for good. A text keeps `#text` for good.
 
 **Relation class.** A relation class is a type whose elements are relations, for example *authorship*. Its type is `#relation-class` and its direct supertype is `#relation`.
 
@@ -225,15 +225,20 @@ The app uses the one word for the property in the schema and for the property as
 
 **Text.** A text is a document whose words the Lake keeps itself: an element of `#text`. There is no text in the app outside a document. *Example:* the description "A novel about the desert" on *Dune*.
 
-- A text has no name. It shows its words.
-- A new text is made as a value: adding a value to a property makes a new text with the words and the format given, in one commit. Each text gets its own ID, even when its words are the same as another's. If two books have the description "A novel", these are two texts, and changing one doesn't change the other.
-- A text's words are kept exactly as given: no trimming and no Unicode normalisation. Line breaks and tabs are allowed. A text can't be empty, and can't contain the NUL character or half of a UTF-16 surrogate pair. *For now*, a text has at most 4096 characters, counted as Unicode code points. A refusal never repeats the text.
+- A text has a name, such as a note's title, as any individual object does. It starts empty: a description made as a value usually has none. Wherever a name would show, in lists and pickers, a text without a name shows its words, and "Untitled" only when its words are empty too.
+- A text is made as an object or as a value. Creating an object with the type `#text`, or with a type under it such as `#notes`, makes a text with empty words: a note, whose words are set next. Adding a value to a property makes a new text with the words and the format given, in one commit. Either way whoever makes it names its format. Each text gets its own ID, even when its words are the same as another's. If two books have the description "A novel", these are two texts, and changing one doesn't change the other.
+- A text's words are kept exactly as given: no trimming and no Unicode normalisation. Line breaks and tabs are allowed. A text's words can be empty, as a new note's are. They can't contain the NUL character or half of a UTF-16 surrogate pair. *For now*, a text has at most 4096 characters, counted as Unicode code points. A refusal never repeats the text.
 - A text's words can change. It stays the same object, so every object it is a value of shows the new words, and the history keeps the old ones. The same words again change nothing; the same words in another Unicode form are a change.
 - A text's words are in the history, in the event that sets them, like a name, not in an Automerge document. When two devices change the same text offline, the later change wins whole, and the other stays only in the history.
-- A text keeps `#text` for good, and its only other type is its format. Nothing else changes its types, and no text is made as an ordinary object.
+- An object is a text only from its creation and stays one: `#text` can't be added to an object or removed from one. *For now*: letting an object that exists become a text would be a looser rule, and every text made under this one would still follow it.
+- A text has exactly one format, which only setting another changes. Setting a format as a text's type replaces its format and leaves its other types.
+- Besides these, a text takes types people made, as any individual object does: types under `#text`, such as `#notes`, and types under `#thing`, such as `#drafts`. On a text, `#thing` or `#text` means no type of its own: setting it removes the text's own types and keeps `#text` and its format.
+- A type under `#text` is only for texts. It can't be given to an object that isn't a text. A type can't be moved under `#text`, or under a type under it, while it or one of its subtypes has an element that isn't a text, in the trash or not: the refusal names that object.
+- An object is a text when `#text` itself is one of its types. A type under `#text` doesn't make it one.
+- *Open question:* whether other kinds of objects get domain rules of their own, as a text does: a fixed kind it can't leave, and a part that defines it, such as its words.
 - A text has properties with values, as any individual object does: a property can be recorded on it and keeps its place while empty.
 - A text can be moved to the trash and restored. A text in the trash can't change its words or its format until it is restored.
-- In the web app, a property that expects `#text` takes what is typed as a new text in `#plaintext`, and a text is edited in place. A text with a line break shows as written and isn't edited in place yet, because a one-line field would drop its line breaks.
+- In the web app, a property that expects `#text` takes what is typed as a new text in `#plaintext`. The built-in `#text` stands among the top-level types, in the Library and in the list of types, and its name can't be edited there. "New object" in its table, or in the table of a type under it, makes a text in `#plaintext` with the name typed and empty words, which are written on its page. A text has its own page, which shows its name and type, then its words in a field of several lines. Elsewhere a text without a name shows its words and edits them in place on one line, unless they have a line break, which a one-line field would drop: then they are edited on its page.
 
 **Format.** A format is how a document is written: `#plaintext`, `#markdown`, or a variant of Markdown such as `#commonmark`, which sits under `#markdown`. The format types are under `#document`.
 

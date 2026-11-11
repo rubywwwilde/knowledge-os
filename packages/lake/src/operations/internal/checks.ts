@@ -9,14 +9,14 @@ import { isSystemObject } from "../../SystemObjects.ts"
 
 export const tag = (object: LakeObject) => `#${object.name} (${object.id})`
 
-// How a refusal names an object: a type as its tag, a relation or a text by its ID, anything else
-// by its name. A text has no name, and a refusal never repeats its text, which can be long.
+// How a refusal names an object: a type as its tag, a relation or a text without a name by its ID,
+// anything else by its name. A refusal never repeats a text's words, which can be long.
 export const label = (read: Read, object: LakeObject) =>
   read.isType(object)
     ? tag(object)
     : read.isRelation(object)
     ? `the relation ${object.id}`
-    : read.isText(object)
+    : read.isText(object) && object.name === ""
     ? `the text ${object.id}`
     : `${JSON.stringify(object.name || "Untitled")} (${object.id})`
 
@@ -28,9 +28,10 @@ export const require = Effect.fnUntraced(function*(read: Read, id: string) {
   return object
 })
 
-// An existing type, not in the trash, that is `#thing` or a type people made under it
-// (Read.ts, `isThingType`). `role` says what the caller wants it for, for the refusal.
-export const requireThingType = Effect.fnUntraced(function*(read: Read, typeId: string, role: string, id: string) {
+// An existing type, not in the trash, that people give an object or put a type under: `#thing`,
+// `#text`, or a type people made under either (Read.ts, `isThingType` and `isTextType`). `role`
+// says what the caller wants it for, for the refusal.
+export const requireOpenType = Effect.fnUntraced(function*(read: Read, typeId: string, role: string, id: string) {
   const type = yield* require(read, typeId)
   if (!read.isType(type)) {
     return yield* new ChangeRefused({ id, message: `${label(read, type)} isn't a type, so it can't be ${role}.` })
@@ -38,13 +39,25 @@ export const requireThingType = Effect.fnUntraced(function*(read: Read, typeId: 
   if (type.trashed) {
     return yield* new ChangeRefused({ id, message: `${tag(type)} is in the trash, so it can't be ${role}. Restore it first.` })
   }
-  if (!read.isThingType(typeId)) {
+  if (!read.isThingType(typeId) && !read.isTextType(typeId)) {
     return yield* new ChangeRefused({
       id,
-      message: `${tag(type)} isn't #thing or a type people made under it, so it can't be ${role}.`
+      message: `${tag(type)} isn't #thing, #text or a type people made under them, so it can't be ${role}.`
     })
   }
   return type
+})
+
+// `#text` and the types under it are only for texts, and an object is a text only from its
+// creation (docs/model.md, "Text"): no other object gets such a type.
+export const requireTypeFits = Effect.fnUntraced(function*(read: Read, object: LakeObject, type: LakeObject) {
+  if (read.isTextType(type.id) && !read.isText(object)) {
+    return yield* new ChangeRefused({
+      id: object.id,
+      message: `${tag(type)} is only for texts, and ${label(read, object)} isn't a text. ` +
+        "An object is a text only from its creation: create a new one with this type."
+    })
+  }
 })
 
 export const requireNotTrashed = Effect.fnUntraced(function*(read: Read, object: LakeObject, action: string) {
@@ -56,14 +69,10 @@ export const requireNotTrashed = Effect.fnUntraced(function*(read: Read, object:
   }
 })
 
+// An individual object whose types people change: an element of `#thing` with a type they chose,
+// or a text, which takes their types beside its fixed ones (internal/types.ts).
 export const requireThing = Effect.fnUntraced(function*(read: Read, object: LakeObject) {
-  if (read.isText(object)) {
-    return yield* new ChangeRefused({
-      id: object.id,
-      message: `${label(read, object)} is a text: its types are #text and its format, and only its format changes.`
-    })
-  }
-  if (!read.isThing(object)) {
+  if (!read.isThing(object) && !read.isText(object)) {
     return yield* new ChangeRefused({
       id: object.id,
       message: `${label(read, object)} isn't an element of #thing, so its types never change.`

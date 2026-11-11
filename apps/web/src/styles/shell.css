@@ -999,6 +999,17 @@
     color: var(--ink);
     font-weight: 500;
   }
+  /* A name the cell only shows: the built-in #text can't be renamed. */
+  .kos-cell-fixed {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+    font-weight: 500;
+    cursor: default;
+  }
   /* A new row's tile isn't known until the type exists: an empty slot keeps the name in line. */
   .kos-tile-slot {
     flex: none;
@@ -1263,13 +1274,23 @@
   .kos-ref-fixed {
     cursor: default;
   }
-  /* A text with line breaks, shown as written and not edited in place. */
-  .kos-text-fixed {
-    flex: 1;
-    min-width: 0;
+  /* A text's words on its page, under its name: a field of several lines that grows with them. */
+  .kos-text-field {
+    margin-block: 16px 24px;
+  }
+  .kos-text-body {
+    display: block;
+    width: 100%;
+    min-height: 6lh;
+    field-sizing: content;
+    resize: none;
+    padding: 6px 8px;
+    border-radius: 6px;
+    font: inherit;
+    font-size: 1.05rem;
+    line-height: 1.5;
+    color: var(--ink);
     white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    cursor: default;
   }
   .kos-value-input {
     flex: 1;

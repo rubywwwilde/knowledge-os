@@ -205,17 +205,23 @@ export const makeRead = (store: Store) => {
   // system type or sits under one other than `#thing` and `#object`. That way a
   // type left in a loop by two merged offline moves, and so under neither, still
   // counts and can be moved out of the loop. `#document` and the types under it
-  // are under `#thing` but don't count: only the document operations give them.
-  // A type people make can't go under them, for now.
+  // are under `#thing` but don't count: any object can have a type this counts,
+  // and only a document can have those.
   const isThingType = (typeId: string) => {
     if (typeId === SystemTypeId.thing) return true
     if (isSystemObject(typeId)) return false
     return !lineage(typeId).some((id) => isSystemObject(id) && id !== SystemTypeId.thing && id !== SystemTypeId.object)
   }
 
-  // An individual object whose types people choose: one with a type that
-  // `isThingType` counts. A document is an individual object too, but its types
-  // change only through the document operations, so it isn't one of these.
+  // `#text` or a type people made under it, such as `#notes`: the types only a
+  // text can have (docs/model.md, "Text"). The nearest system type above such a
+  // type is `#text`. People's types can't go under `#document` itself or under
+  // a format, for now.
+  const isTextType = (typeId: string) => lineage(typeId).find(isSystemObject) === SystemTypeId.text
+
+  // An individual object whose types people choose freely: one with a type that
+  // `isThingType` counts. A text takes people's types too, beside `#text` and
+  // its format, which it keeps (operations/internal/types.ts).
   const isThing = (object: LakeObject) => object.typeIds.some(isThingType)
 
   // An individual object: an element of `#thing`, a document included. Its
@@ -370,10 +376,12 @@ export const makeRead = (store: Store) => {
     }).sort(byOrder)
   }
 
-  // The types people made: every type under `#thing` (see `isThingType`), trash left out, in
-  // creation order. Only types have a direct supertype, so they are the objects in that map.
+  // The types people made: every type under `#thing` that isn't built in (see `isThingType` and
+  // `isTextType`), trash left out, in creation order. Only types have a direct supertype, so they
+  // are the objects in that map.
   const thingTypes = (): Array<TypeRow> => {
-    const ids = [...directSupertypes().keys()].filter((id) => !isSystemObject(id) && isThingType(id))
+    const ids = [...directSupertypes().keys()]
+      .filter((id) => !isSystemObject(id) && (isThingType(id) || isTextType(id)))
     return store.query(objects.select("id", "name", "supertypeId", "trashed", "createdAt").where("id", "IN", ids))
       .filter((type) => !type.trashed)
       .sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id))
@@ -391,9 +399,9 @@ export const makeRead = (store: Store) => {
       .map((property) => ({ id: property.id, name: property.name }))
   }
 
-  // The objects of a type and of its subtypes, trash left out, in creation
-  // order. Relations are left out unless the type is `#relation` or under it.
-  const elementsOf = (typeId: string): Array<LakeObject> => {
+  // The objects of a type and of its subtypes, in no order, trash included.
+  // Relations are left out unless the type is `#relation` or under it.
+  const allElementsOf = (typeId: string): Array<LakeObject> => {
     const supertypeOf = directSupertypes()
     const subtypes = new Map<string, Array<string>>()
     for (const [id, supertypeId] of supertypeOf) {
@@ -410,9 +418,19 @@ export const makeRead = (store: Store) => {
     }
     const ids = store.query(objectTypes.where("typeId", "IN", [...below])).map((row) => row.objectId)
     return withTypes(store.query(objects.where("id", "IN", [...new Set(ids)])))
-      .filter((object) => !object.trashed && object.typeIds.some((id) => below.has(id)))
-      .sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id))
+      .filter((object) => object.typeIds.some((id) => below.has(id)))
   }
+
+  // The objects of a type and of its subtypes, trash left out, in creation order.
+  const elementsOf = (typeId: string): Array<LakeObject> =>
+    allElementsOf(typeId)
+      .filter((object) => !object.trashed)
+      .sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id))
+
+  // An object of the type or of its subtypes that isn't a text, in the trash or not, if there is
+  // one: with it, the type can't go under `#text`.
+  const elementThatIsNoText = (typeId: string): LakeObject | undefined =>
+    allElementsOf(typeId).find((object) => !isText(object))
 
   return {
     forget,
@@ -431,6 +449,7 @@ export const makeRead = (store: Store) => {
     isText,
     formatOf,
     isThingType,
+    isTextType,
     isThing,
     isIndividual,
     placesOf,
@@ -443,7 +462,8 @@ export const makeRead = (store: Store) => {
     thingTypes,
     propertyNames,
     siblings,
-    elementsOf
+    elementsOf,
+    elementThatIsNoText
   }
 }
 

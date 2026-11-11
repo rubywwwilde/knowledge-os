@@ -7,11 +7,39 @@ import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { live } from "./lake/live.ts"
 import { typeById } from "./schema.ts"
 
-// A new object starts unnamed (docs/model.md, "Name"). A text has no name and shows its text.
-export const nameOf = (object: LakeObject): string =>
-  object.text !== null ? object.text : object.name === "" ? "Untitled" : object.name
+// A new object starts unnamed (docs/model.md, "Name"). A text without a name shows its words.
+// With neither a name nor words, it is "Untitled" too.
+export const nameOf = (object: LakeObject): string => object.name || object.text || "Untitled"
 
 export const isText = (object: LakeObject): boolean => object.typeIds.includes(SystemTypeId.text)
+
+// Whether the object shows its words where a name would show: a text without a name.
+const showsWords = (object: LakeObject): boolean => object.text !== null && object.name === ""
+
+// Whether a one-line field can edit what the object shows as its name: its name, or a text's
+// words when they have no line break, which a one-line field would drop.
+export const editsInLine = (object: LakeObject): boolean => !showsWords(object) || !/[\r\n]/.test(object.text ?? "")
+
+// What a one-line field showing an object's name changes: what it shows, its name or, for a text
+// without one, its words (docs/model.md, "Text"). Read when the field saves, since a text that
+// gets a name then shows the name.
+export const nameEdit = (id: string, object: () => LakeObject | undefined) => ({
+  get target() {
+    const current = object()
+    return current !== undefined && showsWords(current) ? { setText: id } : { rename: id }
+  },
+  saved: () => {
+    const current = object()
+    return current === undefined ? "" : showsWords(current) ? current.text ?? "" : current.name
+  }
+})
+
+// The type an object shows as its type, which gives its tile its colour: the first type people
+// made that it has; for a text with none, `#text`; undefined for any other object with none, which
+// has only `#thing`.
+export const shownTypeOf = (typeIds: ReadonlyArray<string>): string | undefined =>
+  typeIds.find((typeId) => typeById(typeId)?.builtIn === false) ??
+    typeIds.find((typeId) => typeById(typeId) !== undefined)
 
 // Numbers and dates show their value and have no page of their own.
 export const isLiteral = (object: LakeObject): boolean =>
@@ -47,7 +75,7 @@ export const valueKindOf = (propertyId: string): ValueKind => {
 // The type people made that a property's values are expected to have, such as `#people` for
 // Author, or undefined when any object will do. The web app gives a property at most one.
 export const expectedTypeOf = (propertyId: string): string | undefined =>
-  expectedTypesOf(propertyId).find((typeId) => typeById(typeId) !== undefined)
+  expectedTypesOf(propertyId).find((typeId) => typeById(typeId)?.builtIn === false)
 
 // The objects the value picker offers first for a property: the elements of its expected type
 // and of that type's subtypes (docs/model.md, "Picker").

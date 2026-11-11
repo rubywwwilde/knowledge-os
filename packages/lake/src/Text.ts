@@ -7,12 +7,12 @@ import { characters } from "./Name.ts"
 // *For now*: a text has at most this many characters, counted as Name.ts counts them.
 export const textMaxCharacters = 4096
 
-// A text is stored exactly as given: no trimming and no Unicode normalisation. Line breaks, tabs,
+// A text is stored exactly as given: no trimming and no Unicode normalisation. It may be empty, as
+// a new note is before anything is written in it. Line breaks, tabs,
 // control and bidi characters are allowed. NUL and lone surrogates are refused: a lone surrogate
 // can't be stored as it is, since its UTF-8 is that of U+FFFD. A refusal never repeats the text,
 // which can be long.
 export const Text = Schema.String.check(
-  Schema.isNonEmpty({ message: "A text can't be empty." }),
   Schema.makeFilter((text: string) => !text.includes("\u0000"), {
     message: "A text can't contain the NUL character (U+0000).",
     expected: "a text without NUL"

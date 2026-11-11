@@ -37,6 +37,9 @@ export interface InlineTextOptions {
   // save and the text it would save, and runs it when it chooses (the Library waits for a press
   // to end before a blank row goes away).
   readonly leave?: (save: () => void, text: string) => void
+  // A field of several lines (`InlineTextArea`): Enter starts a new line, so only leaving the
+  // field saves it.
+  readonly multiline?: boolean
 }
 
 export type InlineTextField = ReturnType<typeof createInlineText>
@@ -65,16 +68,14 @@ export const createInlineText = (options: InlineTextOptions) => {
     onUnmount: () => typed() === null ? undefined : save(false)
   })
 
-  const onInput = (event: InputEvent & { currentTarget: HTMLInputElement }) => {
+  const onInput = (event: InputEvent & { currentTarget: HTMLInputElement | HTMLTextAreaElement }) => {
     setTyped(event.currentTarget.value)
   }
 
-  const onKeyDown = (event: KeyboardEvent & { currentTarget: HTMLInputElement }) => {
+  const cancel = () => new Cancel({ key: options.key, target: options.target })
+  const onKeyDown = (event: KeyboardEvent & { currentTarget: HTMLInputElement | HTMLTextAreaElement }) => {
     const input = event.currentTarget
-    const handled = onKey(event, {
-      Enter: () => save(true),
-      Escape: () => new Cancel({ key: options.key, target: options.target })
-    }, run)
+    const handled = onKey(event, options.multiline === true ? { Escape: cancel } : { Enter: () => save(true), Escape: cancel }, run)
     // Escape also leaves the field, which shows the saved value again.
     if (handled && event.key === "Escape" && input.isConnected) input.blur()
   }
@@ -106,6 +107,30 @@ export function InlineText(props: {
       }}
       aria-label={props.label}
       title={props.field.value()}
+      placeholder={props.placeholder}
+      value={props.field.value()}
+      aria-invalid={props.field.error() !== null}
+      aria-describedby={props.field.error() !== null ? props.field.errorId : undefined}
+      onInput={props.field.onInput}
+      onKeyDown={props.field.onKeyDown}
+      onBlur={props.field.onBlur}
+      class={`kos-inline ${props.class}`}
+    />
+  )
+}
+
+// The field for a text of several lines, such as a note's words on its page. It grows with its
+// text; Enter starts a new line, and leaving the field saves it (`multiline` in the options).
+export function InlineTextArea(props: {
+  readonly field: InlineTextField
+  readonly label: string
+  readonly class: string
+  readonly placeholder?: string | undefined
+}): JSX.Element {
+  return (
+    <textarea
+      ref={props.field.ref}
+      aria-label={props.label}
       placeholder={props.placeholder}
       value={props.field.value()}
       aria-invalid={props.field.error() !== null}

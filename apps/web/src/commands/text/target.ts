@@ -18,4 +18,6 @@ export type TextTarget =
   // The text whose words the field changes.
   | { readonly setText: string }
   | { readonly newType: { readonly rowId: string; readonly parentId: string | null } }
-  | { readonly newObject: string }
+  // The type of the new object. With `#text` or a type under it the object is a text, which needs
+  // a format (Objects.create): `formatId` is the one the page gives it.
+  | { readonly newObject: string; readonly formatId?: string | undefined }

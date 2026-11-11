@@ -11,7 +11,7 @@ import { A } from "@solidjs/router"
 import { ArrowUpRight, Binary, Calendar, FileText, Hash, LetterText, Link2, type LucideProps } from "lucide-solid"
 import { type JSX, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
-import { expectedTypeOf, type ValueKind, valueKindOf } from "./objects.ts"
+import { expectedTypeOf, shownTypeOf, type ValueKind, valueKindOf } from "./objects.ts"
 import { typePath } from "./paths.ts"
 import { rootOf } from "./typeTree.ts"
 
@@ -105,11 +105,11 @@ export function ValueTypeMark(props: { readonly propertyId: string; readonly lin
   return <TypeMark type={expected()} systemName={systemName()} link={props.link} />
 }
 
-// An object's type, as its tile and name: the object's first type people made, or `#thing`,
-// neutral, when it has none yet. The value picker shows it after an object's name.
+// An object's type, as its tile and name: the type it shows (src/objects.ts, `shownTypeOf`), or
+// `#thing`, neutral, when it has none yet. The value picker shows it after an object's name.
 export function ObjectTypeMark(props: { readonly typeIds: ReadonlyArray<string> }): JSX.Element {
   const type = () => {
-    const id = props.typeIds[0]
+    const id = shownTypeOf(props.typeIds)
     return id === undefined ? undefined : typeById(id)
   }
   return <TypeMark type={type()} systemName="thing" />

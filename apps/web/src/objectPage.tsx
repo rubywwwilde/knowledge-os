@@ -1,22 +1,23 @@
 // An individual object's page: its name, its type as a tag under it, and its fields with their
-// values as a sheet below (src/fields.tsx). Bodies come later (MAR-117), below the sheet.
+// values as a sheet below (src/fields.tsx). A text's page shows its words under its name and type,
+// in a field of several lines that keeps their line breaks (docs/model.md, "Text").
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { A, useParams } from "@solidjs/router"
 import { ChevronDown } from "lucide-solid"
-import { For, type JSX, Show } from "solid-js"
+import { For, type JSX, Show, untrack } from "solid-js"
 import { SetType } from "./commands/object/index.ts"
 import { ObjectFields } from "./fields.tsx"
-import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
+import { createInlineText, InlineText, InlineTextArea, InlineTextError } from "./inlineText.tsx"
 import * as Queries from "@knowledge-os/lake/queries"
 import { live } from "./lake/live.ts"
-import { nameOf, objectById } from "./objects.ts"
+import { isText, nameOf, objectById, shownTypeOf } from "./objects.ts"
 import { typeById } from "./schema.ts"
 import { dispatch } from "./screen/CommandBus.ts"
 import { screenElement } from "./screen/element.ts"
 import { keys } from "./screen/keys.ts"
 import { refusalOf } from "./screen/tab.ts"
 import { familyOf } from "./typeMarks.tsx"
-import { treeRows } from "./typeTree.ts"
+import { isTextType, treeRows } from "./typeTree.ts"
 
 export function ObjectPage(): JSX.Element {
   const params = useParams()
@@ -39,10 +40,21 @@ export function ObjectPage(): JSX.Element {
 // Keyed by the object's ID (above), so a draft never follows you to another object's page.
 function ObjectView(props: { readonly id: string }): JSX.Element {
   const object = () => objectById(props.id)
+  // An object never stops being a text, nor becomes one, so this is read once.
+  const text = untrack(() => {
+    const current = object()
+    return current !== undefined && isText(current)
+  })
   const name = createInlineText({
     key: keys.name("title", props.id),
     saved: () => object()?.name ?? "",
     target: { rename: props.id }
+  })
+  const words = createInlineText({
+    key: keys.words(props.id),
+    saved: () => object()?.text ?? "",
+    target: { setText: props.id },
+    multiline: true
   })
   const label = () => {
     const current = object()
@@ -59,6 +71,12 @@ function ObjectView(props: { readonly id: string }): JSX.Element {
         </div>
         <TypeChoice id={props.id} />
       </header>
+      <Show when={text}>
+        <div class="kos-text-field">
+          <InlineTextArea field={words} label="Text" class="kos-text-body" />
+          <InlineTextError field={words} />
+        </div>
+      </Show>
       <ObjectFields id={props.id} name={label()} />
     </>
   )
@@ -71,11 +89,21 @@ function ObjectView(props: { readonly id: string }): JSX.Element {
 // select, transparent, so the keyboard, screen readers and the system's menu work as for any
 // select, while the tag shows the name without the menu's indent. `#thing` has no family and
 // shows neutral. A refused change shows under it until the next change (object:setType).
+//
+// A text is offered every type, and `#text` in place of `#thing`: it leaves the text with no type
+// people made. Any other object isn't offered `#text` or the types under it, which are only for
+// texts (docs/model.md, "Text").
 function TypeChoice(props: { readonly id: string }): JSX.Element {
   const key = keys.typeChoice(props.id)
   const element = screenElement(key)
   const error = () => refusalOf(key)?.message
-  const current = () => objectById(props.id)?.typeIds[0] ?? SystemTypeId.thing
+  const object = () => objectById(props.id)
+  const current = () => shownTypeOf(object()?.typeIds ?? []) ?? SystemTypeId.thing
+  const text = () => {
+    const shown = object()
+    return shown !== undefined && isText(shown)
+  }
+  const offered = () => text() ? treeRows() : treeRows().filter((row) => !isTextType(row.type))
   const type = () => typeById(current())
   return (
     <div class="kos-type-choice-field">
@@ -95,8 +123,10 @@ function TypeChoice(props: { readonly id: string }): JSX.Element {
             select.value = current()
           }}
         >
-          <option value={SystemTypeId.thing}>#thing (no type yet)</option>
-          <For each={treeRows()}>
+          <Show when={!text()}>
+            <option value={SystemTypeId.thing}>#thing (no type yet)</option>
+          </Show>
+          <For each={offered()}>
             {(row) => <option value={row.type.id}>{`${"\u2003".repeat(row.depth)}#${row.type.name}`}</option>}
           </For>
         </select>

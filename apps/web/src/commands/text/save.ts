@@ -12,7 +12,8 @@
 //
 // A new row saved blank creates nothing and goes away; named, it creates its type or object and
 // goes away, its new row taking its place. After Enter, focus goes back to the line that added
-// the row, so another is one press away.
+// the row, so another is one press away. An object named in a type under `#text` is a text, with
+// the format its row names and no words yet.
 import { Objects, Texts, Types, Values } from "@knowledge-os/lake/operations"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Data, Effect } from "effect"
@@ -63,7 +64,7 @@ export class Save extends Data.TaggedClass(tag)<{
     if (text === null || text.trim() === "") return yield* done
     const create = "newType" in target
       ? Types.create({ name: text, supertypeId: target.newType.parentId ?? SystemTypeId.thing })
-      : Objects.create({ name: text, typeId: target.newObject })
+      : Objects.create({ name: text, typeId: target.newObject, formatId: target.formatId })
     return yield* settle(editor, create, () => done)
   })
 }

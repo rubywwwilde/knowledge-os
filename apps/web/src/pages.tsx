@@ -2,6 +2,7 @@
 // in src/library.tsx. A type is renamed in place in either (src/inlineText.tsx).
 import * as Queries from "@knowledge-os/lake/queries"
 import type { LakeObject } from "@knowledge-os/lake/queries"
+import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import type { Type } from "./schema.ts"
 import { A, type RouteSectionProps, useParams } from "@solidjs/router"
 import { List, Plus, Search, Settings, Type as TextIcon } from "lucide-solid"
@@ -11,15 +12,15 @@ import { type ColumnSpec, createDataTable, DataTableView, focusFromCell, RowCell
 import { FieldValues, TypeProperties } from "./fields.tsx"
 import { live } from "./lake/live.ts"
 import { kindIcon } from "./typeMarks.tsx"
-import { nameOf, objectById, type ValueKind, valueKindOf } from "./objects.ts"
+import { editsInLine, nameEdit, nameOf, objectById, shownTypeOf, type ValueKind, valueKindOf } from "./objects.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { LIBRARY_TYPES_PATH, objectPath, typePath, typeSettingsPath } from "./paths.ts"
-import { subtypesOf, typeById } from "./schema.ts"
+import { subtypesOf, typeById, types } from "./schema.ts"
 import { dispatch } from "./screen/CommandBus.ts"
 import { screenElement } from "./screen/element.ts"
 import { keys } from "./screen/keys.ts"
 import { newObjectOpen } from "./screen/tab.ts"
-import { parentOf, tagList, treeRows } from "./typeTree.ts"
+import { isTextType, parentOf, tagList, treeRows } from "./typeTree.ts"
 import { ObjectTile, OpenTile, TypeChip, TypeTile } from "./typeMarks.tsx"
 
 export function LakePage() {
@@ -34,16 +35,14 @@ export function LakePage() {
       </label>
       <p class="kos-hint">Search starts working once the Lake holds objects.</p>
 
-      <Show
-        when={subtypesOf(null).length > 0}
-        fallback={
-          <p class="kos-empty kos-section">
-            No types yet. <A href={LIBRARY_TYPES_PATH}>Create the first one in the Library</A>.
-          </p>
-        }
-      >
-        <h2 id="kos-browse" class="kos-h2 kos-section">Browse by type</h2>
-        <ul class="kos-families" aria-labelledby="kos-browse">
+      <Show when={types().length === 0}>
+        <p class="kos-empty kos-section">
+          No types of your own yet. <A href={LIBRARY_TYPES_PATH}>Create the first one in the Library</A>.
+        </p>
+      </Show>
+      {/* Never empty: #text is always there (src/schema.ts). */}
+      <h2 id="kos-browse" class="kos-h2 kos-section">Browse by type</h2>
+      <ul class="kos-families" aria-labelledby="kos-browse">
           <For each={subtypesOf(null)}>
             {(type) => (
               <li class="kos-family">
@@ -58,8 +57,7 @@ export function LakePage() {
               </li>
             )}
           </For>
-        </ul>
-      </Show>
+      </ul>
     </>
   )
 }
@@ -157,10 +155,12 @@ export function TypeSettingsTab(): JSX.Element {
   return <Show when={type()}>{(type) => <TypeProperties typeId={type().id} />}</Show>
 }
 
-// The title is the type's name, edited in place as in the Library. It is keyed by the type
-// (above), so a draft never follows you to another type's page.
+// The title is the type's name, edited in place as in the Library; `#text`, which is built in,
+// only shows it. It is keyed by the type (above), so a draft never follows you to another type's
+// page.
 function TypeTitle(props: { readonly type: Type }) {
   const type = (): Type => props.type
+  if (type().builtIn) return <h1 class="kos-title">{type().name}</h1>
   const name = createInlineText({
     key: keys.name("typeTitle", type().id),
     saved: () => type().name,
@@ -181,8 +181,9 @@ function TypeTitle(props: { readonly type: Type }) {
 // type gives its elements, as Settings lists them; a field only some objects have isn't a column.
 // A field's cell edits its values as the object's page does. "+ New object" adds an unsaved row
 // with the cursor in it; naming the row creates the object with this type, and Escape or an
-// empty name takes the row away (docs/model.md, "Inline editing"). Whether the row is open is
-// the tab's state (src/screen/tables.ts, `newObjects`).
+// empty name takes the row away (docs/model.md, "Inline editing"). In `#text` or a type under it
+// the object created is a text, in plain text, and its page takes its words. Whether the row is
+// open is the tab's state (src/screen/tables.ts, `newObjects`).
 function ObjectList(props: { readonly type: Type; readonly descendants: ReadonlyArray<Type> }): JSX.Element {
   // A memo, so the rows stay subscribed: TanStack reads them outside Solid's tracking.
   const objects = createMemo(() => live(Queries.elementsOf, props.type.id))
@@ -208,7 +209,7 @@ function ObjectList(props: { readonly type: Type; readonly descendants: Readonly
         </tr>
       </Show>
       <Show when={adding()}>
-        <NewObjectRow typeId={props.type.id} span={data.span()} />
+        <NewObjectRow type={props.type} span={data.span()} />
       </Show>
       <tr class="kos-new-row">
         <td colSpan={data.span()}>
@@ -229,13 +230,14 @@ function ObjectList(props: { readonly type: Type; readonly descendants: Readonly
 
 const NAME_COLUMN = "name"
 
-// Unnamed objects show as "Untitled" and sort with the empty values, last.
+// Unnamed objects show as "Untitled" and sort with the empty values, last. A text sorts by its
+// words, which it shows in place of a name.
 const nameColumn: ColumnSpec<LakeObject> = {
   id: NAME_COLUMN,
   label: "Name",
   icon: TextIcon,
   width: 280,
-  sortValue: (object) => object.name === "" ? undefined : object.name,
+  sortValue: (object) => object.text ?? (object.name === "" ? undefined : object.name),
   hideable: false
 }
 
@@ -285,7 +287,8 @@ function ObjectRow(props: { readonly id: string; readonly columns: () => Readonl
 // An object's name cell works as a type's does in the Library: clicking anywhere in it edits the
 // name, and its tile opens the object's page (docs/model.md, "Inline editing"). The tile is an
 // object's (src/typeMarks.tsx), in its type's colour, which tells the objects of a subtype from
-// the rest.
+// the rest. A text without a name shows its words: the cell edits them, unless they have a line
+// break, when they are edited on its page.
 function ObjectNameCell(props: { readonly id: string }): JSX.Element {
   let input: HTMLInputElement | undefined
   const object = () => objectById(props.id)
@@ -293,13 +296,21 @@ function ObjectNameCell(props: { readonly id: string }): JSX.Element {
     const current = object()
     return current === undefined ? "Untitled" : nameOf(current)
   }
+  const edit = nameEdit(props.id, object)
   const name = createInlineText({
     key: keys.name("cell", props.id),
-    saved: () => object()?.name ?? "",
-    target: { rename: props.id }
+    saved: edit.saved,
+    get target() {
+      return edit.target
+    }
   })
+  const inLine = () => {
+    const current = object()
+    return current === undefined || editsInLine(current)
+  }
   const type = () => {
-    const typeId = object()?.typeIds[0]
+    const current = object()
+    const typeId = current === undefined ? undefined : shownTypeOf(current.typeIds)
     return typeId === undefined ? undefined : typeById(typeId)
   }
   return (
@@ -308,13 +319,15 @@ function ObjectNameCell(props: { readonly id: string }): JSX.Element {
         <OpenTile href={objectPath(props.id)} name={label()}>
           <ObjectTile type={type()} size="sm" open />
         </OpenTile>
-        <InlineText
-          field={name}
-          label={`Name of ${label()}`}
-          placeholder="Untitled"
-          class="kos-cell-input"
-          ref={(element) => (input = element)}
-        />
+        <Show when={inLine()} fallback={<span class="kos-ref-name">{label()}</span>}>
+          <InlineText
+            field={name}
+            label={`Name of ${label()}`}
+            placeholder="Untitled"
+            class="kos-cell-input"
+            ref={(element) => (input = element)}
+          />
+        </Show>
       </div>
       <InlineTextError field={name} />
     </td>
@@ -322,11 +335,12 @@ function ObjectNameCell(props: { readonly id: string }): JSX.Element {
 }
 
 // The row goes once its object is created, on Escape, or when it is left blank (text:save).
-function NewObjectRow(props: { readonly typeId: string; readonly span: number }): JSX.Element {
+function NewObjectRow(props: { readonly type: Type; readonly span: number }): JSX.Element {
   const name = createInlineText({
-    key: keys.newObject(props.typeId),
+    key: keys.newObject(props.type.id),
     saved: () => "",
-    target: { newObject: props.typeId }
+    // A text written in the app is plain text: its page gives it no markup.
+    target: { newObject: props.type.id, formatId: isTextType(props.type) ? SystemTypeId.plaintext : undefined }
   })
   return (
     <tr class="kos-row">

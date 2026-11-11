@@ -1,5 +1,5 @@
-// What the text operations share: the rules for a text and its format, and the events that create
-// a text (docs/model.md, "Text" and "Format").
+// What the operations that make or change a text share: the rules for a text and its format, and
+// the events that create a text (docs/model.md, "Text" and "Format").
 import { Effect, Schema } from "effect"
 import { ChangeRefused, InvalidValue } from "../../Errors.ts"
 import { draft, type Draft } from "../../Lake.ts"
@@ -48,17 +48,18 @@ export const requireText = Effect.fnUntraced(function*(read: Read, id: string, c
 
 // The order key of a text's format among its types: after `#text`'s, which Schema.ts gives every
 // new object.
-const formatOrder = keyAfter("a0")
+export const formatOrder = keyAfter("a0")
 
-// The events that create a text with its format and its text, which the caller has checked. A
-// text has no name.
-export const textCreated = (id: string, formatId: string, text: string): Array<Draft> => [
-  draft("v1.ObjectCreated", { id, typeId: SystemTypeId.text, name: "" }),
+// The events that create a text with its format, its words and its name, which the caller has
+// checked. A text's name is empty unless given.
+export const textCreated = (id: string, formatId: string, text: string, name = ""): Array<Draft> => [
+  draft("v1.ObjectCreated", { id, typeId: SystemTypeId.text, name }),
   draft("v1.ObjectTypeAdded", { id, typeId: formatId, order: formatOrder }),
   draft("v1.TextSet", { id, text })
 ]
 
-// A new text's ID and the events that create it, after checking the text and its format.
+// A new text's ID and the events that create it, without a name, after checking the text and its
+// format.
 export const newText = Effect.fnUntraced(function*(
   read: Read,
   newId: Effect.Effect<string>,

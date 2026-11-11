@@ -9,7 +9,7 @@ import { Brain, ChevronRight, LibraryBig, Pickaxe, X } from "lucide-solid"
 import { For, type JSX, Match, Show, Switch } from "solid-js"
 import { DismissAlert } from "./commands/screen/index.ts"
 import { lakeFailure, lakeInMemory, lakeReady, lakeReceiving, lakeStopped } from "./lake/runtime.ts"
-import { nameOf, objectById } from "./objects.ts"
+import { nameOf, objectById, shownTypeOf } from "./objects.ts"
 import { isLibraryPath, LIBRARY_PATH, objectIdInPath, typeIdInPath, typePath } from "./paths.ts"
 import { subtypesOf, typeById } from "./schema.ts"
 import { dispatch } from "./screen/CommandBus.ts"
@@ -80,7 +80,7 @@ function Breadcrumb() {
     return id === undefined || !lakeReady() ? undefined : objectById(id)
   }
   const current = () => {
-    const id = typeIdInPath(location.pathname) ?? object()?.typeIds[0]
+    const id = typeIdInPath(location.pathname) ?? shownTypeOf(object()?.typeIds ?? [])
     return id === undefined ? undefined : typeById(id)
   }
   return (

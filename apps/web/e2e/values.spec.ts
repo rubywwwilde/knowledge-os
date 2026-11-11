@@ -11,6 +11,7 @@ import {
   literals,
   openObject,
   openType,
+  reload,
   row,
   typePicker,
   valuesOf
@@ -198,6 +199,7 @@ test("a number property takes numbers, refuses other text and keeps it", async (
 })
 
 test("a text property takes texts, kept as typed, and a text is edited in place", async ({ open, page }) => {
+  const texts = (scope: Page) => scope.getByRole("textbox", { name: "Text of Description" })
   await open("/")
   await createType(page, "books")
   await openType(page, "books")
@@ -212,16 +214,18 @@ test("a text property takes texts, kept as typed, and a text is edited in place"
   await picker.fill("A novel")
   await page.keyboard.press("Enter")
   await page.keyboard.press("Escape")
-  await expect.poll(valuesOf(literals(page, "Description"))).toEqual(["A novel"])
+  await expect.poll(valuesOf(texts(page))).toEqual(["A novel"])
   // Edited in place, the text keeps its place and takes the words exactly as typed.
-  await literals(page, "Description").first().fill("A novel about the desert")
+  await texts(page).first().fill("A novel about the desert")
   await page.keyboard.press("Enter")
-  await expect.poll(valuesOf(literals(page, "Description"))).toEqual(["A novel about the desert"])
-  await expect(literals(page, "Description").first()).toBeFocused()
-  // An empty text is refused, and what was typed stays.
-  await literals(page, "Description").first().fill("")
+  await expect.poll(valuesOf(texts(page))).toEqual(["A novel about the desert"])
+  await expect(texts(page).first()).toBeFocused()
+  // A text may be left with no words: it stays a value of the property.
+  await texts(page).first().fill("")
   await page.keyboard.press("Enter")
-  await expect(row(page, "Description").getByRole("alert")).toContainText("can't be empty")
+  await expect(row(page, "Description").getByRole("alert")).toHaveCount(0)
+  await reload(page)
+  await expect.poll(valuesOf(texts(page))).toEqual([""])
 })
 
 test("a value's + adds right after it, and with Alt right before it", async ({ open, page }) => {

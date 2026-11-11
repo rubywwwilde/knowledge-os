@@ -4,11 +4,11 @@ import { query } from "./query.ts"
 
 export const object = query("object", (read, id: string): LakeObject | undefined => read.find(id))
 
-// The object, when it is an individual object, such as a book, not in the trash: one with a type
-// that is `#thing` or under it. These are the objects that have a page.
+// The object, when it is an individual object, such as a book or a text, not in the trash: an
+// element of `#thing`. These are the objects that have a page.
 export const individual = query("individual", (read, id: string): LakeObject | undefined => {
   const found = read.find(id)
-  return found !== undefined && !found.trashed && read.isThing(found) ? found : undefined
+  return found !== undefined && !found.trashed && read.isIndividual(found) ? found : undefined
 })
 
 // The fields its types record, each with its values, then its extra fields (docs/model.md,

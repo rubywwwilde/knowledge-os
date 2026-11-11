@@ -1,10 +1,11 @@
-// Removes a type from an individual object, which keeps at least one.
+// Removes a type from an individual object, which keeps at least one. A text keeps `#text` and its
+// format: a text stays a text, and its format changes only by setting another (Objects.setType).
 import { Effect } from "effect"
 import { ChangeRefused } from "../../Errors.ts"
 import { draft, type LakeService } from "../../Lake.ts"
 import { label, require, requireThing, tag } from "../internal/checks.ts"
 import { operation } from "../internal/operation.ts"
-import type { TypeInput } from "../internal/types.ts"
+import { fixedTypes, type TypeInput } from "../internal/types.ts"
 
 export const removeType = operation("Objects.removeType", Effect.fnUntraced(function*(lake: LakeService, input: TypeInput) {
   const read = lake.read
@@ -12,6 +13,12 @@ export const removeType = operation("Objects.removeType", Effect.fnUntraced(func
   yield* requireThing(read, object)
   const type = yield* require(read, input.typeId)
   if (!object.typeIds.includes(type.id)) return object
+  if (fixedTypes(read, object).includes(type.id)) {
+    return yield* new ChangeRefused({
+      id: object.id,
+      message: `${label(read, object)} is a text, and keeps #text and its format: a text stays a text, and its format changes only by setting another as its type.`
+    })
+  }
   if (object.typeIds.length === 1) {
     return yield* new ChangeRefused({
       id: object.id,

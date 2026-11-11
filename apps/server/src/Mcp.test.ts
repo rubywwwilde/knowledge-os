@@ -173,10 +173,10 @@ const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Sc
 const readTools = ["get_object", "list_objects", "list_types", "get_properties"]
 const addingTools = ["create_object", "create_type", "create_property", "add_property", "add_value", "restore"]
 const repeatableTools = [
-  ...readTools, "add_property", "rename", "set_type", "remove_value", "set_text", "set_format", "trash", "restore"
+  ...readTools, "add_property", "rename", "set_type", "remove_value", "set_text", "trash", "restore"
 ]
 const allTools = [
-  ...readTools, ...addingTools, "rename", "set_type", "replace_value", "remove_value", "set_text", "set_format", "trash"
+  ...readTools, ...addingTools, "rename", "set_type", "replace_value", "remove_value", "set_text", "trash"
 ]
 
 describe("MCP endpoint", () => {
@@ -329,20 +329,41 @@ describe("MCP endpoint", () => {
 
       const edited = yield* mcp.call(ObjectView)("set_text", { id: added.value.id, text: "A novel about the desert" })
       assert.strictEqual(edited.text, "A novel about the desert")
-      const markdown = yield* mcp.call(ObjectView)("set_format", { id: added.value.id, formatId: SystemTypeId.markdown })
+      // A text's format is a type of it: set_type with a format replaces only the format.
+      const markdown = yield* mcp.call(ObjectView)("set_type", { id: added.value.id, typeId: SystemTypeId.markdown })
       assert.deepStrictEqual(markdown.typeIds, [SystemTypeId.text, SystemTypeId.markdown])
       const shown = (yield* mcp.call(ObjectDetails)("get_object", { id: dune.id })).extraProperties[0]?.values
       assert.deepStrictEqual(shown?.map((value) => value.object.text), ["A novel about the desert", "A novel"])
 
       assert.include(yield* mcp.refused("set_text", { id: dune.id, text: "x" }), "isn't a text")
-      assert.include(yield* mcp.refused("rename", { id: added.value.id, name: "x" }), "no name")
+
+      // A note on its own is an object of a type under #text, with a format and empty words.
+      const notes = yield* mcp.call(ObjectView)("create_type", { name: "notes", supertypeId: SystemTypeId.text })
+      const note = yield* mcp.call(ObjectView)("create_object", {
+        name: "Thoughts on Dune", typeId: notes.id, formatId: SystemTypeId.markdown
+      })
+      assert.deepStrictEqual(note.typeIds, [SystemTypeId.text, SystemTypeId.markdown, notes.id])
+      assert.deepInclude(note, { name: "Thoughts on Dune", text: "" })
+      const written = yield* mcp.call(ObjectView)("set_text", { id: note.id, text: "The desert planet." })
+      assert.strictEqual(written.text, "The desert planet.")
+      // set_type keeps #text and its format.
+      const untyped = yield* mcp.call(ObjectView)("set_type", { id: note.id, typeId: SystemTypeId.text })
+      assert.deepStrictEqual(untyped.typeIds, [SystemTypeId.text, SystemTypeId.markdown])
+      assert.strictEqual((yield* mcp.call(ObjectView)("rename", { id: added.value.id, name: "Blurb" })).name, "Blurb")
+      // A text needs a format, no other object takes one, and a type under #text is only for texts.
+      assert.include(yield* mcp.refused("create_object", { typeId: notes.id }), "needs a format")
       assert.include(
-        yield* mcp.refused("add_value", {
-          id: dune.id, propertyId: description.property.propertyId, value: { text: "", formatId: SystemTypeId.plaintext }
-        }),
-        "can't be empty"
+        yield* mcp.refused("create_object", { name: "Solaris", formatId: SystemTypeId.plaintext }),
+        "Only a text has a format"
       )
-      // A text needs a format, and only a format will do.
+      yield* mcp.invalid("create_object", { typeId: notes.id, formatId: SystemTypeId.thing })
+      assert.include(yield* mcp.refused("set_type", { id: dune.id, typeId: notes.id }), "only for texts")
+      // A text's words may be empty.
+      const empty = yield* mcp.call(AddedValue)("add_value", {
+        id: dune.id, propertyId: description.property.propertyId, value: { text: "", formatId: SystemTypeId.plaintext }
+      })
+      assert.strictEqual(empty.value.text, "")
+      // A text as a value needs a format too, and only a format will do.
       yield* mcp.invalid("add_value", { id: dune.id, propertyId: description.property.propertyId, value: { text: "x" } })
       yield* mcp.invalid("add_value", {
         id: dune.id, propertyId: description.property.propertyId, value: { text: "x", formatId: SystemTypeId.thing }

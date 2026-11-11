@@ -24,7 +24,18 @@ import { live } from "./lake/live.ts"
 import { altKeyName } from "./altKey.ts"
 import { focusFromCell } from "./dataTable.tsx"
 import { AddField } from "./newField.tsx"
-import { individuals, isLiteral, isText, matchesWords, nameOf, preferredValueIds, valueKindOf } from "./objects.ts"
+import {
+  editsInLine,
+  individuals,
+  isLiteral,
+  isText,
+  matchesWords,
+  nameEdit,
+  nameOf,
+  shownTypeOf,
+  preferredValueIds,
+  valueKindOf
+} from "./objects.ts"
 import { objectPath, typeSettingsPath } from "./paths.ts"
 import { type Choice, type Editor, Picker } from "./picker.tsx"
 import { type Type, typeById } from "./schema.ts"
@@ -119,11 +130,11 @@ type FieldValue = PropertyValues["values"][number]
 // object's, or one in the trash) is plain text, so the field never offers an edit only to refuse
 // it; an object in the trash also says so in words, and its tile opens nothing, because its page
 // isn't shown. A number or a date is its text, edited in place: the edit replaces the value on this
-// object, in its place, since the number itself never changes. A text is its words, edited in
-// place: the edit changes the text itself, so every object it is a value of shows the new words.
-// A text with a line break shows as it is and isn't edited here, since a one-line field would
-// drop its line breaks. Either way, a button takes the value off the field; it shows on hover and
-// focus.
+// object, in its place, since the number itself never changes. A text is an object too: with a
+// name it shows and renames its name, and without one it shows its words, and editing them changes
+// the text itself, so every object it is a value of shows the new words. Words with a line break
+// show on one line and are edited on the text's page, since a one-line field would drop the line
+// breaks. Either way, a button takes the value off the field; it shows on hover and focus.
 function ValueItem(props: {
   readonly place: Extract<Place, "sheet" | "cell">
   readonly objectId: string
@@ -133,7 +144,7 @@ function ValueItem(props: {
   let input: HTMLInputElement | undefined
   const object = () => props.value.object
   const type = () => {
-    const typeId = object().typeIds[0]
+    const typeId = shownTypeOf(object().typeIds)
     return typeId === undefined ? undefined : typeById(typeId)
   }
   const key = keys.valueName(props.place, props.objectId, props.value.relationId)
@@ -141,23 +152,30 @@ function ValueItem(props: {
   // date or a text is read once.
   const literal = isLiteral(props.value.object)
   const text = isText(props.value.object)
-  const field = createInlineText({
-    key,
-    saved: () => text ? object().text ?? "" : object().name,
-    target: text
-      ? { setText: props.value.object.id }
-      : literal
+  const edit = nameEdit(props.value.object.id, object)
+  const field = createInlineText(
+    literal
       ? {
-        replace: {
-          place: props.place,
-          objectId: props.objectId,
-          relationId: props.value.relationId,
-          kind: props.value.object.typeIds.includes(SystemTypeId.number) ? "number" : "date"
+        key,
+        saved: () => object().name,
+        target: {
+          replace: {
+            place: props.place,
+            objectId: props.objectId,
+            relationId: props.value.relationId,
+            kind: props.value.object.typeIds.includes(SystemTypeId.number) ? "number" : "date"
+          }
         }
       }
-      : { rename: props.value.object.id }
-  })
-  const renamable = () => !object().trashed && !isSystemObject(object().id)
+      : {
+        key,
+        saved: edit.saved,
+        get target() {
+          return edit.target
+        }
+      }
+  )
+  const renamable = () => !object().trashed && !isSystemObject(object().id) && editsInLine(object())
   // The label is read inside the field's props, so a rename updates it rather than drawing the
   // field anew, which would drop focus from it.
   const nameField = (label: () => string, placeholder?: string) => (
@@ -180,19 +198,13 @@ function ValueItem(props: {
       <X size={12} aria-hidden="true" />
     </button>
   )
-  const editableText = () => !object().trashed && !/[\r\n]/.test(object().text ?? "")
   return (
     <div class="kos-value">
       <Show
-        when={!literal && !text}
+        when={!literal}
         fallback={
           <span class="kos-control kos-literal" onMouseDown={(event) => focusFromCell(event, input)}>
-            <Show
-              when={!text || editableText()}
-              fallback={<span class="kos-text-fixed">{object().text}</span>}
-            >
-              {nameField(() => `Value of ${props.fieldName}`)}
-            </Show>
+            {nameField(() => `Value of ${props.fieldName}`)}
             {remove()}
           </span>
         }
@@ -208,7 +220,10 @@ function ValueItem(props: {
             </OpenTile>
           </Show>
           <Show when={renamable()} fallback={<span class="kos-ref-name">{nameOf(object())}</span>}>
-            {nameField(() => `Name of ${nameOf(object())}`, "Untitled")}
+            {nameField(
+              () => text && object().name === "" ? `Text of ${props.fieldName}` : `Name of ${nameOf(object())}`,
+              text ? undefined : "Untitled"
+            )}
           </Show>
           <Show when={object().trashed}>
             <span class="kos-ref-trash">

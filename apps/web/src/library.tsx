@@ -137,7 +137,9 @@ export function TypesTab() {
       </For>
       <Show when={types().length === 0 && newTypeRows().length === 0}>
         <tr>
-          <td colSpan={data.span()} class="kos-grid-empty">No types yet. A type is a class of objects, such as #books.</td>
+          <td colSpan={data.span()} class="kos-grid-empty">
+            No types of your own yet. A type is a class of objects, such as #books.
+          </td>
         </tr>
       </Show>
       <NewLine label="New type" parentId={null} depth={0} span={data.span()} hidden={false} add={() => add(null)} />
@@ -206,6 +208,7 @@ const depthOf = (parentId: TypeId | null): number => {
 // The name cell works like a cell in Craft's tables: the name is never a link. Clicking
 // anywhere in the cell edits the name, and the type's tile opens its page (docs/model.md, "Inline
 // editing"). The disclosure arrow before the cell expands and collapses the type's subtypes.
+// `#text`, which is built in, only shows its name.
 function TypeRow(props: {
   readonly type: Type
   readonly columns: () => ReadonlyArray<string>
@@ -238,12 +241,14 @@ function TypeRow(props: {
           <OpenTile href={typePath(type().id)} name={`#${type().name}`}>
             <TypeTile type={type()} size="sm" open />
           </OpenTile>
-          <InlineText
-            field={name}
-            label={`Name of #${type().name}`}
-            class="kos-cell-input"
-            ref={(element) => (input = element)}
-          />
+          <Show when={!type().builtIn} fallback={<span class="kos-cell-fixed">{type().name}</span>}>
+            <InlineText
+              field={name}
+              label={`Name of #${type().name}`}
+              class="kos-cell-input"
+              ref={(element) => (input = element)}
+            />
+          </Show>
         </div>
       </div>
       <InlineTextError field={name} />

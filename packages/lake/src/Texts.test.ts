@@ -1,4 +1,5 @@
-// Texts: documents whose text the Lake keeps, made as values of properties (MAR-152).
+// Texts: documents whose words the Lake keeps, made as values of properties or as objects with
+// `#text` or a type under it (MAR-152, MAR-171).
 import { NodeFileSystem } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem } from "effect"
@@ -70,11 +71,12 @@ describe("Texts", () => {
       }
     })))
 
-  it.live("refuses an empty text, a text of 4097 characters, NUL and a lone surrogate, never repeating the text", () =>
+  it.live("takes an empty text, and refuses 4097 characters, NUL and a lone surrogate, never repeating the text", () =>
     inMemory(Effect.gen(function*() {
       const { description, dune } = yield* book
       const add = (text: string) => refusal(Values.add({ id: dune.id, propertyId: description.id, value: plain(text) }))
-      assert.include((yield* add("")).message, "can't be empty")
+      const empty = yield* Values.add({ id: dune.id, propertyId: description.id, value: plain("") })
+      assert.strictEqual(empty.value.text, "")
       const long = yield* add("я".repeat(4097))
       assert.include(long.message, "too long for a text: 4097 of 4096 characters")
       assert.notInclude(long.message, "яяя")
@@ -82,7 +84,8 @@ describe("Texts", () => {
       assert.include((yield* add("a\uD800b")).message, "lone surrogate")
       // Changing a text follows the same rules.
       const text = (yield* Values.add({ id: dune.id, propertyId: description.id, value: plain("a") })).value
-      assert.include((yield* refusal(Texts.set({ id: text.id, text: "" }))).message, "can't be empty")
+      assert.include((yield* refusal(Texts.set({ id: text.id, text: "a\u0000" }))).message, "NUL")
+      assert.strictEqual((yield* Texts.set({ id: text.id, text: "" })).text, "")
     })))
 
   it.live("replaces a value with a new text, and changes a text's format", () =>
@@ -95,32 +98,119 @@ describe("Texts", () => {
         (yield* Reads.valuesOf(dune.id)).extra[0]?.values.map((value) => value.object.text),
         ["New"]
       )
-      const markdown = yield* Texts.setFormat({ id: replaced.value.id, formatId: SystemTypeId.markdown })
-      assert.deepStrictEqual(markdown.typeIds, [SystemTypeId.text, SystemTypeId.markdown])
+      // A text's format is a type of it, and changes as a type does.
+      const notes = yield* Types.create({ name: "notes" })
+      yield* Objects.addType({ id: replaced.value.id, typeId: notes.id })
+      const markdown = yield* Objects.setType({ id: replaced.value.id, typeId: SystemTypeId.markdown })
+      assert.deepStrictEqual(markdown.typeIds, [SystemTypeId.text, notes.id, SystemTypeId.markdown])
       assert.strictEqual(markdown.text, "New")
-      yield* unchanged(Texts.setFormat({ id: replaced.value.id, formatId: SystemTypeId.markdown }))
-      const notFormat = yield* refusal(Texts.setFormat({ id: replaced.value.id, formatId: SystemTypeId.thing }))
-      assert.include(notFormat.message, "isn't a format")
-      const notText = yield* refusal(Texts.setFormat({ id: dune.id, formatId: SystemTypeId.markdown }))
+      yield* unchanged(Objects.setType({ id: replaced.value.id, typeId: SystemTypeId.markdown }))
+      const notText = yield* refusal(Objects.setType({ id: dune.id, typeId: SystemTypeId.markdown }))
       assert.include(notText.message, "isn't a text")
+      yield* refusal(Objects.setType({ id: replaced.value.id, typeId: SystemTypeId.document }))
     })))
 
-  it.live("a text has no name, and its types change only through its format", () =>
+  it.live("a text can be named, takes types people made, and stays a text in its format", () =>
     inMemory(Effect.gen(function*() {
       const { description, dune } = yield* book
       const text = (yield* Values.add({ id: dune.id, propertyId: description.id, value: plain("a") })).value
-      assert.include((yield* refusal(Objects.rename({ id: text.id, name: "b" }))).message, "no name")
-      const books = yield* Types.create({ name: "books" })
-      for (const change of [Objects.addType, Objects.setType, Objects.removeType]) {
-        assert.include((yield* refusal(change({ id: text.id, typeId: books.id }))).message, "is a text")
+      assert.strictEqual(text.name, "")
+      const named = yield* Objects.rename({ id: text.id, name: " Summary " })
+      assert.strictEqual(named.name, "Summary")
+      assert.strictEqual(named.text, "a")
+      const notes = yield* Types.create({ name: "notes" })
+      const drafts = yield* Types.create({ name: "drafts" })
+      const typesOf = () => Reads.get(text.id).pipe(Effect.map((object) => object.typeIds))
+      yield* Objects.addType({ id: text.id, typeId: notes.id })
+      assert.deepStrictEqual(yield* typesOf(), [SystemTypeId.text, SystemTypeId.plaintext, notes.id])
+      // #thing is no type of its own for a text, which is under it already.
+      yield* unchanged(Objects.addType({ id: text.id, typeId: SystemTypeId.thing }))
+      // Setting a type replaces its own types and keeps #text and its format.
+      yield* Objects.setType({ id: text.id, typeId: drafts.id })
+      assert.deepStrictEqual(yield* typesOf(), [SystemTypeId.text, SystemTypeId.plaintext, drafts.id])
+      yield* Objects.removeType({ id: text.id, typeId: drafts.id })
+      assert.deepStrictEqual(yield* typesOf(), [SystemTypeId.text, SystemTypeId.plaintext])
+      yield* Objects.setType({ id: text.id, typeId: notes.id })
+      yield* Objects.setType({ id: text.id, typeId: SystemTypeId.thing })
+      assert.deepStrictEqual(yield* typesOf(), [SystemTypeId.text, SystemTypeId.plaintext])
+      // A text stays a text, in a format.
+      for (const typeId of [SystemTypeId.text, SystemTypeId.plaintext]) {
+        assert.include((yield* refusal(Objects.removeType({ id: text.id, typeId }))).message, "stays a text")
       }
-      // Nobody makes a text as an ordinary object, or gives #text or a format to one.
-      yield* refusal(Objects.create({ name: "x", typeId: SystemTypeId.text }))
-      yield* refusal(Objects.addType({ id: dune.id, typeId: SystemTypeId.text }))
+      yield* refusal(Objects.addType({ id: text.id, typeId: SystemTypeId.markdown }))
+      // #text adds nothing to a text either, and set as its type leaves it with none of its own.
+      yield* unchanged(Objects.addType({ id: text.id, typeId: SystemTypeId.text }))
+      yield* Objects.setType({ id: text.id, typeId: notes.id })
+      yield* Objects.setType({ id: text.id, typeId: SystemTypeId.text })
+      assert.deepStrictEqual(yield* typesOf(), [SystemTypeId.text, SystemTypeId.plaintext])
+      // An object is a text only from its creation: no other object gets #text or a format.
+      assert.include((yield* refusal(Objects.addType({ id: dune.id, typeId: SystemTypeId.text }))).message, "only for texts")
+      assert.include((yield* refusal(Objects.setType({ id: dune.id, typeId: SystemTypeId.text }))).message, "only for texts")
       yield* refusal(Objects.addType({ id: dune.id, typeId: SystemTypeId.markdown }))
-      // A type people make can't go under #document or a type under it, for now.
-      yield* refusal(Types.create({ name: "notes", supertypeId: SystemTypeId.document }))
-      yield* refusal(Types.move({ id: books.id, supertypeId: SystemTypeId.text }))
+      // A type people make can't go under #document itself or under a format, for now.
+      yield* refusal(Types.create({ name: "papers", supertypeId: SystemTypeId.document }))
+      yield* refusal(Types.create({ name: "gfm", supertypeId: SystemTypeId.markdown }))
+      yield* refusal(Types.move({ id: notes.id, supertypeId: SystemTypeId.document }))
+    })))
+
+  it.live("makes a text as an object, with #text or a type under it, a format and empty words", () =>
+    inMemory(Effect.gen(function*() {
+      const notes = yield* Types.create({ name: "notes", supertypeId: SystemTypeId.text })
+      const diary = yield* Types.create({ name: "diary", supertypeId: notes.id })
+      const note = yield* Objects.create({ name: " Thoughts on Dune ", typeId: diary.id, formatId: SystemTypeId.markdown })
+      assert.deepStrictEqual(note.typeIds, [SystemTypeId.text, SystemTypeId.markdown, diary.id])
+      assert.strictEqual(note.name, "Thoughts on Dune")
+      assert.strictEqual(note.text, "")
+      for (const typeId of [diary.id, notes.id, SystemTypeId.text, SystemTypeId.document]) {
+        assert.include(ids(yield* Reads.elementsOf(typeId)), note.id)
+      }
+      assert.strictEqual((yield* Texts.set({ id: note.id, text: "# The desert" })).text, "# The desert")
+      const bare = yield* Objects.create({ typeId: SystemTypeId.text, formatId: SystemTypeId.plaintext })
+      assert.deepStrictEqual(bare.typeIds, [SystemTypeId.text, SystemTypeId.plaintext])
+      assert.strictEqual(bare.name, "")
+      // A text has no default format, only a format will do, and no other object takes one.
+      assert.include((yield* refusal(Objects.create({ typeId: notes.id }))).message, "needs a format")
+      assert.include(
+        (yield* refusal(Objects.create({ typeId: notes.id, formatId: SystemTypeId.thing }))).message,
+        "isn't a format"
+      )
+      assert.include(
+        (yield* refusal(Objects.create({ name: "Dune", formatId: SystemTypeId.plaintext }))).message,
+        "Only a text has a format"
+      )
+      yield* refusal(Objects.create({ typeId: SystemTypeId.document, formatId: SystemTypeId.plaintext }))
+    })))
+
+  it.live("a type under #text is only for texts", () =>
+    inMemory(Effect.gen(function*() {
+      const dune = yield* Objects.create({ name: "Dune" })
+      const notes = yield* Types.create({ name: "notes", supertypeId: SystemTypeId.text })
+      for (const change of [Objects.addType, Objects.setType]) {
+        const refused = yield* refusal(change({ id: dune.id, typeId: notes.id }))
+        assert.include(refused.message, "only for texts")
+        assert.include(refused.message, "Dune")
+      }
+      // A type with an object that isn't a text can't go under #text, even with it in the trash.
+      const books = yield* Types.create({ name: "books" })
+      const novels = yield* Types.create({ name: "novels", supertypeId: books.id })
+      const solaris = yield* Objects.create({ name: "Solaris", typeId: novels.id })
+      yield* Objects.trash({ id: solaris.id })
+      for (const supertypeId of [SystemTypeId.text, notes.id]) {
+        const refused = yield* refusal(Types.move({ id: books.id, supertypeId }))
+        assert.include(refused.message, "Solaris")
+      }
+      // Without it, the type moves, and from then on is only for texts.
+      yield* Objects.restore({ id: solaris.id })
+      yield* Objects.setType({ id: solaris.id, typeId: SystemTypeId.thing })
+      const note = yield* Objects.create({ typeId: SystemTypeId.text, formatId: SystemTypeId.plaintext })
+      yield* Objects.addType({ id: note.id, typeId: novels.id })
+      yield* Types.move({ id: books.id, supertypeId: notes.id })
+      yield* refusal(Objects.addType({ id: solaris.id, typeId: novels.id }))
+      assert.strictEqual((yield* Reads.get(books.id)).supertypeId, notes.id)
+      // A type under #text moves back out, and its texts keep it.
+      yield* Types.move({ id: books.id, supertypeId: SystemTypeId.thing })
+      yield* Objects.addType({ id: solaris.id, typeId: novels.id })
+      assert.include((yield* Reads.get(note.id)).typeIds, novels.id)
     })))
 
   it.live("a text has properties as any individual object does", () =>
@@ -147,7 +237,7 @@ describe("Texts", () => {
       const text = (yield* Values.add({ id: dune.id, propertyId: description.id, value: plain("a") })).value
       yield* Objects.trash({ id: text.id })
       assert.include((yield* refusal(Texts.set({ id: text.id, text: "b" }))).message, "in the trash")
-      yield* refusal(Texts.setFormat({ id: text.id, formatId: SystemTypeId.markdown }))
+      yield* refusal(Objects.setType({ id: text.id, typeId: SystemTypeId.markdown }))
       yield* Objects.restore({ id: text.id })
       yield* Texts.set({ id: text.id, text: "b" })
     })))

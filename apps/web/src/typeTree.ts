@@ -1,5 +1,6 @@
 // Views of the types that the pages draw: a type's ancestors and the whole type tree in
 // reading order. They only read src/schema.ts.
+import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { subtypesOf, type Type, typeById, type TypeId } from "./schema.ts"
 
 export const parentOf = (type: Type): Type | undefined =>
@@ -17,6 +18,10 @@ export const ancestorsOf = (type: Type): ReadonlyArray<Type> => {
 
 // The top-level type that the type descends from, or the type itself.
 export const rootOf = (type: Type): Type => ancestorsOf(type)[0] ?? type
+
+// Whether the type is `#text` or under it: such a type is only for texts, and an object created
+// in it is a text (docs/model.md, "Text").
+export const isTextType = (type: Type): boolean => rootOf(type).id === SystemTypeId.text
 
 export interface TreeRow {
   readonly type: Type

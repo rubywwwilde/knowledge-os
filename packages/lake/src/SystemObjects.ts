@@ -27,8 +27,9 @@ export interface SystemType {
 
 // In creation order: a direct supertype comes before its subtypes. `#object` is
 // the root and holds every object. `#thing` holds individual objects such as
-// books and people, and the types people create go under it. The other system
-// types hold objects that only their own operations make.
+// books and people, and the types people create go under it, or under `#text`
+// for types of texts. The other system types hold objects that only their own
+// operations make.
 //
 // `#document` is under `#thing`: a document is an individual. Its elements are
 // classified two independent ways (docs/model.md, "Document"): what kind of

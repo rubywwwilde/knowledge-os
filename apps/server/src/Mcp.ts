@@ -36,7 +36,7 @@ const Id = (description: string) => Schema.String.annotate({ description })
 const ObjectView = Schema.Struct({
   id: Schema.String,
   name: Schema.String.annotate({
-    description: "Empty for an object that has no name yet, and for a text, which has none. A number's or a date's name is its value."
+    description: "Empty for an object that has no name yet; a text without a name shows its words instead. A number's or a date's name is its value."
   }),
   typeIds: Schema.Array(Schema.String).annotate({
     description: `The object's types, in order. A text has ${SystemTypeId.text} and its format.`
@@ -124,12 +124,31 @@ const GetProperties = Tool.make("get_properties", {
   failure: Refusal
 }).annotateMerge(reads)
 
+// A text's format, which whoever writes the text names: there is no default.
+const formats = `${SystemTypeId.plaintext} for plain text, ${SystemTypeId.markdown} for Markdown, ` +
+  `${SystemTypeId.commonmark} for Markdown that follows CommonMark.`
+const Format = Schema.Literals([SystemTypeId.plaintext, SystemTypeId.markdown, SystemTypeId.commonmark]).annotate({
+  description: `The text's format: ${formats}`
+})
+
 const CreateObject = Tool.make("create_object", {
   description: "Create an individual object, such as a book or a person. Names may repeat, so check with " +
-    "list_objects before creating again after an unclear result.",
+    "list_objects before creating again after an unclear result. " +
+    `With ${SystemTypeId.text} or a type under it, such as notes, the object is a text, a document whose words the ` +
+    "Lake keeps, such as a note: it needs a formatId, its words start empty, and set_text writes them. An object is " +
+    "a text only from its creation. To give an object a title or a description, add a text as a value with " +
+    "add_value instead.",
   parameters: Schema.Struct({
-    name: Schema.optionalKey(Schema.String.annotate({ description: "Omit it to leave the object unnamed." })),
-    typeId: Schema.optionalKey(Id(`The object's type: ${SystemTypeId.thing} or a type under it. Defaults to ${SystemTypeId.thing}.`))
+    name: Schema.optionalKey(Schema.String.annotate({
+      description: "Omit it to leave the object unnamed. A text without a name shows its words."
+    })),
+    typeId: Schema.optionalKey(Id(
+      `The object's type: ${SystemTypeId.thing}, ${SystemTypeId.text} or a type under either. ` +
+        `Defaults to ${SystemTypeId.thing}.`
+    )),
+    formatId: Schema.optionalKey(Format.annotate({
+      description: `Only for a text, which needs it: ${formats}`
+    }))
   }),
   success: ObjectView,
   failure: Refusal,
@@ -137,10 +156,14 @@ const CreateObject = Tool.make("create_object", {
 }).annotateMerge(adds)
 
 const CreateType = Tool.make("create_type", {
-  description: "Create a type, such as books, under another type. Type names may repeat.",
+  description: "Create a type, such as books, under another type. Type names may repeat. " +
+    `A type under ${SystemTypeId.text}, such as notes, is only for texts.`,
   parameters: Schema.Struct({
     name: Schema.String,
-    supertypeId: Schema.optionalKey(Id(`The direct supertype: ${SystemTypeId.thing} or a type under it. Defaults to ${SystemTypeId.thing}.`))
+    supertypeId: Schema.optionalKey(Id(
+      `The direct supertype: ${SystemTypeId.thing}, ${SystemTypeId.text} or a type under either. ` +
+        `Defaults to ${SystemTypeId.thing}.`
+    ))
   }),
   success: ObjectView,
   failure: Refusal,
@@ -186,21 +209,18 @@ const Rename = Tool.make("rename", {
 }).annotateMerge(changes)
 
 const SetType = Tool.make("set_type", {
-  description: "Give an individual object this type in place of the types it has. Its values stay.",
+  description: "Give an individual object this type in place of the types it has. Its values stay. " +
+    `A text keeps ${SystemTypeId.text} and its format, and gets the type in place of its other types. ` +
+    "To give a text another format, set the format as its type: it replaces only the format it has, and the words " +
+    `stay as they are. A type under ${SystemTypeId.text} goes only to a text.`,
   parameters: Schema.Struct({
     id: Id("The object's ID."),
-    typeId: Id(`${SystemTypeId.thing} or a type under it.`)
+    typeId: Id(`${SystemTypeId.thing}, ${SystemTypeId.text} or a type under either; for a text, also a format: ${formats}`)
   }),
   success: ObjectView,
   failure: Refusal,
   dependencies
 }).annotateMerge(changes)
-
-// A text's format, which whoever writes the text names: there is no default.
-const Format = Schema.Literals([SystemTypeId.plaintext, SystemTypeId.markdown, SystemTypeId.commonmark]).annotate({
-  description: `The text's format: ${SystemTypeId.plaintext} for plain text, ${SystemTypeId.markdown} for Markdown, ` +
-    `${SystemTypeId.commonmark} for Markdown that follows CommonMark.`
-})
 
 // A value as an agent gives it: an object that exists, a number, a date or a new text.
 const ValueParameter = Schema.Union([
@@ -211,7 +231,7 @@ const ValueParameter = Schema.Union([
   Schema.Struct({ date: Schema.String.annotate({ description: "A calendar day as YYYY-MM-DD, such as 1965-08-01." }) }),
   Schema.Struct({
     text: Schema.String.annotate({
-      description: "A new text, kept exactly as written: up to 4096 characters, not empty, no NUL. " +
+      description: "A new text, kept exactly as written: up to 4096 characters, no NUL. " +
         "Each call makes a new text, even when another text has the same words."
     }),
     formatId: Format
@@ -277,16 +297,8 @@ const SetText = Tool.make("set_text", {
     "words, and the history keeps the old ones. Setting the words it has changes nothing.",
   parameters: Schema.Struct({
     id: Id("The text's ID."),
-    text: Schema.String.annotate({ description: "The new words, kept exactly as written: up to 4096 characters, not empty, no NUL." })
+    text: Schema.String.annotate({ description: "The new words, kept exactly as written: up to 4096 characters, no NUL." })
   }),
-  success: ObjectView,
-  failure: Refusal,
-  dependencies
-}).annotateMerge(changes)
-
-const SetFormat = Tool.make("set_format", {
-  description: "Give a text another format in place of the one it has. Its words stay as they are.",
-  parameters: Schema.Struct({ id: Id("The text's ID."), formatId: Format }),
   success: ObjectView,
   failure: Refusal,
   dependencies
@@ -312,7 +324,7 @@ const Restore = Tool.make("restore", {
 export const LakeTools = Toolkit.make(
   GetObject, ListObjects, ListTypes, GetProperties,
   CreateObject, CreateType, CreateProperty, AddProperty, Rename, SetType, AddValue, ReplaceValue, RemoveValue, SetText,
-  SetFormat, Trash, Restore
+  Trash, Restore
 )
 
 const view = (object: Queries.LakeObject): typeof ObjectView.Type => ({
@@ -433,7 +445,6 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
         return yield* details(input.id)
       })),
     set_text: (input) => asChange(Texts.set(input).pipe(Effect.map(view))),
-    set_format: (input) => asChange(Texts.setFormat(input).pipe(Effect.map(view))),
     trash: (input) => asChange(Objects.trash(input).pipe(Effect.map(view))),
     restore: (input) => asChange(Objects.restore(input).pipe(Effect.map(view)))
   })
@@ -456,8 +467,9 @@ export const instructions = [
   "several types. Before create_property, look for a property with the name you need: get_properties for the " +
   `type, list_objects with typeId ${SystemTypeId.property} for every property. Record one that exists with ` +
   "add_property rather than make a second.",
-  "- A title, a description or a note is a text: add it with add_value as {text, formatId}, and change its words " +
-  "later with set_text.",
+  "- A title or a description is a text: add it with add_value as {text, formatId}. A note on its own is a text " +
+  `too: create it with create_object, with typeId ${SystemTypeId.text} or a type under it and a formatId, then ` +
+  "write its words with set_text, which also changes a text's words later.",
   "- create_object, create_type and create_property make something new on every call, and so does add_value with " +
   "a text. After an unclear result, read before creating again.",
   "- A refused call changes nothing, and its message names what was wrong."

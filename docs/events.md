@@ -60,7 +60,8 @@ One event creates an object together with its type and name, so no replay of the
 
 ```ts
 // An object of an ordinary type, `#thing` and `#text` included.
-// A text's name is empty; `v1.TextSet` in the same commit gives it its words.
+// A text's name is empty unless one is given; `v1.TextSet` in the same commit
+// gives it its words.
 { id, typeId, name }
 
 // A type. typeId is `#type`.
@@ -90,7 +91,7 @@ Sets the name of an object that has one. Checked before commit: the object exist
 
 ### `v1.ObjectTypeAdded` and `v1.ObjectTypeRemoved`
 
-Add a type to an object and remove one. `order` is a fractional index key among the object's types; a new type goes at the end. Modelled on teloi's `v1.TypeAddedToNode` and `v1.TypeRemovedFromNode`. Checked before commit: the type exists, isn't in the trash, and is `#thing` or a type people made under it; the object is an element of `#thing` and isn't a document, whose types change only through its own operations; a removal doesn't leave the object without a type. Adding a type the object has, or removing one it doesn't have, commits nothing. Reordering an object's types will need its own event later.
+Add a type to an object and remove one. `order` is a fractional index key among the object's types; a new type goes at the end. Modelled on teloi's `v1.TypeAddedToNode` and `v1.TypeRemovedFromNode`. Checked before commit: the type exists, isn't in the trash, and is `#thing`, `#text` or a type people made under either; the object is an element of `#thing`; `#text` or a type under it goes only to a text; a text keeps `#text`, and its format changes only by setting another format as its type; a removal doesn't leave the object without a type. Adding a type the object has, or removing one it doesn't have, commits nothing. Reordering an object's types will need its own event later.
 
 ### `v1.TypeSupertypeChanged`
 
@@ -122,9 +123,9 @@ The operations are in `packages/lake/src/operations/`, one file each, named here
 
 | Operation | Events |
 |---|---|
-| `Objects.create`: create an object | `ObjectCreated` with its type, `#thing` by default, and its name, empty by default |
+| `Objects.create`: create an object | `ObjectCreated` with its type, `#thing` by default, and its name, empty by default. With `#text` or a type under it, a text: `ObjectCreated` with type `#text` and its name, `ObjectTypeAdded` with the format named, `TextSet` with empty words, and `ObjectTypeAdded` with the type, unless it is `#text` itself |
 | `Objects.rename`: name or rename anything | `ObjectRenamed` |
-| `Objects.setType`: replace an object's types with one (the web app, for now) | `ObjectTypeAdded` for the new type, then `ObjectTypeRemoved` for each other |
+| `Objects.setType`: replace an object's types with one (the web app, for now) | `ObjectTypeAdded` for the new type, then `ObjectTypeRemoved` for each other; a text keeps `#text` and its format. With a format, on a text: `ObjectTypeAdded` for the new format, then `ObjectTypeRemoved` for the old one |
 | `Objects.addType`, `Objects.removeType` | `ObjectTypeAdded` or `ObjectTypeRemoved` |
 | `Types.create` | `ObjectCreated` with type `#type` |
 | `Types.move` | `TypeSupertypeChanged` |
@@ -137,7 +138,6 @@ The operations are in `packages/lake/src/operations/`, one file each, named here
 | `Properties.setExpectedType`: give a property one expected type, or none | for a new type, `ObjectCreated` with type `#type` under `#thing`; a link of *expected types*; `ObjectTrashed` on the property's other *expected types* relations |
 | `Values.add` | `ObjectCreated` for a new object, named as given and of the property's expected type, or for a number or date that doesn't exist yet; for a new text, `ObjectCreated` with type `#text`, `ObjectTypeAdded` with its format and `TextSet`; then a link |
 | `Texts.set`: change a text's words | `TextSet` |
-| `Texts.setFormat`: give a text another format | `ObjectTypeAdded` for the new format, then `ObjectTypeRemoved` for the old one |
 | `Values.number`, `Values.date` | `ObjectCreated` for the number or date, if it doesn't exist yet |
 | `Relations.link` | a link |
 | `Relations.move`: reorder values | `RelationMoved` |
@@ -182,6 +182,7 @@ Each of these passes the checks on its own device and breaks a rule once both de
 - One device links to an object that the other device moved to the trash. Reads show the value marked as in the trash.
 - Two devices link the same two objects through the same relation class. The relation's ID is computed from its class and its two objects, so this is one relation, not a repeated value.
 - An object has two types, and each device removes a different one. Together the removals would leave no type. Both removals are stored, and reads keep the type that was removed last by the clock, so the object still shows one type. Adding a type to it on a device brings that kept type back in the same commit.
+- One device moves an empty type under `#text`, and the other gives that type to an object that isn't a text, such as a book. The book then has a type that is only for texts. It is still no text: an object is a text only when `#text` itself is one of its types, so reads show the book with that type and without words.
 
 ## Open questions
 

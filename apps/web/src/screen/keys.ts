@@ -37,6 +37,8 @@ export const keys = {
   // A type's unsaved "new object" row, and its "+ New object" line.
   newObject: (typeId: string) => `newObject/${typeId}`,
   newObjectLine: (typeId: string) => `newObjectLine/${typeId}`,
+  // A text's words on its page.
+  words: (objectId: string) => `words/${objectId}`,
   // The object page's type select.
   typeChoice: (objectId: string) => `typeChoice/${objectId}`
 }

@@ -4,7 +4,7 @@ import { createObject, createType, openObject, openType, reload, sidebar } from 
 
 test("a type made in the Library shows in the sidebar and has its own page", async ({ open, page }) => {
   await open("/")
-  await expect(page.getByText("No types yet.")).toBeVisible()
+  await expect(page.getByText("No types of your own yet.")).toBeVisible()
   await createType(page, "books")
   await expect(sidebar(page).getByRole("link", { name: "books", exact: true })).toBeVisible()
   await openType(page, "books")
@@ -21,7 +21,7 @@ test("a new type's row goes away on Escape and creates nothing", async ({ open, 
   await page.keyboard.press("Escape")
   await expect(name).toHaveCount(0)
   await expect(add).toBeFocused()
-  await expect(page.getByText("No types yet.")).toBeVisible()
+  await expect(page.getByText("No types of your own yet.")).toBeVisible()
 })
 
 test("a refused type name keeps the draft and shows why", async ({ open, page }) => {
@@ -151,4 +151,44 @@ test("the theme button cycles and the theme holds after a reload", async ({ open
   await reload(page)
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark")
   await expect(sidebar(page).getByRole("button", { name: /theme/ })).toHaveAccessibleName("Dark theme")
+})
+
+test("a note is made as an object of a type under #text, and its page takes its words with line breaks", async ({ open, page }) => {
+  await open("/library/types")
+  // #text is built in: the Library lists it, and its name can't be edited.
+  await expect(page.getByRole("link", { name: "Open #text", exact: true })).toBeVisible()
+  await expect(page.getByLabel("Name of #text")).toHaveCount(0)
+  await page.getByRole("button", { name: "Subtypes of #text" }).click()
+  await page.getByRole("button", { name: "New subtype of #text" }).click()
+  await page.getByLabel("Name of the new subtype of #text").fill("notes")
+  await page.keyboard.press("Enter")
+  await expect(page.getByLabel("Name of #notes")).toBeVisible()
+  await openType(page, "notes")
+  await createObject(page, "Thoughts on Dune")
+  await openObject(page, "Thoughts on Dune")
+  // The new object is a text: it has words, empty at first, and #thing isn't a type it can get.
+  const text = page.getByRole("textbox", { name: "Text", exact: true })
+  await expect(text).toHaveValue("")
+  const type = page.getByLabel("Type", { exact: true })
+  await expect(type.getByRole("option", { name: "#notes" })).toHaveCount(1)
+  await expect(type.getByRole("option", { name: "#thing" })).toHaveCount(0)
+  await text.fill("The desert planet.")
+  await page.keyboard.press("Enter")
+  await page.keyboard.type("Water is life.")
+  // Enter started a new line; leaving the field saves the words, line break included.
+  await text.blur()
+  await reload(page)
+  await expect(page.getByRole("textbox", { name: "Text", exact: true })).toHaveValue("The desert planet.\nWater is life.")
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Thoughts on Dune")
+  // Every text is listed under #text.
+  await sidebar(page).getByRole("link", { name: "text", exact: true }).click()
+  await expect(page.getByRole("link", { name: "Open Thoughts on Dune", exact: true })).toBeVisible()
+  // An object that isn't a text isn't offered #text or a type under it.
+  await createType(page, "books")
+  await openType(page, "books")
+  await createObject(page, "Dune")
+  await openObject(page, "Dune")
+  await expect(type.getByRole("option", { name: "#books" })).toHaveCount(1)
+  await expect(type.getByRole("option", { name: "#notes" })).toHaveCount(0)
+  await expect(type.getByRole("option", { name: "#text" })).toHaveCount(0)
 })
