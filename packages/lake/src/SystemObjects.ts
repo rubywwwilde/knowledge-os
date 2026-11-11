@@ -12,6 +12,7 @@ export const SystemTypeId = {
   property: "system:property",
   document: "system:document",
   text: "system:text",
+  file: "system:file",
   plaintext: "system:plaintext",
   markdown: "system:markdown",
   commonmark: "system:commonmark",
@@ -33,8 +34,9 @@ export interface SystemType {
 //
 // `#document` is under `#thing`: a document is an individual. Its elements are
 // classified two independent ways (docs/model.md, "Document"): what kind of
-// document it is, `#text` for now, and its format, `#plaintext`, `#markdown` or
-// a variant of Markdown such as `#commonmark`. Every text has exactly one format.
+// document it is, `#text` or `#file`, and its format, `#plaintext`, `#markdown` or
+// a variant of Markdown such as `#commonmark`. Every text has exactly one format;
+// a file has none, for now: each of its versions carries a media type instead.
 export const systemTypes: ReadonlyArray<SystemType> = [
   { id: SystemTypeId.object, name: "object", supertypeId: null },
   { id: SystemTypeId.thing, name: "thing", supertypeId: SystemTypeId.object },
@@ -44,6 +46,7 @@ export const systemTypes: ReadonlyArray<SystemType> = [
   { id: SystemTypeId.property, name: "property", supertypeId: SystemTypeId.object },
   { id: SystemTypeId.document, name: "document", supertypeId: SystemTypeId.thing },
   { id: SystemTypeId.text, name: "text", supertypeId: SystemTypeId.document },
+  { id: SystemTypeId.file, name: "file", supertypeId: SystemTypeId.document },
   { id: SystemTypeId.plaintext, name: "plaintext", supertypeId: SystemTypeId.document },
   { id: SystemTypeId.markdown, name: "markdown", supertypeId: SystemTypeId.document },
   { id: SystemTypeId.commonmark, name: "commonmark", supertypeId: SystemTypeId.markdown },

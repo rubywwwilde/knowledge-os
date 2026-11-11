@@ -13,8 +13,8 @@ export class Caller extends Context.Service<Caller, {
   // person gives that person.
   readonly person: string
   // The ID of the run the change is part of, shared by every operation of that run. For now only
-  // the channel "folder" has runs: one run is one reconcile pass, or one batch of changes the
-  // watch noticed. Null for "ui" and "mcp".
+  // the channel "folder" has runs: one run is one pass of the folder watch over the watched
+  // folder. Null for "ui" and "mcp".
   readonly run: string | null
 }>()("knowledge-os/lake/Caller") {}
 

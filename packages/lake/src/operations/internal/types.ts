@@ -6,6 +6,9 @@
 // types. `#text` is set at its creation, and its format changes only for another format
 // (docs/model.md, "Text"). Its own types are the types people made, such as `#notes`. For a
 // text, `#thing` or `#text` means no type of its own.
+//
+// A file keeps `#file` the same way, and takes the types people made under `#thing` beside it,
+// such as `#invoices`; for a file, `#thing` means no type of its own.
 import { draft } from "../../Lake.ts"
 import { keyAfter, lastValidKey } from "../../Order.ts"
 import type { LakeObject, Read } from "../../Read.ts"
@@ -17,10 +20,12 @@ export interface TypeInput {
 }
 
 // The types of the object that the object operations never add or remove: a text's `#text` and
-// its format. None for any other object.
+// its format, and a file's `#file`. None for any other object.
 export const fixedTypes = (read: Read, object: LakeObject): ReadonlyArray<string> =>
   read.isText(object)
     ? object.typeIds.filter((typeId) => typeId === SystemTypeId.text || formatTypeIds.has(typeId))
+    : read.isFile(object)
+    ? [SystemTypeId.file]
     : []
 
 // The event that adds a type at the end of the object's types.

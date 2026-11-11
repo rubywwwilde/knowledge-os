@@ -25,7 +25,7 @@ A materializer can't refuse an event. The rules that need to look at the data ru
 - Every event carries `at`, the hybrid logical clock timestamp of the moment it was made on its device.
 - Every event carries `channel`, `ui` for the web app, `mcp` for an agent or `folder` for the server's folder watch, and `client`, the MCP client's name as the client reports it, or nothing for `ui` and `folder`. The system objects created at startup carry the channel `system`. LiveStore records only which device and session committed an event, so these say who made the change.
 - An event can carry `operation`, the ID shared by every event of one operation. One operation is one commit (see "Operations and the events they commit" below), and each commit gets a new UUIDv7. *Example:* replacing a value commits a link and a trash; both carry one `operation`, so the history can show them as one replacement.
-- An event can carry `run`, the ID shared by every event of one run. The caller gives it, as it gives `channel` and `client`. *For now* only the channel `folder` has runs: one run is one reconcile pass of the folder, or one batch of changes the watch noticed, so everything one pass did can be found together. `ui` and `mcp` leave it out.
+- An event can carry `run`, the ID shared by every event of one run. The caller gives it, as it gives `channel` and `client`. *For now* only the channel `folder` has runs: one run is one pass of the folder watch over the watched folder, so everything one pass did can be found together. `ui` and `mcp` leave it out.
 - `operation` and `run` are left out when empty, never set to nothing. Events made before they existed don't have them, and neither do the system objects' events, which every device stamps alike.
 - Every event carries `person`, the ID of the person who made the change. An agent acting for a person records that person. Until there is sign-in, every operation acts on the owner's behalf (see Owner in [model.md](model.md)), so every change carries the owner's ID, `person:owner`. The system objects carry no person.
 
@@ -33,14 +33,14 @@ A materializer can't refuse an event. The rules that need to look at the data ru
 
 A hybrid logical clock timestamp is the device's time in milliseconds, a counter and the device's ID. A device's timestamps never go backwards: if its clock reads earlier than the last timestamp it made or received, it keeps that timestamp's time and raises the counter. Timestamps compare by time, then counter, then device ID, so two timestamps are never equal.
 
-- Every value that an event can change keeps the timestamp of its last change: an object's name, a type's direct supertype, an object's trash mark, each order key, whether an object has a given type, and a text's words.
+- Every value that an event can change keeps the timestamp of its last change: an object's name, a type's direct supertype, an object's trash mark, each order key, whether an object has a given type, a text's words, a file's current version, its path, and when it last went from the folder.
 - A materializer applies a change only if its timestamp is later than the stored one, and otherwise skips it. Every device then ends up with the same tables, whatever order the events arrived in.
 - The comparison happens inside the SQL statement the materializer returns, so a materializer returns the same statements for the same event, whatever the tables hold. No statement uses the event's position in the history either. When a device that made changes offline syncs, LiveStore applies its events a second time, after the ones it pulled, and outside production it stops the store if the statements came out different.
 - *Example:* a laptop renames *Dune* offline in the morning, and a phone renames it in the evening. The laptop's event reaches the server last, but its timestamp is earlier, so the phone's name stays.
 - A device whose clock runs ahead can win changes it shouldn't. Nothing guards against that for now.
 - LiveStore records no time for an event, so this clock is Knowledge OS's own code.
 
-## The nine events
+## The twelve events
 
 | Event | Payload | What it does |
 |---|---|---|
@@ -53,15 +53,19 @@ A hybrid logical clock timestamp is the device's time in milliseconds, a counter
 | `v1.ObjectRestored` | `id` | brings an object back from the trash |
 | `v1.RelationMoved` | `id`, `place`, `order` | moves a value within a property's values |
 | `v1.TextSet` | `id`, `text` | sets a text's words |
+| `v1.FileVersionStarted` | `id`, `contentId`, `size`, `mediaType`, `modifiedAt` | starts a version of a file |
+| `v1.FilePlaced` | `id`, `path` | says where a file is in the watched folder |
+| `v1.FileGone` | `id` | marks a file as gone from the watched folder |
 
 ### `v1.ObjectCreated`
 
 One event creates an object together with its type and name, so no replay of the history ever passes through an object without them. *Proposed:* the payload has five shapes.
 
 ```ts
-// An object of an ordinary type, `#thing` and `#text` included.
+// An object of an ordinary type, `#thing`, `#text` and `#file` included.
 // A text's name is empty unless one is given; `v1.TextSet` in the same commit
-// gives it its words.
+// gives it its words. A file's version comes in the same commit too, in
+// `v1.FileVersionStarted`.
 { id, typeId, name }
 
 // A type. typeId is `#type`.
@@ -109,6 +113,22 @@ Sets a text's words, exactly as given. A new text gets its words from it in the 
 
 A device that runs code from before `v1.TextSet` doesn't know it. LiveStore 0.5 skips an event it has no definition for, with a warning, and goes on (its default for unknown events, read in its source), so such a device, in practice a browser tab left open across an update, shows a new text without its words until it loads the new code. Then LiveStore rebuilds its tables from the history, `TextSet` included.
 
+### `v1.FileVersionStarted`, `v1.FilePlaced` and `v1.FileGone`
+
+A file's version and its path change independently, so each has its own event (see File in [model.md](model.md)). A new file is `ObjectCreated` with type `#file` and `FileVersionStarted` in one commit, with `FilePlaced` too when the file is in the watched folder.
+
+- `FileVersionStarted` carries the whole version: `contentId` is `sha256:` and the SHA-256 of the bytes in lowercase hex, `size` the number of bytes, `mediaType` such as `application/pdf`, `modifiedAt` the file's modification time in UTC to the second, such as `2026-11-08T14:03:12Z`. The bytes themselves are not in the event: they are in the blob store on the server.
+- `FilePlaced` carries the path, relative to the watched folder, exactly as the file system gives it. It is committed when the file is first seen, when it moves, and when it comes back after it was gone.
+- `FileGone` carries nothing but the file. The path stays, as the last place the file was seen.
+
+Checked before commit: the object is a file; the version and the path follow the rules for a file; no other file is at the path; a file that is gone gets no version. The same version, the same path, or going when already gone commits nothing. The payloads check only their shape, so the rules can change without a new version.
+
+The current version is the one whose event is latest by the clock, and so is the path. A file is gone when its latest `FileGone` is later than its latest `FilePlaced`. So two timestamps are kept for the place, one for each event: the path comes from the latest placing whether or not a going followed it.
+
+`modifiedAt` is when the bytes last changed in the folder. The event's `at` is when the Lake learned of it. The two differ whenever the server was stopped, or the file is older than the watch.
+
+A device that runs code from before these events skips them, as it skips `v1.TextSet` (above): it shows a file as an object with its name and without its version or path until it loads the new code.
+
 ### `v1.RelationMoved`
 
 Gives a relation a new order key on one side. `place` is 0 or 1, and `order` is the new key for `objects[place]` among the values on the other object. Two devices can make the same key for different values; the relation's ID then breaks the tie, so every device shows the same order.
@@ -138,6 +158,10 @@ The operations are in `packages/lake/src/operations/`, one file each, named here
 | `Properties.setExpectedType`: give a property one expected type, or none | for a new type, `ObjectCreated` with type `#type` under `#thing`; a link of *expected types*; `ObjectTrashed` on the property's other *expected types* relations |
 | `Values.add` | for a new object, named as given and of the property's expected type, the events of `Objects.create`, a text's included when that type is `#text` or under it; `ObjectCreated` for a number or date that doesn't exist yet; for a new text, `ObjectCreated` with type `#text`, `ObjectTypeAdded` with its format and `TextSet`; then a link |
 | `Texts.set`: change a text's words | `TextSet` |
+| `Files.record`: record a file the Lake doesn't have | `ObjectCreated` with type `#file` and its name, the last name in its path by default; `FileVersionStarted`; `FilePlaced`, unless the file has no path. Nothing when the Lake has a file at this path with the same content |
+| `Files.newVersion`: the file's bytes, modification time or media type changed | `FileVersionStarted`. Nothing for the version it has |
+| `Files.place`: the file moved, or came back | `FilePlaced`; then `ObjectRenamed` with the last name in the new path, when the object still had the name its old path gave it. Nothing for the path it has |
+| `Files.markGone`: the file is no longer in the folder | `FileGone`. Nothing when it is gone already |
 | `Values.number`, `Values.date` | `ObjectCreated` for the number or date, if it doesn't exist yet |
 | `Relations.link` | a link |
 | `Relations.move`: reorder values | `RelationMoved` |
@@ -171,6 +195,7 @@ The events above are built from teloi's two event sets, the four additions Ruby 
 | `places` | property | `property_id`, `relation_class_id`, `place` |
 | `relation_ends` | end of a relation | `relation_id`, `place`, `object_id`, `order` |
 | `texts` | text | `id`, `text`: its words now |
+| `files` | file | `id`; its current version: `content_id`, `size`, `media_type`, `modified_at`; its place: `path`, empty for a file that was never in the folder, and `gone` |
 
 `created_at` is the timestamp of the object's earliest creation event, so lists keep creation order, the same on every device. Next to each value listed under "The clock", a table keeps the timestamp of its last change.
 
@@ -182,6 +207,7 @@ Each of these passes the checks on its own device and breaks a rule once both de
 - One device links to an object that the other device moved to the trash. Reads show the value marked as in the trash.
 - Two devices link the same two objects through the same relation class. The relation's ID is computed from its class and its two objects, so this is one relation, not a repeated value.
 - An object has two types, and each device removes a different one. Together the removals would leave no type. Both removals are stored, and reads keep the type that was removed last by the clock, so the object still shows one type. Adding a type to it on a device brings that kept type back in the same commit.
+- Two files end at one path. *For now* only the server's folder watch commits file events, so this needs two servers on one history. The folder watch's next pass keeps the one with the smaller ID at the path and marks the other as gone.
 - One device moves an empty type under `#text`, and the other gives that type to an object that isn't a text, such as a book. The book then has a type that is only for texts. It is still no text: an object is a text only when `#text` itself is one of its types, so reads show the book with that type and without words.
 
 ## Open questions

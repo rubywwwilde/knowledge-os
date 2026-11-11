@@ -9,6 +9,7 @@
     "./queries": "./src/queries/index.ts",
     "./Caller": "./src/Caller.ts",
     "./SystemObjects": "./src/SystemObjects.ts",
+    "./File": "./src/File.ts",
     "./Schema": "./src/Schema.ts",
     "./testing": "./src/testing.ts"
   },

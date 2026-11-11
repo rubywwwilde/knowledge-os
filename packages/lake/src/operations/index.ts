@@ -1,9 +1,11 @@
-// The operations: the only way to change the Lake, for the web app and MCP alike. Each checks the
-// rules against this device's tables, then commits its events in one commit, or refuses and
-// commits nothing (docs/architecture.md). One file per operation, in a folder per kind of thing.
+// The operations: the only way to change the Lake, for the web app, MCP and the folder watch
+// alike. Each checks the rules against this device's tables, then commits its events in one
+// commit, or refuses and commits nothing (docs/architecture.md). One file per operation, in a
+// folder per kind of thing.
 //
-// Exported because the web app's screen commands and the server's MCP tools call them. They need
-// a `Caller` (Caller.ts) and the Lake, which LakeStore.layer provides.
+// Exported because the web app's screen commands, the server's MCP tools and its folder watch
+// call them. They need a `Caller` (Caller.ts) and the Lake, which LakeStore.layer provides.
+export * as Files from "./Files/index.ts"
 export * as Objects from "./Objects/index.ts"
 export * as Properties from "./Properties/index.ts"
 export * as RelationClasses from "./RelationClasses/index.ts"

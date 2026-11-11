@@ -6,6 +6,8 @@ import { Schema } from "effect"
 import { fromKey, type Timestamp } from "./Hlc.ts"
 import { byKey, byOrder, compare } from "./Order.ts"
 import {
+  type FileRow,
+  files,
   objects,
   objectTypes,
   type ObjectRow,
@@ -49,6 +51,31 @@ export interface ObjectValues {
   readonly extra: ReadonlyArray<ExtraField>
 }
 
+// A file's current version and where it is in the watched folder (docs/model.md, "File").
+export interface FileState {
+  readonly id: string
+  // Null until the file's first version arrives, which only a merge can leave so.
+  readonly version: {
+    readonly contentId: string
+    readonly size: number
+    readonly mediaType: string
+    readonly modifiedAt: string
+  } | null
+  // Relative to the watched folder. Null for a file that was never in it, such as an upload.
+  readonly path: string | null
+  // Gone from the folder: `path` is then the last place it was seen.
+  readonly gone: boolean
+}
+
+const fileState = (row: FileRow): FileState => ({
+  id: row.id,
+  version: row.versionAt === ""
+    ? null
+    : { contentId: row.contentId, size: row.size, mediaType: row.mediaType, modifiedAt: row.modifiedAt },
+  path: row.path,
+  gone: row.gone
+})
+
 export interface Sibling {
   readonly relationId: string
   readonly order: string
@@ -78,7 +105,10 @@ const stampColumns = [
   ["objects", "trashedAt"],
   ["object_types", "at"],
   ["relation_ends", "orderAt"],
-  ["texts", "textAt"]
+  ["texts", "textAt"],
+  ["files", "versionAt"],
+  ["files", "placedAt"],
+  ["files", "goneAt"]
 ] as const
 const latestStampQuery = `SELECT max(at) AS at FROM (${
   stampColumns.map(([table, column]) => `SELECT max("${column}") AS at FROM "${table}"`).join(" UNION ALL ")
@@ -197,6 +227,7 @@ export const makeRead = (store: Store) => {
   const isNumberOrDate = (object: LakeObject) =>
     object.typeIds.some((typeId) => typeId === SystemTypeId.number || typeId === SystemTypeId.date)
   const isText = (object: LakeObject) => object.typeIds.includes(SystemTypeId.text)
+  const isFile = (object: LakeObject) => object.typeIds.includes(SystemTypeId.file)
   // A text's format: the one of its types that is a format (SystemObjects.ts, `formatTypeIds`).
   const formatOf = (object: LakeObject): string | undefined => object.typeIds.find((typeId) => formatTypeIds.has(typeId))
 
@@ -221,13 +252,28 @@ export const makeRead = (store: Store) => {
 
   // An individual object whose types people choose freely: one with a type that
   // `isThingType` counts. A text takes people's types too, beside `#text` and
-  // its format, which it keeps (operations/internal/types.ts).
+  // its format, which it keeps, and a file beside `#file` (operations/internal/types.ts).
   const isThing = (object: LakeObject) => object.typeIds.some(isThingType)
 
   // An individual object: an element of `#thing`, a document included. Its
   // properties work alike: it keeps an empty extra property, and its extra
   // properties are placed by records on it.
   const isIndividual = (object: LakeObject) => hasTypeUnder(object, SystemTypeId.thing)
+
+  // A file's current version and place; undefined when the object isn't a file, or is one that
+  // no file event has reached yet.
+  const fileOf = (id: string): FileState | undefined => {
+    const row = store.query(files.where({ id }).first())
+    return row === undefined ? undefined : fileState(row)
+  }
+
+  // Every file, in no order, trash included: the folder watch keeps following a file whose
+  // object is in the trash.
+  const allFiles = (): Array<FileState> => store.query(files).map(fileState)
+
+  // The files now at exactly this path, compared as strings.
+  const filesAt = (path: string): Array<FileState> =>
+    store.query(files.where({ path, gone: false })).map(fileState)
 
   // A relation class's two properties, by place.
   const placesOf = (relationClassId: string): Array<string> =>
@@ -447,6 +493,10 @@ export const makeRead = (store: Store) => {
     isProperty,
     isNumberOrDate,
     isText,
+    isFile,
+    fileOf,
+    allFiles,
+    filesAt,
     formatOf,
     isThingType,
     isTextType,

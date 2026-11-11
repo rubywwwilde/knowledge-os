@@ -4,6 +4,8 @@
 // A text keeps `#text` and gets the type in place of its own types; `#thing` or `#text` leaves it
 // with none of its own. With a format, a text gets that format in place of the one it has, and
 // keeps its own types: a text's format is a type of it (docs/model.md, "Format").
+//
+// A file keeps `#file` the same way; `#thing` or `#file` leaves it with no type of its own.
 import { Effect } from "effect"
 import { draft, type LakeService } from "../../Lake.ts"
 import { formatTypeIds, SystemTypeId } from "../../SystemObjects.ts"
@@ -24,7 +26,9 @@ export const setType = operation("Objects.setType", Effect.fnUntraced(function*(
   }
   const object = yield* require(read, input.id)
   yield* requireThing(read, object)
-  const type = yield* requireOpenType(read, input.typeId, "an object's type", object.id)
+  // No other object gets `#file`, so it names a type here only for a file, which has it already.
+  const typeId = read.isFile(object) && input.typeId === SystemTypeId.file ? SystemTypeId.thing : input.typeId
+  const type = yield* requireOpenType(read, typeId, "an object's type", object.id)
   yield* requireTypeFits(read, object, type)
   const fixed = fixedTypes(read, object)
   const add = object.typeIds.includes(type.id) || (fixed.length > 0 && type.id === SystemTypeId.thing) ? [] : [type.id]

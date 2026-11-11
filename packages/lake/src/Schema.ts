@@ -114,6 +114,38 @@ export const texts = State.SQLite.table({
   }
 })
 
+// A file's current version and where it is in the watched folder (docs/model.md, "File"): two
+// values that change independently, each with its own timestamp. Earlier versions and paths are
+// in the history.
+//
+// The version: `contentId` is `sha256:` and the hash of its bytes, `size` the number of bytes,
+// `modifiedAt` the file's modification time as the file system reported it, in UTC to the second.
+// `versionAt` is empty while no version has arrived.
+//
+// The place: `path` is relative to the watched folder, null for a file that was never in it,
+// such as an upload. `gone` says the file is no longer at `path`, which stays as the last place
+// it was seen. `placedAt` is the time of the latest placing and `goneAt` of the latest going,
+// each empty while there is none: the file is gone when it went after it was last placed. Two
+// timestamps, because the path comes from the latest placing whether or not a going followed.
+export const files = State.SQLite.table({
+  name: "files",
+  columns: {
+    id: State.SQLite.text({ primaryKey: true }),
+    contentId: State.SQLite.text(),
+    size: State.SQLite.integer(),
+    mediaType: State.SQLite.text(),
+    modifiedAt: State.SQLite.text(),
+    versionAt: State.SQLite.text(),
+    path: State.SQLite.text({ nullable: true }),
+    gone: State.SQLite.boolean({ default: false }),
+    placedAt: State.SQLite.text(),
+    goneAt: State.SQLite.text()
+  },
+  // Recording a file looks for the file already at its path.
+  indexes: [{ name: "files_by_path", columns: ["path"] }]
+})
+export type FileRow = State.SQLite.FromTable.RowDecoded<typeof files>
+
 // The order key of the type an object is created with. The first key a
 // fractional index gives out, so later types can go before or after it.
 const firstOrder = "a0"
@@ -234,7 +266,24 @@ export const events = {
     schema: withMeta({ id: Schema.String, place: Schema.Literals([0, 1]), order: Schema.String })
   }),
   // Sets a text's text. The rules for a text (Text.ts) run in the operations, not here.
-  textSet: Events.synced({ name: "v1.TextSet", schema: withMeta({ id: Schema.String, text: Schema.String }) })
+  textSet: Events.synced({ name: "v1.TextSet", schema: withMeta({ id: Schema.String, text: Schema.String }) }),
+  // A version of a file starts: its bytes changed, or the file was first seen. The rules for a
+  // version (File.ts) run in the operations, not here.
+  fileVersionStarted: Events.synced({
+    name: "v1.FileVersionStarted",
+    schema: withMeta({
+      id: Schema.String,
+      contentId: Schema.String,
+      size: Schema.Int,
+      mediaType: Schema.String,
+      modifiedAt: Schema.String
+    })
+  }),
+  // The file is at `path` in the watched folder: it was first seen there, moved there, or came
+  // back after it was gone.
+  filePlaced: Events.synced({ name: "v1.FilePlaced", schema: withMeta({ id: Schema.String, path: Schema.String }) }),
+  // The file is gone from the watched folder. Its object, its last path and its versions stay.
+  fileGone: Events.synced({ name: "v1.FileGone", schema: withMeta({ id: Schema.String }) })
 }
 
 const isTypeCreated = Schema.is(TypeCreated)
@@ -342,6 +391,55 @@ const setText = (id: string, text: string, at: string) =>
     { id, text, at }
   )
 
+// The columns of `files`, and the row a file gets from the first event about it. A later event
+// about the other value fills its own columns.
+const fileColumns = "id, contentId, size, mediaType, modifiedAt, versionAt, path, gone, placedAt, goneAt"
+const fileExists = "WHERE EXISTS (SELECT 1 FROM objects WHERE id = $id)"
+
+// Starts a version of a file that exists, when it is later than the stored one.
+const startVersion = (
+  version: { id: string; contentId: string; size: number; mediaType: string; modifiedAt: string },
+  at: string
+) =>
+  statement(
+    "files",
+    `INSERT INTO files (${fileColumns})
+    SELECT $id, $contentId, $size, $mediaType, $modifiedAt, $at, NULL, 0, '', '' ${fileExists}
+    ON CONFLICT (id) DO UPDATE SET
+      contentId = iif(excluded.versionAt > versionAt, excluded.contentId, contentId),
+      size = iif(excluded.versionAt > versionAt, excluded.size, size),
+      mediaType = iif(excluded.versionAt > versionAt, excluded.mediaType, mediaType),
+      modifiedAt = iif(excluded.versionAt > versionAt, excluded.modifiedAt, modifiedAt),
+      versionAt = max(versionAt, excluded.versionAt)`,
+    { ...version, at }
+  )
+
+// Places a file that exists at `path`, when the placing is later than the stored one. The file
+// is in the folder again unless it went after this.
+const placeFile = (id: string, path: string, at: string) =>
+  statement(
+    "files",
+    `INSERT INTO files (${fileColumns})
+    SELECT $id, '', 0, '', '', '', $path, 0, $at, '' ${fileExists}
+    ON CONFLICT (id) DO UPDATE SET
+      path = iif(excluded.placedAt > placedAt, excluded.path, path),
+      gone = goneAt > max(placedAt, excluded.placedAt),
+      placedAt = max(placedAt, excluded.placedAt)`,
+    { id, path, at }
+  )
+
+// Marks a file that exists as gone from its path, which stays, unless it was placed after this.
+const markFileGone = (id: string, at: string) =>
+  statement(
+    "files",
+    `INSERT INTO files (${fileColumns})
+    SELECT $id, '', 0, '', '', '', NULL, 1, '', $at ${fileExists}
+    ON CONFLICT (id) DO UPDATE SET
+      gone = max(goneAt, excluded.goneAt) > placedAt,
+      goneAt = max(goneAt, excluded.goneAt)`,
+    { id, at }
+  )
+
 // Moves the object to the trash, or out of it.
 const setTrashed = (id: string, trashed: boolean, at: string) =>
   statement("objects", `UPDATE objects SET trashed = $trashed, trashedAt = $at WHERE id = $id AND $at > trashedAt`, {
@@ -411,10 +509,14 @@ const materializers = State.SQLite.materializers(events, {
       order,
       at: key(at)
     }),
-  "v1.TextSet": ({ at, id, text }) => setText(id, text, key(at))
+  "v1.TextSet": ({ at, id, text }) => setText(id, text, key(at)),
+  "v1.FileVersionStarted": ({ at, contentId, id, mediaType, modifiedAt, size }) =>
+    startVersion({ id, contentId, size, mediaType, modifiedAt }, key(at)),
+  "v1.FilePlaced": ({ at, id, path }) => placeFile(id, path, key(at)),
+  "v1.FileGone": ({ at, id }) => markFileGone(id, key(at))
 })
 
-export const tables = { objects, objectTypes, places, relationEnds, texts }
+export const tables = { objects, objectTypes, places, relationEnds, texts, files }
 
 // The Lake's schema with more tables beside its own: the web app adds the client documents that
 // hold what its screen shows (apps/web/src/screen/tables.ts). They are client-only, so the
