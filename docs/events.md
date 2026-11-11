@@ -136,7 +136,7 @@ The operations are in `packages/lake/src/operations/`, one file each, named here
 | `Values.remove` on a *fields* relation: remove a property from a type | `ObjectTrashed` on the relation |
 | `Properties.moveExtra`: reorder an object's extra properties | a link of *fields* for each extra property of the object without one, at its current position, then `RelationMoved` on the moved property's record |
 | `Properties.setExpectedType`: give a property one expected type, or none | for a new type, `ObjectCreated` with type `#type` under `#thing`; a link of *expected types*; `ObjectTrashed` on the property's other *expected types* relations |
-| `Values.add` | `ObjectCreated` for a new object, named as given and of the property's expected type, or for a number or date that doesn't exist yet; for a new text, `ObjectCreated` with type `#text`, `ObjectTypeAdded` with its format and `TextSet`; then a link |
+| `Values.add` | for a new object, named as given and of the property's expected type, the events of `Objects.create`, a text's included when that type is `#text` or under it; `ObjectCreated` for a number or date that doesn't exist yet; for a new text, `ObjectCreated` with type `#text`, `ObjectTypeAdded` with its format and `TextSet`; then a link |
 | `Texts.set`: change a text's words | `TextSet` |
 | `Values.number`, `Values.date` | `ObjectCreated` for the number or date, if it doesn't exist yet |
 | `Relations.link` | a link |

@@ -260,7 +260,7 @@ The app uses the one word for the property in the schema and for the property as
 
 **Inline creation.** Inline creation is creating a property or an object while filling in a value.
 
-- In the web app, typing a new property name, or a new name in a property's picker, creates it on the spot. *Open question:* which type a new object made this way gets when its property has several expected types or none.
+- In the web app, typing a new property name, or a new name in a property's picker, creates it on the spot. A new object made this way gets the property's expected type. When that type is under `#text`, such as `#notes`, the new object is a text in `#plaintext` with the name typed and empty words, as "New object" in that type's table makes. *Open question:* which type a new object made this way gets when its property has several expected types or none.
 - Over MCP, there is no inline creation: the property or object must already exist, otherwise the call fails and the error lists what exists. Agents create these with separate tools, and each creation is recorded. This way an agent's typo can't quietly grow the schema.
 
 ## Changes

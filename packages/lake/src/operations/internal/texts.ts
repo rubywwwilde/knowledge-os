@@ -7,7 +7,7 @@ import { keyAfter } from "../../Order.ts"
 import type { LakeObject, Read } from "../../Read.ts"
 import { formatTypeIds, SystemTypeId } from "../../SystemObjects.ts"
 import { Text } from "../../Text.ts"
-import { label, require } from "./checks.ts"
+import { label, require, tag } from "./checks.ts"
 import { typeAdded } from "./types.ts"
 
 // The text, checked against the rules for texts (Text.ts). The refusal never repeats the text.
@@ -57,6 +57,35 @@ export const textCreated = (id: string, formatId: string, text: string, name = "
   draft("v1.ObjectTypeAdded", { id, typeId: formatId, order: formatOrder }),
   draft("v1.TextSet", { id, text })
 ]
+
+// The events that create an individual object of a type the caller has checked
+// (checks.ts, `requireOpenType`), with its name. With `#text` or a type under it the object is a
+// text: it gets `#text`, the format named and the type, and its words start empty (docs/model.md,
+// "Text"). Any other type takes no format. Objects.create and a new object made as a value
+// (values.ts) both make an object this way, so a note is the same however it is made.
+export const individualCreated = Effect.fnUntraced(function*(
+  read: Read,
+  id: string,
+  type: LakeObject,
+  name: string,
+  formatId: string | undefined
+) {
+  if (!read.isTextType(type.id)) return [draft("v1.ObjectCreated", { id, typeId: type.id, name })]
+  if (formatId === undefined) {
+    return yield* new ChangeRefused({
+      id: type.id,
+      message: `${tag(type)} makes the new object a text, and a text needs a format: name one.`
+    })
+  }
+  yield* requireFormat(read, formatId, type.id)
+  return [
+    ...textCreated(id, formatId, "", name),
+    // `#text` itself is on every text already.
+    ...(type.id === SystemTypeId.text
+      ? []
+      : [draft("v1.ObjectTypeAdded", { id, typeId: type.id, order: keyAfter(formatOrder) })])
+  ]
+})
 
 // A new text's ID and the events that create it, without a name, after checking the text and its
 // format.

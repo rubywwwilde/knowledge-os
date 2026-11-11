@@ -350,7 +350,14 @@ export function FieldValues(props: {
         detail: () => <ObjectTypeMark typeIds={object.typeIds} />,
         command: add({ objectId: object.id })
       })),
-      { key: "create", label: `Create “${text}”`, fallback: true, command: add({ newObject: text }) }
+      // When the field expects a type of texts, such as #notes, the new object is a text, and one
+      // made here is plain text, as in that type's table.
+      {
+        key: "create",
+        label: `Create “${text}”`,
+        fallback: true,
+        command: add({ newObject: text, formatId: SystemTypeId.plaintext })
+      }
     ]
   }
   const placeholder = () =>

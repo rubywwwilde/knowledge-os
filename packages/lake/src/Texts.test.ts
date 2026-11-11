@@ -181,6 +181,32 @@ describe("Texts", () => {
       yield* refusal(Objects.create({ typeId: SystemTypeId.document, formatId: SystemTypeId.plaintext }))
     })))
 
+  it.live("a new object made as a value of a property that expects a type under #text is a text", () =>
+    inMemory(Effect.gen(function*() {
+      const dune = yield* Objects.create({ name: "Dune" })
+      const notes = yield* Types.create({ name: "notes", supertypeId: SystemTypeId.text })
+      const { property } = yield* Properties.create({ id: dune.id, name: "Notes", expectedTypeIds: [notes.id] })
+      // As Objects.create: the note needs a format, and gets its name, #notes and empty words.
+      const refused = yield* refusal(Values.add({ id: dune.id, propertyId: property.id, value: { newObject: "Thoughts" } }))
+      assert.include(refused.message, "needs a format")
+      const { value: note } = yield* Values.add({
+        id: dune.id,
+        propertyId: property.id,
+        value: { newObject: " Thoughts ", formatId: SystemTypeId.plaintext }
+      })
+      assert.deepStrictEqual(note.typeIds, [SystemTypeId.text, SystemTypeId.plaintext, notes.id])
+      assert.strictEqual(note.name, "Thoughts")
+      assert.strictEqual(note.text, "")
+      // A property that expects any other type takes the format in case and makes no text.
+      const { property: author } = yield* Properties.create({ id: dune.id, name: "Author" })
+      const { value: frank } = yield* Values.add({
+        id: dune.id,
+        propertyId: author.id,
+        value: { newObject: "Frank Herbert", formatId: SystemTypeId.plaintext }
+      })
+      assert.deepStrictEqual(frank.typeIds, [SystemTypeId.thing])
+    })))
+
   it.live("a type under #text is only for texts", () =>
     inMemory(Effect.gen(function*() {
       const dune = yield* Objects.create({ name: "Dune" })
