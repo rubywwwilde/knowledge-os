@@ -24,7 +24,7 @@ The server runs its TypeScript directly with Node, without a build step. Only th
 | Variable | What it is | Example |
 |---|---|---|
 | `PORT` | The port on `127.0.0.1` | `8100` |
-| `DATA_DIR` | The sync history and the server's copy of the Lake | `/Users/<user>/Library/Application Support/Knowledge OS` |
+| `DATA_DIR` | The sync history, the server's copy of the Lake and its list of the folders it has watched | `/Users/<user>/Library/Application Support/Knowledge OS` |
 | `WEB_DIR` | The build of the web app | `/Users/<user>/Applications/knowledge-os/apps/web/dist` |
 | `ALLOWED_HOST` | The name the other devices use, without `https://` | `knowledge.example.com` |
 | `WATCH_DIR` | The watched folder. Unset, the server watches nothing | `/Users/<user>/Documents/Library` |
@@ -132,7 +132,15 @@ Add `WATCH_DIR`, and `BLOB_DIR` if the bytes should be elsewhere than `DATA_DIR`
 - The blob store holds a copy of every version of every file, and nothing is deleted from it, so it grows to at least the size of the watched folder. On the same APFS disk as the folder a copy takes no room until the file changes. On another disk it takes the file's size.
 - Neither `DATA_DIR` nor the blob store can be inside the watched folder. The server refuses to start, and the log says why.
 - Back up the blob store together with `DATA_DIR`: the Lake names a file's bytes by their hash, and the bytes of earlier versions are nowhere else.
-- macOS lets a program read Desktop, Documents, Downloads, iCloud Drive or a removable disk only with the user's permission. If the log says `Folder watch can't read the watched folder ...: The server isn't allowed to read it.`, give the `node` binary named in the plist Full Disk Access in System Settings › Privacy & Security, then stop and load the agent again. Until then the server changes nothing in the Lake and tries again every minute.
+- The watched folder is an object in the Lake, under `#folder`, and every file is in it. The server remembers which object stands for which folder in `watched-folders.json` in `DATA_DIR`. Another folder in `WATCH_DIR` becomes another object, and the files of the first stay in the Lake as they were.
+- A folder you rename or move on the same disk stays the same folder once `WATCH_DIR` names its new path. The log says which folder the server took it for: `the server hasn't watched ... before. It is a new folder in the Lake.`, `the folder that was at ... is at ... now.` or `another directory is at ... than when the server last watched it.`
+- A folder copied or moved to another disk would be taken for a new folder, and every file recorded a second time. To keep it the same folder, stop the server, change the folder's `path` in `watched-folders.json` to the new one, set `WATCH_DIR` to it, and start the server.
+- Don't delete `watched-folders.json`. When it doesn't name a folder the Lake has files in, the server makes no pass, and the log names each such folder with its ID: `Folder watch made no pass over the watched folder ...: The server's list of the folders it has watched, ..., doesn't name "Library" (<id>), which the Lake has files in.` If the list is lost or damaged, take it from a backup of `DATA_DIR`, or write it again: one entry for each folder the log names, with that ID as `folderId`, the folder's path, and `null` for `directory`.
+
+  ```json
+  { "folders": [{ "folderId": "<id>", "path": "/Users/<user>/Documents/Library", "directory": null }] }
+  ```
+- macOS lets a program read Desktop, Documents, Downloads, iCloud Drive or a removable disk only with the user's permission. If the log says `Folder watch made no pass over the watched folder ...: The server isn't allowed to read it.`, give the `node` binary named in the plist Full Disk Access in System Settings › Privacy & Security, then stop and load the agent again. Until then the server changes nothing in the Lake and tries again every minute.
 
 After the first start the log has one line such as `Folder watch: 1204 files in the folder; 1204 new, 0 moved or back, 0 new versions, 0 gone, 2 not read.`, followed by one line for each path it couldn't read, with the reason. A later pass writes its line only when it changed something or when the list of what it couldn't read changed.
 

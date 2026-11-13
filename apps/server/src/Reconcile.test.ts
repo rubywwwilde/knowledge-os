@@ -18,10 +18,11 @@ const inFolder = (path: string, digit: string | Version): Entry => ({
   path,
   version: typeof digit === "string" ? version(digit) : digit
 })
-// A file the Lake has, with its path as its ID.
+// A file the Lake has in the folder, with its path as its ID.
 const inLake = (path: string, digit: string | Version, more: Partial<FileFacts> = {}): FileFacts => ({
   id: path,
   version: typeof digit === "string" ? version(digit) : digit,
+  folderId: "folder",
   path,
   gone: false,
   mediaType: "text/markdown",
@@ -55,6 +56,7 @@ describe("What changed in the watched folder", () => {
     const upload: FileFacts = {
       id: "upload",
       version: version("a"),
+      folderId: null,
       path: null,
       gone: false,
       mediaType: "application/octet-stream"

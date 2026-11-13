@@ -1,7 +1,8 @@
-// What changed in the watched folder: compares the files the Lake has with the files that are in
-// the folder now, and says which operations bring the Lake up to date (docs/model.md, "Folder
-// watch"). It reads no disk and changes nothing, so every case can be tested with plain values;
-// FolderWatch.ts lists the folder before and applies the changes after.
+// What changed in the watched folder: compares the files the Lake has in this folder with the
+// files that are in it now, and says which operations bring the Lake up to date (docs/model.md,
+// "Folder watch"). It reads no disk and changes nothing, so every case can be tested with plain
+// values; FolderWatch.ts lists the folder before and applies the changes after. It is given only
+// the files of one folder, so the files of another are never compared with these.
 //
 // Each file in the folder is the first of these that fits:
 //
@@ -42,7 +43,8 @@ export type Change =
   | { readonly _tag: "NewVersion"; readonly id: string; readonly version: Version }
   | { readonly _tag: "MarkGone"; readonly id: string }
 
-// A file the Lake has that is or was in the folder: uploads have no path and are left alone.
+// A file the Lake has that is or was in the folder. Every file of a folder has a path; the type
+// says so here.
 type WithPath = FileFacts & { readonly path: string }
 
 // Two paths with the same key name the same file on a volume that compares names without regard

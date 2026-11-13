@@ -1,5 +1,6 @@
-// The folder watch on a real folder: what a pass records, and what it does after files move,
-// change and go (MAR-153). Reconcile.test.ts covers the cases of the comparison itself.
+// The folder watch on a real folder: what a pass records, what it does after files move, change
+// and go (MAR-153), and which folder of the Lake it takes the folder for (MAR-181).
+// Reconcile.test.ts covers the cases of the comparison itself.
 import { NodeCrypto, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { contentId } from "@knowledge-os/lake/File"
@@ -8,25 +9,51 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { Reads } from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { inMemory, type Provided, unchanged } from "@knowledge-os/lake/testing"
-import { type Crypto, Duration, Effect, FileSystem, Layer, Path } from "effect"
+import { type Crypto, Duration, Effect, FileSystem, Layer, Logger, Path } from "effect"
 import { createHash } from "node:crypto"
+import { statSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { BlobStore } from "./BlobStore.ts"
 import * as FolderWatch from "./FolderWatch.ts"
 import { eventually } from "./testing.ts"
+import { recognise, type Watched, WatchedFolders } from "./WatchedFolders.ts"
 
 const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)
 
-type Needs = Provided | BlobStore | Crypto.Crypto | FileSystem.FileSystem | Path.Path
+type Needs = Provided | BlobStore | WatchedFolders | Crypto.Crypto | FileSystem.FileSystem | Path.Path
 
-// A test with an empty folder to watch, an empty blob store and an empty Lake.
-const withFolder = <E>(name: string, body: (root: string) => Effect.Effect<void, E, Needs>) =>
-  it.live(name, () =>
+// A test with an empty folder to watch, an empty blob store, an empty Lake, and a server that
+// has watched no folder yet. `list` is the file with the server's list of watched folders.
+const withFolderOn = (test: ReturnType<typeof it.live.skipIf>) =>
+<E>(name: string, body: (root: string, list: string) => Effect.Effect<void, E, Needs>) =>
+  test(name, () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped())
       const blobs = yield* fs.makeTempDirectoryScoped()
-      yield* inMemory(body(root).pipe(Effect.provide(BlobStore.layer(blobs).pipe(Layer.provideMerge(services)))))
+      const list = `${yield* fs.makeTempDirectoryScoped()}/watched-folders.json`
+      const server = Layer.mergeAll(BlobStore.layer(blobs), WatchedFolders.layer(list)).pipe(Layer.provideMerge(services))
+      yield* inMemory(body(root, list).pipe(Effect.provide(server)))
     }).pipe(Effect.scoped, Effect.provide(services)), 60_000)
+
+const withFolder = withFolderOn(it.live)
+// Where the file system gives a directory no creation time, only its path tells a folder
+// (WatchedFolders.ts), so a renamed folder can't be known again: these tests are skipped there.
+const withRenamedFolder = withFolderOn(it.live.skipIf(statSync(tmpdir(), { bigint: true }).birthtimeNs === 0n))
+
+// What a pass wrote to the server's log, beside its result.
+const logged = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+  const lines: Array<string> = []
+  const collector = Logger.make((options) => lines.push(String(options.message)))
+  return Effect.map(Effect.provide(effect, Logger.layer([collector])), (result) => ({ result, lines }))
+}
+
+// The server's list of watched folders, as it is in its file.
+const listIn = Effect.fnUntraced(function*(list: string) {
+  const fs = yield* FileSystem.FileSystem
+  const read: { readonly folders: ReadonlyArray<Watched> } = JSON.parse(yield* fs.readFileString(list))
+  return read.folders
+})
 
 const write = Effect.fnUntraced(function*(root: string, file: string, text: string) {
   const fs = yield* FileSystem.FileSystem
@@ -44,9 +71,15 @@ const move = Effect.fnUntraced(function*(root: string, from: string, to: string)
 
 const sha256 = (text: string) => contentId(createHash("sha256").update(text).digest("hex"))
 
-const files = LakeStore.use((store) => Effect.sync(() => store.run(Queries.files)))
-// The file the Lake has in the folder at this path.
+// Every file the Lake has, in whichever folder.
+const files = Effect.gen(function*() {
+  const store = yield* LakeStore
+  return (yield* Reads.elementsOf(SystemTypeId.file)).flatMap((object) => store.run(Queries.file, object.id) ?? [])
+})
+// The file the Lake has in a folder at this path.
 const at = (path: string) => Effect.map(files, (all) => all.find((file) => file.path === path && !file.gone))
+// The folders the Lake has, in the order they were recorded.
+const folders = Reads.elementsOf(SystemTypeId.folder)
 
 // The bytes the blob store has for a content, read as any program would read them.
 const blob = Effect.fnUntraced(function*(id: string) {
@@ -83,6 +116,11 @@ describe("The folder watch", () => {
       const object = yield* Reads.get(notes?.id ?? "")
       assert.strictEqual(object.name, "notes.md")
       assert.deepStrictEqual(object.typeIds, [SystemTypeId.file])
+      // The folder is an object too, named as on the disk, and every file is in it.
+      const [folder, ...others] = yield* folders
+      assert.strictEqual(folder?.name, (yield* Path.Path).basename(root))
+      assert.deepStrictEqual(others, [])
+      assert.isTrue((yield* files).every((file) => file.folderId === folder?.id))
       // The path is relative to the folder, with the name exactly as the file system has it.
       const book = yield* at(`books/sci-fi/${dune}`)
       assert.strictEqual(book?.mediaType, "application/epub+zip")
@@ -215,6 +253,167 @@ describe("The folder watch", () => {
       assert.isDefined(yield* at("notes.md"))
     }))
 
+  withFolder("takes another folder for another object, and leaves the files of the first as they are", (parent, list) =>
+    Effect.gen(function*() {
+      const [archive, inbox] = [`${parent}/Archive`, `${parent}/Inbox`]
+      yield* write(archive, "notes/a.md", "in the archive")
+      yield* write(archive, "only-here.md", "only in the archive")
+      yield* write(inbox, "notes/a.md", "in the inbox")
+      yield* FolderWatch.pass(archive)
+      const before = yield* files
+
+      // As when WATCH_DIR names another folder: the same path there is another file, and nothing
+      // of the first folder is gone or gets a version.
+      const result = yield* FolderWatch.pass(inbox)
+      assert.deepStrictEqual(result, { inFolder: 1, recorded: 1, moved: 0, newVersions: 0, gone: 0, notRead: [] })
+      assert.deepStrictEqual((yield* folders).map((folder) => folder.name), ["Archive", "Inbox"])
+      const [first, second] = (yield* folders).map((folder) => folder.id)
+      const after = yield* files
+      assert.deepStrictEqual(after.filter((file) => file.folderId === first), before)
+      assert.deepStrictEqual(
+        after.filter((file) => file.folderId === second).map((file) => [file.path, file.version?.contentId]),
+        [["notes/a.md", sha256("in the inbox")]]
+      )
+
+      // Back at the first folder, and again at the second: each is the folder it was. The list
+      // keeps the folders in the order they were last watched.
+      yield* unchanged(FolderWatch.pass(inbox))
+      yield* unchanged(FolderWatch.pass(archive))
+      assert.deepStrictEqual((yield* listIn(list)).map((entry) => entry.folderId), [second, first])
+      yield* unchanged(FolderWatch.pass(inbox))
+      assert.deepStrictEqual((yield* listIn(list)).map((entry) => entry.folderId), [first, second])
+    }))
+
+  withRenamedFolder("knows a folder again when it is renamed, even onto the path another folder had", (parent, list) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const [archive, inbox] = [`${parent}/Archive`, `${parent}/Inbox`]
+      yield* write(archive, "notes/a.md", "in the archive")
+      yield* write(inbox, "notes/a.md", "in the inbox")
+      yield* FolderWatch.pass(archive)
+      yield* FolderWatch.pass(inbox)
+      const before = yield* files
+
+      // The same directory at another path: the same folder, with the same files. The object keeps
+      // the name it had. A list that can't be written fails this pass too.
+      yield* fs.rename(archive, `${parent}/Old archive`)
+      yield* fs.makeDirectory(`${list}.new`)
+      const error = yield* unchanged(Effect.flip(FolderWatch.pass(`${parent}/Old archive`)))
+      assert.include(error.reason, "can't be written")
+      yield* fs.remove(`${list}.new`, { recursive: true })
+      const renamed = yield* unchanged(logged(FolderWatch.pass(`${parent}/Old archive`)))
+      assert.include(renamed.lines.join("\n"), `is at ${parent}/Old archive now`)
+      // Now at the path the other folder had: still itself, so its files aren't taken for new
+      // versions of the other folder's files.
+      yield* fs.remove(inbox, { recursive: true })
+      yield* fs.rename(`${parent}/Old archive`, inbox)
+      yield* unchanged(FolderWatch.pass(inbox))
+      yield* unchanged(FolderWatch.pass(inbox))
+      assert.deepStrictEqual((yield* folders).map((folder) => folder.name), ["Archive", "Inbox"])
+      assert.deepStrictEqual(yield* files, before)
+
+      // Two folders were at this path, and the renamed one was there last. Another directory
+      // there now is taken for that one: its file becomes that folder's file.
+      yield* fs.remove(inbox, { recursive: true })
+      yield* write(inbox, "notes/a.md", "restored")
+      yield* FolderWatch.pass(inbox)
+      const [first] = yield* folders
+      assert.deepStrictEqual(
+        (yield* files).filter((file) => file.version?.contentId === sha256("restored")).map((file) => file.folderId),
+        [first?.id ?? null]
+      )
+    }))
+
+  withFolder("takes another directory at a watched path for the same folder, as one restored from a backup", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const root = `${parent}/Archive`
+      yield* write(root, "notes.md", "# Notes")
+      yield* write(root, "old.md", "old")
+      yield* FolderWatch.pass(root)
+      const notes = yield* at("notes.md")
+
+      yield* fs.remove(root, { recursive: true })
+      yield* write(root, "notes.md", "# Notes")
+      yield* write(root, "old.md", "old, edited")
+      const { lines, result } = yield* logged(FolderWatch.pass(root))
+      assert.deepStrictEqual(result, { inFolder: 2, recorded: 0, moved: 0, newVersions: 1, gone: 0, notRead: [] })
+      // The log says so: it may be another folder put in its place.
+      assert.include(lines.join("\n"), `another directory is at ${root}`)
+      assert.strictEqual((yield* folders).length, 1)
+      assert.strictEqual((yield* at("notes.md"))?.id, notes?.id)
+    }))
+
+  withFolder("makes no pass when its list of watched folders can't be read, is lost, or is behind the Lake", (root, list) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      yield* write(root, "notes.md", "# Notes")
+      yield* FolderWatch.pass(root)
+      const [folder] = yield* folders
+      const names = `doesn't name ${JSON.stringify(folder?.name)} (${folder?.id}), which the Lake has files in`
+      // Without the list the folder would be taken for a new one, and its file recorded again.
+      yield* fs.writeFileString(list, "not the list")
+      const damaged = yield* unchanged(Effect.flip(FolderWatch.pass(root)))
+      assert.include(damaged.reason, "can't be read")
+      yield* fs.remove(list)
+      assert.include((yield* unchanged(Effect.flip(FolderWatch.pass(root)))).reason, names)
+      // As after a power cut that lost the list's last writing.
+      yield* fs.writeFileString(list, JSON.stringify({ folders: [] }))
+      assert.include((yield* unchanged(Effect.flip(FolderWatch.pass(root)))).reason, names)
+      // Written again by hand, with the ID of something that is no folder: it stays as written,
+      // for whoever wrote it to put right.
+      const notes = yield* at("notes.md")
+      const wrong = JSON.stringify({ folders: [{ folderId: notes?.id, path: root, directory: null }] })
+      yield* fs.writeFileString(list, wrong)
+      assert.include((yield* unchanged(Effect.flip(FolderWatch.pass(root)))).reason, names)
+      assert.strictEqual(yield* fs.readFileString(list), wrong)
+    }))
+
+  withFolder("takes a list written by hand, however the folder's path is spelled in it", (parent, list) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const root = `${parent}/Archive`
+      yield* write(root, "notes.md", "# Notes")
+      yield* FolderWatch.pass(root)
+      const [folder] = yield* folders
+      yield* fs.symlink(root, `${parent}/link`)
+      // With a slash at its end, and through a link.
+      for (const path of [`${root}/`, `${parent}/link`]) {
+        yield* fs.writeFileString(list, JSON.stringify({ folders: [{ folderId: folder?.id, path, directory: null }] }))
+        yield* unchanged(FolderWatch.pass(root))
+        assert.strictEqual((yield* folders).length, 1)
+      }
+      // The folder watched through the link is the same folder too.
+      yield* unchanged(FolderWatch.pass(`${parent}/link`))
+    }))
+
+  withFolder("records no folder when its list of watched folders can't be written", (root, list) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      yield* write(root, "notes.md", "# Notes")
+      // Something is in the way of the file the list is written to first.
+      yield* fs.makeDirectory(`${list}.new`)
+      const error = yield* unchanged(Effect.flip(FolderWatch.pass(root)))
+      assert.include(error.reason, "can't be written")
+      // Once it can be written, the folder is recorded once.
+      yield* fs.remove(`${list}.new`, { recursive: true })
+      yield* FolderWatch.pass(root)
+      assert.strictEqual((yield* folders).length, 1)
+    }))
+
+  withFolder("forgets a folder the Lake no longer has, as after its history was replaced", (root, list) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      yield* write(root, "notes.md", "# Notes")
+      const gone: Watched = { folderId: "0199e3a2-7c4b-7f3e-9a1d-2b5c8e4f6a10", path: root, directory: null }
+      yield* fs.writeFileString(list, JSON.stringify({ folders: [gone] }))
+      const result = yield* FolderWatch.pass(root)
+      assert.strictEqual(result.recorded, 1)
+      const [folder] = yield* folders
+      assert.include(yield* fs.readFileString(list), folder?.id ?? "no folder")
+      assert.notInclude(yield* fs.readFileString(list), gone.folderId)
+    }))
+
   withFolder("catches up when it starts, and again after each change in the folder", (root) =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
@@ -237,4 +436,39 @@ describe("The folder watch", () => {
       const error = yield* Effect.flip(Layer.build(FolderWatch.layer(root).pipe(Layer.provide(inside))))
       assert.include(String(error), "blob store is inside the watched folder")
     }).pipe(Effect.scoped))
+})
+
+describe("The folder the server takes a folder for", () => {
+  const archive: Watched = { folderId: "archive", path: "/disk/Archive", directory: "12@1700000000000000000" }
+  const inbox: Watched = { folderId: "inbox", path: "/disk/Inbox", directory: "13@1700000000000000001" }
+  const known = [archive, inbox]
+
+  it("is the one that is the same directory, at its path or another", () => {
+    assert.strictEqual(recognise(known, { path: "/disk/Inbox", directory: inbox.directory }), inbox)
+    assert.strictEqual(recognise(known, { path: "/disk/Old archive", directory: archive.directory }), archive)
+    // The path as someone typed it in another case of its letters.
+    assert.strictEqual(recognise(known, { path: "/disk/archive", directory: archive.directory }), archive)
+    // The directory decides before the path does: renamed onto the path another folder had.
+    assert.strictEqual(recognise(known, { path: "/disk/Inbox", directory: archive.directory }), archive)
+  })
+
+  it("or the one it watched at this path last, when another directory is there now", () => {
+    // Restored from a backup, or another folder put in its place: the two look the same.
+    const restored = { path: "/disk/Inbox", directory: "99@1800000000000000000" }
+    assert.strictEqual(recognise(known, restored), inbox)
+    // Of two that were at this path, the one that was there last.
+    const moved: Watched = { ...archive, path: "/disk/Inbox" }
+    assert.strictEqual(recognise([inbox, moved], restored), moved)
+    assert.strictEqual(recognise([moved, inbox], restored), inbox)
+  })
+
+  it("and otherwise none: a new folder", () => {
+    assert.isUndefined(recognise(known, { path: "/disk/Photos", directory: "14@1700000000000000002" }))
+    // The same inode number with another creation time is another directory.
+    assert.isUndefined(recognise(known, { path: "/other/Archive", directory: "12@1800000000000000000" }))
+    // A file system that gives no creation time tells a folder only by its path.
+    const unknown: Watched = { folderId: "usb", path: "/usb/Scans", directory: null }
+    assert.isUndefined(recognise([unknown], { path: "/usb/Scans 2", directory: null }))
+    assert.strictEqual(recognise([unknown], { path: "/usb/Scans", directory: null }), unknown)
+  })
 })

@@ -6,6 +6,7 @@
 // Exported because the web app's screen commands, the server's MCP tools and its folder watch
 // call them. They need a `Caller` (Caller.ts) and the Lake, which LakeStore.layer provides.
 export * as Files from "./Files/index.ts"
+export * as Folders from "./Folders/index.ts"
 export * as Objects from "./Objects/index.ts"
 export * as Properties from "./Properties/index.ts"
 export * as RelationClasses from "./RelationClasses/index.ts"

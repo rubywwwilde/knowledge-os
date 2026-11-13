@@ -3,7 +3,7 @@
 // (LakeStore.ts, `live`); MCP runs them once, or through Reads, which refuse what isn't there.
 //
 // Exported because the web app's components and the server's MCP tools read through them.
-export { file, files } from "./files.ts"
+export { file, filesIn, folders } from "./files.ts"
 export { elementsOf, individual, object, valuesOf } from "./objects.ts"
 export { expectedTypesOf, properties } from "./properties.ts"
 export type { Argument, Query } from "./query.ts"

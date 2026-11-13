@@ -1,6 +1,6 @@
 // Removes a type from an individual object, which keeps at least one. A text keeps `#text` and its
 // format: a text stays a text, and its format changes only by setting another (Objects.setType).
-// A file keeps `#file`.
+// A file keeps `#file`, and a folder `#folder`.
 import { Effect } from "effect"
 import { ChangeRefused } from "../../Errors.ts"
 import { draft, type LakeService } from "../../Lake.ts"
@@ -17,8 +17,8 @@ export const removeType = operation("Objects.removeType", Effect.fnUntraced(func
   if (fixedTypes(read, object).includes(type.id)) {
     return yield* new ChangeRefused({
       id: object.id,
-      message: read.isFile(object)
-        ? `${label(read, object)} is a file, and keeps #file: a file stays a file.`
+      message: type.id === read.recordedTypeOf(object)
+        ? `${label(read, object)} is a ${type.name}, and keeps #${type.name}: a ${type.name} stays a ${type.name}.`
         : `${label(read, object)} is a text, and keeps #text and its format: a text stays a text, and its format changes only by setting another as its type.`
     })
   }

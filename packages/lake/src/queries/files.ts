@@ -1,10 +1,15 @@
-// Files: each one's current version and its current placement in the watched folder.
-import type { FileFacts } from "../Read.ts"
+// Files: each one's current version and its current placement in a watched folder. And the
+// folders themselves.
+import type { FileFacts, LakeObject } from "../Read.ts"
 import { query } from "./query.ts"
 
 // The file's current version and placement; undefined when the Lake has neither for this ID.
 export const file = query("file", (read, id: string): FileFacts | undefined => read.fileOf(id))
 
-// Every file, in no order, those whose object is in the trash included. The folder watch compares
-// them with what is in the folder.
-export const files = query("files", (read): ReadonlyArray<FileFacts> => read.allFiles())
+// Every file that is in the folder or was last seen in it, in no order, those whose object is in
+// the trash included. The folder watch compares them with what is in the folder on the disk.
+export const filesIn = query("filesIn", (read, folderId: string): ReadonlyArray<FileFacts> => read.filesIn(folderId))
+
+// Every folder the server watches or watched, in no order, those in the trash included: a folder
+// in the trash still has its files.
+export const folders = query("folders", (read): ReadonlyArray<LakeObject> => read.folders())

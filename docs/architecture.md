@@ -44,18 +44,21 @@ MCP's descriptions stay on the tools (`apps/server/src/Mcp.ts`): they are wordin
 
 ## Files on the server (`apps/server`)
 
-The words are defined under File, Folder watch and Blob store in [model.md](model.md). Only the server has a watched folder and the bytes; every other device has the files' objects, versions and placements by sync.
+The words are defined under File, Folder, Folder watch and Blob store in [model.md](model.md). Only the server has a watched folder and the bytes; every other device has the files' objects, versions and placements by sync.
 
-**Folder watch** (`src/FolderWatch.ts`). One pass has four steps, each in a file of its own:
+**Folder watch** (`src/FolderWatch.ts`). One pass has five steps, each in a file of its own:
 
 1. `FolderListing.ts` lists the folder: every file with its path, size and modification time, and what it couldn't read.
-2. `BlobStore.ts` takes in the bytes the Lake doesn't know yet, and says which content they are.
-3. `Reconcile.ts` compares the files the Lake has with the files in the folder and returns the changes, as calls of the file operations. It reads no disk and changes nothing, so its rules are tested with plain values.
-4. `FolderWatch.ts` makes each change through `Files.record`, `Files.newPlacement`, `Files.newVersion` and `Files.markGone` in `packages/lake`, with the channel `folder` and one run ID for the pass.
+2. `WatchedFolders.ts` says which folder of the Lake this is, and records a new one through `Folders.record` the first time the server watches it.
+3. `BlobStore.ts` takes in the bytes the Lake doesn't know yet, and says which content they are.
+4. `Reconcile.ts` compares the files the Lake has in that folder with the files in it on the disk and returns the changes, as calls of the file operations. It reads no disk and changes nothing, so its rules are tested with plain values.
+5. `FolderWatch.ts` makes each change through `Files.record`, `Files.newPlacement`, `Files.newVersion` and `Files.markGone` in `packages/lake`, with the channel `folder` and one run ID for the pass.
 
 What the file system reports about a change is used only as a sign that it is time to look. Every pass is the same full comparison, so a report that is late, doubled or missing can't mislead it, and the pass at start needs no code of its own. The cost is that every pass lists the whole folder; it reads a file's bytes only when its size differs from what the Lake has at that path, or its modification time from the time its version there started.
 
-The rule that tells a file from its neighbours, which path or content makes it the same file, is in `Reconcile.ts` alone. The operations in `packages/lake` hold the rules of a file whoever calls them: two files are never at one path, a file that is gone gets no version, and only other bytes start a version. What a file's name says of its bytes, its media type, is worked out in `packages/lake` too (`src/MediaType.ts`), when a file is read, so devices that run the same code show the same one.
+The rule that tells a file from its neighbours, which path or content makes it the same file, is in `Reconcile.ts` alone. The operations in `packages/lake` hold the rules of a file whoever calls them: a file is placed only in a folder, two files are never at one path in one folder, a file that is gone gets no version, and only other bytes start a version. What a file's name says of its bytes, its media type, is worked out in `packages/lake` too (`src/MediaType.ts`), when a file is read, so devices that run the same code show the same one.
+
+**Watched folders** (`src/WatchedFolders.ts`). The Lake has an object for each folder the server has watched, and no path for it: where a folder is on the disk is true on one machine only. So the server keeps the list itself, in `watched-folders.json` in the data directory: each folder's object, its real path, and its inode number and creation time. The real path is worked out in every pass, for the watched folder and for each path in the list, so a path written by hand finds its folder however it is spelled. The rule that tells a folder, the same directory or else the same path, is there alone, in a pure function tested with plain values. Because it is in the server's file and not in the history, it can change without a new event. A list that can't be read or written, or that doesn't name a folder the Lake has files in, as a lost one doesn't, fails the pass before any change: without it the folder would be taken for a new one, and every file recorded a second time. The list is written once before a new folder is recorded, to find that out in time. A server that stops between recording the folder and writing it to the list records the folder once more when it starts, and leaves one folder without files in the Lake.
 
 **Blob store** (`src/BlobStore.ts`). A directory of plain files, each named by the SHA-256 of its bytes. A file's bytes are copied in first and the copy is hashed, so a blob's name matches its bytes even when the file changes meanwhile. On a file system that can clone, as APFS can within one disk, the copy takes no time and no room until one of the two changes. A copy on its way in is in `incoming/` and moves to its name in one step, so a blob is never half-written.
 
@@ -143,6 +146,9 @@ The structural side of the check is in the unit tests: Enter on 'Create' is one 
 - A file edited and moved between two passes of the folder watch is recorded as a new file, and the old one as gone.
 - A file whose modification time changed while its bytes didn't is read into the blob store again at every pass: a version keeps the modification time it was first seen with, and the server remembers nothing else about what the file looked like.
 - What the folder watch couldn't read is only in the server's log.
+- A watched folder that was renamed or moved is known again only on the same disk, and only where the file system gives a creation time, as APFS does. Otherwise it is taken for a new folder, and its files are recorded a second time, unless its path is changed in the server's list by hand first.
+- Another folder put at the path of a watched one is taken for that folder: the folder watch can't tell it from a folder restored from a backup. The log says that another directory is there.
+- The server watches one folder at a time. The Lake doesn't say which of its folders is watched now.
 
 - Every live query runs again after every Lake commit; only the results are compared. Finer invalidation would mean queries that say which rows they read.
 - Each tab ever opened leaves its document behind in the browser: LiveStore 0.5 client documents can be set but not deleted. They are small; clearing the documents of sessions whose lock nobody holds is a follow-up.

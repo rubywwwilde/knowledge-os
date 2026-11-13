@@ -114,7 +114,7 @@ export const texts = State.SQLite.table({
   }
 })
 
-// A file's current version and its current placement in the watched folder (docs/model.md,
+// A file's current version and its current placement in a watched folder (docs/model.md,
 // "File"): two values that change independently, each with its own timestamp. Earlier versions
 // and placements are in the history.
 //
@@ -122,9 +122,10 @@ export const texts = State.SQLite.table({
 // `modifiedAt` the file's modification time as the file system reported it when the version was
 // first seen, in UTC to the second. `versionAt` is empty while no version has arrived.
 //
-// The placement: `path` is relative to the watched folder, null for a file that was never in it,
-// such as an upload. `gone` says the file is no longer at `path`, which stays as the path it was
-// last seen at. `placementAt` is the time of the latest placement's start and `goneAt` of the
+// The placement: `folderId` is the folder's object (docs/model.md, "Folder") and `path` is
+// relative to that folder. Both are null for a file that was never in a folder, such as an
+// upload. `gone` says the file is no longer at `path`, which stays as the path it was last seen
+// at. `placementAt` is the time of the latest placement's start and `goneAt` of the
 // latest going, each empty while there is none: the file is gone when it went after its latest
 // placement started. Two timestamps, because the path comes from the latest placement whether or
 // not a going followed.
@@ -136,13 +137,15 @@ export const files = State.SQLite.table({
     size: State.SQLite.integer(),
     modifiedAt: State.SQLite.text(),
     versionAt: State.SQLite.text(),
+    folderId: State.SQLite.text({ nullable: true }),
     path: State.SQLite.text({ nullable: true }),
     gone: State.SQLite.boolean({ default: false }),
     placementAt: State.SQLite.text(),
     goneAt: State.SQLite.text()
   },
-  // Recording a file looks for the file already at its path.
-  indexes: [{ name: "files_by_path", columns: ["path"] }]
+  // Recording a file looks for the file already at its path in its folder, and the folder watch
+  // reads every file of one folder.
+  indexes: [{ name: "files_by_folder_and_path", columns: ["folderId", "path"] }]
 })
 export type FileRow = State.SQLite.FromTable.RowDecoded<typeof files>
 
@@ -278,14 +281,15 @@ export const events = {
       modifiedAt: Schema.String
     })
   }),
-  // A placement of a file starts: the file is at `path` in the watched folder from now on. It was
-  // first seen there, moved there, or came back after it was gone.
+  // A placement of a file starts: the file is at `path` in the folder `folderId` from now on. It
+  // was first seen there, moved there, or came back after it was gone. The folder is in the event
+  // because a path alone names no file: two folders can each have a `notes/a.md`.
   filePlacementStarted: Events.synced({
     name: "v1.FilePlacementStarted",
-    schema: withMeta({ id: Schema.String, path: Schema.String })
+    schema: withMeta({ id: Schema.String, folderId: Schema.String, path: Schema.String })
   }),
-  // The file is gone from the watched folder, which ends its placement. Its object, its last path
-  // and its versions stay.
+  // The file is gone from its folder, which ends its placement. Its object, its last folder and
+  // path, and its versions stay.
   fileGone: Events.synced({ name: "v1.FileGone", schema: withMeta({ id: Schema.String }) })
 }
 
@@ -396,7 +400,7 @@ const setText = (id: string, text: string, at: string) =>
 
 // The columns of `files`, and the row a file gets from the first event about it. A later event
 // about the other value fills its own columns.
-const fileColumns = "id, contentId, size, modifiedAt, versionAt, path, gone, placementAt, goneAt"
+const fileColumns = "id, contentId, size, modifiedAt, versionAt, folderId, path, gone, placementAt, goneAt"
 const fileExists = "WHERE EXISTS (SELECT 1 FROM objects WHERE id = $id)"
 
 // Starts a version of a file that exists, when it is later than the stored one.
@@ -407,7 +411,7 @@ const startVersion = (
   statement(
     "files",
     `INSERT INTO files (${fileColumns})
-    SELECT $id, $contentId, $size, $modifiedAt, $at, NULL, 0, '', '' ${fileExists}
+    SELECT $id, $contentId, $size, $modifiedAt, $at, NULL, NULL, 0, '', '' ${fileExists}
     ON CONFLICT (id) DO UPDATE SET
       contentId = iif(excluded.versionAt > versionAt, excluded.contentId, contentId),
       size = iif(excluded.versionAt > versionAt, excluded.size, size),
@@ -416,27 +420,28 @@ const startVersion = (
     { ...version, at }
   )
 
-// Starts a placement of a file that exists, at `path`, when it is later than the stored one. The
-// file is in the folder again unless it went after this.
-const startPlacement = (id: string, path: string, at: string) =>
+// Starts a placement of a file that exists, at `path` in the folder, when it is later than the
+// stored one. The file is in the folder again unless it went after this.
+const startPlacement = (placement: { id: string; folderId: string; path: string }, at: string) =>
   statement(
     "files",
     `INSERT INTO files (${fileColumns})
-    SELECT $id, '', 0, '', '', $path, 0, $at, '' ${fileExists}
+    SELECT $id, '', 0, '', '', $folderId, $path, 0, $at, '' ${fileExists}
     ON CONFLICT (id) DO UPDATE SET
+      folderId = iif(excluded.placementAt > placementAt, excluded.folderId, folderId),
       path = iif(excluded.placementAt > placementAt, excluded.path, path),
       gone = goneAt > max(placementAt, excluded.placementAt),
       placementAt = max(placementAt, excluded.placementAt)`,
-    { id, path, at }
+    { ...placement, at }
   )
 
-// Marks a file that exists as gone from its path, which stays, unless a placement of it started
-// after this.
+// Marks a file that exists as gone from its folder and path, which stay, unless a placement of it
+// started after this.
 const markFileGone = (id: string, at: string) =>
   statement(
     "files",
     `INSERT INTO files (${fileColumns})
-    SELECT $id, '', 0, '', '', NULL, 1, '', $at ${fileExists}
+    SELECT $id, '', 0, '', '', NULL, NULL, 1, '', $at ${fileExists}
     ON CONFLICT (id) DO UPDATE SET
       gone = max(goneAt, excluded.goneAt) > placementAt,
       goneAt = max(goneAt, excluded.goneAt)`,
@@ -515,7 +520,7 @@ const materializers = State.SQLite.materializers(events, {
   "v1.TextSet": ({ at, id, text }) => setText(id, text, key(at)),
   "v1.FileVersionStarted": ({ at, contentId, id, modifiedAt, size }) =>
     startVersion({ id, contentId, size, modifiedAt }, key(at)),
-  "v1.FilePlacementStarted": ({ at, id, path }) => startPlacement(id, path, key(at)),
+  "v1.FilePlacementStarted": ({ at, folderId, id, path }) => startPlacement({ id, folderId, path }, key(at)),
   "v1.FileGone": ({ at, id }) => markFileGone(id, key(at))
 })
 

@@ -12,7 +12,7 @@ export const contentId = (sha256Hex: string): string => `sha256:${sha256Hex}`
 // The hash in a content ID, which also names the bytes in the blob store.
 export const contentHash = (id: string): string | undefined => /^sha256:([0-9a-f]{64})$/.exec(id)?.[1]
 
-// A path is where a file is in the watched folder: names joined by `/`, relative to the folder,
+// A path is where a file is in its watched folder: names joined by `/`, relative to the folder,
 // never starting at the root of a disk, with no empty, `.` or `..` name. `\` is an ordinary
 // character in a name, as on macOS. It is kept exactly as the file system gives it, with no
 // trimming and no Unicode normalisation: Finder writes names in NFD, and the path has to find the
@@ -24,7 +24,7 @@ export const Path = Schema.String.check(
     expected: "a well-formed path without NUL"
   }),
   Schema.makeFilter((path: string) => !path.startsWith("/"), {
-    message: "A path is relative to the watched folder, so it doesn't start with /.",
+    message: "A path is relative to the file's folder, so it doesn't start with /.",
     expected: "a relative path"
   }),
   Schema.makeFilter((path: string) => path.split("/").every((name) => name !== "" && name !== "." && name !== ".."), {

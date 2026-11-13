@@ -1,0 +1,200 @@
+// Which object of the Lake stands for which folder on this server's disk (docs/model.md,
+// "Folder"). The Lake doesn't record where a folder is: that path is true on one machine only,
+// and the history goes to every device and stays. So the server keeps the list itself, in a file
+// beside its other data (DataDir.ts), and the folder watch asks it in every pass.
+//
+// The folder at a path is the first of these that fits:
+//
+// 1. A folder the server watched before that is the same directory on the disk, at this path or
+//    another: it was renamed or moved, or its path is spelled differently now.
+// 2. The folder the server watched at this path last, though another directory is there now. A
+//    folder restored from a backup is one, and so is another folder put in its place: the two
+//    look the same, so both are taken for the folder that was there.
+// 3. Otherwise a new folder, which is recorded in the Lake.
+//
+// "The same directory" is the same inode number and the same creation time. The device number
+// is left out: it can change each time a removable disk is plugged in. The inode number alone
+// isn't enough: the roots of two disks often share one. Where the file system gives no creation
+// time, only the path tells. A folder copied or moved to another disk is another directory.
+//
+// Paths are compared as the file system spells them now, links followed and, on a volume that
+// ignores case, in the case the directory has: a path a person wrote into the list by hand finds
+// its folder however it is spelled.
+//
+// Without the list every watched folder would be taken for a new one and all its files recorded
+// a second time. So a list that can't be read or written fails the pass, and so does a list
+// that doesn't name a folder the Lake has files in: one that is lost, damaged, or older than the
+// Lake.
+//
+// It calls Node's file system itself: Effect's FileSystem gives an inode as a number, which
+// can't hold every 64-bit one, and a creation time only to the millisecond.
+import type { Caller } from "@knowledge-os/lake/Caller"
+import { LakeStore } from "@knowledge-os/lake/LakeStore"
+import { Folders, type Lake } from "@knowledge-os/lake/operations"
+import * as Queries from "@knowledge-os/lake/queries"
+import { Context, Effect, Layer, Path, Schema } from "effect"
+import * as fs from "node:fs/promises"
+import * as DataDir from "./DataDir.ts"
+import { attempt, Unreadable } from "./Unreadable.ts"
+
+// What the server remembers of a folder it has watched.
+export const Watched = Schema.Struct({
+  // The folder's object in the Lake.
+  folderId: Schema.String,
+  // Its real path when it was last watched.
+  path: Schema.String,
+  // Which directory it was then: its inode number and its creation time in nanoseconds, joined by
+  // `@`. Null where the file system gives no creation time.
+  directory: Schema.NullOr(Schema.String)
+})
+export interface Watched extends Schema.Schema.Type<typeof Watched> {}
+
+// The folders in the order the server last watched them, the latest last.
+const List = Schema.fromJsonString(Schema.Struct({ folders: Schema.Array(Watched) }), { space: 2 })
+
+// A folder as it is on the disk now.
+export type Seen = Pick<Watched, "path" | "directory">
+
+// The folder among those the server has watched that the one seen now is, by rules 1 and 2
+// above; undefined for a new folder. `known` is in the order the folders were last watched: of
+// two that were at one path, the later one was there last.
+export const recognise = (known: ReadonlyArray<Watched>, seen: Seen): Watched | undefined =>
+  (seen.directory === null ? undefined : known.find((folder) => folder.directory === seen.directory)) ??
+    known.findLast((folder) => folder.path === seen.path)
+
+export class WatchedFolders extends Context.Service<WatchedFolders, {
+  // The ID of the Lake's object for the folder at `root`. A folder the server hasn't watched
+  // before is recorded in the Lake first.
+  readonly folderAt: (root: string) => Effect.Effect<string, Unreadable, Lake | LakeStore | Caller>
+}>()("knowledge-os/server/WatchedFolders") {
+  // The list is kept in `file`.
+  static readonly layer = (file: string) =>
+    Layer.effect(
+      WatchedFolders,
+      Effect.gen(function*() {
+        const path = yield* Path.Path
+
+        const unusable = (how: string, code: string | null = null) =>
+          new Unreadable({ code, reason: `The server's list of the folders it has watched, ${file}, ${how}.` })
+
+        // The list; empty when there is none yet.
+        const load = attempt(() => fs.readFile(file, "utf8")).pipe(
+          Effect.flatMap((text) => Schema.decodeEffect(List)(text)),
+          Effect.map((list) => list.folders),
+          Effect.catchIf(
+            (error) => error._tag === "Unreadable" && error.code === "ENOENT",
+            () => Effect.succeed<ReadonlyArray<Watched>>([])
+          ),
+          Effect.mapError((error) => unusable("can't be read", error._tag === "Unreadable" ? error.code : null))
+        )
+
+        // Written beside the list, put on the disk, and moved onto the list in one step, so the
+        // list is never half-written, even when the power goes. The move itself can still be lost
+        // then, which leaves the list as it was before: `folderAt` refuses a list that is behind
+        // the Lake.
+        const save = (folders: ReadonlyArray<Watched>) =>
+          Schema.encodeEffect(List)({ folders }).pipe(
+            Effect.flatMap((text) =>
+              attempt(async () => {
+                const next = await fs.open(`${file}.new`, "w")
+                try {
+                  await next.writeFile(`${text}\n`)
+                  await next.sync()
+                } finally {
+                  await next.close()
+                }
+                await fs.rename(`${file}.new`, file)
+              })
+            ),
+            Effect.mapError((error) => unusable("can't be written", error._tag === "Unreadable" ? error.code : null))
+          )
+
+        // A path as the file system spells it now. One that leads nowhere stays as written.
+        const real = (written: string) =>
+          attempt(() => fs.realpath(written)).pipe(Effect.orElseSucceed(() => path.resolve(written)))
+
+        const see = (root: string) =>
+          attempt(async (): Promise<Seen> => {
+            const actual = await fs.realpath(root)
+            const stats = await fs.stat(actual, { bigint: true })
+            return { path: actual, directory: stats.birthtimeNs === 0n ? null : `${stats.ino}@${stats.birthtimeNs}` }
+          })
+
+        const folderAt = Effect.fn("WatchedFolders.folderAt")(function*(root: string) {
+          const store = yield* LakeStore
+          const seen = yield* see(root)
+          const inLake = store.run(Queries.folders)
+          const listed = yield* load
+
+          // An entry whose object the Lake doesn't have as a folder is forgotten: the history was
+          // replaced, or the entry was written with a wrong ID.
+          const forgotten = listed.filter((entry) => !inLake.some((folder) => folder.id === entry.folderId))
+          for (const entry of forgotten) {
+            yield* Effect.logWarning(
+              `Folder watch: its list names ${entry.folderId} at ${entry.path}, which is no folder in the Lake. It is forgotten.`
+            )
+          }
+          const kept = listed.filter((entry) => !forgotten.includes(entry))
+
+          // The list is behind the Lake when the Lake has files in a folder it doesn't name: going
+          // on would record that folder's files a second time, in a new folder. A folder without
+          // files can be left out: a server that stopped right after recording one leaves it so.
+          const unnamed = inLake.filter((folder) =>
+            !kept.some((entry) => entry.folderId === folder.id) && store.run(Queries.filesIn, folder.id).length > 0
+          )
+          if (unnamed.length > 0) {
+            return yield* unusable(
+              `doesn't name ${unnamed.map((folder) => `${JSON.stringify(folder.name)} (${folder.id})`).join(", ")}, ` +
+                "which the Lake has files in. Put the list back, or add what it lacks (docs/deployment.md, \"The watched folder\")"
+            )
+          }
+
+          const known = yield* Effect.forEach(
+            kept,
+            (entry) => Effect.map(real(entry.path), (path): Watched => ({ ...entry, path }))
+          )
+          const found = recognise(known, seen)
+          if (
+            found !== undefined && found === known.at(-1) && forgotten.length === 0 &&
+            found.path === seen.path && found.directory === seen.directory
+          ) {
+            return found.folderId
+          }
+          const others = known.filter((entry) => entry !== found)
+          if (found !== undefined) {
+            if (found.path !== seen.path) {
+              yield* Effect.logInfo(`Folder watch: the folder that was at ${found.path} is at ${seen.path} now.`)
+            } else if (found.directory !== seen.directory && found.directory !== null && seen.directory !== null) {
+              yield* Effect.logWarning(
+                `Folder watch: another directory is at ${seen.path} than when the server last watched it. ` +
+                  "It is taken for the same folder, as one restored from a backup is."
+              )
+            }
+            yield* save([...others, { folderId: found.folderId, ...seen }])
+            return found.folderId
+          }
+          // The list is written once before the Lake gets the folder: a list that can't be
+          // written then fails the pass before anything changed, rather than leaving a new folder
+          // in the Lake at every try. A server that stops between recording the folder and
+          // writing it to the list records the folder once more when it starts, and leaves one
+          // folder without files behind.
+          yield* save(others)
+          yield* Effect.logInfo(
+            `Folder watch: the server hasn't watched ${seen.path} before. It is a new folder in the Lake.`
+          )
+          // The directory's name always makes a name for an object (Name.ts, `ObjectName`).
+          const folder = yield* Folders.record({ name: path.basename(seen.path) }).pipe(Effect.orDie)
+          yield* save([...others, { folderId: folder.id, ...seen }])
+          return folder.id
+        })
+
+        return WatchedFolders.of({ folderAt })
+      })
+    )
+
+  // The list in the data directory.
+  static readonly layerConfig = Layer.unwrap(Effect.gen(function*() {
+    const path = yield* Path.Path
+    return WatchedFolders.layer(path.join(yield* DataDir.ensured, "watched-folders.json"))
+  }))
+}

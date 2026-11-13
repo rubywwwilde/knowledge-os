@@ -16,6 +16,7 @@ export const SystemTypeId = {
   plaintext: "system:plaintext",
   markdown: "system:markdown",
   commonmark: "system:commonmark",
+  folder: "system:folder",
   number: "system:number",
   date: "system:date"
 } as const
@@ -37,6 +38,9 @@ export interface SystemType {
 // document it is, `#text` or `#file`, and its format, `#plaintext`, `#markdown` or
 // a variant of Markdown such as `#commonmark`. Every text has exactly one format;
 // a file has none, for now: its name gives it a media type instead (MediaType.ts).
+//
+// `#folder` is under `#thing` too: a folder the server watches is an individual, and not a
+// document (docs/model.md, "Folder").
 export const systemTypes: ReadonlyArray<SystemType> = [
   { id: SystemTypeId.object, name: "object", supertypeId: null },
   { id: SystemTypeId.thing, name: "thing", supertypeId: SystemTypeId.object },
@@ -50,9 +54,16 @@ export const systemTypes: ReadonlyArray<SystemType> = [
   { id: SystemTypeId.plaintext, name: "plaintext", supertypeId: SystemTypeId.document },
   { id: SystemTypeId.markdown, name: "markdown", supertypeId: SystemTypeId.document },
   { id: SystemTypeId.commonmark, name: "commonmark", supertypeId: SystemTypeId.markdown },
+  { id: SystemTypeId.folder, name: "folder", supertypeId: SystemTypeId.thing },
   { id: SystemTypeId.number, name: "number", supertypeId: SystemTypeId.object },
   { id: SystemTypeId.date, name: "date", supertypeId: SystemTypeId.object }
 ]
+
+// The types of the objects that only their own operations record: `#file` and `#folder`
+// (operations/Files, operations/Folders). Such an object has the type from its creation and
+// keeps it, takes the types people made under `#thing` beside it, and no other object gets it.
+// A new type of this sort is one more entry here.
+export const recordedTypeIds: ReadonlySet<string> = new Set([SystemTypeId.file, SystemTypeId.folder])
 
 // The formats a document can have. Whoever creates a document names its format; there is no
 // default (docs/model.md, "Format").

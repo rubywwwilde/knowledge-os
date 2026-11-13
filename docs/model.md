@@ -271,24 +271,24 @@ The app uses the one word for the property in the schema and for the property as
 **File.** A file is a document whose content is bytes, such as a PDF, a photo or a recording: an element of `#file`. It is what a person calls "my file `Дюна.pdf`": the same file through its edits, renames and moves, so it is neither its bytes nor its path. *Example:* `archive/2026/Дюна.pdf` in the folder the server watches.
 
 - A file is a file wherever its bytes are: in the watched folder, or only in the blob store.
-- The Lake records a file's current version and its current placement. It doesn't hold the bytes: the server keeps a copy of them in the blob store.
+- The Lake records a file's current version and its current placement: which folder it is in (see Folder), and where in it. It doesn't hold the bytes: the server keeps a copy of them in the blob store.
 - A version is the file during a stretch when its bytes don't change. Only other bytes start a new version: a new modification time or a new name doesn't. The Lake records three things about a version: the ID of its content (see Content); its size in bytes; and the file's modification time as the file system reported it when the version was first seen, in UTC to the second. That time is usually when the version started. A program can set a file's modification time, so a version can carry an earlier time than the version before it: the order of a file's versions comes from the history, not from these times.
-- A placement is the file during a stretch when its path doesn't change. A move or a rename starts a new placement and leaves the version as it is; other bytes start a new version and leave the placement as it is.
-- The Lake shows a file's current version and its current path. Its earlier versions and paths are in the history, and the bytes of every version stay in the blob store.
+- A placement is the file during a stretch when it is in one folder at one path. A move or a rename starts a new placement and leaves the version as it is; other bytes start a new version and leave the placement as it is.
+- The Lake shows a file's current version, its folder and its current path. Its earlier versions and placements are in the history, and the bytes of every version stay in the blob store.
 - The Lake has no object for a version or for a placement. It records the start of each as an event in the history, and keeps the current ones with the file. Neither has an ID, a page, types or properties, and nothing links to one. The ID of a version's content says which bytes the version has, not which version it is: a file that goes from bytes A to bytes B and back to A has two versions with the content A. Objects for versions and placements can be made later from the events, if that turns out not to be enough.
-- A media type says what kind of bytes a file's name promises, such as `application/pdf`. It comes from the extension of the last name in the file's path alone: nothing reads the bytes, so a file with a wrong extension gets a wrong media type. A name without an extension, or with one Knowledge OS doesn't know, gets `application/octet-stream`. It isn't recorded: it follows the path, so a rename to another extension changes it and starts no version. So the history doesn't say what a file's media type was, and two devices show the same one only while they run the same version of Knowledge OS. A file that is gone keeps the media type its last path gave it. *For now* a file that was never in the watched folder has `application/octet-stream`: it has no path, and its object's name is a label people change, not a file name.
+- A media type says what kind of bytes a file's name promises, such as `application/pdf`. It comes from the extension of the last name in the file's path alone: nothing reads the bytes, so a file with a wrong extension gets a wrong media type. A name without an extension, or with one Knowledge OS doesn't know, gets `application/octet-stream`. It isn't recorded: it follows the path, so a rename to another extension changes it and starts no version. So the history doesn't say what a file's media type was, and two devices show the same one only while they run the same version of Knowledge OS. A file that is gone keeps the media type its last path gave it. *For now* a file that was never in a watched folder has `application/octet-stream`: it has no path, and its object's name is a label people change, not a file name.
 - *For now* a file has no format: its media type follows its name, and it is not a type. So a Markdown file isn't an element of `#markdown`, and a list of `#markdown` shows no files. *Open question:* whether a file gets a format type as a text does.
-- A path names where a file is in the watched folder: the names of the folders down to it and its own name, joined by `/`, starting from the watched folder, such as `notes/Список дел.md`. It is kept exactly as the file system gives it, with no trimming and no Unicode normalisation: Finder writes Cyrillic names in decomposed form (NFD), and the path has to find the file again. A path can't be empty, start with `/`, hold an empty name, `.` or `..`, or contain the NUL character or half of a UTF-16 surrogate pair.
-- Two files are never at one path. Recording a file at a path where the Lake has one with other content is refused: that is a new version of the file there.
+- A path names where a file is in its folder: the names of the subfolders down to it and its own name, joined by `/`, starting from the watched folder, such as `notes/Список дел.md`. A path alone names no file: a placement says the folder and the path. It is kept exactly as the file system gives it, with no trimming and no Unicode normalisation: Finder writes Cyrillic names in decomposed form (NFD), and the path has to find the file again. A path can't be empty, start with `/`, hold an empty name, `.` or `..`, or contain the NUL character or half of a UTF-16 surrogate pair.
+- Two files are never at one path in one folder. Recording a file at a path where the folder has one with other content is refused: that is a new version of the file there. Two folders can each have a file at `notes/a.md`, and these are two files.
 - A file that moves or is renamed in the folder stays the same object, with its new path.
 - A file gets its name from its path: the last name in it, such as `Дюна.pdf`. While the object still has the name its path gave it, a rename in the folder renames the object too. A name a person gave the object in the app stays.
-- A file that is no longer in the folder is marked as gone from it. Its object, its last path and its versions stay, and its bytes stay in the blob store. Deleting a file and moving it out of the folder look the same from the folder, so both are "gone". A file that is gone gets no new version until it is in the folder again.
+- A file that is no longer in the folder is marked as gone from it. Its object, its folder, its last path and its versions stay, and its bytes stay in the blob store. Deleting a file and moving it out of the folder look the same from the folder, so both are "gone". A file that is gone gets no new version until it is in the folder again.
 - A file can be moved to the trash and restored, as any individual object. The trash is the app's mark on the object: the file goes on changing in the folder, and the Lake goes on recording its versions and paths.
 - An object is a file only from its creation and stays one: `#file` can't be added to an object or removed from one. Only the file operations make a file: creating an object with the type `#file` is refused, and no type goes under `#file`.
 - Besides `#file`, a file takes the types people made under `#thing`, such as `#invoices`, as any individual object does. On a file, `#thing` or `#file` means no type of its own. A file isn't a text and can't get `#text` or a type under it.
 - A file has properties with values, as any individual object does.
-- A file that was never in the watched folder, such as an uploaded one, has no path and is never gone. *For now* nothing uploads a file.
-- In the web app, the built-in `#file` stands among the top-level types, in the Library and in the list of types. Its name can't be edited, it has no "New object", and nothing is created under it. A file's page shows its name and type, then its path, whether it is gone from the folder, its current version's size, its media type, and the modification time its current version was first seen with, as "Modified", in the reader's time zone.
+- A file that was never in a watched folder, such as an uploaded one, has no folder and no path, and is never gone. *For now* nothing uploads a file.
+- In the web app, the built-in `#file` stands among the top-level types, in the Library and in the list of types. Its name can't be edited, it has no "New object", and nothing is created under it. A file's page shows its name and type, then its folder, whose name opens the folder's page unless the folder is in the trash, its path, whether it is gone from the folder, its current version's size, its media type, and the modification time its current version was first seen with, as "Modified", in the reader's time zone.
 
 **Content.** Content is what a document holds: the words of a text, or the bytes of a file. For a file the word means the bytes taken as a sequence, wherever copies of them are: in the watched folder, in the blob store, on another disk. So two files can have the same content, and the content of a file's version doesn't end when the file changes. *Example:* `Дюна.pdf` and a copy of it in `archive/` have the same content.
 
@@ -296,11 +296,29 @@ The app uses the one word for the property in the schema and for the property as
 - *For now* the content of a file's version is not an object of the Lake, though it has an ID: it has no page, no types and no properties, and nothing links to it. A version records its content's ID, and that is all the Lake has about it. A text's words have no ID: two texts with the same words are two texts. Nothing needs more yet, and objects for contents can be made later from the IDs the versions record.
 - Two files have the same content when their current versions record the same ID. A copy of a file is a file of its own.
 
+**Folder.** A folder is an individual object that stands for a folder on the server's disk that the server watches, or watched once: an element of `#folder`. It is what a path starts from: every placement of a file is in one folder. *Example:* the folder `Archive` on the server's disk, in which `notes/Список дел.md` is a file. *Not to be confused with:* a subfolder such as `notes/`, which *for now* is only a name in a path, not an object.
+
+- Only the folder watch makes a folder: it records one when the server watches a folder it doesn't know (see Folder watch). Creating an object with the type `#folder` is refused, no type goes under `#folder`, and `#folder` can't be added to an object or removed from one.
+- A folder gets its name from the folder on the disk when it is recorded, such as `Archive`. It can be renamed in the app, as any object. *For now* its name doesn't follow a rename on the disk.
+- The Lake doesn't record where a folder is on the server's disk. That path is true on one machine only and stops being true when the folder moves, and the history goes to every device and stays. The server keeps it in its own data (see Folder watch).
+- A file's folder and path change together: a placement names both. A file placed in another folder is the same file, moved there.
+- When the server is set to watch another folder, that is another object, and the files of the folder it watched before stay as they are: none is marked as gone and none gets a version, because the server no longer looks at that folder. *For now* nothing in the Lake says that a folder is no longer watched.
+- Besides `#folder`, a folder takes the types people made under `#thing`, such as `#projects`, and has properties with values, as any individual object does. On a folder, `#thing` or `#folder` means no type of its own.
+- A folder can be moved to the trash and restored. The trash is the app's mark on the object: the server goes on watching the folder, and its files go on being recorded in it.
+- In the web app, the built-in `#folder` stands among the top-level types, as `#file` does: its name can't be edited, it has no "New object", and nothing is created under it. A folder's page shows its name and type and its properties. *For now* it doesn't list the folder's files.
+
 **Folder watch.** The folder watch is the part of the server that keeps the Lake's files in step with one folder on the server's disk, the watched folder. *Example:* you move `Дюна.pdf` into `archive/2026/` in Finder, and two seconds later the same object shows the new path.
 
 - The folder watch only reads the watched folder. It never writes to it, renames in it or deletes from it.
 - It makes a pass when the server starts, so it catches up with what changed while the server was stopped, and another after every change in the folder, once the folder has been quiet for 2 seconds: saving one file often takes several changes, and a pass in the middle would read a half-written file.
-- Every pass compares the whole folder with the files the Lake has. A second pass over an unchanged folder changes nothing.
+- At the start of a pass, once it has listed the folder, the folder watch finds which folder of the Lake the watched folder is (see Folder). The server keeps a list of the folders it has watched in its data directory: each one's object, its path, and which directory on the disk it was. Paths are compared as the file system spells them now, with links followed. The watched folder is the first of these that fits:
+  1. A folder the server watched before that is the same directory on the disk, by its inode number and its creation time, at this path or another: it was renamed or moved, or its path is spelled differently now. Where the file system gives no creation time, only the path tells.
+  2. The folder the server watched at this path last, though another directory is there now, such as a folder restored from a backup.
+  3. Otherwise a new folder, which the folder watch records in the Lake.
+- The folder watch can't tell a folder restored from a backup from another folder put at the same path, so it takes both for the folder that was there, and the server's log says that another directory is at the path. The files of another folder put there are then compared with the files the Lake has in the first one: a file at the same path becomes its new version, and the first folder's other files are marked as gone. If the first folder is still on the disk at another path, the server takes it for a new folder from then on.
+- A folder copied or moved to another disk is another directory at another path, so it is taken for a new folder, and its files are recorded a second time. *For now* the way to keep it the same folder is to change its path in the server's list by hand before the server watches it there.
+- When the list can't be read or written, or doesn't name a folder the Lake has files in, as when it is lost, the pass changes nothing: without the list every file would be recorded a second time, in a new folder. The server's log names each folder the list lacks, with its ID.
+- Every pass compares the whole folder with the files the Lake has in that folder. The files of other folders take no part. A second pass over an unchanged folder changes nothing.
 - Each file in the folder is the first of these that fits:
   1. The file the Lake has at exactly this path. Other bytes there are its new version; the same bytes are the version it has, whatever their modification time is now.
   2. The file the Lake has at this path spelled differently, in the case of its letters or in its Unicode form, when that spelling is no longer in the folder. On a Mac the two spellings name one file.
@@ -314,7 +332,7 @@ The app uses the one word for the property in the schema and for the property as
 - Names that start with a dot are left out, files and folders alike, such as `.DS_Store` and `.git`. Symbolic links aren't followed.
 - What the folder watch can't read is never skipped silently: each path is written to the server's log with the reason, such as "The server isn't allowed to read it.", and a symbolic link is listed there too. The file the Lake has at that path stays as it is; it isn't marked as gone. *For now* the list is only in the log.
 - When the watched folder itself can't be read, such as on a disk that isn't plugged in, the pass changes nothing, and the folder watch tries again in a minute.
-- Every change the folder watch makes goes through the file operations and carries the channel `folder`. All the changes of one pass carry one run ID, so the history shows them together.
+- Every change the folder watch makes goes through the file and folder operations and carries the channel `folder`. All the changes of one pass carry one run ID, so the history shows them together.
 - The server refuses to start when its data or the blob store is inside the watched folder: it would take in its own files.
 
 **Blob store.** The blob store is the directory on the server where the bytes of every version of every file are kept, each as a plain file named by the SHA-256 of its bytes in lowercase hex.
@@ -348,12 +366,13 @@ The app uses the one word for the property in the schema and for the property as
 ```
 #object                  every object
 ├── #thing               individual objects; the types you create go under it
-│   └── #document        documents
-│       ├── #text        texts
-│       ├── #file        files
-│       ├── #plaintext   documents in plain text
-│       └── #markdown    documents in Markdown
-│           └── #commonmark  documents in CommonMark
+│   ├── #document        documents
+│   │   ├── #text        texts
+│   │   ├── #file        files
+│   │   ├── #plaintext   documents in plain text
+│   │   └── #markdown    documents in Markdown
+│   │       └── #commonmark  documents in CommonMark
+│   └── #folder          folders the server watches
 ├── #type                every type
 │   └── #relation-class  every relation class
 ├── #relation            every relation; the direct supertype of every relation class
@@ -376,6 +395,7 @@ The app uses the one word for the property in the schema and for the property as
 | `#plaintext` | `#type` | `#document` | documents in plain text |
 | `#markdown` | `#type` | `#document` | documents in Markdown |
 | `#commonmark` | `#type` | `#markdown` | documents in Markdown that follows CommonMark |
+| `#folder` | `#type` | `#thing` | folders the server watches |
 | `#number` | `#type` | `#object` | numbers |
 | `#date` | `#type` | `#object` | dates |
 | *fields* | `#relation-class` | `#relation` | place 0 *Fields* expects `#property`; place 1 *Field of* expects `#type` |

@@ -18,7 +18,7 @@ import {
   relationEnds,
   texts
 } from "./Schema.ts"
-import { formatTypeIds, isSystemObject, SystemPropertyId, SystemTypeId } from "./SystemObjects.ts"
+import { formatTypeIds, isSystemObject, recordedTypeIds, SystemPropertyId, SystemTypeId } from "./SystemObjects.ts"
 
 type Store = Pick<LiveStore<LiveStoreSchema>, "query">
 
@@ -52,7 +52,7 @@ export interface ObjectValues {
   readonly extra: ReadonlyArray<ExtraField>
 }
 
-// What the Lake has about a file now: its current version and its current placement in the
+// What the Lake has about a file now: its current version and its current placement in a
 // watched folder (docs/model.md, "File").
 export interface FileFacts {
   readonly id: string
@@ -63,7 +63,10 @@ export interface FileFacts {
     // The file's modification time when the version was first seen, in UTC to the second.
     readonly modifiedAt: string
   } | null
-  // Relative to the watched folder. Null for a file that was never in it, such as an upload.
+  // The folder the file is in, or was last seen in (docs/model.md, "Folder"). Null, as `path`
+  // then is, for a file that was never in a folder, such as an upload.
+  readonly folderId: string | null
+  // Relative to that folder.
   readonly path: string | null
   // Gone from the folder: `path` is then the path it was last seen at.
   readonly gone: boolean
@@ -78,6 +81,7 @@ const fileFacts = (row: FileRow): FileFacts => ({
   version: row.versionAt === ""
     ? null
     : { contentId: row.contentId, size: row.size, modifiedAt: row.modifiedAt },
+  folderId: row.folderId,
   path: row.path,
   gone: row.gone,
   mediaType: row.path === null ? MediaType.unknown : MediaType.of(row.path)
@@ -235,6 +239,11 @@ export const makeRead = (store: Store) => {
     object.typeIds.some((typeId) => typeId === SystemTypeId.number || typeId === SystemTypeId.date)
   const isText = (object: LakeObject) => object.typeIds.includes(SystemTypeId.text)
   const isFile = (object: LakeObject) => object.typeIds.includes(SystemTypeId.file)
+  const isFolder = (object: LakeObject) => object.typeIds.includes(SystemTypeId.folder)
+  // The type that makes the object a file or a folder (SystemObjects.ts, `recordedTypeIds`);
+  // undefined for any other object.
+  const recordedTypeOf = (object: LakeObject): string | undefined =>
+    object.typeIds.find((typeId) => recordedTypeIds.has(typeId))
   // A text's format: the one of its types that is a format (SystemObjects.ts, `formatTypeIds`).
   const formatOf = (object: LakeObject): string | undefined => object.typeIds.find((typeId) => formatTypeIds.has(typeId))
 
@@ -259,7 +268,8 @@ export const makeRead = (store: Store) => {
 
   // An individual object whose types people choose freely: one with a type that
   // `isThingType` counts. A text takes people's types too, beside `#text` and
-  // its format, which it keeps, and a file beside `#file` (operations/internal/types.ts).
+  // its format, which it keeps, a file beside `#file`, and a folder beside `#folder`
+  // (operations/internal/types.ts).
   const isThing = (object: LakeObject) => object.typeIds.some(isThingType)
 
   // An individual object: an element of `#thing`, a document included. Its
@@ -274,13 +284,25 @@ export const makeRead = (store: Store) => {
     return row === undefined ? undefined : fileFacts(row)
   }
 
-  // Every file, in no order, trash included: the folder watch keeps following a file whose
-  // object is in the trash.
-  const allFiles = (): Array<FileFacts> => store.query(files).map(fileFacts)
+  // Every file that is in the folder or was last seen in it, in no order, trash included: the
+  // folder watch keeps following a file whose object is in the trash.
+  const filesIn = (folderId: string): Array<FileFacts> => store.query(files.where({ folderId })).map(fileFacts)
 
-  // The files now at exactly this path, compared as strings.
-  const filesAt = (path: string): Array<FileFacts> =>
-    store.query(files.where({ path, gone: false })).map(fileFacts)
+  // Every folder, in the trash or not, in no order.
+  const folders = (): Array<LakeObject> =>
+    withTypes(
+      store.query(
+        objects.where(
+          "id",
+          "IN",
+          store.query(objectTypes.select("objectId").where({ typeId: SystemTypeId.folder, removed: false }))
+        )
+      )
+    )
+
+  // The files now at exactly this path in the folder, the path compared as a string.
+  const filesAt = (folderId: string, path: string): Array<FileFacts> =>
+    store.query(files.where({ folderId, path, gone: false })).map(fileFacts)
 
   // A relation class's two properties, by place.
   const placesOf = (relationClassId: string): Array<string> =>
@@ -501,8 +523,11 @@ export const makeRead = (store: Store) => {
     isNumberOrDate,
     isText,
     isFile,
+    isFolder,
+    recordedTypeOf,
+    folders,
     fileOf,
-    allFiles,
+    filesIn,
     filesAt,
     formatOf,
     isThingType,

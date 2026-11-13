@@ -69,7 +69,7 @@ mkdir -p /tmp/demo-files && echo "# Notes" > /tmp/demo-files/notes.md
 DATA_DIR=/tmp/demo-a WATCH_DIR=/tmp/demo-files pnpm dev
 ```
 
-The server's output says what each pass found, and the file is under `#file` in the web app. Deleting the data directory deletes the blob store in it too; the next start reads the watched folder again and records every file as new.
+The server's output says what each pass found, and the file is under `#file` in the web app, in the folder under `#folder`. The data directory also holds `watched-folders.json`, the server's list of which folder on the disk each folder of the Lake is ([deployment.md](deployment.md), "The watched folder"). Deleting the data directory deletes the list and the blob store in it too; the next start reads the watched folder again and records the folder and every file as new.
 
 To reset the server's data, stop the server and delete the data directory (`rm -r data`). The next start creates an empty sync history and an empty copy of the Lake; clear the site data of every browser that synced, as above.
 

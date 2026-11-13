@@ -132,6 +132,7 @@ Knowledge OS takes the second. It is the only one that keeps types as objects, s
 | Number | class of classes | As in ISO 15926-2. Its ID is computed from the number |
 | Date | individual: a period | A calendar day is all of space for one day. Its ID is computed from the day |
 | Text | individual | *Proposed:* a document whose words the Lake keeps itself, so the object and the document are one thing. Two texts with the same words are two individuals, members of one string |
+| Folder | individual | A folder the server watches, over the time it does (see Files, row 1). The placements of files in it are parts of it. Where it is on the server's disk is not in the Lake |
 | Format | class | `#plaintext`, `#markdown` and its variants: classes of documents. A text's format is recorded on the text as a whole, though a format belongs to a state; MAR-170 keeps the alternative |
 | History | signs: records of events | It records when a change was made, not when what changed was true. The Lake has no temporal parts except those modelled explicitly, such as the versions of a file. A record's history is the changes to everything its page shows: its name, its types and its values, including relations set from other records' pages. Each change is dated by when the Lake recorded it, and any point in the list shows the page as it then was. The relations stay objects of their own, not parts of the record. A file's versions keep their own dates from the file system, and the two times are never put on one timeline |
 | Trash | a mark on an object | Not a place and not a type |
@@ -196,7 +197,7 @@ flowchart TD
 | 1 | Watched folder | watched folders ⊂ physical bodies ⊂ individuals | the folder the server follows, over time | from when it is followed until it isn't | placements are **parts** of it |
 | 2 | File | files ⊂ functional objects ⊂ physical bodies ⊂ individuals | what a person calls "my file `notes.md`": the same through edits and renames. Neither the inode nor the bytes | from creation in the folder, which can be before the watch first saw it, to deletion. Leaving the folder ends its placement there, not the file | versions and placements are **parts** of it |
 | 3 | Version | versions ⊂ states ⊂ physical bodies ⊂ individuals | the file during a stretch when its bytes don't change | from one change of bytes, or creation, to the next, or deletion | **part** of the file; **element** of its byte sequence: a copy of it |
-| 4 | Placement | placements ⊂ states ⊂ physical bodies ⊂ individuals | the file during a stretch when its path doesn't change | from one move, or creation, to the next, or deletion | **part** of the file; **part** of the folder; place 0 of "named" |
+| 4 | Placement | placements ⊂ states ⊂ physical bodies ⊂ individuals | the file during a stretch when it is in one folder at one path | from one move, or creation, to the next, or deletion | **part** of the file; **part** of the folder; place 0 of "named" |
 | 5 | Byte sequence | byte sequences ⊂ classes | all copies of exactly these bytes, anywhere, at any time. MAR-152 calls it the content of a file | a thing is a member when it is a copy of exactly these bytes | versions and archive copies are its **elements** |
 | 6 | Path | paths ⊂ strings ⊂ sign types ⊂ classes | a name within the folder, such as `notes/a.md` | an inscription is a member when the volume's naming rules treat it as this name, for example on APFS ignoring Unicode normalisation and, by default, case | place 1 of "named" |
 | 7 | Archive copy | archive copies ⊂ physical bodies ⊂ individuals | the bytes of one version that the server keeps, so that nothing it once saw is lost (MAR-153) | from when it is made, with no end | **element** of the same byte sequence as its version; place 0 of "copy of" |
@@ -220,6 +221,7 @@ What the table says:
 - If a file existed before the watch, the first observation shows only that it already existed.
 - A byte sequence is recognised by the SHA-256 of the bytes; a path by the volume's naming rules.
 - Deletion and a move out of the folder look the same to the watch.
+- The same directory at a later observation, at whatever path: the same watched folder. Another directory at the path of a watched folder: recognised as the same folder, though it may be another one. A folder restored from a backup and another folder put in its place look the same to the watch.
 
 **On a time axis.** `notes.md` is created with bytes A, edited to B, moved to `archive/`, then edited back to A. A job later reads the copy of the first version.
 

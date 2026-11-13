@@ -13,8 +13,6 @@ export const nameOf = (object: LakeObject): string => object.name || object.text
 
 export const isText = (object: LakeObject): boolean => object.typeIds.includes(SystemTypeId.text)
 
-export const isFile = (object: LakeObject): boolean => object.typeIds.includes(SystemTypeId.file)
-
 // Whether the object shows its words where a name would show: a text without a name.
 const showsWords = (object: LakeObject): boolean => object.text !== null && object.name === ""
 
@@ -37,8 +35,8 @@ export const nameEdit = (id: string, object: () => LakeObject | undefined) => ({
 })
 
 // The type an object shows as its type, which gives its tile its colour: the first type people
-// made that it has; for a text or a file with none, `#text` or `#file`; undefined for any other
-// object with none, which has only `#thing`.
+// made that it has; for a text, a file or a folder with none, `#text`, `#file` or `#folder`;
+// undefined for any other object with none, which has only `#thing`.
 export const shownTypeOf = (typeIds: ReadonlyArray<string>): string | undefined =>
   typeIds.find((typeId) => typeById(typeId)?.builtIn === false) ??
     typeIds.find((typeId) => typeById(typeId) !== undefined)

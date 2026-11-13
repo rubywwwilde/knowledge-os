@@ -521,15 +521,18 @@
   .kos-empty {
     color: var(--muted);
   }
-  /* Plain links inside sentences. The router's <A> always writes a class attribute, so the
-     selector excludes the chips by name rather than by "no class". */
-  .kos-page p a:not(.kos-chip) {
+  /* Plain links inside sentences, and a fact that opens an object, as a file's folder does. The
+     router's <A> always writes a class attribute, so the selector excludes the chips by name
+     rather than by "no class". */
+  .kos-page p a:not(.kos-chip),
+  .kos-fact-value a {
     color: var(--ink);
     text-decoration: underline;
     text-decoration-color: var(--line-strong);
     text-underline-offset: 3px;
   }
-  .kos-page p a:not(.kos-chip):hover {
+  .kos-page p a:not(.kos-chip):hover,
+  .kos-fact-value a:hover {
     text-decoration-color: currentColor;
   }
   .kos-alert {

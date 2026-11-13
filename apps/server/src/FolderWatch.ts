@@ -2,10 +2,11 @@
 // (docs/model.md, "Folder watch"). WATCH_DIR names the folder; while it is unset the server
 // watches nothing.
 //
-// One pass lists the whole folder (FolderListing.ts), puts the bytes it hasn't seen into the
-// blob store (BlobStore.ts), works out what changed (Reconcile.ts), and makes each change through
-// the file operations of packages/lake, calling with the channel `folder`. The folder is only
-// read, never written.
+// One pass lists the whole folder (FolderListing.ts), finds the folder's object in the Lake
+// (WatchedFolders.ts), puts the bytes it hasn't seen into the blob store (BlobStore.ts), works
+// out what changed among the files the Lake has in this folder (Reconcile.ts), and makes each
+// change through the file operations of packages/lake, calling with the channel `folder`. The
+// folder is only read, never written.
 //
 // The server makes a pass when it starts, so it catches up with what happened while it was down,
 // and another after every change in the folder, once the folder has been quiet for a moment.
@@ -28,6 +29,7 @@ import * as DataDir from "./DataDir.ts"
 import * as FolderListing from "./FolderListing.ts"
 import * as Reconcile from "./Reconcile.ts"
 import type { Unreadable } from "./Unreadable.ts"
+import { WatchedFolders } from "./WatchedFolders.ts"
 
 export const watchDir = Config.option(Config.String("WATCH_DIR"))
 
@@ -48,14 +50,16 @@ export interface PassResult {
 // How many files are read into the blob store at a time.
 const readsAtOnce = 4
 
+// Makes one change to the files of the folder `folderId`.
 const change = (
+  folderId: string,
   change: Reconcile.Change
 ): Effect.Effect<unknown, ObjectNotFound | ChangeRefused | InvalidName | InvalidValue, Lake | Caller> => {
   switch (change._tag) {
     case "Record":
-      return Files.record({ path: change.path, version: change.version })
+      return Files.record({ placement: { folderId, path: change.path }, version: change.version })
     case "NewPlacement":
-      return Files.newPlacement({ id: change.id, path: change.path })
+      return Files.newPlacement({ id: change.id, placement: { folderId, path: change.path } })
     case "NewVersion":
       return Files.newVersion({ id: change.id, version: change.version })
     case "MarkGone":
@@ -63,16 +67,23 @@ const change = (
   }
 }
 
-// One pass over the folder at `root`. Fails, changing nothing, when the folder itself can't be
-// read: an unplugged disk must not mark every file as gone.
+// One pass over the folder at `root`, its real path. Fails, changing nothing, when the folder
+// itself can't be read: an unplugged disk must not mark every file as gone. So it does when the
+// server's list of watched folders can't be used (WatchedFolders.ts). The files the Lake
+// has in other folders are left alone: the server no longer looks at those.
 export const pass = Effect.fn("FolderWatch.pass")(function*(
   root: string
-): Effect.fn.Return<PassResult, Unreadable, BlobStore | Lake | LakeStore | Crypto.Crypto> {
+): Effect.fn.Return<PassResult, Unreadable, BlobStore | WatchedFolders | Lake | LakeStore | Crypto.Crypto> {
   const blobs = yield* BlobStore
+  const folders = yield* WatchedFolders
   const store = yield* LakeStore
   const crypto = yield* Crypto.Crypto
   const listing = yield* FolderListing.list(root)
-  const files = store.run(Queries.files)
+  // One run: every change of this pass carries its ID (Caller.ts), the folder's own recording
+  // included, the first time the server watches it.
+  const caller = { channel: "folder" as const, client: null, person: owner, run: yield* crypto.randomUUIDv7().pipe(Effect.orDie) }
+  const folderId = yield* folders.folderAt(root).pipe(Effect.provideService(Caller, caller))
+  const files = store.run(Queries.filesIn, folderId)
 
   // Each file's content: the one the Lake knows it has, or the bytes read into the blob store.
   const known = Reconcile.knownContent(files)
@@ -93,12 +104,10 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
   const entries = read.flatMap((file) => file.entries)
   const notRead = [...listing.notRead, ...read.flatMap((file) => file.notRead)]
 
-  // One run: every change of this pass carries its ID (Caller.ts).
-  const caller = { channel: "folder" as const, client: null, person: owner, run: yield* crypto.randomUUIDv7().pipe(Effect.orDie) }
   const pathOf = new Map(files.map((file) => [file.id, file.path]))
   const done = { Record: 0, NewPlacement: 0, NewVersion: 0, MarkGone: 0 }
   for (const next of Reconcile.plan(files, entries, notRead)) {
-    yield* change(next).pipe(
+    yield* change(folderId, next).pipe(
       Effect.provideService(Caller, caller),
       Effect.match({
         onSuccess: () => {
@@ -186,7 +195,7 @@ export const layer = (directory: string, options: Options = {}) =>
     yield* watching.pipe(
       Effect.catch((error) =>
         Effect.logWarning(
-          `Folder watch can't read the watched folder ${root}: ${
+          `Folder watch made no pass over the watched folder ${root}: ${
             error._tag === "Unreadable" ? error.reason : error.message
           } It changed nothing, and tries again in a minute.`
         )

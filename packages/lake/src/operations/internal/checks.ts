@@ -70,9 +70,10 @@ export const requireNotTrashed = Effect.fnUntraced(function*(read: Read, object:
 })
 
 // An individual object whose types people change: an element of `#thing` with a type they chose,
-// or a text or a file, which take their types beside their fixed ones (internal/types.ts).
+// or a text, a file or a folder, which take their types beside their fixed ones
+// (internal/types.ts).
 export const requireThing = Effect.fnUntraced(function*(read: Read, object: LakeObject) {
-  if (!read.isThing(object) && !read.isText(object) && !read.isFile(object)) {
+  if (!read.isThing(object) && !read.isText(object) && read.recordedTypeOf(object) === undefined) {
     return yield* new ChangeRefused({
       id: object.id,
       message: `${label(read, object)} isn't an element of #thing, so its types never change.`

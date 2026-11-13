@@ -1,6 +1,6 @@
 // Views of the types that the pages draw: a type's ancestors and the whole type tree in
 // reading order. They only read src/schema.ts.
-import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
+import { recordedTypeIds, SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { subtypesOf, type Type, typeById, type TypeId } from "./schema.ts"
 
 export const parentOf = (type: Type): Type | undefined =>
@@ -26,6 +26,14 @@ export const isTextType = (type: Type): boolean => rootOf(type).id === SystemTyp
 // Whether the type is `#file`: only the folder watch and uploads make its objects, and no type
 // goes under it (docs/model.md, "File").
 export const isFileType = (type: Type): boolean => type.id === SystemTypeId.file
+
+// Whether the type is `#folder`: only the folder watch makes its objects, and no type goes under
+// it (docs/model.md, "Folder").
+export const isFolderType = (type: Type): boolean => type.id === SystemTypeId.folder
+
+// Whether the type is one whose objects the server records, `#file` or `#folder`: people create
+// nothing in it and put no type under it, and only an object that has it is offered it.
+export const isRecordedType = (type: Type): boolean => recordedTypeIds.has(type.id)
 
 export interface TreeRow {
   readonly type: Type

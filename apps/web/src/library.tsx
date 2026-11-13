@@ -15,7 +15,7 @@ import { screenElement } from "./screen/element.ts"
 import { keys } from "./screen/keys.ts"
 import { newTypeRows } from "./screen/tab.ts"
 import { isExpanded, toggle } from "./typeExpansion.ts"
-import { ancestorsOf, isFileType, parentOf } from "./typeTree.ts"
+import { ancestorsOf, isRecordedType, parentOf } from "./typeTree.ts"
 import { OpenTile, TypeChip, TypeTile } from "./typeMarks.tsx"
 
 export function LibraryPage(props: RouteSectionProps) {
@@ -183,9 +183,9 @@ interface TypeNode {
 
 // The table's rows in order. Under each type come its subtypes, each with everything under it,
 // then the type's new rows, then its "+ New subtype" line, so a new row opens just above the
-// line that added it. `#file` has no such line: no type goes under it. New top-level rows come
-// last, above "+ New type", and so does a new row whose parent is gone (another tab can trash it
-// meanwhile), so its draft isn't lost.
+// line that added it. `#file` and `#folder` have no such line: no type goes under them. New
+// top-level rows come last, above "+ New type", and so does a new row whose parent is gone
+// (another tab can trash it meanwhile), so its draft isn't lost.
 const tableItems = (
   nodes: ReadonlyArray<TypeNode>,
   rows: ReadonlyArray<NewRow>
@@ -195,7 +195,7 @@ const tableItems = (
       type,
       ...under(subRows),
       ...rows.filter((row) => row.parentId === type.id),
-      ...(isFileType(type) ? [] : [subtypeLineOf(type)])
+      ...(isRecordedType(type) ? [] : [subtypeLineOf(type)])
     ])
   const parentless = rows.filter((row) => row.parentId === null || typeById(row.parentId) === undefined)
   return [...under(nodes), ...parentless]
@@ -209,7 +209,7 @@ const depthOf = (parentId: TypeId | null): number => {
 // The name cell works like a cell in Craft's tables: the name is never a link. Clicking
 // anywhere in the cell edits the name, and the type's tile opens its page (docs/model.md, "Inline
 // editing"). The disclosure arrow before the cell expands and collapses the type's subtypes.
-// `#text` and `#file`, which are built in, only show their names.
+// `#text`, `#file` and `#folder`, which are built in, only show their names.
 function TypeRow(props: {
   readonly type: Type
   readonly columns: () => ReadonlyArray<string>

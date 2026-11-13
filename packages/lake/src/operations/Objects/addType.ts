@@ -1,6 +1,6 @@
 // Adds a type to an individual object, after its other types. `#thing` and `#text` add nothing to
-// a text, which has both already, and `#thing` nothing to a file. A type under `#text` goes only
-// to a text.
+// a text, which has both already, and `#thing` nothing to a file or a folder. A type under `#text`
+// goes only to a text.
 import { Effect } from "effect"
 import { draft, type LakeService } from "../../Lake.ts"
 import { SystemTypeId } from "../../SystemObjects.ts"
