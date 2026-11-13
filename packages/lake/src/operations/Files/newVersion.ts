@@ -1,11 +1,12 @@
-// Starts a new version of a file: its bytes changed, or what the folder says of them did (the
-// modification time, or the media type its name gives it), so the Lake shows what the folder
-// shows. The file stays the same object, and its earlier versions stay in the history. The
-// version it already has commits nothing.
+// Starts a new version of a file: its bytes changed. The file stays the same object, and its
+// earlier versions stay in the history.
+//
+// Only other bytes start a version (docs/model.md, "File"). The bytes it already has commit
+// nothing, whatever their modification time is now: a version keeps the time it started.
 //
 // A file in the trash still gets its versions: the trash is the app's mark on the object, and the
-// file goes on changing in the folder. A file that is gone has no bytes there to change: place it
-// first (Files.place).
+// file goes on changing in the folder. A file that is gone has no bytes there to change: give it
+// its new placement first (Files.newPlacement).
 import { Effect } from "effect"
 import { ChangeRefused } from "../../Errors.ts"
 import { draft, type LakeService } from "../../Lake.ts"
@@ -26,15 +27,11 @@ export const newVersion = operation(
     if (file.gone) {
       return yield* new ChangeRefused({
         id: file.id,
-        message: `${label(read, object)} is gone from the folder, so it can't get a new version. Place it first.`
+        message: `${label(read, object)} is gone from the folder, so it can't get a new version. Give it its new placement first.`
       })
     }
     const version = yield* decodeVersion(input.version)
-    const current = file.version
-    if (
-      current?.contentId === version.contentId && current.mediaType === version.mediaType &&
-      current.modifiedAt === version.modifiedAt
-    ) return object
+    if (file.version?.contentId === version.contentId) return object
     yield* lake.commit(draft("v1.FileVersionStarted", { id: file.id, ...version }))
     return yield* require(read, file.id).pipe(Effect.orDie)
   })

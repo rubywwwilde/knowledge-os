@@ -10,4 +10,4 @@ export type { Argument, Query } from "./query.ts"
 export * as Reads from "./reads.ts"
 export { fieldsOf, recordsOn, thingTypes } from "./types.ts"
 
-export type { ExtraField, FileState, LakeObject, Named, ObjectValues, PropertyValues, TypeRow, Value } from "../Read.ts"
+export type { ExtraField, FileFacts, LakeObject, Named, ObjectValues, PropertyValues, TypeRow, Value } from "../Read.ts"

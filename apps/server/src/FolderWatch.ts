@@ -26,7 +26,6 @@ import { Config, Crypto, Duration, Effect, FileSystem, Layer, Option, Path, Ref,
 import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
 import * as FolderListing from "./FolderListing.ts"
-import * as MediaType from "./MediaType.ts"
 import * as Reconcile from "./Reconcile.ts"
 import type { Unreadable } from "./Unreadable.ts"
 
@@ -38,7 +37,7 @@ export interface PassResult {
   readonly inFolder: number
   readonly recorded: number
   // Moved, or back after being gone.
-  readonly placed: number
+  readonly moved: number
   readonly newVersions: number
   readonly gone: number
   // What the pass couldn't read or couldn't record, each with the reason, in the order of their
@@ -55,8 +54,8 @@ const change = (
   switch (change._tag) {
     case "Record":
       return Files.record({ path: change.path, version: change.version })
-    case "Place":
-      return Files.place({ id: change.id, path: change.path })
+    case "NewPlacement":
+      return Files.newPlacement({ id: change.id, path: change.path })
     case "NewVersion":
       return Files.newVersion({ id: change.id, version: change.version })
     case "MarkGone":
@@ -84,7 +83,7 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
       const content = trusted !== undefined && (yield* blobs.has(trusted))
         ? { contentId: trusted, size: found.size }
         : yield* blobs.put(`${root}/${found.path}`)
-      const version = { ...content, mediaType: MediaType.of(found.path), modifiedAt: found.modifiedAt }
+      const version = { ...content, modifiedAt: found.modifiedAt }
       return { entries: [{ path: found.path, version }], notRead: [] }
     }, (effect, found) =>
       Effect.catch(effect, (error) =>
@@ -97,7 +96,7 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
   // One run: every change of this pass carries its ID (Caller.ts).
   const caller = { channel: "folder" as const, client: null, person: owner, run: yield* crypto.randomUUIDv7().pipe(Effect.orDie) }
   const pathOf = new Map(files.map((file) => [file.id, file.path]))
-  const done = { Record: 0, Place: 0, NewVersion: 0, MarkGone: 0 }
+  const done = { Record: 0, NewPlacement: 0, NewVersion: 0, MarkGone: 0 }
   for (const next of Reconcile.plan(files, entries, notRead)) {
     yield* change(next).pipe(
       Effect.provideService(Caller, caller),
@@ -117,17 +116,17 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
   return {
     inFolder: entries.length,
     recorded: done.Record,
-    placed: done.Place,
+    moved: done.NewPlacement,
     newVersions: done.NewVersion,
     gone: done.MarkGone,
     notRead: notRead.map(({ path, reason }) => ({ path, reason })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
   }
 })
 
-const changed = (result: PassResult) => result.recorded + result.placed + result.newVersions + result.gone > 0
+const changed = (result: PassResult) => result.recorded + result.moved + result.newVersions + result.gone > 0
 
 const summary = (result: PassResult) =>
-  `Folder watch: ${result.inFolder} files in the folder; ${result.recorded} new, ${result.placed} moved or back, ` +
+  `Folder watch: ${result.inFolder} files in the folder; ${result.recorded} new, ${result.moved} moved or back, ` +
   `${result.newVersions} new versions, ${result.gone} gone, ${result.notRead.length} not read.`
 
 // The server keeps its data in the folder it watches: it would take in its own files, and every

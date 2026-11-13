@@ -4,6 +4,7 @@
 import type { LiveStoreSchema, Store as LiveStore } from "@livestore/livestore"
 import { Schema } from "effect"
 import { fromKey, type Timestamp } from "./Hlc.ts"
+import * as MediaType from "./MediaType.ts"
 import { byKey, byOrder, compare } from "./Order.ts"
 import {
   type FileRow,
@@ -51,29 +52,35 @@ export interface ObjectValues {
   readonly extra: ReadonlyArray<ExtraField>
 }
 
-// A file's current version and where it is in the watched folder (docs/model.md, "File").
-export interface FileState {
+// What the Lake has about a file now: its current version and its current placement in the
+// watched folder (docs/model.md, "File").
+export interface FileFacts {
   readonly id: string
   // Null until the file's first version arrives, which only a merge can leave so.
   readonly version: {
     readonly contentId: string
     readonly size: number
-    readonly mediaType: string
+    // The file's modification time when the version was first seen, in UTC to the second.
     readonly modifiedAt: string
   } | null
   // Relative to the watched folder. Null for a file that was never in it, such as an upload.
   readonly path: string | null
-  // Gone from the folder: `path` is then the last place it was seen.
+  // Gone from the folder: `path` is then the path it was last seen at.
   readonly gone: boolean
+  // What the last name in the path says of the bytes, such as `application/pdf`
+  // (MediaType.ts). Not recorded: it follows the path, and a file that is gone keeps the one its
+  // last path gave it. A file without a path has no name the Lake can read it from.
+  readonly mediaType: string
 }
 
-const fileState = (row: FileRow): FileState => ({
+const fileFacts = (row: FileRow): FileFacts => ({
   id: row.id,
   version: row.versionAt === ""
     ? null
-    : { contentId: row.contentId, size: row.size, mediaType: row.mediaType, modifiedAt: row.modifiedAt },
+    : { contentId: row.contentId, size: row.size, modifiedAt: row.modifiedAt },
   path: row.path,
-  gone: row.gone
+  gone: row.gone,
+  mediaType: row.path === null ? MediaType.unknown : MediaType.of(row.path)
 })
 
 export interface Sibling {
@@ -107,7 +114,7 @@ const stampColumns = [
   ["relation_ends", "orderAt"],
   ["texts", "textAt"],
   ["files", "versionAt"],
-  ["files", "placedAt"],
+  ["files", "placementAt"],
   ["files", "goneAt"]
 ] as const
 const latestStampQuery = `SELECT max(at) AS at FROM (${
@@ -260,20 +267,20 @@ export const makeRead = (store: Store) => {
   // properties are placed by records on it.
   const isIndividual = (object: LakeObject) => hasTypeUnder(object, SystemTypeId.thing)
 
-  // A file's current version and place; undefined when the object isn't a file, or is one that
-  // no file event has reached yet.
-  const fileOf = (id: string): FileState | undefined => {
+  // A file's current version and placement; undefined when the object isn't a file, or is one
+  // that no file event has reached yet.
+  const fileOf = (id: string): FileFacts | undefined => {
     const row = store.query(files.where({ id }).first())
-    return row === undefined ? undefined : fileState(row)
+    return row === undefined ? undefined : fileFacts(row)
   }
 
   // Every file, in no order, trash included: the folder watch keeps following a file whose
   // object is in the trash.
-  const allFiles = (): Array<FileState> => store.query(files).map(fileState)
+  const allFiles = (): Array<FileFacts> => store.query(files).map(fileFacts)
 
   // The files now at exactly this path, compared as strings.
-  const filesAt = (path: string): Array<FileState> =>
-    store.query(files.where({ path, gone: false })).map(fileState)
+  const filesAt = (path: string): Array<FileFacts> =>
+    store.query(files.where({ path, gone: false })).map(fileFacts)
 
   // A relation class's two properties, by place.
   const placesOf = (relationClassId: string): Array<string> =>

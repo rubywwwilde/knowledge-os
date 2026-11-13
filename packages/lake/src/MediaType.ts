@@ -1,6 +1,8 @@
-// The media type a file's name gives it. The folder watch records it with each version
-// (docs/model.md, "File"). It comes from the name's extension alone: nothing here reads the
-// bytes, so a file with a wrong extension gets a wrong type.
+// The media type a file's name gives it (docs/model.md, "File"). It comes from the name's
+// extension alone: nothing here reads the bytes, so a file with a wrong extension gets a wrong
+// type. It is worked out when a file is read (Read.ts) and never recorded, so it follows the
+// file's name through every rename. The history doesn't hold it, and two devices show the same
+// one only while they run the same table below.
 const byExtension: Record<string, string> = {
   // Text
   md: "text/markdown",

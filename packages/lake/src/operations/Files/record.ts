@@ -42,7 +42,7 @@ export const record = operation("Files.record", Effect.fnUntraced(function*(lake
   yield* lake.commit(
     draft("v1.ObjectCreated", { id, typeId: SystemTypeId.file, name }),
     draft("v1.FileVersionStarted", { id, ...version }),
-    ...(path === undefined ? [] : [draft("v1.FilePlaced", { id, path })])
+    ...(path === undefined ? [] : [draft("v1.FilePlacementStarted", { id, path })])
   )
   return yield* require(read, id).pipe(Effect.orDie)
 }))

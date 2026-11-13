@@ -59,7 +59,7 @@ const blob = Effect.fnUntraced(function*(id: string) {
 const dune = "Дюна и ёж.epub".normalize("NFD")
 
 describe("The folder watch", () => {
-  withFolder("records every file with its path, size, media type, modification time and content", (root) =>
+  withFolder("records every file with its path, size, modification time and content, and shows its media type", (root) =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       yield* write(root, "notes.md", "# Notes")
@@ -71,21 +71,21 @@ describe("The folder watch", () => {
       yield* fs.utimes(`${root}/notes.md`, 1_800_000_000, 1_800_000_000)
 
       const result = yield* FolderWatch.pass(root)
-      assert.deepStrictEqual(result, { inFolder: 3, recorded: 3, placed: 0, newVersions: 0, gone: 0, notRead: [] })
+      assert.deepStrictEqual(result, { inFolder: 3, recorded: 3, moved: 0, newVersions: 0, gone: 0, notRead: [] })
 
       const notes = yield* at("notes.md")
       assert.deepStrictEqual(notes?.version, {
         contentId: sha256("# Notes"),
         size: 7,
-        mediaType: "text/markdown",
         modifiedAt: "2027-01-15T08:00:00Z"
       })
+      assert.strictEqual(notes?.mediaType, "text/markdown")
       const object = yield* Reads.get(notes?.id ?? "")
       assert.strictEqual(object.name, "notes.md")
       assert.deepStrictEqual(object.typeIds, [SystemTypeId.file])
       // The path is relative to the folder, with the name exactly as the file system has it.
       const book = yield* at(`books/sci-fi/${dune}`)
-      assert.strictEqual(book?.version?.mediaType, "application/epub+zip")
+      assert.strictEqual(book?.mediaType, "application/epub+zip")
       assert.strictEqual((yield* at("scans/empty.pdf"))?.version?.size, 0)
       assert.strictEqual((yield* files).length, 3)
 
@@ -124,7 +124,7 @@ describe("The folder watch", () => {
       yield* move(root, "Дюна.epub", "дюна.epub")
       yield* write(root, "new.txt", "new")
       const result = yield* FolderWatch.pass(root)
-      assert.deepStrictEqual(result, { inFolder: 4, recorded: 1, placed: 2, newVersions: 1, gone: 1, notRead: [] })
+      assert.deepStrictEqual(result, { inFolder: 4, recorded: 1, moved: 2, newVersions: 1, gone: 1, notRead: [] })
 
       assert.strictEqual((yield* at("archive/2026/notes.md"))?.id, notes?.id)
       assert.strictEqual((yield* at("дюна.epub"))?.id, book?.id)
@@ -146,8 +146,30 @@ describe("The folder watch", () => {
 
       // The deleted file comes back: the same object again.
       yield* write(root, "films/film.mp4", "a film")
-      assert.strictEqual((yield* FolderWatch.pass(root)).placed, 1)
+      assert.strictEqual((yield* FolderWatch.pass(root)).moved, 1)
       assert.strictEqual((yield* at("films/film.mp4"))?.id, film?.id)
+    }))
+
+  withFolder("starts no version when only a file's modification time or its name changes", (root) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      yield* write(root, "notes.txt", "notes")
+      yield* fs.utimes(`${root}/notes.txt`, 1_800_000_000, 1_800_000_000)
+      yield* FolderWatch.pass(root)
+      const before = yield* at("notes.txt")
+      assert.strictEqual(before?.mediaType, "text/plain")
+
+      // As `touch` does: the same bytes, a later modification time.
+      yield* fs.utimes(`${root}/notes.txt`, 1_800_000_600, 1_800_000_600)
+      yield* unchanged(FolderWatch.pass(root))
+      assert.deepStrictEqual(yield* at("notes.txt"), before)
+
+      // Renamed to another extension: the same version at a new path, and the media type the new
+      // name gives.
+      yield* move(root, "notes.txt", "notes.md")
+      const result = yield* FolderWatch.pass(root)
+      assert.deepStrictEqual(result, { inFolder: 1, recorded: 0, moved: 1, newVersions: 0, gone: 0, notRead: [] })
+      assert.deepStrictEqual(yield* at("notes.md"), { ...before!, path: "notes.md", mediaType: "text/markdown" })
     }))
 
   withFolder("lists what it can't read with the reason, and leaves those files as they are", (root) =>

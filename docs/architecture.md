@@ -36,7 +36,7 @@ Every device runs the same package: the browser, and the server for MCP and its 
 | `./queries` | every read |
 | `./Caller` | who makes a change: the channel, the MCP client, the person, and the run of the folder watch it is part of |
 | `./SystemObjects` | the built-in objects' IDs |
-| `./File` | the rules for a file's path and version, and the form of a content ID and a modification time, for the server's folder watch and blob store |
+| `./File` | the rules for a file's path and version, and the form of a content's ID and of a modification time, for the server's folder watch and blob store |
 | `./Schema` | the web app's schema: the Lake's with the web app's client documents (`apps/web/src/lake/schema.ts`), which its page and its LiveStore worker both load; the server opens its copy through `./LakeStore` and doesn't need it |
 | `./testing` | tests only: it gives raw `commit` and the tables, which apps never get |
 
@@ -44,18 +44,18 @@ MCP's descriptions stay on the tools (`apps/server/src/Mcp.ts`): they are wordin
 
 ## Files on the server (`apps/server`)
 
-The words are defined under File, Folder watch and Blob store in [model.md](model.md). Only the server has a watched folder and the bytes; every other device has the files' objects, versions and paths by sync.
+The words are defined under File, Folder watch and Blob store in [model.md](model.md). Only the server has a watched folder and the bytes; every other device has the files' objects, versions and placements by sync.
 
 **Folder watch** (`src/FolderWatch.ts`). One pass has four steps, each in a file of its own:
 
 1. `FolderListing.ts` lists the folder: every file with its path, size and modification time, and what it couldn't read.
 2. `BlobStore.ts` takes in the bytes the Lake doesn't know yet, and says which content they are.
 3. `Reconcile.ts` compares the files the Lake has with the files in the folder and returns the changes, as calls of the file operations. It reads no disk and changes nothing, so its rules are tested with plain values.
-4. `FolderWatch.ts` makes each change through `Files.record`, `Files.place`, `Files.newVersion` and `Files.markGone` in `packages/lake`, with the channel `folder` and one run ID for the pass.
+4. `FolderWatch.ts` makes each change through `Files.record`, `Files.newPlacement`, `Files.newVersion` and `Files.markGone` in `packages/lake`, with the channel `folder` and one run ID for the pass.
 
-What the file system reports about a change is used only as a sign that it is time to look. Every pass is the same full comparison, so a report that is late, doubled or missing can't mislead it, and the pass at start needs no code of its own. The cost is that every pass lists the whole folder; it reads a file's bytes only when its size or modification time differs from what the Lake has at that path.
+What the file system reports about a change is used only as a sign that it is time to look. Every pass is the same full comparison, so a report that is late, doubled or missing can't mislead it, and the pass at start needs no code of its own. The cost is that every pass lists the whole folder; it reads a file's bytes only when its size differs from what the Lake has at that path, or its modification time from the time its version there started.
 
-The rule that tells a file from its neighbours, which path or content makes it the same file, is in `Reconcile.ts` alone. The operations in `packages/lake` hold the rules of a file whoever calls them: two files are never at one path, a file that is gone gets no version.
+The rule that tells a file from its neighbours, which path or content makes it the same file, is in `Reconcile.ts` alone. The operations in `packages/lake` hold the rules of a file whoever calls them: two files are never at one path, a file that is gone gets no version, and only other bytes start a version. What a file's name says of its bytes, its media type, is worked out in `packages/lake` too (`src/MediaType.ts`), when a file is read, so devices that run the same code show the same one.
 
 **Blob store** (`src/BlobStore.ts`). A directory of plain files, each named by the SHA-256 of its bytes. A file's bytes are copied in first and the copy is hashed, so a blob's name matches its bytes even when the file changes meanwhile. On a file system that can clone, as APFS can within one disk, the copy takes no time and no room until one of the two changes. A copy on its way in is in `incoming/` and moves to its name in one step, so a blob is never half-written.
 
@@ -141,6 +141,7 @@ The structural side of the check is in the unit tests: Enter on 'Create' is one 
 
 - The folder watch lists the whole watched folder on every pass. It hasn't been measured on a folder with tens of thousands of files.
 - A file edited and moved between two passes of the folder watch is recorded as a new file, and the old one as gone.
+- A file whose modification time changed while its bytes didn't is read into the blob store again at every pass: a version keeps the modification time it was first seen with, and the server remembers nothing else about what the file looked like.
 - What the folder watch couldn't read is only in the server's log.
 
 - Every live query runs again after every Lake commit; only the results are compared. Finer invalidation would mean queries that say which rows they read.

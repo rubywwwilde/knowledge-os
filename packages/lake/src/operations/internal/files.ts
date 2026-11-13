@@ -3,7 +3,8 @@
 import { Effect, Schema } from "effect"
 import { ChangeRefused, InvalidValue } from "../../Errors.ts"
 import { lastName, Path, Version } from "../../File.ts"
-import type { FileState, Read } from "../../Read.ts"
+import * as MediaType from "../../MediaType.ts"
+import type { FileFacts, Read } from "../../Read.ts"
 import { label, require } from "./checks.ts"
 
 // One version of a file, as the folder watch or an upload reads it (File.ts, `Version`).
@@ -25,14 +26,15 @@ export const decodePath = Effect.fnUntraced(function*(path: string) {
 // whitespace, as every name (docs/model.md, "Name"). The path keeps the name exactly.
 export const fileName = (path: string): string => lastName(path).trim()
 
-// The file with this ID, with its current version and place. A file that no file event has
+// The file with this ID, with its current version and placement. A file that no file event has
 // reached yet, which only a merge can leave, has neither.
 export const requireFile = Effect.fnUntraced(function*(read: Read, id: string) {
   const object = yield* require(read, id)
   if (!read.isFile(object)) {
     return yield* new ChangeRefused({ id, message: `${label(read, object)} isn't a file.` })
   }
-  const file: FileState = read.fileOf(id) ?? { id, version: null, path: null, gone: false }
+  const file: FileFacts = read.fileOf(id) ??
+    { id, version: null, path: null, gone: false, mediaType: MediaType.unknown }
   return { object, file }
 })
 

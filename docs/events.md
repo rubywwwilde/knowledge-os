@@ -17,7 +17,7 @@ A materializer can't refuse an event. The rules that need to look at the data ru
 ## Rules for every event
 
 - An event's name has a version, such as `v1.ObjectCreated`. Its shape never changes under that name. A new shape is a new version, and the old one keeps being understood, so old histories still replay.
-- Adding an optional field to an event is not a new shape, and neither is adding a member to a union. A device that runs older code ignores the new field, and a device that runs newer code reads an older event without it. *Example:* `operation` and `run` below were added to every event without new versions.
+- Adding an optional field to an event is not a new shape, and neither is adding a member to a union: newer code reads every older event. A device that runs older code ignores a new optional field. It can't decode an event that uses a new member of a union, and LiveStore stops a store that can't decode an event, so the code for a new member has to reach every device before the first event that uses it. *Example:* `operation` and `run` below were added to every event without new versions.
 - Adding a table or a column changes LiveStore's schema hash. The first time new code opens a store, LiveStore logs "Schema hash mismatch" and rebuilds the tables from the history. That is expected and harmless.
 - Events state facts in the model's terms. They don't name screens or buttons. One operation can commit several events at once, and LiveStore applies them together.
 - New IDs are UUIDv7, made on the device. Relations, numbers, dates and system objects have IDs computed from what they are, so every device makes the same ones. A relation's ID is a UUIDv5 of its class and its two objects.
@@ -53,9 +53,9 @@ A hybrid logical clock timestamp is the device's time in milliseconds, a counter
 | `v1.ObjectRestored` | `id` | brings an object back from the trash |
 | `v1.RelationMoved` | `id`, `place`, `order` | moves a value within a property's values |
 | `v1.TextSet` | `id`, `text` | sets a text's words |
-| `v1.FileVersionStarted` | `id`, `contentId`, `size`, `mediaType`, `modifiedAt` | starts a version of a file |
-| `v1.FilePlaced` | `id`, `path` | says where a file is in the watched folder |
-| `v1.FileGone` | `id` | marks a file as gone from the watched folder |
+| `v1.FileVersionStarted` | `id`, `contentId`, `size`, `modifiedAt` | starts a version of a file |
+| `v1.FilePlacementStarted` | `id`, `path` | starts a placement of a file: says where it is in the watched folder |
+| `v1.FileGone` | `id` | marks a file as gone from the watched folder, which ends its placement |
 
 ### `v1.ObjectCreated`
 
@@ -89,6 +89,8 @@ One event creates an object together with its type and name, so no replay of the
 
 Checked before commit: the type exists and isn't in the trash; the name follows the naming rules; a type's direct supertype exists and isn't in the trash; a relation's objects exist and aren't in the trash; place 0 of a *fields* relation holds a property, and place 0 of an *expected types* relation holds a type; a number's or date's ID matches its value.
 
+In the last shape `typeId` is one of exactly two types, so a new kind of value is a new member of a union (see "Rules for every event"): its code has to reach every device before the first event that carries it. *For now* nothing needs one: the content of a file has an ID computed from its bytes, but it is not an object (see Content in [model.md](model.md)), so no event creates it.
+
 ### `v1.ObjectRenamed`
 
 Sets the name of an object that has one. Checked before commit: the object exists, has a name, isn't a system object and isn't in the trash; the name follows the naming rules. Renaming to the current name commits nothing.
@@ -113,19 +115,19 @@ Sets a text's words, exactly as given. A new text gets its words from it in the 
 
 A device that runs code from before `v1.TextSet` doesn't know it. LiveStore 0.5 skips an event it has no definition for, with a warning, and goes on (its default for unknown events, read in its source), so such a device, in practice a browser tab left open across an update, shows a new text without its words until it loads the new code. Then LiveStore rebuilds its tables from the history, `TextSet` included.
 
-### `v1.FileVersionStarted`, `v1.FilePlaced` and `v1.FileGone`
+### `v1.FileVersionStarted`, `v1.FilePlacementStarted` and `v1.FileGone`
 
-A file's version and its path change independently, so each has its own event (see File in [model.md](model.md)). A new file is `ObjectCreated` with type `#file` and `FileVersionStarted` in one commit, with `FilePlaced` too when the file is in the watched folder.
+A file is cut into stretches in two independent ways: its versions, during each of which its bytes don't change, and its placements, during each of which its path doesn't change (see File in [model.md](model.md)). Each kind of stretch has the event that starts it. A new file is `ObjectCreated` with type `#file` and `FileVersionStarted` in one commit, with `FilePlacementStarted` too when the file is in the watched folder.
 
-- `FileVersionStarted` carries the whole version: `contentId` is `sha256:` and the SHA-256 of the bytes in lowercase hex, `size` the number of bytes, `mediaType` such as `application/pdf`, `modifiedAt` the file's modification time in UTC to the second, such as `2026-11-08T14:03:12Z`. The bytes themselves are not in the event: they are in the blob store on the server.
-- `FilePlaced` carries the path, relative to the watched folder, exactly as the file system gives it. It is committed when the file is first seen, when it moves, and when it comes back after it was gone.
-- `FileGone` carries nothing but the file. The path stays, as the last place the file was seen.
+- `FileVersionStarted` carries the whole version: `contentId` is `sha256:` and the SHA-256 of the bytes in lowercase hex, `size` the number of bytes, `modifiedAt` the file's modification time when the version was first seen, in UTC to the second, such as `2026-11-08T14:03:12Z`. The bytes themselves are not in the event: they are in the blob store on the server. Only other bytes start a version. A file's media type is not in the event, or anywhere in the history: it follows the file's name, and each device works it out from the path with the code it runs.
+- `FilePlacementStarted` carries the path, relative to the watched folder, exactly as the file system gives it. It is committed when the file is first seen, when it moves or is renamed, and when it comes back after it was gone.
+- `FileGone` carries nothing but the file. It ends the file's placement; the path stays, as the path the file was last seen at.
 
-Checked before commit: the object is a file; the version and the path follow the rules for a file; no other file is at the path; a file that is gone gets no version. The same version, the same path, or going when already gone commits nothing. The payloads check only their shape, so the rules can change without a new version.
+Checked before commit: the object is a file; the version and the path follow the rules for a file; no other file is at the path; a file that is gone gets no version. The same bytes, the same path, or going when already gone commits nothing. The payloads check only their shape, so the rules can change without a new version.
 
-The current version is the one whose event is latest by the clock, and so is the path. A file is gone when its latest `FileGone` is later than its latest `FilePlaced`. So two timestamps are kept for the place, one for each event: the path comes from the latest placing whether or not a going followed it.
+The current version is the one whose event is latest by the clock, and so is the current placement. A file is gone when its latest `FileGone` is later than its latest `FilePlacementStarted`. So two timestamps are kept for where the file is, one for each event: the path comes from the latest placement whether or not a going followed it.
 
-`modifiedAt` is when the bytes last changed in the folder. The event's `at` is when the Lake learned of it. The two differ whenever the server was stopped, or the file is older than the watch.
+`modifiedAt` is the file's modification time as the file system reported it when the version was first seen. It is usually when the bytes changed in the folder; a program can set it, so it can be earlier than the `modifiedAt` of the version before. The event's `at` is when the Lake learned of the version, and it is `at` that orders a file's versions. The two differ whenever the server was stopped, or the file is older than the watch.
 
 A device that runs code from before these events skips them, as it skips `v1.TextSet` (above): it shows a file as an object with its name and without its version or path until it loads the new code.
 
@@ -158,9 +160,9 @@ The operations are in `packages/lake/src/operations/`, one file each, named here
 | `Properties.setExpectedType`: give a property one expected type, or none | for a new type, `ObjectCreated` with type `#type` under `#thing`; a link of *expected types*; `ObjectTrashed` on the property's other *expected types* relations |
 | `Values.add` | for a new object, named as given and of the property's expected type, the events of `Objects.create`, a text's included when that type is `#text` or under it; `ObjectCreated` for a number or date that doesn't exist yet; for a new text, `ObjectCreated` with type `#text`, `ObjectTypeAdded` with its format and `TextSet`; then a link |
 | `Texts.set`: change a text's words | `TextSet` |
-| `Files.record`: record a file the Lake doesn't have | `ObjectCreated` with type `#file` and its name, the last name in its path by default; `FileVersionStarted`; `FilePlaced`, unless the file has no path. Nothing when the Lake has a file at this path with the same content |
-| `Files.newVersion`: the file's bytes, modification time or media type changed | `FileVersionStarted`. Nothing for the version it has |
-| `Files.place`: the file moved, or came back | `FilePlaced`; then `ObjectRenamed` with the last name in the new path, when the object still had the name its old path gave it. Nothing for the path it has |
+| `Files.record`: record a file the Lake doesn't have | `ObjectCreated` with type `#file` and its name, the last name in its path by default; `FileVersionStarted`; `FilePlacementStarted`, unless the file has no path. Nothing when the Lake has a file at this path with the same content |
+| `Files.newVersion`: the file's bytes changed | `FileVersionStarted`. Nothing for the bytes it has, whatever their modification time |
+| `Files.newPlacement`: the file moved, was renamed, or came back | `FilePlacementStarted`; then `ObjectRenamed` with the last name in the new path, when the object still had the name its old path gave it. Nothing for the path it has |
 | `Files.markGone`: the file is no longer in the folder | `FileGone`. Nothing when it is gone already |
 | `Values.number`, `Values.date` | `ObjectCreated` for the number or date, if it doesn't exist yet |
 | `Relations.link` | a link |
@@ -195,7 +197,7 @@ The events above are built from teloi's two event sets, the four additions Ruby 
 | `places` | property | `property_id`, `relation_class_id`, `place` |
 | `relation_ends` | end of a relation | `relation_id`, `place`, `object_id`, `order` |
 | `texts` | text | `id`, `text`: its words now |
-| `files` | file | `id`; its current version: `content_id`, `size`, `media_type`, `modified_at`; its place: `path`, empty for a file that was never in the folder, and `gone` |
+| `files` | file | `id`; its current version: `content_id`, `size`, `modified_at`; where it is: `path`, the path of its latest placement, empty for a file that was never in the folder, and `gone`, set when that placement has ended |
 
 `created_at` is the timestamp of the object's earliest creation event, so lists keep creation order, the same on every device. Next to each value listed under "The clock", a table keeps the timestamp of its last change.
 

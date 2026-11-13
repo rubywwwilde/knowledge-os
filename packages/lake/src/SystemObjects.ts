@@ -36,7 +36,7 @@ export interface SystemType {
 // classified two independent ways (docs/model.md, "Document"): what kind of
 // document it is, `#text` or `#file`, and its format, `#plaintext`, `#markdown` or
 // a variant of Markdown such as `#commonmark`. Every text has exactly one format;
-// a file has none, for now: each of its versions carries a media type instead.
+// a file has none, for now: its name gives it a media type instead (MediaType.ts).
 export const systemTypes: ReadonlyArray<SystemType> = [
   { id: SystemTypeId.object, name: "object", supertypeId: null },
   { id: SystemTypeId.thing, name: "thing", supertypeId: SystemTypeId.object },

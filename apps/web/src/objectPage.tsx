@@ -87,7 +87,9 @@ function ObjectView(props: { readonly id: string }): JSX.Element {
 
 // What the Lake knows of a file: where it is in the watched folder, and its current version. A
 // file that is gone from the folder keeps its last path, and says so. An uploaded file has no
-// path. Nothing shows for an object that isn't a file.
+// path. The media type is what the file's name says of its bytes; "Modified" is the file's
+// modification time when its current version was first seen. Nothing shows for an object that
+// isn't a file.
 function FileFacts(props: { readonly id: string }): JSX.Element {
   const file = () => live(Queries.file, props.id)
   return (
@@ -117,7 +119,7 @@ function FileFacts(props: { readonly id: string }): JSX.Element {
                 </div>
                 <div class="kos-fact">
                   <dt class="kos-fact-label">Media type</dt>
-                  <dd class="kos-fact-value">{version().mediaType}</dd>
+                  <dd class="kos-fact-value">{file().mediaType}</dd>
                 </div>
                 <div class="kos-fact">
                   <dt class="kos-fact-label">Modified</dt>

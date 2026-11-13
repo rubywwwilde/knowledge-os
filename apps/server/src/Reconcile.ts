@@ -5,7 +5,8 @@
 //
 // Each file in the folder is the first of these that fits:
 //
-// 1. The file the Lake has at exactly this path. Other content there is its new version.
+// 1. The file the Lake has at exactly this path. Other content there is its new version; the
+//    same content with another modification time is the version it has.
 // 2. The file the Lake has at this path spelled differently, in the case of its letters or in
 //    its Unicode form, when that spelling is no longer in the folder. On macOS the two spellings
 //    name one file, so `Дюна.epub` renamed to `дюна.epub` is the same file at a new path.
@@ -20,7 +21,7 @@
 // Content is what tells a moved file, so an empty file, which has the content of every other
 // empty file, is never taken for a moved one.
 import { lastName, type Version } from "@knowledge-os/lake/File"
-import type { FileState } from "@knowledge-os/lake/queries"
+import type { FileFacts } from "@knowledge-os/lake/queries"
 
 // A file in the folder, with the version it has there.
 export interface Entry {
@@ -37,20 +38,20 @@ export interface Hidden {
 // One call of a file operation (packages/lake, operations/Files).
 export type Change =
   | { readonly _tag: "Record"; readonly path: string; readonly version: Version }
-  | { readonly _tag: "Place"; readonly id: string; readonly path: string }
+  | { readonly _tag: "NewPlacement"; readonly id: string; readonly path: string }
   | { readonly _tag: "NewVersion"; readonly id: string; readonly version: Version }
   | { readonly _tag: "MarkGone"; readonly id: string }
 
 // A file the Lake has that is or was in the folder: uploads have no path and are left alone.
-type Placed = FileState & { readonly path: string }
+type WithPath = FileFacts & { readonly path: string }
 
 // Two paths with the same key name the same file on a volume that compares names without regard
 // to case or Unicode form, as APFS does by default. Used only to find a file whose exact path is
 // no longer in the folder, so a volume that tells `a.md` from `A.md` keeps them as two files.
 export const pathKey = (path: string): string => path.normalize("NFC").toLowerCase()
 
-const sameVersion = (a: Version | null, b: Version): boolean =>
-  a !== null && a.contentId === b.contentId && a.mediaType === b.mediaType && a.modifiedAt === b.modifiedAt
+// Only other bytes are another version (docs/model.md, "File").
+const sameVersion = (a: Version | null, b: Version): boolean => a !== null && a.contentId === b.contentId
 
 const ordered = <A>(items: ReadonlyArray<A>, key: (item: A) => string): Array<A> =>
   [...items].sort((a, b) => key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0)
@@ -69,11 +70,13 @@ const group = <A>(items: ReadonlyArray<A>, key: (item: A) => string | undefined)
 }
 
 // The content of the file at a path, when the Lake already knows it without reading the bytes:
-// the file it has at exactly that path has the same size and modification time. A change that
-// keeps both, within one second, goes unnoticed; reading every byte on every start would cost
-// more than that is worth.
-export const knownContent = (files: ReadonlyArray<FileState>) => {
-  const byPath = new Map<string, Placed>()
+// the file it has at exactly that path has the same size, and its version was first seen with
+// this modification time. A change that keeps both, within one second, goes unnoticed; reading
+// every byte on every start would cost more than that is worth. A file whose modification time
+// changed while its bytes didn't is read at every pass: its version keeps the time it was first
+// seen with, and nothing else remembers what the file looked like.
+export const knownContent = (files: ReadonlyArray<FileFacts>) => {
+  const byPath = new Map<string, WithPath>()
   for (const file of ordered(files, (file) => file.id)) {
     if (file.path === null) continue
     const known = byPath.get(file.path)
@@ -87,7 +90,7 @@ export const knownContent = (files: ReadonlyArray<FileState>) => {
 }
 
 export const plan = (
-  files: ReadonlyArray<FileState>,
+  files: ReadonlyArray<FileFacts>,
   entries: ReadonlyArray<Entry>,
   hidden: ReadonlyArray<Hidden>
 ): ReadonlyArray<Change> => {
@@ -96,24 +99,24 @@ export const plan = (
     const key = pathKey(path)
     return hiddenKeys.some((not) => key === not.key || (not.directory && key.startsWith(`${not.key}/`)))
   }
-  const placed = ordered(
-    files.flatMap((file): Array<Placed> => file.path === null || isHidden(file.path) ? [] : [{ ...file, path: file.path }]),
+  const withPath = ordered(
+    files.flatMap((file): Array<WithPath> => file.path === null || isHidden(file.path) ? [] : [{ ...file, path: file.path }]),
     // By path, then by ID, so every pass picks the same file when two are at one path.
     (file) => `${file.path}\u0000${file.id}`
   )
-  const live = placed.filter((file) => !file.gone)
-  const gone = placed.filter((file) => file.gone)
-  const fits = new Map<Entry, Placed>()
+  const live = withPath.filter((file) => !file.gone)
+  const gone = withPath.filter((file) => file.gone)
+  const fits = new Map<Entry, WithPath>()
   const taken = new Set<string>()
-  const fit = (entry: Entry, file: Placed | undefined) => {
+  const fit = (entry: Entry, file: WithPath | undefined) => {
     if (file === undefined) return
     fits.set(entry, file)
     taken.add(file.id)
   }
-  const isFree = (file: Placed) => !taken.has(file.id)
+  const isFree = (file: WithPath) => !taken.has(file.id)
   const inOrder = ordered(entries, (entry) => entry.path)
   const rest = () => inOrder.filter((entry) => !fits.has(entry))
-  const sameName = (entry: Entry) => (file: Placed) => lastName(file.path) === lastName(entry.path)
+  const sameName = (entry: Entry) => (file: WithPath) => lastName(file.path) === lastName(entry.path)
 
   // 1. The same path.
   const byPath = group(live, (file) => file.path)
@@ -150,8 +153,8 @@ export const plan = (
 
   return [
     ...live.filter(isFree).map((file): Change => ({ _tag: "MarkGone", id: file.id })),
-    ...moves.map(([entry, file]): Change => ({ _tag: "Place", id: file.id, path: entry.path })),
-    // After the moves: a file that was gone takes a version only once it is placed.
+    ...moves.map(([entry, file]): Change => ({ _tag: "NewPlacement", id: file.id, path: entry.path })),
+    // After the moves: a file that was gone takes a version only once it is in the folder again.
     ...[...fits].flatMap(([entry, file]): Array<Change> =>
       sameVersion(file.version, entry.version) ? [] : [{ _tag: "NewVersion", id: file.id, version: entry.version }]
     ),
