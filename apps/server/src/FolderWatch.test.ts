@@ -1,5 +1,6 @@
 // The folder watch on a real folder: what a pass records, what it does after files move, change
-// and go (MAR-153), and which folder of the Lake it takes the folder for (MAR-181).
+// and go (MAR-153), which folder of the Lake it takes the folder for (MAR-181), and what it does
+// with a file that is still being written (MAR-175).
 // Reconcile.test.ts covers the cases of the comparison itself.
 import { NodeCrypto, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
@@ -9,12 +10,12 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { Reads } from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { inMemory, type Provided, unchanged } from "@knowledge-os/lake/testing"
-import { ConfigProvider, type Crypto, Duration, Effect, FileSystem, Layer, Logger, Path } from "effect"
+import { Clock, ConfigProvider, type Crypto, Duration, Effect, FileSystem, Layer, Logger, Option, Path } from "effect"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { BlobStore } from "./BlobStore.ts"
+import { BlobStore, Changed } from "./BlobStore.ts"
 import * as FolderWatch from "./FolderWatch.ts"
 import { eventually } from "./testing.ts"
 import { recognise, type Watched, WatchedFolders } from "./WatchedFolders.ts"
@@ -55,6 +56,24 @@ const sameName = (name: string, other: string) => {
 }
 // A name with two Unicode forms: `é` is one character in NFC and two in NFD.
 const cafe = "Café"
+
+// A pass that takes every file as settled, however lately it changed: these tests write a file
+// and look at once.
+const pass = (root: string) => FolderWatch.pass(root, Duration.zero)
+// A pass that takes no file of these tests as settled: each changed less than an hour ago.
+const passTooSoon = (root: string) => FolderWatch.pass(root, Duration.hours(1))
+
+// The clock an hour behind: what the server's clock says after it was set back, or beside a disk
+// whose files another machine stamps.
+const hourBehind = (clock: Clock.Clock): Clock.Clock => ({
+  currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe() - 3_600_000,
+  currentTimeMillis: Effect.map(clock.currentTimeMillis, (now) => now - 3_600_000),
+  currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe() - 3_600_000_000_000n,
+  currentTimeNanos: Effect.map(clock.currentTimeNanos, (now) => now - 3_600_000_000_000n),
+  monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+  monotonicTimeNanos: clock.monotonicTimeNanos,
+  sleep: (duration) => clock.sleep(duration)
+})
 
 // What a pass wrote to the server's log, beside its result.
 const logged = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
@@ -118,8 +137,8 @@ describe("The folder watch", () => {
       yield* write(root, ".git/config", "git")
       yield* fs.utimes(`${root}/notes.md`, 1_800_000_000, 1_800_000_000)
 
-      const result = yield* FolderWatch.pass(root)
-      assert.deepStrictEqual(result, { inFolder: 3, recorded: 3, moved: 0, newVersions: 0, gone: 0, notRead: [] })
+      const result = yield* pass(root)
+      assert.deepStrictEqual(result, { inFolder: 3, recorded: 3, moved: 0, newVersions: 0, gone: 0, notRead: [], notSettled: [] })
 
       const notes = yield* at("notes.md")
       assert.deepStrictEqual(notes?.version, {
@@ -151,7 +170,7 @@ describe("The folder watch", () => {
       )
 
       // The next pass finds everything as it left it, and changes nothing.
-      const again = yield* unchanged(FolderWatch.pass(root))
+      const again = yield* unchanged(pass(root))
       assert.deepStrictEqual(again, { ...result, recorded: 0 })
     }))
 
@@ -162,7 +181,7 @@ describe("The folder watch", () => {
       yield* write(root, "report.docx", "a report")
       yield* write(root, "film.mp4", "a film")
       yield* write(root, "Дюна.epub", "a book")
-      yield* FolderWatch.pass(root)
+      yield* pass(root)
       const [notes, report, film, book] = [
         yield* at("notes.md"),
         yield* at("report.docx"),
@@ -176,8 +195,8 @@ describe("The folder watch", () => {
       yield* fs.remove(`${root}/film.mp4`)
       yield* move(root, "Дюна.epub", "дюна.epub")
       yield* write(root, "new.txt", "new")
-      const result = yield* FolderWatch.pass(root)
-      assert.deepStrictEqual(result, { inFolder: 4, recorded: 1, moved: 2, newVersions: 1, gone: 1, notRead: [] })
+      const result = yield* pass(root)
+      assert.deepStrictEqual(result, { inFolder: 4, recorded: 1, moved: 2, newVersions: 1, gone: 1, notRead: [], notSettled: [] })
 
       assert.strictEqual((yield* at("archive/2026/notes.md"))?.id, notes?.id)
       assert.strictEqual((yield* at("дюна.epub"))?.id, book?.id)
@@ -194,12 +213,12 @@ describe("The folder watch", () => {
       assert.strictEqual(yield* blob(sha256("a film")), "a film")
 
       // Once more: nothing is duplicated.
-      yield* unchanged(FolderWatch.pass(root))
+      yield* unchanged(pass(root))
       assert.strictEqual((yield* files).length, 5)
 
       // The deleted file comes back: the same object again.
       yield* write(root, "films/film.mp4", "a film")
-      assert.strictEqual((yield* FolderWatch.pass(root)).moved, 1)
+      assert.strictEqual((yield* pass(root)).moved, 1)
       assert.strictEqual((yield* at("films/film.mp4"))?.id, film?.id)
     }))
 
@@ -208,20 +227,20 @@ describe("The folder watch", () => {
       const fs = yield* FileSystem.FileSystem
       yield* write(root, "notes.txt", "notes")
       yield* fs.utimes(`${root}/notes.txt`, 1_800_000_000, 1_800_000_000)
-      yield* FolderWatch.pass(root)
+      yield* pass(root)
       const before = yield* at("notes.txt")
       assert.strictEqual(before?.mediaType, "text/plain")
 
       // As `touch` does: the same bytes, a later modification time.
       yield* fs.utimes(`${root}/notes.txt`, 1_800_000_600, 1_800_000_600)
-      yield* unchanged(FolderWatch.pass(root))
+      yield* unchanged(pass(root))
       assert.deepStrictEqual(yield* at("notes.txt"), before)
 
       // Renamed to another extension: the same version at a new path, and the media type the new
       // name gives.
       yield* move(root, "notes.txt", "notes.md")
-      const result = yield* FolderWatch.pass(root)
-      assert.deepStrictEqual(result, { inFolder: 1, recorded: 0, moved: 1, newVersions: 0, gone: 0, notRead: [] })
+      const result = yield* pass(root)
+      assert.deepStrictEqual(result, { inFolder: 1, recorded: 0, moved: 1, newVersions: 0, gone: 0, notRead: [], notSettled: [] })
       assert.deepStrictEqual(yield* at("notes.md"), { ...before!, path: "notes.md", mediaType: "text/markdown" })
     }))
 
@@ -231,13 +250,13 @@ describe("The folder watch", () => {
       yield* write(root, "open.md", "open")
       yield* write(root, "locked.md", "locked")
       yield* write(root, "private/diary.md", "diary")
-      yield* FolderWatch.pass(root)
+      yield* pass(root)
 
       yield* fs.symlink(`${root}/open.md`, `${root}/link.md`)
       yield* write(root, "locked.md", "locked, and changed")
       yield* fs.chmod(`${root}/locked.md`, 0o000)
       yield* fs.chmod(`${root}/private`, 0o000)
-      const result = yield* FolderWatch.pass(root).pipe(
+      const result = yield* pass(root).pipe(
         Effect.ensuring(Effect.ignore(fs.chmod(`${root}/private`, 0o700)))
       )
       // Whoever runs as root reads everything, so nothing is locked for them.
@@ -255,15 +274,94 @@ describe("The folder watch", () => {
       assert.isDefined(yield* at("private/diary.md"))
     }))
 
+  withFolder("leaves a file that was written to a moment ago as the Lake has it, and records it once it is settled", (root) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      yield* write(root, "notes.md", "# Notes")
+      yield* write(root, "film.mp4", "a film")
+      yield* write(root, "report.docx", "a report")
+      // The film was written long ago.
+      yield* fs.utimes(`${root}/film.mp4`, 1_600_000_000, 1_600_000_000)
+      yield* pass(root)
+      const [notes, film, report] = [yield* at("notes.md"), yield* at("film.mp4"), yield* at("report.docx")]
+      const kept = (yield* fs.readDirectory(blobs.directory)).sort()
+
+      // A download that has only begun, an edit that is half-written, and the film renamed: a
+      // rename writes nothing to a file, so the film is settled.
+      yield* write(root, "download.zip", "half of a")
+      yield* write(root, "notes.md", "# Notes, half ed")
+      yield* move(root, "film.mp4", "films/film.mp4")
+      const early = yield* passTooSoon(root)
+      assert.deepStrictEqual(early.notSettled.map((file) => file.path), ["download.zip", "notes.md", "report.docx"])
+      assert.deepStrictEqual({ ...early, notSettled: [] }, { inFolder: 1, recorded: 0, moved: 1, newVersions: 0, gone: 0, notRead: [], notSettled: [] })
+      assert.strictEqual((yield* at("films/film.mp4"))?.id, film?.id)
+      // Nothing is new, nothing has a new version, and nothing is gone. No bytes were kept.
+      assert.deepStrictEqual([yield* at("notes.md"), yield* at("report.docx")], [notes, report])
+      assert.strictEqual((yield* files).length, 3)
+      assert.deepStrictEqual((yield* fs.readDirectory(blobs.directory)).sort(), kept)
+
+      // A file that was deleted is gone all the same.
+      yield* fs.remove(`${root}/report.docx`)
+      assert.strictEqual((yield* passTooSoon(root)).gone, 1)
+
+      // The download and the edit end, and everything is settled.
+      yield* write(root, "download.zip", "half of a download")
+      yield* write(root, "notes.md", "# Notes, edited")
+      const result = yield* pass(root)
+      assert.deepStrictEqual(result, { inFolder: 3, recorded: 1, moved: 0, newVersions: 1, gone: 0, notRead: [], notSettled: [] })
+      assert.strictEqual((yield* at("notes.md"))?.version?.contentId, sha256("# Notes, edited"))
+      // The half-written bytes never reached the blob store.
+      assert.deepStrictEqual(
+        (yield* fs.readDirectory(blobs.directory)).sort(),
+        [...kept, ...["half of a download", "# Notes, edited"].map((text) => sha256(text).slice("sha256:".length))].sort()
+      )
+    }))
+
+  withFolder("drops the copy of a file that changes while it is read, and leaves the file for a later pass", (root) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      yield* pass(root)
+      yield* write(root, "recording.wav", "the first part")
+      // A program that writes more of the file after the pass has listed it.
+      const written = BlobStore.of({
+        ...blobs,
+        put: (source, listed) =>
+          fs.writeFileString(source, ", and the second", { flag: "a" }).pipe(Effect.orDie, Effect.andThen(blobs.put(source, listed)))
+      })
+      const result = yield* unchanged(pass(root).pipe(Effect.provideService(BlobStore, written)))
+      assert.deepStrictEqual(result.notSettled.map((file) => file.path), ["recording.wav"])
+      assert.strictEqual(result.inFolder, 0)
+      assert.deepStrictEqual(result.notRead, [])
+      assert.deepStrictEqual(yield* fs.readDirectory(blobs.directory), ["incoming"])
+      assert.deepStrictEqual(yield* fs.readDirectory(`${blobs.directory}/incoming`), [])
+
+      // A file put in its place by a rename can have times of long ago. It changed during this
+      // pass all the same, and is as young as the pass.
+      const replaced = BlobStore.of({
+        ...blobs,
+        put: () => Effect.fail(new Changed({ now: { inode: 1n, size: 14n, modified: 0n, changed: 0n } }))
+      })
+      const before = yield* Clock.currentTimeMillis
+      const again = yield* unchanged(pass(root).pipe(Effect.provideService(BlobStore, replaced)))
+      assert.deepStrictEqual(again.notSettled.map((file) => file.path), ["recording.wav"])
+      assert.isAtLeast(again.notSettled[0]?.writtenAt ?? 0, before)
+
+      // Nothing writes to it during the next pass.
+      assert.strictEqual((yield* pass(root)).recorded, 1)
+      assert.strictEqual((yield* at("recording.wav"))?.version?.contentId, sha256("the first part, and the second"))
+    }))
+
   withFolder("changes nothing when the folder itself can't be read", (parent) =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const root = `${parent}/disk`
       yield* write(root, "notes.md", "# Notes")
-      yield* FolderWatch.pass(root)
+      yield* pass(root)
       // As when the disk with the folder isn't plugged in.
       yield* fs.remove(root, { recursive: true })
-      const error = yield* unchanged(Effect.flip(FolderWatch.pass(root)))
+      const error = yield* unchanged(Effect.flip(pass(root)))
       assert.strictEqual(error.reason, "It isn't there.")
       assert.isDefined(yield* at("notes.md"))
     }))
@@ -274,13 +372,13 @@ describe("The folder watch", () => {
       yield* write(archive, "notes/a.md", "in the archive")
       yield* write(archive, "only-here.md", "only in the archive")
       yield* write(inbox, "notes/a.md", "in the inbox")
-      yield* FolderWatch.pass(archive)
+      yield* pass(archive)
       const before = yield* files
 
       // As when WATCH_DIR names another folder: the same path there is another file, and nothing
       // of the first folder is gone or gets a version.
-      const result = yield* FolderWatch.pass(inbox)
-      assert.deepStrictEqual(result, { inFolder: 1, recorded: 1, moved: 0, newVersions: 0, gone: 0, notRead: [] })
+      const result = yield* pass(inbox)
+      assert.deepStrictEqual(result, { inFolder: 1, recorded: 1, moved: 0, newVersions: 0, gone: 0, notRead: [], notSettled: [] })
       assert.deepStrictEqual((yield* folders).map((folder) => folder.name), ["Archive", "Inbox"])
       const [first, second] = (yield* folders).map((folder) => folder.id)
       const after = yield* files
@@ -292,10 +390,10 @@ describe("The folder watch", () => {
 
       // Back at the first folder, and again at the second: each is the folder it was. The list
       // keeps the folders in the order they were last watched.
-      yield* unchanged(FolderWatch.pass(inbox))
-      yield* unchanged(FolderWatch.pass(archive))
+      yield* unchanged(pass(inbox))
+      yield* unchanged(pass(archive))
       assert.deepStrictEqual((yield* listIn(list)).map((entry) => entry.folderId), [second, first])
-      yield* unchanged(FolderWatch.pass(inbox))
+      yield* unchanged(pass(inbox))
       assert.deepStrictEqual((yield* listIn(list)).map((entry) => entry.folderId), [first, second])
     }))
 
@@ -305,25 +403,25 @@ describe("The folder watch", () => {
       const [archive, inbox] = [`${parent}/Archive`, `${parent}/Inbox`]
       yield* write(archive, "notes/a.md", "in the archive")
       yield* write(inbox, "notes/a.md", "in the inbox")
-      yield* FolderWatch.pass(archive)
-      yield* FolderWatch.pass(inbox)
+      yield* pass(archive)
+      yield* pass(inbox)
       const before = yield* files
 
       // The same directory at another path: the same folder, with the same files. The object keeps
       // the name it had. A list that can't be written fails this pass too.
       yield* fs.rename(archive, `${parent}/Old archive`)
       yield* fs.makeDirectory(`${list}.new`)
-      const error = yield* unchanged(Effect.flip(FolderWatch.pass(`${parent}/Old archive`)))
+      const error = yield* unchanged(Effect.flip(pass(`${parent}/Old archive`)))
       assert.include(error.reason, "can't be written")
       yield* fs.remove(`${list}.new`, { recursive: true })
-      const renamed = yield* unchanged(logged(FolderWatch.pass(`${parent}/Old archive`)))
+      const renamed = yield* unchanged(logged(pass(`${parent}/Old archive`)))
       assert.include(renamed.lines.join("\n"), `is at ${parent}/Old archive now`)
       // Now at the path the other folder had: still itself, so its files aren't taken for new
       // versions of the other folder's files.
       yield* fs.remove(inbox, { recursive: true })
       yield* fs.rename(`${parent}/Old archive`, inbox)
-      yield* unchanged(FolderWatch.pass(inbox))
-      yield* unchanged(FolderWatch.pass(inbox))
+      yield* unchanged(pass(inbox))
+      yield* unchanged(pass(inbox))
       assert.deepStrictEqual((yield* folders).map((folder) => folder.name), ["Archive", "Inbox"])
       assert.deepStrictEqual(yield* files, before)
 
@@ -331,7 +429,7 @@ describe("The folder watch", () => {
       // there now is taken for that one: its file becomes that folder's file.
       yield* fs.remove(inbox, { recursive: true })
       yield* write(inbox, "notes/a.md", "restored")
-      yield* FolderWatch.pass(inbox)
+      yield* pass(inbox)
       const [first] = yield* folders
       assert.deepStrictEqual(
         (yield* files).filter((file) => file.version?.contentId === sha256("restored")).map((file) => file.folderId),
@@ -345,14 +443,14 @@ describe("The folder watch", () => {
       const root = `${parent}/Archive`
       yield* write(root, "notes.md", "# Notes")
       yield* write(root, "old.md", "old")
-      yield* FolderWatch.pass(root)
+      yield* pass(root)
       const notes = yield* at("notes.md")
 
       yield* fs.remove(root, { recursive: true })
       yield* write(root, "notes.md", "# Notes")
       yield* write(root, "old.md", "old, edited")
-      const { lines, result } = yield* logged(FolderWatch.pass(root))
-      assert.deepStrictEqual(result, { inFolder: 2, recorded: 0, moved: 0, newVersions: 1, gone: 0, notRead: [] })
+      const { lines, result } = yield* logged(pass(root))
+      assert.deepStrictEqual(result, { inFolder: 2, recorded: 0, moved: 0, newVersions: 1, gone: 0, notRead: [], notSettled: [] })
       // The log says so: it may be another folder put in its place.
       assert.include(lines.join("\n"), `another directory is at ${root}`)
       assert.strictEqual((yield* folders).length, 1)
@@ -363,24 +461,24 @@ describe("The folder watch", () => {
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       yield* write(root, "notes.md", "# Notes")
-      yield* FolderWatch.pass(root)
+      yield* pass(root)
       const [folder] = yield* folders
       const names = `doesn't name ${JSON.stringify(folder?.name)} (${folder?.id}), which the Lake has files in`
       // Without the list the folder would be taken for a new one, and its file recorded again.
       yield* fs.writeFileString(list, "not the list")
-      const damaged = yield* unchanged(Effect.flip(FolderWatch.pass(root)))
+      const damaged = yield* unchanged(Effect.flip(pass(root)))
       assert.include(damaged.reason, "can't be read")
       yield* fs.remove(list)
-      assert.include((yield* unchanged(Effect.flip(FolderWatch.pass(root)))).reason, names)
+      assert.include((yield* unchanged(Effect.flip(pass(root)))).reason, names)
       // As after a power cut that lost the list's last writing.
       yield* fs.writeFileString(list, JSON.stringify({ folders: [] }))
-      assert.include((yield* unchanged(Effect.flip(FolderWatch.pass(root)))).reason, names)
+      assert.include((yield* unchanged(Effect.flip(pass(root)))).reason, names)
       // Written again by hand, with the ID of something that is no folder: it stays as written,
       // for whoever wrote it to put right.
       const notes = yield* at("notes.md")
       const wrong = JSON.stringify({ folders: [{ folderId: notes?.id, path: root, directory: null }] })
       yield* fs.writeFileString(list, wrong)
-      assert.include((yield* unchanged(Effect.flip(FolderWatch.pass(root)))).reason, names)
+      assert.include((yield* unchanged(Effect.flip(pass(root)))).reason, names)
       assert.strictEqual(yield* fs.readFileString(list), wrong)
     }))
 
@@ -389,17 +487,17 @@ describe("The folder watch", () => {
       const fs = yield* FileSystem.FileSystem
       const root = `${parent}/Archive`
       yield* write(root, "notes.md", "# Notes")
-      yield* FolderWatch.pass(root)
+      yield* pass(root)
       const [folder] = yield* folders
       yield* fs.symlink(root, `${parent}/link`)
       // With a slash at its end, and through a link.
       for (const path of [`${root}/`, `${parent}/link`]) {
         yield* fs.writeFileString(list, JSON.stringify({ folders: [{ folderId: folder?.id, path, directory: null }] }))
-        yield* unchanged(FolderWatch.pass(root))
+        yield* unchanged(pass(root))
         assert.strictEqual((yield* folders).length, 1)
       }
       // The folder watched through the link is the same folder too.
-      yield* unchanged(FolderWatch.pass(`${parent}/link`))
+      yield* unchanged(pass(`${parent}/link`))
     }))
 
   withFolder("records no folder when its list of watched folders can't be written", (root, list) =>
@@ -408,11 +506,11 @@ describe("The folder watch", () => {
       yield* write(root, "notes.md", "# Notes")
       // Something is in the way of the file the list is written to first.
       yield* fs.makeDirectory(`${list}.new`)
-      const error = yield* unchanged(Effect.flip(FolderWatch.pass(root)))
+      const error = yield* unchanged(Effect.flip(pass(root)))
       assert.include(error.reason, "can't be written")
       // Once it can be written, the folder is recorded once.
       yield* fs.remove(`${list}.new`, { recursive: true })
-      yield* FolderWatch.pass(root)
+      yield* pass(root)
       assert.strictEqual((yield* folders).length, 1)
     }))
 
@@ -422,7 +520,7 @@ describe("The folder watch", () => {
       yield* write(root, "notes.md", "# Notes")
       const gone: Watched = { folderId: "0199e3a2-7c4b-7f3e-9a1d-2b5c8e4f6a10", path: root, directory: null }
       yield* fs.writeFileString(list, JSON.stringify({ folders: [gone] }))
-      const result = yield* FolderWatch.pass(root)
+      const result = yield* pass(root)
       assert.strictEqual(result.recorded, 1)
       const [folder] = yield* folders
       assert.include(yield* fs.readFileString(list), folder?.id ?? "no folder")
@@ -433,7 +531,7 @@ describe("The folder watch", () => {
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       yield* write(root, "notes.md", "# Notes")
-      yield* Layer.build(FolderWatch.layer(root, { quiet: Duration.millis(50) }))
+      yield* Layer.build(FolderWatch.layer(root, { quiet: Duration.millis(50), settle: Duration.millis(100) }))
       yield* eventually(Effect.map(at("notes.md"), (file) => file !== undefined))
       const notes = yield* at("notes.md")
 
@@ -443,6 +541,106 @@ describe("The folder watch", () => {
       yield* eventually(Effect.map(at("archive/notes.md"), (file) => file?.version?.contentId === sha256("# Notes, edited")))
       yield* fs.remove(`${root}/archive/notes.md`)
       yield* eventually(Effect.map(files, (all) => all.length === 1 && all[0]?.gone === true))
+    }).pipe(Effect.scoped))
+
+  withFolder("records a file that is written slowly once, when it is finished", (root) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      const lines: Array<string> = []
+      const log = Logger.layer([Logger.make((options) => lines.push(String(options.message)))])
+      yield* Layer.build(FolderWatch.layer(root, { quiet: Duration.millis(50), settle: Duration.millis(500) })).pipe(
+        Effect.provide(log)
+      )
+
+      // As a download is written: through one open file, for a second, a part every 80
+      // milliseconds. That is longer between two parts than the folder has to be quiet, so a pass
+      // comes in the middle, and never so long that the file is settled.
+      const parts = Array.from({ length: 12 }, (_, index) => `part ${index + 1} of 12\n`)
+      yield* Effect.scoped(Effect.gen(function*() {
+        const file = yield* fs.open(`${root}/download.mp4`, { flag: "w" })
+        for (const part of parts) {
+          yield* file.writeAll(new TextEncoder().encode(part))
+          yield* Effect.sleep(Duration.millis(80))
+        }
+        assert.isUndefined(yield* at("download.mp4"))
+      }))
+
+      yield* eventually(Effect.map(at("download.mp4"), (file) => file !== undefined))
+      const whole = sha256(parts.join(""))
+      assert.strictEqual((yield* at("download.mp4"))?.version?.contentId, whole)
+      // One version: the bytes of a version are in the blob store before the Lake records it, and
+      // the blob store has the whole file's bytes and no others.
+      assert.deepStrictEqual((yield* fs.readDirectory(blobs.directory)).sort(), ["incoming", whole.slice("sha256:".length)].sort())
+      // The log named it once while it was being written, and not as something it couldn't read.
+      assert.strictEqual(lines.filter((line) => line.includes("still being written: \"download.mp4\"")).length, 1)
+      assert.isFalse(lines.some((line) => line.includes("couldn't read")))
+    }).pipe(Effect.scoped))
+
+  withFolder("comes back for a file it left, though nothing more changes in the folder", (root) =>
+    Effect.gen(function*() {
+      const settle = Duration.millis(400)
+      const lines: Array<string> = []
+      const log = Logger.layer([Logger.make((options) => lines.push(String(options.message)))])
+      yield* Layer.build(FolderWatch.layer(root, { quiet: Duration.millis(50), settle })).pipe(Effect.provide(log))
+      // The pass at start is over: the folder is in the Lake.
+      yield* eventually(Effect.map(folders, (all) => all.length === 1))
+
+      yield* write(root, "notes.md", "# Notes")
+      const written = yield* Clock.currentTimeMillis
+      yield* eventually(Effect.map(at("notes.md"), (file) => file !== undefined))
+      // The pass the change brought came too soon for the file, and a later one recorded it.
+      assert.isAtLeast((yield* Clock.currentTimeMillis) - written, Duration.toMillis(settle))
+      // A save of a moment ago is nothing the log has to name.
+      assert.isFalse(lines.some((line) => line.includes("still being written")))
+    }).pipe(Effect.scoped))
+
+  withFolder("waits for the folder to be quiet before the pass for a file it left, as before any pass", (root) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      yield* write(root, "report.docx", "a report")
+      yield* Layer.build(FolderWatch.layer(root, { quiet: Duration.millis(300), settle: Duration.millis(700) }))
+      yield* eventually(Effect.map(at("report.docx"), (file) => file !== undefined))
+      const report = yield* at("report.docx")
+
+      // A save that the next pass leaves: the file is old enough 700 milliseconds after it.
+      yield* write(root, "notes.md", "# Notes")
+      yield* Effect.sleep(Duration.millis(450))
+      // From before that moment until long after it, a program saves the report again and again by
+      // deleting it and writing it anew. Most of the time the report isn't in the folder, and the
+      // folder is never quiet.
+      for (let round = 1; round <= 20; round++) {
+        yield* fs.remove(`${root}/report.docx`)
+        yield* Effect.sleep(Duration.millis(50))
+        yield* write(root, "report.docx", `a report, saved ${round} times`)
+        yield* Effect.sleep(Duration.millis(10))
+      }
+
+      yield* eventually(Effect.map(at("report.docx"), (file) => file?.version?.contentId === sha256("a report, saved 20 times")))
+      // No pass came while the report was away: it is the object it was, and was never gone.
+      assert.strictEqual((yield* at("report.docx"))?.id, report?.id)
+      assert.deepStrictEqual((yield* files).map((file) => [file.path, file.gone]).sort(), [["notes.md", false], ["report.docx", false]])
+    }).pipe(Effect.scoped))
+
+  withFolder("warns once of a file written at a time ahead of the server's clock, and leaves it", (root) =>
+    Effect.gen(function*() {
+      const lines: Array<string> = []
+      const log = Logger.layer([Logger.make((options) => lines.push(String(options.message)))])
+      // The server's clock is an hour behind the one the file system stamps files with.
+      const behind = hourBehind(yield* Clock.Clock)
+      yield* Layer.build(FolderWatch.layer(root, { quiet: Duration.millis(50), settle: Duration.millis(100) })).pipe(
+        Effect.provideService(Clock.Clock, behind),
+        Effect.provide(log)
+      )
+      const warnings = (name: string) => lines.filter((line) => line.includes("ahead of the server's clock") && line.includes(name))
+
+      yield* write(root, "notes.md", "# Notes")
+      yield* eventually(Effect.sync(() => warnings("notes.md").length > 0))
+      // Another change brings another pass, which leaves both files and names only the new one.
+      yield* write(root, "report.docx", "a report")
+      yield* eventually(Effect.sync(() => warnings("report.docx").length > 0))
+      assert.strictEqual(warnings("notes.md").length, 1)
+      assert.deepStrictEqual(yield* files, [])
     }).pipe(Effect.scoped))
 
   withFolder("refuses to watch a folder that holds the blob store or the server's data", (root) =>
@@ -499,6 +697,49 @@ describe("The folder watch", () => {
       const beside = BlobStore.layer(`${parent}/Library-blobs`)
       yield* Layer.build(FolderWatch.layer(`${parent}/Library`).pipe(Layer.provide(beside)))
     }).pipe(Effect.scoped))
+})
+
+describe("The wait until the folder watch's own reason for a pass, for the files a pass left", () => {
+  const times = { quiet: Duration.seconds(2), settle: Duration.seconds(5) }
+  const left = (...writtenAt: ReadonlyArray<number>) => writtenAt.map((at, index) => ({ path: `${index}.md`, writtenAt: at }))
+  const none = () => false
+  const now = 10_000
+
+  it("is none when the pass left no file", () => {
+    assert.deepStrictEqual(FolderWatch.untilReason([], none, times, now), Option.none())
+  })
+
+  it("ends the quiet time before the file is old enough, so the pass comes when it is", () => {
+    // Saved 2 seconds ago: old enough in 3 seconds, so the reason comes in 1.
+    assert.deepStrictEqual(FolderWatch.untilReason(left(8_000), none, times, now), Option.some(Duration.millis(1_001)))
+    // Saved 4 seconds ago: the reason comes at once, and the pass after the quiet time.
+    assert.deepStrictEqual(FolderWatch.untilReason(left(6_000), none, times, now), Option.some(Duration.zero))
+  })
+
+  it("is for the file written to first, not for one written to much later", () => {
+    assert.deepStrictEqual(FolderWatch.untilReason(left(9_999, 7_500), none, times, now), Option.some(Duration.millis(501)))
+  })
+
+  it("is for the files saved together with the first too, those written within the quiet time of it", () => {
+    assert.deepStrictEqual(FolderWatch.untilReason(left(7_500, 8_000, 7_700, 9_999), none, times, now), Option.some(Duration.millis(1_001)))
+    // Exactly the quiet time later is still together, a millisecond more isn't.
+    assert.deepStrictEqual(FolderWatch.untilReason(left(7_500, 9_500, 9_501), none, times, now), Option.some(Duration.millis(2_501)))
+  })
+
+  it("isn't for a file the pass before left too, which is being written slowly", () => {
+    // A save 2 seconds ago, beside a download that was written to a moment ago.
+    const beside = [{ path: "notes.md", writtenAt: 8_000 }, { path: "download.mp4", writtenAt: 9_900 }]
+    assert.deepStrictEqual(FolderWatch.untilReason(beside, (path) => path === "download.mp4", times, now), Option.some(Duration.millis(1_001)))
+    // The download alone is waited for.
+    assert.deepStrictEqual(
+      FolderWatch.untilReason(beside.slice(1), (path) => path === "download.mp4", times, now),
+      Option.some(Duration.millis(2_901))
+    )
+  })
+
+  it("is a minute at most, for a file written at a time ahead of the clock", () => {
+    assert.deepStrictEqual(FolderWatch.untilReason(left(3_610_000), none, times, now), Option.some(Duration.minutes(1)))
+  })
 })
 
 describe("The folder the server takes a folder for", () => {

@@ -1,5 +1,6 @@
 // What is in the watched folder now: every file under it with its path, size and modification
-// time, and everything that couldn't be read, with the reason (docs/model.md, "Folder watch").
+// time and how it looks (Look.ts), and everything that couldn't be read, with the reason
+// (docs/model.md, "Folder watch").
 //
 // Paths are relative to the folder, names joined by `/`, each name exactly as the file system
 // gives it: Finder writes Cyrillic names decomposed (NFD), and the path has to find the file again.
@@ -15,6 +16,7 @@
 import { modifiedAt } from "@knowledge-os/lake/File"
 import { DateTime, Effect } from "effect"
 import * as fs from "node:fs/promises"
+import * as Look from "./Look.ts"
 import { attempt, type Unreadable } from "./Unreadable.ts"
 
 export interface Listed {
@@ -23,6 +25,8 @@ export interface Listed {
   readonly size: number
   // In UTC to the second, as a file's version keeps it.
   readonly modifiedAt: string
+  // How it looked when it was listed, which tells whether it has changed since.
+  readonly look: Look.Look
 }
 
 export interface NotRead {
@@ -67,11 +71,16 @@ export const list = Effect.fnUntraced(function*(root: string): Effect.fn.Return<
       if (entry.isDirectory()) {
         directories.push(path)
       } else if (entry.isFile()) {
-        yield* attempt(() => fs.lstat(`${root}/${path}`)).pipe(
+        yield* attempt(() => fs.lstat(`${root}/${path}`, { bigint: true })).pipe(
           Effect.match({
             onFailure: (error) => unlessGone({ path, reason: error.reason, directory: false }, error),
             onSuccess: (stats) => {
-              files.push({ path, size: stats.size, modifiedAt: modifiedAt(DateTime.makeUnsafe(stats.mtime)) })
+              files.push({
+                path,
+                size: Number(stats.size),
+                modifiedAt: modifiedAt(DateTime.makeUnsafe(stats.mtime)),
+                look: Look.of(stats)
+              })
             }
           })
         )

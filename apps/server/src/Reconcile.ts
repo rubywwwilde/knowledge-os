@@ -16,8 +16,10 @@
 // 4. A file that was gone from the folder, with the same content: it came back.
 // 5. Otherwise a new file. So new content at a new path is always a new file.
 //
-// A file the Lake has that fits no file in the folder is gone, unless its path couldn't be read:
-// then nothing is known about it, and it stays as it is.
+// A file the Lake has that fits no file in the folder is gone, unless its path is hidden: it
+// couldn't be read, or the file there isn't settled, which is one that was written to a moment
+// ago and may be half-written (FolderWatch.ts). Then nothing is known about it, and it stays as
+// it is: it gets no version, and it isn't gone.
 //
 // Content is what tells a moved file, so an empty file, which has the content of every other
 // empty file, is never taken for a moved one.
@@ -30,7 +32,8 @@ export interface Entry {
   readonly version: Version
 }
 
-// A path that couldn't be read. A folder hides everything under it.
+// A path whose file isn't known: it couldn't be read, or the file there isn't settled. A folder
+// hides everything under it.
 export interface Hidden {
   readonly path: string
   readonly directory: boolean
@@ -96,10 +99,16 @@ export const plan = (
   entries: ReadonlyArray<Entry>,
   hidden: ReadonlyArray<Hidden>
 ): ReadonlyArray<Change> => {
-  const hiddenKeys = hidden.map((not) => ({ key: pathKey(not.path), directory: not.directory }))
+  // A file the Lake has is hidden when a hidden path names it in its own spelling or in another:
+  // on a volume that ignores case the two name one file. It isn't hidden when the folder has a
+  // file in its own spelling that was read: then the volume tells the two spellings apart, and
+  // has both files.
+  const hiddenKeys = new Set(hidden.map((not) => pathKey(not.path)))
+  const hiddenFolders = hidden.filter((not) => not.directory).map((not) => `${pathKey(not.path)}/`)
+  const read = new Set(entries.map((entry) => entry.path))
   const isHidden = (path: string) => {
     const key = pathKey(path)
-    return hiddenKeys.some((not) => key === not.key || (not.directory && key.startsWith(`${not.key}/`)))
+    return !read.has(path) && (hiddenKeys.has(key) || hiddenFolders.some((folder) => key.startsWith(folder)))
   }
   const withPath = ordered(
     files.flatMap((file): Array<WithPath> => file.path === null || isHidden(file.path) ? [] : [{ ...file, path: file.path }]),

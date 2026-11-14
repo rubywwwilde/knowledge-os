@@ -6,8 +6,10 @@ import { contentId } from "@knowledge-os/lake/File"
 import { Effect, FileSystem, Layer, Path, type Scope } from "effect"
 import { HttpRouter } from "effect/http"
 import { createHash } from "node:crypto"
+import { lstat } from "node:fs/promises"
 import { BlobStore } from "./BlobStore.ts"
 import { ContentRoutes, partOf } from "./Content.ts"
+import * as Look from "./Look.ts"
 
 // Bytes that aren't text, and would run as a script if a browser took them for a page.
 const page = new TextEncoder().encode("<script>alert(1)</script>\u0000\u00ff")
@@ -32,7 +34,9 @@ const served = Effect.gen(function*() {
   )
   // The route's own store is built with the handler. This one only puts the bytes where that
   // one reads them: both are the same directory of plain files.
-  const stored = yield* BlobStore.use((store) => store.put(source)).pipe(Effect.provide(blobs))
+  // The store keeps a file only if it still looks as it did when it was listed (Look.ts).
+  const listed = Look.of(yield* Effect.promise(() => lstat(source, { bigint: true })))
+  const stored = yield* BlobStore.use((store) => store.put(source, listed)).pipe(Effect.provide(blobs))
   const get = (address: string, headers: Record<string, string> = {}) =>
     Effect.promise(() =>
       handler(new Request(`http://127.0.0.1${address}`, { headers: { host: "127.0.0.1:8100", ...headers } }))

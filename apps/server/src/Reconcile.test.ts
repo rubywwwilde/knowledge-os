@@ -170,7 +170,7 @@ describe("What changed in the watched folder", () => {
     ])
   })
 
-  it("a file whose path couldn't be read stays as it is", () => {
+  it("a file whose path couldn't be read, or where the file isn't settled, stays as it is", () => {
     const lake = [inLake("a.md", "a"), inLake("locked/b.md", "b"), inLake("locked/deep/c.md", "c"), inLake("lockedx.md", "d")]
     assert.deepStrictEqual(plan(lake, [], [{ path: "a.md", directory: false }, { path: "locked", directory: true }]), [
       markGone("lockedx.md")
@@ -179,6 +179,18 @@ describe("What changed in the watched folder", () => {
     assert.deepStrictEqual(plan([inLake("a.md", "a")], [inFolder("b.md", "a")], [{ path: "a.md", directory: false }]), [
       record("b.md", "a")
     ])
+    // A file that was gone and is being written again at its path isn't back yet.
+    assert.deepStrictEqual(plan([gone("a.md", "a")], [], [{ path: "a.md", directory: false }]), [])
+  })
+
+  it("on a volume that tells a.md from A.md, a file that isn't settled or can't be read leaves the other as it is", () => {
+    const lake = [inLake("A.md", "a"), inLake("a.md", "b")]
+    // `A.md` is hidden, and `a.md` was read: edited, or as it was.
+    assert.deepStrictEqual(plan(lake, [inFolder("a.md", "c")], [{ path: "A.md", directory: false }]), [newVersion("a.md", "c")])
+    assert.deepStrictEqual(plan(lake, [inFolder("a.md", "b")], [{ path: "A.md", directory: false }]), [])
+    // So with the files of a folder that can't be read, beside one spelled differently that can.
+    const folders = [inLake("Locked/a.md", "a"), inLake("locked/a.md", "b")]
+    assert.deepStrictEqual(plan(folders, [inFolder("locked/a.md", "b")], [{ path: "Locked", directory: true }]), [])
   })
 
   it("two files the Lake has at one path, which only a merge can leave, end as one", () => {

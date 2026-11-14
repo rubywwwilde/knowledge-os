@@ -12,6 +12,13 @@
 // and another after every change in the folder, once the folder has been quiet for a moment.
 // Every pass is the same full comparison: what the file system reports about a change only says
 // that it is time to look, so a report that is late, doubled or missing can't mislead it.
+//
+// A pass records a file only once it is settled: nothing has written to it for a while, and
+// nothing changed it while its bytes were copied. A file that was written to a moment ago may be
+// half-written, as a download is while it runs: while a program writes through one open file,
+// the file system reports nothing, so the folder looks quiet. The pass leaves such a file as the
+// Lake has it, and asks for another pass for when the file is old enough: a write that has ended
+// may bring no further report from the file system.
 import { Caller, owner } from "@knowledge-os/lake/Caller"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import {
@@ -23,11 +30,27 @@ import {
   type ObjectNotFound
 } from "@knowledge-os/lake/operations"
 import * as Queries from "@knowledge-os/lake/queries"
-import { Config, Crypto, Duration, Effect, FileSystem, Layer, Option, Path, Ref, Schedule, Schema, Stream } from "effect"
+import {
+  Clock,
+  Config,
+  Crypto,
+  Duration,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Queue,
+  Ref,
+  Schedule,
+  Schema,
+  Stream
+} from "effect"
 import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
 import * as FolderListing from "./FolderListing.ts"
 import { isInside } from "./Inside.ts"
+import * as Look from "./Look.ts"
 import * as Reconcile from "./Reconcile.ts"
 import type { Unreadable } from "./Unreadable.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
@@ -46,6 +69,15 @@ export interface PassResult {
   // What the pass couldn't read or couldn't record, each with the reason, in the order of their
   // paths. The Lake's files at these paths were left as they were.
   readonly notRead: ReadonlyArray<{ readonly path: string; readonly reason: string }>
+  // The files that weren't settled, in the order of their paths, each with when it was last
+  // written to, in milliseconds since 1970. The pass left them as the Lake has them: none is new
+  // yet, none has a new version, and none is gone.
+  readonly notSettled: ReadonlyArray<NotSettled>
+}
+
+export interface NotSettled {
+  readonly path: string
+  readonly writtenAt: number
 }
 
 // How many files are read into the blob store at a time.
@@ -72,13 +104,22 @@ const change = (
 // itself can't be read: an unplugged disk must not mark every file as gone. So it does when the
 // server's list of watched folders can't be used (WatchedFolders.ts). The files the Lake
 // has in other folders are left alone: the server no longer looks at those.
+//
+// A file is settled when nothing has written to it for `settle`: by the earlier of its change
+// time and its modification time (Look.ts, `writtenAt`), and by the server's clock. So a file
+// that was only renamed or moved a moment ago is settled, and is read at once. A file written at
+// a time that is ahead of the clock isn't settled: the clock is wrong, or was.
 export const pass = Effect.fn("FolderWatch.pass")(function*(
-  root: string
+  root: string,
+  settle: Duration.Input
 ): Effect.fn.Return<PassResult, Unreadable, BlobStore | WatchedFolders | Lake | LakeStore | Crypto.Crypto> {
   const blobs = yield* BlobStore
   const folders = yield* WatchedFolders
   const store = yield* LakeStore
   const crypto = yield* Crypto.Crypto
+  // Before the folder is listed, so a file that changes during the pass is younger than this.
+  const started = yield* Clock.currentTimeMillis
+  const settleMillis = Duration.toMillis(Duration.fromInputUnsafe(settle))
   const listing = yield* FolderListing.list(root)
   // One run: every change of this pass carries its ID (Caller.ts), the folder's own recording
   // included, the first time the server watches it.
@@ -87,27 +128,48 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
   const files = store.run(Queries.filesIn, folderId)
 
   // Each file's content: the one the Lake knows it has, or the bytes read into the blob store.
+  // A file that isn't settled has none yet.
   const known = Reconcile.knownContent(files)
+  const notYet = (path: string, writtenAt: number) => ({ entries: [], notRead: [], notSettled: [{ path, writtenAt }] })
   const read = yield* Effect.forEach(
     listing.files,
     Effect.fnUntraced(function*(found) {
+      // It was written to a moment ago: a program may be in the middle of writing it.
+      const writtenAt = Look.writtenAt(found.look)
+      if (started - writtenAt < settleMillis) return notYet(found.path, writtenAt)
       const trusted = known(found)
       const content = trusted !== undefined && (yield* blobs.has(trusted))
         ? { contentId: trusted, size: found.size }
-        : yield* blobs.put(`${root}/${found.path}`)
+        : yield* blobs.put(`${root}/${found.path}`, found.look)
       const version = { ...content, modifiedAt: found.modifiedAt }
-      return { entries: [{ path: found.path, version }], notRead: [] }
+      return { entries: [{ path: found.path, version }], notRead: [], notSettled: [] }
     }, (effect, found) =>
-      Effect.catch(effect, (error) =>
-        Effect.succeed({ entries: [], notRead: [{ path: found.path, reason: error.reason, directory: false }] }))),
+      effect.pipe(
+        // It changed after it was listed, or while its bytes were copied, and the copy was
+        // dropped. That was during this pass, whatever its times say: a file put in its place by a
+        // rename keeps the times it had.
+        Effect.catchTag("Changed", (changed) =>
+          Effect.succeed(notYet(found.path, Math.max(Look.writtenAt(changed.now), started)))),
+        Effect.catch((error) =>
+          Effect.succeed({
+            entries: [],
+            notRead: [{ path: found.path, reason: error.reason, directory: false }],
+            notSettled: []
+          })
+        )
+      )),
     { concurrency: readsAtOnce }
   )
   const entries = read.flatMap((file) => file.entries)
   const notRead = [...listing.notRead, ...read.flatMap((file) => file.notRead)]
+  // The listing is in the order of the paths, and so are these.
+  const notSettled = read.flatMap((file) => file.notSettled)
+  // What isn't settled is hidden from the comparison, as what couldn't be read is.
+  const hidden = [...notRead, ...notSettled.map(({ path }) => ({ path, directory: false }))]
 
   const pathOf = new Map(files.map((file) => [file.id, file.path]))
   const done = { Record: 0, NewPlacement: 0, NewVersion: 0, MarkGone: 0 }
-  for (const next of Reconcile.plan(files, entries, notRead)) {
+  for (const next of Reconcile.plan(files, entries, hidden)) {
     yield* change(folderId, next).pipe(
       Effect.provideService(Caller, caller),
       Effect.match({
@@ -129,7 +191,8 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
     moved: done.NewPlacement,
     newVersions: done.NewVersion,
     gone: done.MarkGone,
-    notRead: notRead.map(({ path, reason }) => ({ path, reason })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
+    notRead: notRead.map(({ path, reason }) => ({ path, reason })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    notSettled
   }
 })
 
@@ -137,7 +200,46 @@ const changed = (result: PassResult) => result.recorded + result.moved + result.
 
 const summary = (result: PassResult) =>
   `Folder watch: ${result.inFolder} files in the folder; ${result.recorded} new, ${result.moved} moved or back, ` +
-  `${result.newVersions} new versions, ${result.gone} gone, ${result.notRead.length} not read.`
+  `${result.newVersions} new versions, ${result.gone} gone, ${result.notRead.length} not read, ` +
+  `${result.notSettled.length} written too recently to record yet.`
+
+// A file whose time is ahead of the server's clock is looked at again after this long, in case
+// the clock has been put right meanwhile.
+const longestWait = Duration.minutes(1)
+
+// How long from `now`, in milliseconds since 1970, until the folder watch gives itself a reason
+// for a pass, for the files a pass left. None when the pass left no file.
+//
+// The pass is due when the first of those files is old enough to be settled, if nothing writes
+// to it again, and those saved together with it are too: the files written within `quiet` of it.
+// A pass for the first alone would leave the others to a pass that can't follow it sooner than
+// `quiet`. A file that the pass before left too (`leftBefore`) isn't waited for in this way: it
+// is being written slowly, and every write to it would put the others off.
+//
+// The reason comes `quiet` before the pass is due, because a pass follows its last reason by
+// `quiet`: so that pass too waits for the folder to be quiet, and comes just when it is due if
+// the folder is quiet until then.
+export const untilReason = (
+  notSettled: ReadonlyArray<NotSettled>,
+  leftBefore: (path: string) => boolean,
+  times: { readonly quiet: Duration.Duration; readonly settle: Duration.Duration },
+  now: number
+): Option.Option<Duration.Duration> => {
+  if (notSettled.length === 0) return Option.none()
+  const quiet = Duration.toMillis(times.quiet)
+  const first = notSettled.reduce((earliest, file) => Math.min(earliest, file.writtenAt), Infinity)
+  const last = notSettled.reduce(
+    (latest, file) => file.writtenAt <= first + quiet && !leftBefore(file.path) ? Math.max(latest, file.writtenAt) : latest,
+    first
+  )
+  // One millisecond more, because `writtenAt` is rounded down.
+  const due = last + Duration.toMillis(times.settle) + 1
+  return Option.some(Duration.millis(Math.min(Math.max(due - quiet - now, 0), Duration.toMillis(longestWait))))
+}
+
+// The first few of the paths, for a line of the log.
+const some = (paths: ReadonlyArray<string>) =>
+  paths.slice(0, 3).map((path) => JSON.stringify(path)).join(", ") + (paths.length > 3 ? ` and ${paths.length - 3} more` : "")
 
 // The server keeps its data in the folder it watches: it would take in its own files, and every
 // pass would change the folder it has just read. It refuses to start, however the folder's path
@@ -147,9 +249,14 @@ export class DataInWatchedFolder extends Schema.TaggedError<DataInWatchedFolder>
 }) {}
 
 export interface Options {
-  // How long the folder has to be quiet after a change before the next pass. Saving one file
-  // often takes several changes, and a pass in the middle would see a half-written file.
+  // How long the folder has to be quiet before a pass. One change to the folder is often several
+  // to the file system, such as a file deleted and written again, and a pass in the middle would
+  // take the first for the whole: it would mark that file as gone. 2 seconds when left out.
   readonly quiet?: Duration.Input | undefined
+  // How long nothing must have written to a file before a pass records it (see `pass`). It has to
+  // be longer than the pauses of a program that writes a file in parts, and it is how long a
+  // saved file takes to show in the Lake. 5 seconds when left out.
+  readonly settle?: Duration.Input | undefined
 }
 
 // Watches the folder at `directory` for as long as the layer lives.
@@ -173,28 +280,81 @@ export const layer = (directory: string, options: Options = {}) =>
       }
     }
 
+    const quiet = Duration.fromInputUnsafe(options.quiet ?? Duration.seconds(2))
+    const settle = Duration.fromInputUnsafe(options.settle ?? Duration.seconds(5))
+
     // The first pass always reports. A later one reports when it changed something, or when what
     // it couldn't read is no longer the same.
     const reported = yield* Ref.make<string | undefined>(undefined)
+    // The files the last pass left because they weren't settled: when each was last written to,
+    // and whether the log has named it.
+    const waiting = yield* Ref.make<ReadonlyMap<string, { readonly writtenAt: number; readonly named: boolean }>>(new Map())
+    // How long after the last pass the folder watch gives itself a reason for the next, for the
+    // files that pass left, or none when it left no file. Only the latest pass's answer counts.
+    const again = yield* Queue.sliding<Option.Option<Duration.Duration>>(1)
     const look = Effect.gen(function*() {
-      const result = yield* pass(root)
+      const result = yield* pass(root, settle)
       const notRead = JSON.stringify(result.notRead)
       const before = yield* Ref.getAndSet(reported, notRead)
-      if (!changed(result) && before === notRead) return
-      yield* Effect.logInfo(summary(result))
-      for (const { path, reason } of result.notRead) {
-        yield* Effect.logWarning(`Folder watch couldn't read ${JSON.stringify(path)}: ${reason}`)
+      if (changed(result) || before !== notRead) {
+        yield* Effect.logInfo(summary(result))
+        for (const { path, reason } of result.notRead) {
+          yield* Effect.logWarning(`Folder watch couldn't read ${JSON.stringify(path)}: ${reason}`)
+        }
       }
+
+      // A file that isn't settled is no fault, and most are a save of a moment ago that the next
+      // pass records: the log doesn't name those. It names a file once, as information, when a
+      // second pass leaves it and it was written to in between: that one is being written slowly,
+      // and someone may wonder why the Lake doesn't have it yet. A file written at a time ahead of
+      // the server's clock is a fault of the clock, and waits until the clock has passed that
+      // time: the log warns of it once.
+      const now = yield* Clock.currentTimeMillis
+      const waited = yield* Ref.get(waiting)
+      const waits = new Map<string, { readonly writtenAt: number; readonly named: boolean }>()
+      const written: Array<string> = []
+      const ahead: Array<string> = []
+      for (const { path, writtenAt } of result.notSettled) {
+        const was = waited.get(path)
+        const named = was?.named === true
+        const isAhead = writtenAt > now
+        const isWritten = was !== undefined && was.writtenAt !== writtenAt
+        if (!named && isAhead) ahead.push(path)
+        else if (!named && isWritten) written.push(path)
+        waits.set(path, { writtenAt, named: named || isAhead || isWritten })
+      }
+      yield* Ref.set(waiting, waits)
+      const once = `once nothing has written to it for ${Duration.toSeconds(settle)} seconds`
+      if (written.length > 0) {
+        yield* Effect.logInfo(`Folder watch: still being written: ${some(written)}. A file is recorded ${once}.`)
+      }
+      if (ahead.length > 0) {
+        yield* Effect.logWarning(
+          `Folder watch: last written at a time that is ahead of the server's clock: ${some(ahead)}. ` +
+            `A file is recorded ${once}, by the server's clock.`
+        )
+      }
+
+      yield* Queue.offer(again, untilReason(result.notSettled, (path) => waited.has(path), { quiet, settle }, now))
     })
 
     // Whether a change is to something the listing leaves out (FolderListing.ts).
     const leftOut = (changed: string) => changed.split(path.sep).some((name) => name.startsWith("."))
+    // A pass that left files gives one more reason for a pass, as a report from the file system
+    // is one: a write that has ended may bring no report (see `untilReason`).
+    const retries = Stream.fromQueue(again).pipe(
+      Stream.switchMap(Option.match({
+        onNone: () => Stream.empty,
+        onSome: (wait) => Stream.fromEffect(Effect.sleep(wait))
+      }))
+    )
     // Watching starts together with the first pass, so a change during that pass brings another.
     const watching = fs.watch(root, { recursive: true }).pipe(
       Stream.filter((event) => !leftOut(event.path)),
       Stream.as(undefined),
       Stream.merge(Stream.succeed(undefined)),
-      Stream.debounce(options.quiet ?? Duration.seconds(2)),
+      Stream.merge(retries),
+      Stream.debounce(quiet),
       Stream.runForEach(() => look)
     )
     yield* watching.pipe(
