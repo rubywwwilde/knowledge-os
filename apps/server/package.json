@@ -16,6 +16,7 @@
     "@livestore/adapter-node": "catalog:",
     "@livestore/common": "catalog:",
     "@livestore/sync-cf": "catalog:",
+    "@reflink/reflink": "catalog:",
     "effect": "catalog:"
   },
   "devDependencies": {

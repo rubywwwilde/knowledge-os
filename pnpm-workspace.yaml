@@ -5,6 +5,8 @@ packages:
 # Shared versions, referenced from package.json as "catalog:".
 # The Effect packages are released together and must stay on one version.
 # @effect/tsgo supports exact TypeScript versions only, so typescript is pinned to one it lists.
+# @reflink/reflink is native code: it comes with a prebuilt binary for each platform, as optional
+# dependencies, and the server makes full copies where none is installed (apps/server, BlobStore.ts).
 catalog:
   effect: 4.0.4
   "@effect/platform-node": 4.0.4
@@ -18,6 +20,7 @@ catalog:
   "@livestore/adapter-web": 0.5.0
   "@livestore/wa-sqlite": 0.5.0
   "@opentelemetry/api": 1.9.0
+  "@reflink/reflink": 0.1.19
   fractional-indexing: 4.0.0
   uuid: 14.0.3
   "@effect/platform-browser": 4.0.4

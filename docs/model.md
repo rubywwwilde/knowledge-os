@@ -349,8 +349,9 @@ The app uses the one word for the property in the schema and for the property as
 
 **Blob store.** The blob store is the directory on the server where the bytes of every version of every file are kept, each as a plain file named by the SHA-256 of its bytes in lowercase hex.
 
-- Anyone can read the blob store without Knowledge OS: a blob is the file's bytes and nothing else.
+- Anyone can read the blob store without Knowledge OS: a blob holds the file's bytes and nothing else, with nothing added to them and nothing packed. What a file system keeps beside a file's bytes can come along with a copy, such as the file's permission bits and, on a Mac, its Finder tags. That is no part of the content or of its ID.
 - The same bytes are stored once, whichever files and versions have them.
+- What a blob costs depends on the disk. *Example:* the watched folder and the blob store are on one Mac's disk, and you drop a 4 GB video into the folder: the disk has as much room after the server took it in as before. The blob is a clone there: a file that shares the video's blocks on the disk. It takes room only once the video is edited or deleted, and then it keeps the bytes it had. A clone needs the blob store on the same volume as the watched folder, and a file system that can clone, as a Mac's APFS can. Elsewhere, on another volume or on a file system that can't clone, each blob is a full copy and takes the size of its bytes.
 - Nothing is deleted from it.
 - It is only on the server. The Lake, which every device has, holds the content's ID, not the bytes.
 - The server gives the bytes of a content to the owner's devices at `/content/<content ID>`. Without more they come as a download, never as a page to show: a file can be an HTML page, and shown at the app's own address it could read and change the Lake. A page that shows a file asks for the bytes under the file's media type, and the server answers so only for pictures, PDF, sound and video, which a browser shows without running anything the file brings.

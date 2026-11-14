@@ -14,14 +14,15 @@ import * as Look from "./Look.ts"
 // Bytes that aren't text, and would run as a script if a browser took them for a page.
 const page = new TextEncoder().encode("<script>alert(1)</script>\u0000\u00ff")
 
-// A blob store holding `page`, and the route on it. Returns the content's ID and a way to ask
-// the route.
-const served = Effect.gen(function*() {
+// A blob store holding `page`, taken in from a file with these permission bits, and the route on
+// it. Returns the content's ID and a way to ask the route.
+const servedFrom = Effect.fnUntraced(function*(mode: number) {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const directory = yield* fs.makeTempDirectoryScoped()
   const source = path.join(yield* fs.makeTempDirectoryScoped(), "page.html")
   yield* fs.writeFile(source, page)
+  yield* fs.chmod(source, mode)
   const blobs = BlobStore.layer(path.join(directory, "blobs")).pipe(Layer.provide(NodeServices.layer))
   const { handler } = yield* Effect.acquireRelease(
     Effect.sync(() =>
@@ -43,6 +44,7 @@ const served = Effect.gen(function*() {
     )
   return { id: stored.contentId, get }
 })
+const served = servedFrom(0o644)
 
 const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path | Scope.Scope>) =>
   effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -125,6 +127,19 @@ describe("Content", () => {
       const outside = yield* get(`/content/${id}`, { range: `bytes=${size}-` })
       assert.strictEqual(outside.status, 416)
       assert.strictEqual(outside.headers.get("content-range"), `bytes */${size}`)
+    })))
+
+  // The blob of such a file can only be read too: a clone and a full copy both keep the file's
+  // permission bits.
+  it.live("gives the bytes of a file that can only be read, whole and in part", () =>
+    live(Effect.gen(function*() {
+      const { get, id } = yield* servedFrom(0o444)
+      const whole = yield* get(`/content/${id}`)
+      assert.strictEqual(whole.status, 200)
+      assert.deepStrictEqual(yield* bytes(whole), page)
+      const part = yield* get(`/content/${id}`, { range: "bytes=8-15" })
+      assert.strictEqual(part.status, 206)
+      assert.deepStrictEqual(yield* bytes(part), page.slice(8, 16))
     })))
 
   it("reads a Range header as a first byte and a length", () => {

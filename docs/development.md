@@ -62,7 +62,7 @@ The data directory is `data/` at the repository root, which is gitignored. `DATA
 DATA_DIR=/tmp/demo-a pnpm dev
 ```
 
-**Files.** `WATCH_DIR` names a folder for the server to watch ([model.md](model.md), "Folder watch"); without it the server watches nothing. The bytes go to `blobs/` in the data directory, or to `BLOB_DIR`. Neither the data directory nor the blob store can be inside the watched folder.
+**Files.** `WATCH_DIR` names a folder for the server to watch ([model.md](model.md), "Folder watch"); without it the server watches nothing. The bytes go to `blobs/` in the data directory, or to `BLOB_DIR`. Neither the data directory nor the blob store can be inside the watched folder. On a Mac, with both on one APFS volume, a file is taken in as a clone, which takes no room; elsewhere, as on Linux's ext4, it is a full copy, and the server's output says so once ([architecture.md](architecture.md), "Blob store").
 
 ```sh
 mkdir -p /tmp/demo-files && echo "# Notes" > /tmp/demo-files/notes.md

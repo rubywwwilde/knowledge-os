@@ -1,24 +1,87 @@
 // The blob store keeps the bytes of a file only when nothing changed the file while they were
-// copied, which it tells by how the file looks (MAR-175). FolderWatch.test.ts covers what it
-// keeps of the files of a folder.
+// copied, which it tells by how the file looks (MAR-175). It takes a file in as a clone where the
+// file system can make one, and as a full copy elsewhere (MAR-180). FolderWatch.test.ts covers
+// what it keeps of the files of a folder.
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { contentId } from "@knowledge-os/lake/File"
-import { Effect, FileSystem } from "effect"
+import { Effect, FileSystem, Layer, Logger, Result, type Scope } from "effect"
+import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { lstat } from "node:fs/promises"
-import { BlobStore } from "./BlobStore.ts"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { promisify } from "node:util"
+import { BlobStore, type CloneLibrary } from "./BlobStore.ts"
 import * as Look from "./Look.ts"
 
-// A test with an empty blob store and an empty folder for the files it stores.
-const withStore = <E>(name: string, body: (folder: string) => Effect.Effect<void, E, BlobStore | FileSystem.FileSystem>) =>
-  it.live(name, () =>
+type Needs = BlobStore | FileSystem.FileSystem | Scope.Scope
+
+// A test with an empty blob store and an empty folder for the files it stores. `library` is what
+// the store clones with: left out, it is the server's.
+const withStoreOn = (test: ReturnType<typeof it.live.skipIf>, library?: () => Promise<CloneLibrary>) =>
+<E>(name: string, body: (folder: string) => Effect.Effect<void, E, Needs>) =>
+  test(name, () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const folder = yield* fs.makeTempDirectoryScoped()
       const store = yield* fs.makeTempDirectoryScoped()
-      yield* body(folder).pipe(Effect.provide(BlobStore.layer(store)))
+      yield* body(folder).pipe(Effect.provide(BlobStore.layer(store, library)))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+const withStore = withStoreOn(it.live)
+
+// Whether a file in the tests' temporary directory can be cloned: on APFS, as a Mac's is, and
+// not on ext4, as the CI's Linux has. The library is asked, since it fails where it can't clone.
+const clones = await (async () => {
+  const directory = mkdtempSync(join(tmpdir(), "clones-"))
+  try {
+    const { reflinkFile } = await import("@reflink/reflink")
+    writeFileSync(join(directory, "file"), "bytes")
+    await reflinkFile(join(directory, "file"), join(directory, "clone"))
+    return true
+  } catch {
+    return false
+  } finally {
+    rmSync(directory, { recursive: true })
+  }
+})()
+// Where the temporary directory can't clone, the test of the clone is skipped: nothing there
+// would tell a clone from a full copy.
+const withCloningStore = withStoreOn(it.live.skipIf(!clones))
+
+// The library on a file system that refuses to clone, with its message for that: the system's
+// words and number, then the two paths.
+const refusing = (words: string) => (): Promise<CloneLibrary> =>
+  Promise.resolve({
+    reflinkFile: (source, copy) => Promise.reject(new Error(`${words}, reflink '${source}' -> '${copy}'`))
+  })
+const otherVolume = refusing("Cross-device link (os error 18)")
+// The library where it has no build for the platform, with what Node says of that.
+const notLoaded = (): Promise<CloneLibrary> =>
+  Promise.reject(new Error("Cannot find module '@reflink/reflink-linux-arm-gnueabihf'\nRequire stack:\n- index.js"))
+
+// Sets or clears a file's flags, such as `uchg`, which Finder shows as Locked. Only a Mac has
+// `chflags`, and Node has no call for it.
+const chflags = (...flagsAndPath: ReadonlyArray<string>) =>
+  Effect.promise(() => promisify(execFile)("/usr/bin/chflags", [...flagsAndPath]))
+const onMac = process.platform === "darwin"
+// Unlocks whatever a test left locked in the blob store when the test ends, so that the store's
+// directory can be removed. A test that fails can leave a locked copy there.
+const unlockedAtEnd = Effect.gen(function*() {
+  const blobs = yield* BlobStore
+  yield* Effect.addFinalizer(() => chflags("-R", "nouchg,nouappnd", blobs.directory))
+})
+// Mode 555 keeps everyone but root from writing to a directory.
+const asRoot = process.getuid?.() === 0
+
+// What the effect wrote to the server's log, beside its result.
+const logged = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+  const lines: Array<string> = []
+  const collector = Logger.make((options) => lines.push(String(options.message)))
+  return Effect.map(Effect.provide(effect, Logger.layer([collector])), (result) => ({ result, lines }))
+}
 
 // How the file looks now, as the folder watch's listing sees it.
 const look = (path: string) => Effect.promise(async () => Look.of(await lstat(path, { bigint: true })))
@@ -92,6 +155,258 @@ describe("The blob store", () => {
       assert.strictEqual(error._tag, "Changed")
       assert.deepStrictEqual(yield* held, { blobs: [], incoming: [] })
     }))
+})
+
+describe("The blob store, taking a file in", () => {
+  withCloningStore("makes a clone of the file where the file system can clone", (folder) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      yield* fs.writeFileString(`${folder}/film.mov`, "a film")
+      yield* fs.utimes(`${folder}/film.mov`, 1_600_000_000, 1_600_000_000)
+      const { lines, result: stored } = yield* logged(blobs.put(`${folder}/film.mov`, yield* look(`${folder}/film.mov`)))
+      const blob = blobs.pathOf(stored.contentId) ?? ""
+      assert.strictEqual(yield* fs.readFileString(blob), "a film")
+      // The library made the clone: the log has no line of a full copy.
+      assert.deepStrictEqual(lines, [])
+      const file = yield* Effect.promise(() => lstat(`${folder}/film.mov`, { bigint: true }))
+      const copy = yield* Effect.promise(() => lstat(blob, { bigint: true }))
+      // Another file, not another name for the same one.
+      assert.notStrictEqual(copy.ino, file.ino)
+      // A clone and a full copy hold the same bytes. On a Mac the modification time tells them
+      // apart without the store's word for it: a clone has the file's, and a full copy the moment
+      // it was made. On Linux a clone has the moment it was made too. The room each takes would
+      // tell everywhere, but other programs fill and free the disk meanwhile.
+      if (onMac) assert.strictEqual(copy.mtimeNs, file.mtimeNs)
+    }))
+
+  withStore("keeps a blob's bytes when the file is written to afterwards, and when it is deleted", (folder) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      yield* fs.writeFileString(`${folder}/draft.md`, "first words")
+      const before = yield* Effect.promise(() => lstat(`${folder}/draft.md`, { bigint: true }))
+      const stored = yield* blobs.put(`${folder}/draft.md`, Look.of(before))
+      // Written into the same file, not saved as another one in its place: a clone shares its
+      // blocks with the file until now.
+      yield* fs.writeFileString(`${folder}/draft.md`, "OTHER", { flag: "r+" })
+      const after = yield* Effect.promise(() => lstat(`${folder}/draft.md`, { bigint: true }))
+      assert.strictEqual(after.ino, before.ino)
+      assert.strictEqual(yield* fs.readFileString(`${folder}/draft.md`), "OTHER words")
+      assert.strictEqual(yield* fs.readFileString(blobs.pathOf(stored.contentId) ?? ""), "first words")
+      yield* fs.remove(`${folder}/draft.md`)
+      assert.strictEqual(yield* fs.readFileString(blobs.pathOf(stored.contentId) ?? ""), "first words")
+    }))
+
+  withStoreOn(it.live, otherVolume)(
+    "makes a full copy where the file can't be cloned, and says so once",
+    (folder) =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const blobs = yield* BlobStore
+        yield* fs.writeFileString(`${folder}/one.txt`, "one")
+        yield* fs.writeFileString(`${folder}/two.txt`, "two")
+        const { lines, result: stored } = yield* logged(Effect.gen(function*() {
+          return [
+            yield* blobs.put(`${folder}/one.txt`, yield* look(`${folder}/one.txt`)),
+            yield* blobs.put(`${folder}/two.txt`, yield* look(`${folder}/two.txt`))
+          ]
+        }))
+        assert.deepStrictEqual(stored, [{ contentId: sha256("one"), size: 3 }, { contentId: sha256("two"), size: 3 }])
+        assert.strictEqual(yield* fs.readFileString(blobs.pathOf(sha256("two")) ?? ""), "two")
+        assert.deepStrictEqual((yield* held).incoming, [])
+        // The first file, the reason, and what a full copy costs. Nothing for the second file.
+        assert.strictEqual(lines.length, 1)
+        assert.match(lines[0] ?? "", /one\.txt" was copied in full, not cloned: the file is on another volume than the blob store\. A full/)
+        assert.match(lines[0] ?? "", /takes the file's size in room/)
+      })
+  )
+
+  withStoreOn(it.live, refusing("Operation not supported (os error 45)"))(
+    "says in the system's words why the file system made no clone, without the file's path",
+    (folder) =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const blobs = yield* BlobStore
+        // Paths that hold words like the system's.
+        yield* fs.makeDirectory(`${folder}/scans (os error 1)`)
+        yield* fs.writeFileString(`${folder}/scans (os error 1)/one.txt`, "one")
+        yield* fs.writeFileString(`${folder}/two (os error 18).txt`, "two")
+        const { lines } = yield* logged(Effect.gen(function*() {
+          yield* blobs.put(`${folder}/scans (os error 1)/one.txt`, yield* look(`${folder}/scans (os error 1)/one.txt`))
+          yield* blobs.put(`${folder}/two (os error 18).txt`, yield* look(`${folder}/two (os error 18).txt`))
+        }))
+        // The reason is the same for both files, so it is said once.
+        assert.strictEqual(lines.length, 1)
+        assert.match(
+          lines[0] ?? "",
+          /copied in full, not cloned: the file system didn't clone it: Operation not supported \(os error 45\)\. A full/
+        )
+      })
+  )
+
+  withStoreOn(it.live, () => Promise.resolve({ reflinkFile: () => Promise.reject(new Error("No clone today.")) }))(
+    "makes a full copy whatever the clone failed with",
+    (folder) =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const blobs = yield* BlobStore
+        yield* fs.writeFileString(`${folder}/one.txt`, "one")
+        const { lines, result: stored } = yield* logged(blobs.put(`${folder}/one.txt`, yield* look(`${folder}/one.txt`)))
+        assert.deepStrictEqual(stored, { contentId: sha256("one"), size: 3 })
+        assert.strictEqual(lines.length, 1)
+        assert.match(lines[0] ?? "", /copied in full, not cloned: the file system didn't clone it\. A full/)
+      })
+  )
+
+  withStoreOn(it.live, notLoaded)("makes full copies where the library can't be loaded, and says why", (folder) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      yield* fs.writeFileString(`${folder}/one.txt`, "one")
+      const { lines, result: stored } = yield* logged(blobs.put(`${folder}/one.txt`, yield* look(`${folder}/one.txt`)))
+      assert.deepStrictEqual(stored, { contentId: sha256("one"), size: 3 })
+      assert.strictEqual(yield* fs.readFileString(blobs.pathOf(stored.contentId) ?? ""), "one")
+      assert.strictEqual(lines.length, 1)
+      assert.match(
+        lines[0] ?? "",
+        /not cloned: the library that clones files couldn't be loaded \(Cannot find module '@reflink\/reflink-linux-arm-gnueabihf'\)\. A full/
+      )
+    }))
+
+  withStoreOn(it.live, otherVolume)(
+    "says nothing of a full copy that failed, and gives the copy's reason",
+    (folder) =>
+      Effect.gen(function*() {
+        const blobs = yield* BlobStore
+        // The file was deleted after it was listed.
+        const listed: Look.Look = { inode: 1n, size: 1n, modified: 1n, changed: 1n }
+        const { lines, result: error } = yield* logged(Effect.flip(blobs.put(`${folder}/gone.txt`, listed)))
+        assert.deepStrictEqual(error._tag === "Unreadable" && error.code, "ENOENT")
+        assert.deepStrictEqual(lines, [])
+        assert.deepStrictEqual(yield* held, { blobs: [], incoming: [] })
+      })
+  )
+
+  withStore("takes in a file that can only be read, and its blob can be read", (folder) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      yield* fs.writeFileString(`${folder}/scan.pdf`, "a scan")
+      yield* fs.chmod(`${folder}/scan.pdf`, 0o444)
+      const { lines, result: stored } = yield* logged(blobs.put(`${folder}/scan.pdf`, yield* look(`${folder}/scan.pdf`)))
+      assert.deepStrictEqual(stored, { contentId: sha256("a scan"), size: 6 })
+      assert.strictEqual(yield* fs.readFileString(blobs.pathOf(stored.contentId) ?? ""), "a scan")
+      assert.deepStrictEqual((yield* held).incoming, [])
+      // It isn't taken for a locked file: where the store clones, it is cloned.
+      if (clones) assert.deepStrictEqual(lines, [])
+    }))
+
+  withStore("keeps nothing of a file that a folder was put in the place of", (folder) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      yield* fs.writeFileString(`${folder}/album`, "a file")
+      const listed = yield* look(`${folder}/album`)
+      yield* fs.remove(`${folder}/album`)
+      yield* fs.makeDirectory(`${folder}/album/2026`, { recursive: true })
+      yield* fs.writeFileString(`${folder}/album/2026/photo.jpg`, "a photo")
+      // A Mac clones a folder as readily as a file, and then the look tells. A full copy fails.
+      const error = yield* Effect.flip(blobs.put(`${folder}/album`, listed))
+      assert.include(["Changed", "Unreadable"], error._tag)
+      assert.deepStrictEqual(yield* held, { blobs: [], incoming: [] })
+    }))
+
+  // A locked file's clone is locked too, and a locked copy can be neither renamed nor removed.
+  // The test needs a store that clones: where the library can't be loaded, that is the reason
+  // the log gives for every full copy.
+  withStoreOn(it.live.skipIf(!onMac || !clones))("makes a full copy of a locked file, which isn't locked itself", (folder) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      yield* unlockedAtEnd
+      yield* fs.writeFileString(`${folder}/will.pdf`, "a will")
+      // Unlocked again when the test ends, so its folder can be removed.
+      yield* Effect.acquireRelease(chflags("uchg", `${folder}/will.pdf`), () => chflags("nouchg", `${folder}/will.pdf`))
+      // Finder's Locked is the flag `uchg`. `uappnd`, which lets a file only grow, does the same.
+      yield* fs.writeFileString(`${folder}/journal.log`, "a journal")
+      yield* Effect.acquireRelease(chflags("uappnd", `${folder}/journal.log`), () => chflags("nouappnd", `${folder}/journal.log`))
+      const { lines, result: [journal, stored] } = yield* logged(Effect.gen(function*() {
+        return [
+          yield* blobs.put(`${folder}/journal.log`, yield* look(`${folder}/journal.log`)),
+          yield* blobs.put(`${folder}/will.pdf`, yield* look(`${folder}/will.pdf`))
+        ] as const
+      }))
+      assert.deepStrictEqual(stored, { contentId: sha256("a will"), size: 6 })
+      assert.deepStrictEqual((yield* held).incoming, [])
+      // Said for the journal, and not again for the will.
+      assert.strictEqual(lines.length, 1)
+      assert.match(lines[0] ?? "", /journal\.log" was copied in full, not cloned: the file is locked, and its clone would be locked too\. A full/)
+      yield* fs.remove(blobs.pathOf(journal.contentId) ?? "")
+      // A locked blob couldn't be removed.
+      yield* fs.remove(blobs.pathOf(stored.contentId) ?? "")
+      assert.deepStrictEqual((yield* held).blobs, [])
+    }))
+
+  // As before there were clones: only a leftover that can't be removed is passed over at the
+  // start. A copy is made in `incoming` and renamed into the store's directory, so the store
+  // isn't opened when either can't be written to.
+  for (const [what, closed] of [["copies on their way in", "/incoming"], ["own directory", ""]] as const) {
+    it.live.skipIf(asRoot)(`doesn't open a store whose ${what} it can't write`, () =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const store = yield* fs.makeTempDirectoryScoped()
+        yield* fs.makeDirectory(`${store}/incoming`)
+        yield* fs.writeFileString(`${store}/incoming/left`, "left by a server that stopped")
+        yield* fs.chmod(`${store}${closed}`, 0o555)
+        yield* Effect.addFinalizer(() => Effect.ignore(fs.chmod(`${store}${closed}`, 0o755)))
+        const { lines, result: opened } = yield* logged(Effect.result(Layer.build(BlobStore.layer(store))))
+        assert.isTrue(Result.isFailure(opened), "The store was opened.")
+        assert.strictEqual(Result.isFailure(opened) && opened.failure.code, "EACCES")
+        assert.deepStrictEqual(lines, [`The blob store at ${store} can't be opened.`])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+  }
+
+  // A file that is locked between the look at its flags and the clone: the clone is locked. The
+  // store can't rename it or remove it, and must neither stop nor refuse to start for it.
+  it.live.skipIf(!onMac || !clones)("goes on, and starts again, with a copy it can't remove", () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const folder = yield* fs.makeTempDirectoryScoped()
+      const store = yield* fs.makeTempDirectoryScoped()
+      const { reflinkFile } = yield* Effect.promise(() => import("@reflink/reflink"))
+      const locking = (): Promise<CloneLibrary> =>
+        Promise.resolve({
+          reflinkFile: async (source, copy) => {
+            await reflinkFile(source, copy)
+            await promisify(execFile)("/usr/bin/chflags", ["uchg", copy])
+          }
+        })
+      yield* fs.writeFileString(`${folder}/will.pdf`, "a will")
+      const stuck = Effect.gen(function*() {
+        const blobs = yield* BlobStore
+        const error = yield* Effect.flip(blobs.put(`${folder}/will.pdf`, yield* look(`${folder}/will.pdf`)))
+        assert.strictEqual(error._tag, "Unreadable")
+        return yield* held
+      })
+      // Unlocked when the test ends, so the store's directory can be removed.
+      yield* Effect.addFinalizer(() => chflags("-R", "nouchg", store))
+      const first = yield* logged(stuck.pipe(Effect.provide(BlobStore.layer(store, locking))))
+      assert.deepStrictEqual(first.result.blobs, [])
+      assert.strictEqual(first.result.incoming.length, 1)
+      assert.strictEqual(first.lines.length, 1)
+      assert.match(first.lines[0] ?? "", /a copy that wasn't kept, can't be removed \(EPERM\)/)
+
+      // The server starts on that store, and takes the file in.
+      const again = Effect.gen(function*() {
+        const blobs = yield* BlobStore
+        return yield* blobs.put(`${folder}/will.pdf`, yield* look(`${folder}/will.pdf`))
+      })
+      const second = yield* logged(again.pipe(Effect.provide(BlobStore.layer(store))))
+      assert.deepStrictEqual(second.result, { contentId: sha256("a will"), size: 6 })
+      assert.strictEqual(second.lines.length, 1)
+      assert.match(second.lines[0] ?? "", /the copies left in .* can't be removed \(EPERM\)/)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
 describe("How a file looks", () => {
