@@ -18,7 +18,7 @@ pnpm build
 WEB_DIR=$PWD/apps/web/dist pnpm start   # the web app, sync and MCP on http://127.0.0.1:8100
 ```
 
-Without `WEB_DIR` the server serves no pages. With it, the server looks up every path other than `/sync` and `/mcp` in the build. A missing path without a file extension, such as `/types/x`, is a page of the app and gets `index.html`, but only when the request accepts HTML, as a browser's does. A plain `curl` gets 404. Any other missing file gets 404 too (`apps/server/src/WebApp.ts`). The server refuses to start when `WEB_DIR` holds no `index.html` file.
+Without `WEB_DIR` the server serves no pages. With it, the server looks up every path other than `/sync`, `/mcp` and `/content` in the build. A missing path without a file extension, such as `/types/x`, is a page of the app and gets `index.html`, but only when the request accepts HTML, as a browser's does. A plain `curl` gets 404. Any other missing file gets 404 too (`apps/server/src/WebApp.ts`). The server refuses to start when `WEB_DIR` holds no `index.html` file.
 
 Open the web app at http://localhost:5173 with `pnpm dev`, or at http://127.0.0.1:8100 with `WEB_DIR`. The web app keeps the Knowledge Lake in the browser and syncs it through the server (see Data).
 
@@ -40,7 +40,7 @@ To use the development web app on another device, such as an iPhone, the Mac sha
 
 4. Open the address on the iPhone.
 
-The server still listens on `127.0.0.1` only: Tailscale passes the requests to Vite on the Mac, and Vite passes `/sync` and `/mcp` on to the server. `ALLOWED_HOST` makes the server and Vite accept requests for that one name (`apps/server/src/LocalOnly.ts`). There is no sign-in, so every device that reaches the address can read and change everything. `tailscale serve reset` stops sharing.
+The server still listens on `127.0.0.1` only: Tailscale passes the requests to Vite on the Mac, and Vite passes `/sync`, `/mcp` and `/content`, where files are downloaded, on to the server. `ALLOWED_HOST` makes the server and Vite accept requests for that one name (`apps/server/src/LocalOnly.ts`). There is no sign-in, so every device that reaches the address can read and change everything. `tailscale serve reset` stops sharing.
 
 The device has to be online to open the app, because nothing keeps the page for offline use yet. Once it is open, it works offline and sends its changes when it is back online.
 

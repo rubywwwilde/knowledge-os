@@ -5,10 +5,11 @@ import solid from "vite-plugin-solid"
 // The web app keeps the Knowledge Lake in the browser (src/lake/) and syncs it through the
 // server's sync endpoint, which Vite passes on, so the page needs no other address. Vite passes
 // on `/mcp` too, so that, as on an installed copy, the web app's address is where an agent finds
-// MCP (public/llms.txt says so). Neither widens who can reach the server: the proxy keeps the
-// request's `Host` and `Origin`, the server checks both on every route (LocalOnly.ts), and MCP
-// refuses every request that has an `Origin`. PORT is the server's port, as in
-// apps/server/src/main.ts. ALLOWED_HOST is the one more host name, as in
+// MCP (public/llms.txt says so). It passes on `/content` as well, where a file's page downloads
+// the file's bytes (apps/server/src/Content.ts). None of this widens who can reach the server:
+// the proxy keeps the request's `Host` and `Origin`, the server checks both on every route
+// (LocalOnly.ts), and MCP refuses every request that has an `Origin`. PORT is the server's port,
+// as in apps/server/src/main.ts. ALLOWED_HOST is the one more host name, as in
 // apps/server/src/LocalOnly.ts, under which the owner's other devices open the web app; Vite
 // refuses requests for any other name. This file is Vite's, not Effect code, so it reads the
 // environment directly.
@@ -18,7 +19,8 @@ const serverPort = process.env["PORT"] ?? "8100"
 const allowedHost = process.env["ALLOWED_HOST"] ?? ""
 const proxy = {
   "/sync": { target: `ws://127.0.0.1:${serverPort}`, ws: true },
-  "/mcp": { target: `http://127.0.0.1:${serverPort}` }
+  "/mcp": { target: `http://127.0.0.1:${serverPort}` },
+  "/content": { target: `http://127.0.0.1:${serverPort}` }
 }
 const allowedHosts = allowedHost === "" ? [] : [allowedHost]
 // No CORS: the web app calls only its own origin. Vite's default answers preflights from any

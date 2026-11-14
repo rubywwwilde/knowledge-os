@@ -2,11 +2,12 @@
 // `vite preview` on a port of its own, and each test starts the server (apps/server) with an
 // empty data directory on the worker's server port, which `vite preview` passes `/sync` on to.
 // Each test also gets a new browser context, so its browser copy of the Lake starts empty too:
-// a test sees only what it made.
+// a test sees only what it made. A test file about files turns the folder watch on with
+// `test.use({ watch: true })`: its server then watches an empty folder of the test's own.
 import { expect, type Page, test as base } from "@playwright/test"
 import { type ChildProcess, spawn } from "node:child_process"
 import { once } from "node:events"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -128,9 +129,14 @@ interface WorkerFixtures {
 // The test's server, started with an empty Lake before the page opens.
 export interface Lake {
   readonly mcp: Mcp
+  // The folder the server watches, empty at first. Only with `test.use({ watch: true })`.
+  readonly folder: string
 }
 
 interface TestFixtures {
+  // Whether the test's server watches a folder. Off unless the test asks: the other tests'
+  // servers then run as before files, with nothing else going on in them.
+  readonly watch: boolean
   readonly lake: Lake
   // Opens a path of the app and waits until the page has opened the Lake.
   readonly open: (path: string, page?: Page) => Promise<void>
@@ -161,21 +167,33 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     await use(web)
   },
 
-  lake: async ({ ports }, use, testInfo) => {
-    const dataDir = await mkdtemp(join(tmpdir(), "kos-e2e-"))
+  watch: [false, { option: true }],
+
+  lake: async ({ ports, watch }, use, testInfo) => {
+    // The data directory and the watched folder side by side: neither can be inside the other.
+    const root = await mkdtemp(join(tmpdir(), "kos-e2e-"))
+    const dataDir = join(root, "data")
+    const folder = join(root, "folder")
+    await mkdir(folder)
     const server = spawn("node", ["src/main.ts"], {
       cwd: serverDir,
-      env: childEnv({ PORT: String(ports.server), DATA_DIR: dataDir }),
+      env: childEnv({ PORT: String(ports.server), DATA_DIR: dataDir, ...(watch ? { WATCH_DIR: folder } : {}) }),
       stdio: "pipe"
     })
     const output = capture(server)
     try {
       await reachable(`http://127.0.0.1:${ports.server}/`, "the server", server)
-      await use({ mcp: mcpClient(`http://127.0.0.1:${ports.server}/mcp`) })
+      await use({
+        mcp: mcpClient(`http://127.0.0.1:${ports.server}/mcp`),
+        get folder() {
+          if (!watch) throw new Error("This test's server watches no folder. Add test.use({ watch: true }).")
+          return folder
+        }
+      })
     } finally {
       await stop(server)
       if (testInfo.status !== testInfo.expectedStatus) await testInfo.attach("server output", { body: output.join("") })
-      await rm(dataDir, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true })
     }
   },
 

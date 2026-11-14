@@ -65,6 +65,10 @@ const byExtension: Record<string, string> = {
   "7z": "application/x-7z-compressed"
 }
 
+// A table's own entry. A plain lookup would also find what every object has, such as
+// `constructor`, and a file can be named `notes.constructor`.
+const entry = <A>(table: Record<string, A>, key: string): A | undefined => Object.hasOwn(table, key) ? table[key] : undefined
+
 // What is said of bytes nothing is known about.
 export const unknown = "application/octet-stream"
 
@@ -73,5 +77,43 @@ export const unknown = "application/octet-stream"
 export const of = (name: string): string => {
   const last = name.slice(name.lastIndexOf("/") + 1)
   const dot = last.lastIndexOf(".")
-  return dot <= 0 ? unknown : byExtension[last.slice(dot + 1).toLowerCase()] ?? unknown
+  return dot <= 0 ? unknown : entry(byExtension, last.slice(dot + 1).toLowerCase()) ?? unknown
 }
+
+// How a page can show a file of a media type itself, with nothing but the browser. Undefined
+// for a type a page only offers to download.
+//
+// The types here are the ones a browser shows without running anything the file brings: a
+// picture, a PDF in the browser's own reader, sound, video, and text shown as text. An SVG
+// picture and an HTML page are left out as pictures and pages, because both can carry scripts,
+// which would run as the web app's own; HTML is shown as its text. The server sends a file's
+// bytes under their own type only for the first four (apps/server/src/Content.ts), and the web
+// app reads the bytes of a text itself.
+export type Shown = "image" | "pdf" | "audio" | "video" | "text"
+
+const shownAs: Record<string, Shown> = {
+  "image/png": "image",
+  "image/jpeg": "image",
+  "image/gif": "image",
+  "image/webp": "image",
+  "image/bmp": "image",
+  "application/pdf": "pdf",
+  "audio/mpeg": "audio",
+  "audio/mp4": "audio",
+  "audio/wav": "audio",
+  "audio/ogg": "audio",
+  "audio/flac": "audio",
+  "video/mp4": "video",
+  "video/webm": "video",
+  "video/quicktime": "video",
+  "text/markdown": "text",
+  "text/plain": "text",
+  "text/csv": "text",
+  "text/html": "text",
+  "text/css": "text",
+  "application/xml": "text",
+  "application/json": "text",
+  "application/yaml": "text"
+}
+
+export const shown = (mediaType: string): Shown | undefined => entry(shownAs, mediaType)

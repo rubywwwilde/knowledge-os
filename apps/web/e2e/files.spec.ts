@@ -1,0 +1,93 @@
+// Files: a file in the folder the server watches shows in the app, and its page shows the file
+// itself where the browser can, and downloads its bytes (docs/model.md, "File").
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import type { Page } from "@playwright/test"
+import { expect, test } from "./fixtures.ts"
+import { openObject, sheet, sidebar } from "./steps.ts"
+
+test.use({ watch: true })
+
+// The file's own rows, the first of its page's sheet.
+const fileRows = (page: Page) => sheet(page).getByLabel("File", { exact: true })
+
+// The file's content, a section of its own under the sheet.
+const fileContent = (page: Page) => page.getByRole("region", { name: "Content" })
+
+// A pass of the folder watch starts once the folder has been quiet for 2 seconds.
+const afterAPass = { timeout: 15_000 }
+
+// The file's page, reached through the sidebar once the folder watch has recorded the file.
+const openFile = async (page: Page, name: string) => {
+  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await expect(page.getByRole("link", { name: `Open ${name}`, exact: true })).toBeVisible(afterAPass)
+  await openObject(page, name)
+}
+
+test("a file in the watched folder has a page with its path and version, and downloads its bytes", async ({ lake, open, page }) => {
+  // The name as Finder writes it: decomposed (NFD), which the path and the download keep.
+  const name = "Ёжик в тумане.md".normalize("NFD")
+  expect(name).not.toBe(name.normalize("NFC"))
+  // Not text: a NUL and a byte that is no UTF-8, which must come down as they are.
+  const bytes = Buffer.from([0x23, 0x20, 0xd0, 0x81, 0x0a, 0x00, 0xff])
+  await mkdir(join(lake.folder, "notes"))
+  await writeFile(join(lake.folder, "notes", name), bytes)
+
+  await open("/")
+  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await expect(page.getByRole("link", { name: `Open ${name}`, exact: true })).toBeVisible(afterAPass)
+  // #file takes no new objects from the app: files come from the folder.
+  await expect(page.getByRole("button", { name: "New object" })).toHaveCount(0)
+  await openObject(page, name)
+
+  // The file's rows and "Add property" are one sheet.
+  const facts = fileRows(page)
+  await expect(sheet(page).getByRole("button", { name: `Add a property to ${name}` })).toBeVisible()
+  // A text file is shown as written; the byte that is no UTF-8 shows as the replacement character.
+  await expect(fileContent(page).getByLabel(`Preview of ${name}`)).toHaveText("# Ё\n\u0000\ufffd", { useInnerText: false })
+  await expect(facts).toContainText(`notes/${name}`)
+  await expect(facts).toContainText(`${bytes.length} bytes`)
+  await expect(facts).toContainText("text/markdown")
+
+  const download = async () => {
+    const [got] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Download" }).click()])
+    return { name: got.suggestedFilename(), bytes: await readFile(await got.path()) }
+  }
+  expect(await download()).toEqual({ name, bytes })
+
+  // Deleted in the folder: the page says so, and the bytes still come down.
+  await rm(join(lake.folder, "notes", name))
+  await expect(facts).toContainText("Gone from the watched folder", afterAPass)
+  expect(await download()).toEqual({ name, bytes })
+})
+
+test("a file's page shows a picture, shows an HTML file as its source without running it, and only offers a file it can't show", async ({ lake, open, page }) => {
+  // A PNG of one pixel.
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64"
+  )
+  const html = "<script>document.title = 'the file ran'</script><b>bold</b>"
+  await writeFile(join(lake.folder, "pixel.png"), png)
+  await writeFile(join(lake.folder, "page.html"), html)
+  await writeFile(join(lake.folder, "contract.docx"), "not really a document")
+  const body = fileContent(page)
+
+  await open("/")
+  await openFile(page, "pixel.png")
+  const picture = body.getByRole("img", { name: "Preview of pixel.png" })
+  await expect(picture).toBeVisible()
+  await expect.poll(() => picture.evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBe(1)
+
+  // The page's source as text: nothing in it is an element of the app's page, and its script
+  // didn't run.
+  await openFile(page, "page.html")
+  await expect(body.getByLabel("Preview of page.html")).toHaveText(html)
+  await expect(body.locator("b, script")).toHaveCount(0)
+  expect(await page.title()).not.toBe("the file ran")
+
+  await openFile(page, "contract.docx")
+  await expect(body.getByRole("link", { name: "Download" })).toBeVisible()
+  await expect(body.getByLabel("Preview of contract.docx")).toHaveCount(0)
+  await expect(body).toContainText("This kind of file isn't shown here.")
+})

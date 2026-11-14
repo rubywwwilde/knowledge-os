@@ -17,6 +17,7 @@ One server process answers everything on one port:
 - the built web app, from `WEB_DIR` (`apps/server/src/WebApp.ts`)
 - `/sync`, a WebSocket through which every browser syncs its copy of the Lake
 - `/mcp`, the MCP endpoint for agents such as Claude Code
+- `/content/<content ID>`, where a file's page downloads the file's bytes from the blob store
 - the folder watch, when `WATCH_DIR` names a folder: every file in that folder becomes a file in the Lake, and its bytes are copied to the blob store ([model.md](model.md), "Folder watch")
 
 The server runs its TypeScript directly with Node, without a build step. Only the web app is built.

@@ -16,7 +16,7 @@ import type { ObjectValues, PropertyValues } from "@knowledge-os/lake/queries"
 import { isSystemObject, SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { A } from "@solidjs/router"
 import { ArrowUpToLine, Plus, Trash2, X } from "lucide-solid"
-import { createMemo, For, type JSX, Show } from "solid-js"
+import { children, createMemo, For, type JSX, Show } from "solid-js"
 import { OpenPicker } from "./commands/screen/index.ts"
 import { Add, Remove } from "./commands/value/index.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
@@ -96,7 +96,15 @@ const entriesOf = (values: ObjectValues | undefined): ReadonlyArray<PropertyValu
 // The fields of an individual object, as a sheet: the property's name in a column on the left,
 // its values on the right. The fields its types record come first, then its extra fields below a
 // thin line. A list of name and value pairs can't hold a line, so each group is its own list.
-export function ObjectFields(props: { readonly id: string; readonly name: string }): JSX.Element {
+//
+// `facts` are rows the Lake keeps itself about the object, such as a file's path
+// (src/fileRows.tsx): a group the page gives, drawn first, with a thin line under it when
+// properties follow. "+ Add property" is the sheet's last line whatever is above it.
+export function ObjectFields(props: {
+  readonly id: string
+  readonly name: string
+  readonly facts?: JSX.Element
+}): JSX.Element {
   const values = () => live(Queries.valuesOf, props.id)
   const typeFieldIds = createMemo(() => values()?.fields.map((entry) => entry.property.id) ?? [], [], { equals: sameIds })
   const extraIds = createMemo(() => values()?.extra.map((entry) => entry.property.id) ?? [], [], { equals: sameIds })
@@ -110,8 +118,15 @@ export function ObjectFields(props: { readonly id: string; readonly name: string
       </For>
     </dl>
   )
+  // Resolved once: reading `props.facts` again would draw the rows again.
+  const facts = children(() => props.facts)
+  const hasFacts = () => facts.toArray().length > 0
   return (
     <section class="kos-sheet" aria-label="Properties">
+      {facts()}
+      <Show when={hasFacts() && (typeFieldIds().length > 0 || extraIds().length > 0)}>
+        <hr class="kos-sheet-rule" />
+      </Show>
       <Show when={typeFieldIds().length > 0}>{rows(typeFieldIds)}</Show>
       <Show when={typeFieldIds().length > 0 && extraIds().length > 0}>
         <hr class="kos-sheet-rule" />

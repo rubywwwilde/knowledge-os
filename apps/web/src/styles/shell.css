@@ -521,18 +521,15 @@
   .kos-empty {
     color: var(--muted);
   }
-  /* Plain links inside sentences, and a fact that opens an object, as a file's folder does. The
-     router's <A> always writes a class attribute, so the selector excludes the chips by name
-     rather than by "no class". */
-  .kos-page p a:not(.kos-chip),
-  .kos-fact-value a {
+  /* Plain links inside sentences. The router's <A> always writes a class attribute, so the
+     selector excludes the chips by name rather than by "no class". */
+  .kos-page p a:not(.kos-chip) {
     color: var(--ink);
     text-decoration: underline;
     text-decoration-color: var(--line-strong);
     text-underline-offset: 3px;
   }
-  .kos-page p a:not(.kos-chip):hover,
-  .kos-fact-value a:hover {
+  .kos-page p a:not(.kos-chip):hover {
     text-decoration-color: currentColor;
   }
   .kos-alert {
@@ -717,16 +714,6 @@
     flex: none;
     font-size: var(--text-s);
     color: var(--muted);
-  }
-
-  /* A file's facts on its page (src/objectPage.tsx). A path can be long: it wraps anywhere. */
-  .kos-file-facts .kos-fact {
-    align-items: baseline;
-  }
-  .kos-fact-value {
-    margin: 0;
-    min-width: 0;
-    overflow-wrap: anywhere;
   }
 
   /* Tables (src/dataTable.tsx): header cells with a small icon, as in Tana and Craft. A table
@@ -1219,6 +1206,132 @@
     margin: 8px var(--pad);
     border: 0;
     border-top: 1px solid var(--hairline);
+  }
+  /* A row the Lake keeps itself, such as a file's path (src/fileRows.tsx). Its name stands
+     where a property's does, with its icon, at a control's size, but is plain text: it can't be
+     renamed, so it has no raised look. Its value is plain text too, starting where a value's
+     text does; a long path wraps. */
+  .kos-sheet-fixed {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: var(--h);
+    padding: 0 var(--pad);
+    color: var(--muted);
+  }
+  .kos-sheet-fixed > svg {
+    flex: none;
+  }
+  .kos-sheet-text {
+    padding: calc((var(--h) - var(--leading)) / 2) var(--pad);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  /* A file's content, a panel under the sheet (src/fileRows.tsx): a surface of its own, raised
+     and edged as a segment is, so it reads apart from the page around it. A bar at its top has
+     its title and the download icon; under a hairline, the file itself fills the panel's width.
+
+     The edge is drawn over the file, not under it: an inset shadow on the panel itself is
+     painted beneath its children, so a PDF, an image or a video would cover it and the panel
+     would have an edge round its bar only. */
+  .kos-file-content {
+    /* Where the title, a text and a note start inside the panel. */
+    --panel-pad: 14px;
+    position: relative;
+    margin-top: 32px;
+    border-radius: var(--r-track);
+    background: var(--segment);
+    box-shadow: var(--raise);
+    overflow: hidden;
+  }
+  .kos-file-content::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: var(--outline);
+    pointer-events: none;
+  }
+  .kos-file-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 44px;
+    padding: var(--inset) var(--inset) var(--inset) var(--panel-pad);
+  }
+  .kos-file-title {
+    font-size: var(--text);
+    line-height: var(--leading);
+    font-weight: 600;
+    color: var(--ink);
+  }
+  /* An icon alone, so a square. */
+  .kos-file-download {
+    flex: none;
+    justify-content: center;
+    width: var(--h);
+    padding: 0;
+    color: var(--ink-2);
+  }
+  .kos-file-show {
+    border-top: 1px solid var(--hairline);
+    background: var(--track);
+  }
+  .kos-file-image,
+  .kos-file-video {
+    display: block;
+    max-width: 100%;
+    max-height: min(70vh, 560px);
+    margin-inline: auto;
+  }
+  /* Chrome's PDF reader puts a dark margin round the pages, which inside a light panel reads as
+     a second frame. The reader is wider than its box by that margin, and the box cuts it off. */
+  .kos-file-show[data-kind="pdf"] {
+    overflow: hidden;
+  }
+  .kos-file-pdf {
+    --pdf-margin: 12px;
+    --pdf-margin-top: 4px;
+    display: block;
+    width: calc(100% + 2 * var(--pdf-margin));
+    height: calc(min(75vh, 720px) + var(--pdf-margin-top));
+    margin: calc(-1 * var(--pdf-margin-top)) calc(-1 * var(--pdf-margin)) 0;
+    border: 0;
+    background: #fff;
+  }
+  .kos-file-audio {
+    display: block;
+    width: calc(100% - 2 * var(--pad));
+    margin: var(--pad);
+  }
+  /* A text file as written: its own line breaks, long lines wrapped. */
+  .kos-file-text {
+    max-height: 480px;
+    margin: 0;
+    padding: 10px var(--panel-pad);
+    overflow: auto;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 13px;
+    line-height: 20px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--ink);
+  }
+  .kos-file-note {
+    padding: 10px var(--panel-pad);
+    font-size: var(--text-s);
+    line-height: var(--leading-s);
+    color: var(--muted);
+  }
+  .kos-file-more {
+    border-top: 1px solid var(--hairline);
+  }
+  .kos-file-none {
+    padding-top: 0;
+    padding-bottom: 12px;
   }
   /* In a narrow column, a field's name goes above its values. */
   @container (max-width: 480px) {

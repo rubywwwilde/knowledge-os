@@ -10,6 +10,7 @@
     "./Caller": "./src/Caller.ts",
     "./SystemObjects": "./src/SystemObjects.ts",
     "./File": "./src/File.ts",
+    "./MediaType": "./src/MediaType.ts",
     "./Schema": "./src/Schema.ts",
     "./testing": "./src/testing.ts"
   },

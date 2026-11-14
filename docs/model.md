@@ -288,7 +288,10 @@ The app uses the one word for the property in the schema and for the property as
 - Besides `#file`, a file takes the types people made under `#thing`, such as `#invoices`, as any individual object does. On a file, `#thing` or `#file` means no type of its own. A file isn't a text and can't get `#text` or a type under it.
 - A file has properties with values, as any individual object does.
 - A file that was never in a watched folder, such as an uploaded one, has no folder and no path, and is never gone. *For now* nothing uploads a file.
-- In the web app, the built-in `#file` stands among the top-level types, in the Library and in the list of types. Its name can't be edited, it has no "New object", and nothing is created under it. A file's page shows its name and type, then its folder, whose name opens the folder's page unless the folder is in the trash, its path, whether it is gone from the folder, its current version's size, its media type, and the modification time its current version was first seen with, as "Modified", in the reader's time zone.
+- In the web app, the built-in `#file` stands among the top-level types, in the Library and in the list of types. Its name can't be edited, it has no "New object", and nothing is created under it.
+- A file's page shows its name and type, then one sheet: first the rows the Lake keeps about the file itself, then the file's properties, then "+ Add property". The file's own rows are its folder, whose tile opens the folder's page unless the folder is in the trash, its path, whether it is gone from the folder, its current version's size, its media type, and the modification time its current version was first seen with, as "Modified", in the reader's time zone. They look as a property's row does, but their names can't be edited and don't answer the pointer, and a thin line parts them from the properties below.
+- Under the sheet, a file's page has a panel of its own, "Content": a framed surface, apart from the page around it. Beside its title, a download icon (named "Download" for a screen reader and in its tooltip) saves the bytes of the version the page shows under the file's own name, the last in its path, exactly as the folder has it. Under the title the panel shows the file itself when the browser can do that alone: a picture (PNG, JPEG, GIF, WebP, BMP), a PDF, sound, video, or text. Any other file, such as a DOCX, has the download icon and a line that says it isn't shown. A file that is gone from the folder is shown and downloads too: its bytes are kept.
+- A text file is shown as written, in a fixed-width face, with no Markdown rendered and no HTML run: an HTML file shows its source. The page reads the first 64 kB as UTF-8 and says so when the file is longer. *For now* an SVG picture is not shown, because it can carry scripts.
 
 **Content.** Content is what a document holds: the words of a text, or the bytes of a file. For a file the word means the bytes taken as a sequence, wherever copies of them are: in the watched folder, in the blob store, on another disk. So two files can have the same content, and the content of a file's version doesn't end when the file changes. *Example:* `Дюна.pdf` and a copy of it in `archive/` have the same content.
 
@@ -341,6 +344,8 @@ The app uses the one word for the property in the schema and for the property as
 - The same bytes are stored once, whichever files and versions have them.
 - Nothing is deleted from it.
 - It is only on the server. The Lake, which every device has, holds the content's ID, not the bytes.
+- The server gives the bytes of a content to the owner's devices at `/content/<content ID>`. Without more they come as a download, never as a page to show: a file can be an HTML page, and shown at the app's own address it could read and change the Lake. A page that shows a file asks for the bytes under the file's media type, and the server answers so only for pictures, PDF, sound and video, which a browser shows without running anything the file brings.
+- So a file's body, shown or downloaded, needs the server, while the rest of the web app works without it.
 
 ## Changes
 
