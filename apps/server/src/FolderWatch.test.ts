@@ -9,10 +9,11 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { Reads } from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { inMemory, type Provided, unchanged } from "@knowledge-os/lake/testing"
-import { type Crypto, Duration, Effect, FileSystem, Layer, Logger, Path } from "effect"
+import { ConfigProvider, type Crypto, Duration, Effect, FileSystem, Layer, Logger, Path } from "effect"
 import { createHash } from "node:crypto"
-import { statSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { BlobStore } from "./BlobStore.ts"
 import * as FolderWatch from "./FolderWatch.ts"
 import { eventually } from "./testing.ts"
@@ -40,6 +41,20 @@ const withFolder = withFolderOn(it.live)
 // Where the file system gives a directory no creation time, only its path tells a folder
 // (WatchedFolders.ts), so a renamed folder can't be known again: these tests are skipped there.
 const withRenamedFolder = withFolderOn(it.live.skipIf(statSync(tmpdir(), { bigint: true }).birthtimeNs === 0n))
+
+// Whether the disk the tests run on takes two spellings of a name for one name. Where it
+// doesn't, a folder can't be watched under the other spelling, and the tests of that are skipped.
+const sameName = (name: string, other: string) => {
+  const directory = mkdtempSync(join(tmpdir(), "spellings-"))
+  try {
+    mkdirSync(join(directory, name))
+    return existsSync(join(directory, other))
+  } finally {
+    rmSync(directory, { recursive: true })
+  }
+}
+// A name with two Unicode forms: `é` is one character in NFC and two in NFD.
+const cafe = "Café"
 
 // What a pass wrote to the server's log, beside its result.
 const logged = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
@@ -430,11 +445,59 @@ describe("The folder watch", () => {
       yield* eventually(Effect.map(files, (all) => all.length === 1 && all[0]?.gone === true))
     }).pipe(Effect.scoped))
 
-  withFolder("refuses to watch a folder that holds the blob store", (root) =>
+  withFolder("refuses to watch a folder that holds the blob store or the server's data", (root) =>
     Effect.gen(function*() {
       const inside = BlobStore.layer(`${root}/blobs`)
-      const error = yield* Effect.flip(Layer.build(FolderWatch.layer(root).pipe(Layer.provide(inside))))
-      assert.include(String(error), "blob store is inside the watched folder")
+      const blobsIn = yield* Effect.flip(Layer.build(FolderWatch.layer(root).pipe(Layer.provide(inside))))
+      assert.include(String(blobsIn), "blob store is inside the watched folder")
+
+      const dataIn = yield* Layer.build(FolderWatch.layer(root)).pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: `${root}/kept/data` }))),
+        Effect.flip
+      )
+      assert.include(String(dataIn), "data directory is inside the watched folder")
+    }).pipe(Effect.scoped))
+
+  // What starting the watch on `watched` says, when that is another spelling of the folder
+  // `made`, which holds the blob store.
+  const refusal = Effect.fnUntraced(function*(parent: string, made: string, watched: string) {
+    const fs = yield* FileSystem.FileSystem
+    yield* fs.makeDirectory(`${parent}/${made}`)
+    const inside = BlobStore.layer(`${parent}/${made}/blobs`)
+    const error = yield* Effect.flip(Layer.build(FolderWatch.layer(`${parent}/${watched}`).pipe(Layer.provide(inside))))
+    return String(error)
+  }, Effect.scoped)
+
+  withFolderOn(it.live.skipIf(!sameName("Library", "library")))(
+    "refuses it when the folder's path is written in another case than the disk has it",
+    (parent) =>
+      Effect.gen(function*() {
+        assert.include(yield* refusal(parent, "Library", "library"), "blob store is inside the watched folder")
+      })
+  )
+
+  withFolderOn(it.live.skipIf(!sameName(cafe.normalize("NFC"), cafe.normalize("NFD"))))(
+    "refuses it when the folder's path is written in the other Unicode form",
+    (parent) =>
+      Effect.gen(function*() {
+        const made = cafe.normalize("NFC")
+        const watched = cafe.normalize("NFD")
+        assert.notStrictEqual(made, watched)
+        assert.include(yield* refusal(parent, made, watched), "blob store is inside the watched folder")
+      })
+  )
+
+  withFolder("starts when the watched folder isn't there, as on a disk that isn't plugged in", (parent) =>
+    // Nobody can say what a folder that isn't there holds, and that must not stop the server:
+    // the watch tries again every minute.
+    Layer.build(FolderWatch.layer(`${parent}/Unplugged`)).pipe(Effect.scoped))
+
+  withFolder("watches a folder that the blob store is beside, though its path starts with the folder's", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      yield* fs.makeDirectory(`${parent}/Library`)
+      const beside = BlobStore.layer(`${parent}/Library-blobs`)
+      yield* Layer.build(FolderWatch.layer(`${parent}/Library`).pipe(Layer.provide(beside)))
     }).pipe(Effect.scoped))
 })
 

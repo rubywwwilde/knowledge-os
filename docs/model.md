@@ -333,7 +333,7 @@ The app uses the one word for the property in the schema and for the property as
 - What the folder watch can't read is never skipped silently: each path is written to the server's log with the reason, such as "The server isn't allowed to read it.", and a symbolic link is listed there too. The file the Lake has at that path stays as it is; it isn't marked as gone. *For now* the list is only in the log.
 - When the watched folder itself can't be read, such as on a disk that isn't plugged in, the pass changes nothing, and the folder watch tries again in a minute.
 - Every change the folder watch makes goes through the file and folder operations and carries the channel `folder`. All the changes of one pass carry one run ID, so the history shows them together.
-- The server refuses to start when its data or the blob store is inside the watched folder: it would take in its own files.
+- The server refuses to start when its data or the blob store is inside the watched folder: it would take in its own files. It asks the disk whether they are, so the answer doesn't depend on how the folder's path is written: in another case, in the other Unicode form, or through a link.
 
 **Blob store.** The blob store is the directory on the server where the bytes of every version of every file are kept, each as a plain file named by the SHA-256 of its bytes in lowercase hex.
 

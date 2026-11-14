@@ -27,6 +27,7 @@ import { Config, Crypto, Duration, Effect, FileSystem, Layer, Option, Path, Ref,
 import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
 import * as FolderListing from "./FolderListing.ts"
+import { isInside } from "./Inside.ts"
 import * as Reconcile from "./Reconcile.ts"
 import type { Unreadable } from "./Unreadable.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
@@ -139,7 +140,8 @@ const summary = (result: PassResult) =>
   `${result.newVersions} new versions, ${result.gone} gone, ${result.notRead.length} not read.`
 
 // The server keeps its data in the folder it watches: it would take in its own files, and every
-// pass would change the folder it has just read. It refuses to start.
+// pass would change the folder it has just read. It refuses to start, however the folder's path
+// is spelled (Inside.ts).
 export class DataInWatchedFolder extends Schema.TaggedError<DataInWatchedFolder>()("DataInWatchedFolder", {
   message: Schema.String
 }) {}
@@ -159,9 +161,12 @@ export const layer = (directory: string, options: Options = {}) =>
     // A folder that isn't there yet, such as a disk not plugged in, keeps the path as given.
     const real = (directory: string) => fs.realPath(directory).pipe(Effect.orElseSucceed(() => path.resolve(directory)))
     const root = yield* real(directory)
-    for (const [name, kept] of [["blob store", blobs.directory], ["data directory", yield* DataDir.dataDir]] as const) {
-      const inside = path.relative(root, yield* real(kept))
-      if (inside === "" || (!inside.startsWith("..") && !path.isAbsolute(inside))) {
+    // The data directory first: by default the blob store is in it, and the message then names
+    // the one the person set.
+    for (const [name, kept] of [["data directory", yield* DataDir.dataDir], ["blob store", blobs.directory]] as const) {
+      // A folder that isn't there yet holds nothing, and one the server can't reach it can't
+      // read either. The question isn't asked again when such a folder turns up later.
+      if (yield* isInside(kept, root).pipe(Effect.orElseSucceed(() => false))) {
         return yield* new DataInWatchedFolder({
           message: `The ${name} is inside the watched folder ${root}. Set WATCH_DIR to a folder that doesn't hold it.`
         })
