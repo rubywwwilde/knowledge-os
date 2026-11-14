@@ -130,7 +130,9 @@ test("a property added from elsewhere doesn't save or drop a name being typed", 
   const duneId = new URL(page.url()).pathname.split("/").at(-1)!
   const extraNames = async () =>
     (await lake.mcp.call("get_object", { id: duneId })).extraProperties.map((property: { name: string }) => property.name)
-  await expect.poll(extraNames).toEqual(["Author"])
+  // Dune reaches the server a moment after the page has it, and until then the server refuses
+  // to give it. A throw would end `expect.poll` at once, so a refusal reads as nothing yet.
+  await expect.poll(() => extraNames().catch(() => undefined)).toEqual(["Author"])
   const name = row(page, "Author").getByRole("textbox", { name: "Property name" })
   await name.fill("Auth")
   // An agent gives Dune another property while the name is being typed.

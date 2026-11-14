@@ -121,7 +121,9 @@ describe("Sync server", () => {
         return (yield* same) && (yield* nameOn(laptop, dune.id)) === "Dune (phone)"
       }))
       assert.strictEqual(yield* nameOn(phone, dune.id), "Dune (phone)")
-      // The laptop's rename reached the server last, and lost.
+      // The laptop's rename reaches the server last, and lost. The laptop can show the phone's
+      // name before its own rename has reached the server, so this waits too.
+      yield* eventually(Effect.map(renames, (clients) => JSON.stringify(clients) === JSON.stringify(["phone", "laptop"])))
       assert.deepStrictEqual(yield* renames, ["phone", "laptop"])
     }).pipe(Effect.scoped), 60_000)
 })
