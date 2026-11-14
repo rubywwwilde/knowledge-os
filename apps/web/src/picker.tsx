@@ -25,6 +25,7 @@
 import { createMemo, createSignal, createUniqueId, For, type JSX, Show, untrack } from "solid-js"
 import type { Command } from "./commands/index.ts"
 import { ClosePicker } from "./commands/screen/index.ts"
+import { sameName } from "./names.ts"
 import { dispatch } from "./screen/CommandBus.ts"
 import type { Editor } from "./screen/editors.ts"
 import { screenElement } from "./screen/element.ts"
@@ -90,7 +91,7 @@ export function Picker(props: {
     if (chosen >= 0) return chosen
     const first = (found: number, next: () => number) => found >= 0 ? found : next()
     return first(
-      list.findIndex((choice) => choice.label.toLocaleLowerCase() === text().trim().toLocaleLowerCase()),
+      list.findIndex((choice) => sameName(choice.label, text())),
       () =>
         first(
           list.findIndex((choice) => choice.current === true),

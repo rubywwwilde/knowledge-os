@@ -17,7 +17,8 @@ import { Plus } from "lucide-solid"
 import { type JSX, Show } from "solid-js"
 import { Create, RecordExisting } from "./commands/property/index.ts"
 import { OpenPicker } from "./commands/screen/index.ts"
-import { matchesWords, properties, sameName, valueKindOf } from "./objects.ts"
+import { matchesWords, sameName, startsWithTyped } from "./names.ts"
+import { properties, valueKindOf } from "./objects.ts"
 import { type Choice, type Editor, Picker } from "./picker.tsx"
 import { dispatch } from "./screen/CommandBus.ts"
 import { screenElement } from "./screen/element.ts"
@@ -35,7 +36,7 @@ function NewField(props: { readonly targetId: string; readonly place: Place }): 
   // The property whose name is the text first, then those whose name starts with it, then the
   // rest; shorter names first within each, so "Au" offers Author before Author of.
   const choices = (text: string, editor: Editor): ReadonlyArray<Choice> => {
-    const rank = (name: string) => sameName(name, text) ? 0 : name.toLocaleLowerCase().startsWith(text.toLocaleLowerCase()) ? 1 : 2
+    const rank = (name: string) => sameName(name, text) ? 0 : startsWithTyped(name, text) ? 1 : 2
     const found = properties()
       .filter((property) => matchesWords(property.name, text))
       .sort((a, b) => rank(a.name) - rank(b.name) || a.name.length - b.name.length || a.name.localeCompare(b.name))

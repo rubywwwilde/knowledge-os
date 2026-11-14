@@ -4,7 +4,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "./fixtures.ts"
-import { openObject, sheet, sidebar } from "./steps.ts"
+import { choices, createObject, createType, enterNewProperty, openObject, openType, row, sheet, sidebar, typePicker } from "./steps.ts"
 
 test.use({ watch: true })
 
@@ -90,4 +90,36 @@ test("a file's page shows a picture, shows an HTML file as its source without ru
   await expect(body.getByRole("link", { name: "Download" })).toBeVisible()
   await expect(body.getByLabel("Preview of contract.docx")).toHaveCount(0)
   await expect(body).toContainText("This kind of file isn't shown here.")
+})
+
+test("a file named in Finder is found by its name typed on a keyboard", async ({ lake, open, page }) => {
+  // Finder writes "Ё" and "й" as a letter and a combining mark (NFD); a keyboard types each as
+  // one code point.
+  const typed = "Ёжик в тумане, йога.md"
+  const name = typed.normalize("NFD")
+  expect(name).not.toBe(typed)
+  await writeFile(join(lake.folder, name), "# Ёжик")
+
+  await open("/")
+  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await expect(page.getByRole("link", { name: `Open ${name}`, exact: true })).toBeVisible(afterAPass)
+  await createType(page, "books")
+  await openType(page, "books")
+  await createObject(page, "Dune")
+  await openObject(page, "Dune")
+  // A property that takes any object.
+  await enterNewProperty(page, "Dune", "Source")
+  await expect(typePicker(page, "Source")).toBeFocused()
+  await page.keyboard.press("Enter")
+  await expect(page.getByRole("button", { name: "Add a value to Source" })).toBeFocused()
+  await page.keyboard.press("Enter")
+
+  const picker = page.getByRole("combobox", { name: "New value of Source" })
+  await picker.fill("йога ёж")
+  await expect(choices(page, "New value of Source")).toHaveText([new RegExp(`^${name}`), "Create “йога ёж”"])
+  // The whole name typed is the file's name, so the file is marked and Enter takes it, not "Create".
+  await picker.fill(typed)
+  await expect(choices(page, "New value of Source").first()).toHaveAttribute("aria-selected", "true")
+  await page.keyboard.press("Enter")
+  await expect(row(page, "Source").getByRole("link", { name: `Open ${name}`, exact: true })).toBeVisible()
 })

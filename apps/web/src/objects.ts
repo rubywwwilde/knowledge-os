@@ -84,14 +84,3 @@ export const preferredValueIds = (propertyId: string): ReadonlySet<string> => {
   if (typeId === undefined) return new Set()
   return new Set(live(Queries.elementsOf, typeId).map((object) => object.id))
 }
-
-// Whether every word typed starts a word of the name, ignoring case: "her fr" finds
-// "Frank Herbert" (docs/model.md, "Picker").
-export const matchesWords = (name: string, query: string): boolean => {
-  const words = name.toLocaleLowerCase().split(/\s+/)
-  return query.toLocaleLowerCase().split(/\s+/).filter((word) => word !== "")
-    .every((typed) => words.some((word) => word.startsWith(typed)))
-}
-
-export const sameName = (a: string, b: string): boolean =>
-  a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase()

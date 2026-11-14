@@ -445,7 +445,8 @@ The app uses the one word for the property in the schema and for the property as
 
 **Picker.** The picker is the field for choosing an object as a value.
 
-- It matches the beginnings of words in object names.
+- It matches the beginnings of words in object names, ignoring case.
+- A letter written as one character and the same letter written as a letter with a combining mark are one letter, in the picker and wherever the app compares a name with what was typed. Finder writes `Ё` and `й` in file names the second way, and a keyboard types them the first way, so `ёж` finds `Ёжик в тумане.md`. Different letters stay different: `ежик` doesn't find it.
 - It offers elements of the property's expected types first.
 
 ## Reading over MCP

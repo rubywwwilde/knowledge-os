@@ -21,6 +21,7 @@ import { OpenPicker } from "./commands/screen/index.ts"
 import { Add, Remove } from "./commands/value/index.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { live } from "./lake/live.ts"
+import { matchesWords } from "./names.ts"
 import { altKeyName } from "./altKey.ts"
 import { focusFromCell } from "./dataTable.tsx"
 import { AddField } from "./newField.tsx"
@@ -29,7 +30,6 @@ import {
   individuals,
   isLiteral,
   isText,
-  matchesWords,
   nameEdit,
   nameOf,
   shownTypeOf,
