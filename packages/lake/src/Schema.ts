@@ -149,6 +149,29 @@ export const files = State.SQLite.table({
 })
 export type FileRow = State.SQLite.FromTable.RowDecoded<typeof files>
 
+// The latest timestamp of any event this device has applied, its own or another device's, as a
+// key from Hlc.ts: one row, with `id` 0, and no row before the first event. The clock reads it
+// before every commit (Lake.ts), so that read is of one row however many rows the Lake holds;
+// reading the latest of every `At` column instead took longer with every file recorded. Every
+// materializer raises it (`withClock`), so it is right after a restart, after events arrive from
+// another device, and after the tables are rebuilt from the history.
+//
+// The table has no primary key, on purpose: a unique index keeps it to one row instead. A change
+// made here while a batch of pulled events is being applied can turn out to belong after that
+// batch. LiveStore then undoes the change's events and applies them again, and it undoes by
+// putting back what every row they changed held before, also where a later event has written
+// since. Every event writes this one row, so such an undo would take it back behind events the
+// device has applied and keeps. LiveStore undoes with SQLite's session extension, which leaves
+// out a table without a primary key, so no undo touches the row: it only ever rises.
+export const clock = State.SQLite.table({
+  name: "clock",
+  columns: {
+    id: State.SQLite.integer(),
+    latest: State.SQLite.text()
+  },
+  indexes: [{ name: "clock_by_id", columns: ["id"], isUnique: true }]
+})
+
 // The order key of the type an object is created with. The first key a
 // fractional index gives out, so later types can go before or after it.
 const firstOrder = "a0"
@@ -329,6 +352,24 @@ const statement = (table: string, sql: string, bindValues: Record<string, Value>
   bindValues,
   writeTables: new Set([table])
 })
+type Statement = ReturnType<typeof statement>
+
+// Raises the clock's row to the event's timestamp when that is later (see `clock`). The event's
+// own timestamp is all it uses, so it is the same statement wherever the event lands, and an
+// event applied a second time changes nothing.
+const raiseClock = (at: string) =>
+  statement(
+    "clock",
+    `INSERT INTO clock (id, latest) VALUES (0, $at)
+    ON CONFLICT (id) DO UPDATE SET latest = excluded.latest WHERE excluded.latest > latest`,
+    { at }
+  )
+
+// A materializer: the statements `change` returns for the event, then the one that raises the
+// clock. It counts every event the device applies, also one that changes nothing else, such as a
+// change to an object that isn't there.
+const withClock = <E extends { readonly at: Timestamp }>(change: (event: E) => Statement | ReadonlyArray<Statement>) =>
+  (event: E): Array<Statement> => [...[change(event)].flat(), raiseClock(key(event.at))]
 
 // Creates the object, or, when it exists, applies each value the event carries
 // that is later than the stored one. A second creation of the same object is
@@ -456,8 +497,9 @@ const setTrashed = (id: string, trashed: boolean, at: string) =>
     at
   })
 
+// Every materializer is made with `withClock`; Clock.test.ts checks that none is left out.
 const materializers = State.SQLite.materializers(events, {
-  "v1.ObjectCreated": (created) => {
+  "v1.ObjectCreated": withClock((created) => {
     const at = key(created.at)
     const typed = (objectId: string, typeId: string) => addType(objectId, typeId, firstOrder, at)
     if (isRelationClassCreated(created)) {
@@ -486,45 +528,50 @@ const materializers = State.SQLite.materializers(events, {
       return [createObject(created.id, created.name, created.supertypeId, at), typed(created.id, created.typeId)]
     }
     return [createObject(created.id, created.name, null, at), typed(created.id, created.typeId)]
-  },
-  "v1.ObjectRenamed": ({ at, id, name }) =>
+  }),
+  "v1.ObjectRenamed": withClock(({ at, id, name }) =>
     statement("objects", `UPDATE objects SET name = $name, nameAt = $at WHERE id = $id AND $at > nameAt`, {
       id,
       name,
       at: key(at)
-    }),
-  "v1.ObjectTypeAdded": ({ at, id, order, typeId }) => addType(id, typeId, order, key(at)),
+    })
+  ),
+  "v1.ObjectTypeAdded": withClock(({ at, id, order, typeId }) => addType(id, typeId, order, key(at))),
   // The row stays, marked removed. A removal that would leave the object with
   // no type is still stored; reads then keep the type removed last, so the
   // result doesn't depend on which removal arrived first (Read.ts).
-  "v1.ObjectTypeRemoved": ({ at, id, typeId }) =>
+  "v1.ObjectTypeRemoved": withClock(({ at, id, typeId }) =>
     statement(
       "object_types",
       `UPDATE object_types SET removed = 1, at = $at WHERE objectId = $objectId AND typeId = $typeId AND $at > at`,
       { objectId: id, typeId, at: key(at) }
-    ),
-  "v1.TypeSupertypeChanged": ({ at, id, supertypeId }) =>
+    )
+  ),
+  "v1.TypeSupertypeChanged": withClock(({ at, id, supertypeId }) =>
     statement(
       "objects",
       `UPDATE objects SET supertypeId = $supertypeId, supertypeAt = $at WHERE id = $id AND $at > supertypeAt`,
       { id, supertypeId, at: key(at) }
-    ),
-  "v1.ObjectTrashed": ({ at, id }) => setTrashed(id, true, key(at)),
-  "v1.ObjectRestored": ({ at, id }) => setTrashed(id, false, key(at)),
-  "v1.RelationMoved": ({ at, id, order, place }) =>
+    )
+  ),
+  "v1.ObjectTrashed": withClock(({ at, id }) => setTrashed(id, true, key(at))),
+  "v1.ObjectRestored": withClock(({ at, id }) => setTrashed(id, false, key(at))),
+  "v1.RelationMoved": withClock(({ at, id, order, place }) =>
     statement("relation_ends", `UPDATE relation_ends SET "order" = $order, orderAt = $at WHERE id = $id AND $at > orderAt`, {
       id: relationEndId(id, place),
       order,
       at: key(at)
-    }),
-  "v1.TextSet": ({ at, id, text }) => setText(id, text, key(at)),
-  "v1.FileVersionStarted": ({ at, contentId, id, modifiedAt, size }) =>
-    startVersion({ id, contentId, size, modifiedAt }, key(at)),
-  "v1.FilePlacementStarted": ({ at, folderId, id, path }) => startPlacement({ id, folderId, path }, key(at)),
-  "v1.FileGone": ({ at, id }) => markFileGone(id, key(at))
+    })
+  ),
+  "v1.TextSet": withClock(({ at, id, text }) => setText(id, text, key(at))),
+  "v1.FileVersionStarted": withClock(({ at, contentId, id, modifiedAt, size }) =>
+    startVersion({ id, contentId, size, modifiedAt }, key(at))
+  ),
+  "v1.FilePlacementStarted": withClock(({ at, folderId, id, path }) => startPlacement({ id, folderId, path }, key(at))),
+  "v1.FileGone": withClock(({ at, id }) => markFileGone(id, key(at)))
 })
 
-export const tables = { objects, objectTypes, places, relationEnds, texts, files }
+export const tables = { objects, objectTypes, places, relationEnds, texts, files, clock }
 
 // The Lake's schema with more tables beside its own: the web app adds the client documents that
 // hold what its screen shows (apps/web/src/screen/tables.ts). They are client-only, so the

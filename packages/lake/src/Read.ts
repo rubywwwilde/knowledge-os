@@ -7,6 +7,7 @@ import { fromKey, type Timestamp } from "./Hlc.ts"
 import * as MediaType from "./MediaType.ts"
 import { byKey, byOrder, compare } from "./Order.ts"
 import {
+  clock,
   type FileRow,
   files,
   objects,
@@ -109,23 +110,6 @@ const liveTypes = (rows: ReadonlyArray<ObjectTypeRow>): Array<string> => {
     .map((row) => row.typeId)
 }
 
-// The timestamp columns, as Schema.ts names them.
-const stampColumns = [
-  ["objects", "nameAt"],
-  ["objects", "supertypeAt"],
-  ["objects", "trashedAt"],
-  ["object_types", "at"],
-  ["relation_ends", "orderAt"],
-  ["texts", "textAt"],
-  ["files", "versionAt"],
-  ["files", "placementAt"],
-  ["files", "goneAt"]
-] as const
-const latestStampQuery = `SELECT max(at) AS at FROM (${
-  stampColumns.map(([table, column]) => `SELECT max("${column}") AS at FROM "${table}"`).join(" UNION ALL ")
-})`
-const LatestStamp = Schema.Array(Schema.Struct({ at: Schema.NullOr(Schema.String) }))
-
 // The objects in place 0 linked to `objectId` in place 1 by relations of `relationClassId` that
 // show (Read, `shownRelations`): neither the relation nor its class is in the trash. One query
 // for a read the web app makes for every row on a page, such as a property's expected types.
@@ -161,12 +145,13 @@ export const makeRead = (store: Store) => {
     return rows.map((row) => ({ ...row, typeIds: liveTypes(typeRows.get(row.id) ?? []), text: textOf.get(row.id) ?? null }))
   }
 
-  // The latest timestamp any stored value carries, from this device or another.
-  // The clock never gives out a timestamp before it, so a change made here
-  // always wins over what this device has already seen.
+  // The latest timestamp of any event this device has applied, its own or another device's, or
+  // undefined before the first. The clock never gives out a timestamp before it, so a change made
+  // here always wins over what this device has already seen. It is one row (Schema.ts, `clock`),
+  // so the read takes the same time however many rows the Lake holds.
   const latestStamp = (): Timestamp | undefined => {
-    const at = store.query({ query: latestStampQuery, bindValues: {}, schema: LatestStamp })[0]?.at
-    return at === null || at === undefined ? undefined : fromKey(at)
+    const row = store.query(clock.where({ id: 0 }).first())
+    return row === undefined ? undefined : fromKey(row.latest)
   }
 
   const find = (id: string): LakeObject | undefined => {
@@ -202,10 +187,15 @@ export const makeRead = (store: Store) => {
   // Nearly every rule asks for it, so a Read reads it once: each query run and
   // each operation gets its own Read, and an operation forgets it once it has
   // committed (`forget`), so it is never older than the tables.
+  //
+  // The rows with a direct supertype are asked for as `supertypeId >= ''`, which every ID
+  // satisfies and no missing one does. SQLite finds those through the index
+  // `objects_by_supertype`; for `supertypeId IS NOT NULL` it reads every object, so every
+  // operation took longer with every file recorded.
   let supertypes: Map<string, string | null> | undefined
   const directSupertypes = () =>
     supertypes ??= new Map(
-      store.query(objects.select("id", "supertypeId").where("supertypeId", "!=", null)).map((row) => [row.id, row.supertypeId])
+      store.query(objects.select("id", "supertypeId").where("supertypeId", ">=", "")).map((row) => [row.id, row.supertypeId])
     )
   const forget = () => {
     supertypes = undefined

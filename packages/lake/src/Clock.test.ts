@@ -1,15 +1,15 @@
 import { NodeFileSystem, NodePath } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import type { LiveStoreEvent } from "@livestore/livestore"
-import { Effect, FileSystem, Layer, Path } from "effect"
+import { type LiveStoreEvent, StoreInternalsSymbol } from "@livestore/livestore"
+import { Duration, Effect, FileSystem, Layer, Path, Schedule } from "effect"
 import { DatabaseSync } from "node:sqlite"
 import { Caller, owner } from "./Caller.ts"
-import { isLater, key, tick, type Timestamp, zero } from "./Hlc.ts"
+import { fromKey, isLater, key, tick, type Timestamp, zero } from "./Hlc.ts"
 import { Store } from "./Store.ts"
 import { relationId } from "./RelationId.ts"
-import { events, relationEnds, type schema } from "./Schema.ts"
+import { clock, events, type Meta, relationEnds, type schema } from "./Schema.ts"
 import { SystemTypeId } from "./SystemObjects.ts"
-import { allRows, commit, inMemory, madeAt, onDisk, remote } from "./testing.ts"
+import { allRows, commit, inMemory, madeAt, onDisk, reading, remote } from "./testing.ts"
 import { Objects, RelationClasses, Relations, Types } from "./operations/index.ts"
 import { Reads } from "./queries/index.ts"
 
@@ -17,6 +17,9 @@ type EventInput = LiveStoreEvent.Input.ForSchema<typeof schema>
 
 const at = (time: number, device: string, counter = 0): Timestamp => ({ time, counter, device })
 const by = (time: number, device: string) => madeAt(at(time, device))
+
+// The latest timestamp this device has applied, as its tables keep it (Schema.ts, `clock`).
+const latest = Store.use((store) => Effect.sync(() => store.query(clock.where({ id: 0 }).first())?.latest))
 
 const orderKey = (id: string, place: 0 | 1) =>
   Store.use((store) => Effect.sync(() => store.query(relationEnds.where({ relationId: id, place }).first())?.order))
@@ -188,6 +191,148 @@ describe("The later change wins", () => {
       yield* Objects.trash({ id: dune.id })
       assert.isTrue((yield* Reads.get(dune.id)).trashed)
     })))
+})
+
+// A new timestamp is later than every one the device has made or received (docs/events.md, "The
+// clock"). The device learns the latest from one row that every event raises, so these check
+// that the row is right wherever the events came from.
+describe("A device's timestamps never go backwards", () => {
+  // One event of each kind, from another device, about objects this device doesn't have.
+  const samples: { readonly [Name in keyof typeof events]: (meta: Meta) => EventInput } = {
+    objectCreated: (meta) => events.objectCreated({ id: "not-here", typeId: "no-type", name: "Dune", ...meta }),
+    objectRenamed: (meta) => events.objectRenamed({ id: "nowhere", name: "Dune", ...meta }),
+    objectTypeAdded: (meta) => events.objectTypeAdded({ id: "nowhere", typeId: "no-type", order: "a1", ...meta }),
+    objectTypeRemoved: (meta) => events.objectTypeRemoved({ id: "nowhere", typeId: "no-type", ...meta }),
+    typeSupertypeChanged: (meta) => events.typeSupertypeChanged({ id: "nowhere", supertypeId: "no-type", ...meta }),
+    objectTrashed: (meta) => events.objectTrashed({ id: "nowhere", ...meta }),
+    objectRestored: (meta) => events.objectRestored({ id: "nowhere", ...meta }),
+    relationMoved: (meta) => events.relationMoved({ id: "nowhere", place: 0, order: "a1", ...meta }),
+    textSet: (meta) => events.textSet({ id: "nowhere", text: "words", ...meta }),
+    fileVersionStarted: (meta) =>
+      events.fileVersionStarted({ id: "nowhere", contentId: "sha256:0", size: 1, modifiedAt: "2026-11-08T14:03:12Z", ...meta }),
+    filePlacementStarted: (meta) => events.filePlacementStarted({ id: "nowhere", folderId: "no-folder", path: "a.md", ...meta }),
+    fileGone: (meta) => events.fileGone({ id: "nowhere", ...meta })
+  }
+
+  it.live("counts every kind of event it applies, also one that changes nothing else", () =>
+    inMemory(Effect.gen(function*() {
+      for (const [n, sample] of Object.values(samples).entries()) {
+        const meta = remote(n + 1)
+        yield* commit(sample(meta))
+        assert.strictEqual(yield* latest, key(meta.at))
+      }
+      // An earlier event doesn't take it back.
+      yield* commit(samples.objectRenamed(by(1, "other")))
+      assert.strictEqual(yield* latest, key(remote(Object.keys(samples).length).at))
+    })))
+
+  it.live("stamps a change later than an event from another device that changed nothing here", () =>
+    inMemory(Effect.gen(function*() {
+      const dune = yield* Objects.create({ name: "Dune" })
+      yield* commit(samples.objectRenamed(remote(1)))
+      const renamed = yield* Objects.rename({ id: dune.id, name: "Dune (here)" })
+      assert.isTrue(isLater(renamed.nameAt, key(remote(1).at)))
+    })))
+
+  it.live("keeps the time and raises the counter when the device's clock is set back", () =>
+    inMemory(Effect.gen(function*() {
+      const noon = 5_000_000_000_000
+      const device = yield* Store.use((store) => Effect.sync(() => `${store.clientId}/${store.sessionId}`))
+      const dune = yield* Objects.create({ name: "Dune" }).pipe(reading(noon))
+      assert.deepStrictEqual(fromKey(dune.nameAt), at(noon, device))
+      // An hour back.
+      const renamed = yield* Objects.rename({ id: dune.id, name: "Dune (earlier)" }).pipe(reading(noon - 3600_000))
+      assert.deepStrictEqual(fromKey(renamed.nameAt), at(noon, device, 1))
+      assert.strictEqual(renamed.name, "Dune (earlier)")
+    })))
+
+  // The laptop renames Dune while it is applying a batch of events it pulled, and the server has
+  // the rest of the batch before that rename. LiveStore then undoes the rename and applies it
+  // again after the batch: it puts back what every row the rename changed held before, also
+  // where a later event has written since. The clock's row must stay out of that, or the undo
+  // would take it back behind events the laptop has applied and keeps (Schema.ts, `clock`).
+  //
+  // The race itself depends on timing, so this undoes the rename by hand, with the two calls
+  // LiveStore applies and undoes every event with. The undo here takes back a little more than
+  // LiveStore's own, the store's place in the history too, which the test doesn't read.
+  it.live("keeps the latest timestamp when LiveStore undoes an event applied before it", () =>
+    inMemory(Effect.gen(function*() {
+      const dune = yield* Objects.create({ name: "Dune" })
+      const store = yield* Store
+      const tables = store[StoreInternalsSymbol].sqliteDbWrapper
+      const nameOfDune = () =>
+        tables.cachedSelect<{ name: string }>(`SELECT name FROM objects WHERE id = '${dune.id}'`, undefined, { skipCache: true })[0]?.name
+      const latestNow = () =>
+        tables.cachedSelect<{ latest: string }>("SELECT latest FROM clock", undefined, { skipCache: true })[0]?.latest
+
+      // The laptop's rename, applied with its changes noted, as LiveStore notes them.
+      const own = by(3_000_000_000_000, "laptop")
+      const noted = tables.withChangeset(() => store.commit(events.objectRenamed({ id: dune.id, name: "Dune (laptop)", ...own }) as never))
+      assert.strictEqual(latestNow(), key(own.at))
+      // An event from the batch, later by the clock.
+      yield* commit(samples.objectRenamed(remote(1)))
+      assert.strictEqual(latestNow(), key(remote(1).at))
+
+      assert(noted.changeset._tag === "sessionChangeset")
+      tables.rollback(noted.changeset.data)
+      assert.strictEqual(nameOfDune(), "Dune", "the rename is undone")
+      assert.strictEqual(latestNow(), key(remote(1).at))
+    })))
+
+  // What the device made is kept in memory too (Lake.ts, `lastMade`), so its own timestamps go
+  // forward even where the clock's row doesn't hold them.
+  it.live("stamps a change later than its own last one, whatever the tables hold", () =>
+    inMemory(Effect.gen(function*() {
+      const store = yield* Store
+      const dune = yield* Objects.create({ name: "Dune" }).pipe(reading(3_000_000_000_000))
+      store[StoreInternalsSymbol].sqliteDbWrapper.execute("DELETE FROM clock")
+      assert.isUndefined(yield* latest)
+      const renamed = yield* Objects.rename({ id: dune.id, name: "Dune (later)" })
+      assert.isTrue(isLater(renamed.nameAt, dune.nameAt))
+    })))
+
+  // After a restart the device remembers nothing but its tables, and after its tables are
+  // deleted, nothing but the history they are rebuilt from.
+  it.live("stamps a change later than every event it applied before a restart, and before its tables were rebuilt", () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "knowledge-os-lake-" })
+
+      // The device's own change, made while its clock ran ahead.
+      const ahead = 3_000_000_000_000
+      const dune = yield* onDisk(dir)(Objects.create({ name: "Dune" }).pipe(reading(ahead)))
+      assert.strictEqual(fromKey(dune.nameAt).time, ahead)
+
+      const restarted = yield* onDisk(dir)(Effect.gen(function*() {
+        const renamed = yield* Objects.rename({ id: dune.id, name: "Dune (restarted)" })
+        // An event from another device, later still, that changes nothing here: after the next
+        // restart only the clock's row knows of it. No operation follows it, so the test waits
+        // for the disk itself.
+        yield* commit(samples.objectRenamed(remote(1)))
+        yield* Store.use((store) =>
+          Effect.sync(() => store.syncStatus().isSynced).pipe(
+            Effect.repeat({ until: (saved) => saved, schedule: Schedule.spaced(Duration.millis(1)) })
+          )
+        )
+        return renamed
+      }))
+      assert.isTrue(isLater(restarted.nameAt, dune.nameAt))
+
+      const received = key(remote(1).at)
+      const again = yield* onDisk(dir)(Objects.rename({ id: dune.id, name: "Dune (restarted twice)" }))
+      assert.isTrue(isLater(again.nameAt, received))
+
+      const store = path.join(dir, (yield* fs.readDirectory(dir))[0]!)
+      const state = (yield* fs.readDirectory(store)).filter((file) => file.startsWith("state"))
+      assert.isNotEmpty(state)
+      for (const file of state) yield* fs.remove(path.join(store, file))
+      const rebuilt = yield* onDisk(dir)(Effect.gen(function*() {
+        assert.strictEqual(yield* latest, again.nameAt)
+        return yield* Objects.rename({ id: dune.id, name: "Dune (rebuilt)" })
+      }))
+      assert.isTrue(isLater(rebuilt.nameAt, again.nameAt))
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer))))
 })
 
 // Two devices make changes offline, each in its own order, and their events

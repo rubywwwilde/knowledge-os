@@ -37,7 +37,10 @@ A hybrid logical clock timestamp is the device's time in milliseconds, a counter
 - A materializer applies a change only if its timestamp is later than the stored one, and otherwise skips it. Every device then ends up with the same tables, whatever order the events arrived in.
 - The comparison happens inside the SQL statement the materializer returns, so a materializer returns the same statements for the same event, whatever the tables hold. No statement uses the event's position in the history either. When a device that made changes offline syncs, LiveStore applies its events a second time, after the ones it pulled, and outside production it stops the store if the statements came out different.
 - *Example:* a laptop renames *Dune* offline in the morning, and a phone renames it in the evening. The laptop's event reaches the server last, but its timestamp is earlier, so the phone's name stays.
-- A device whose clock runs ahead can win changes it shouldn't. Nothing guards against that for now.
+- *Example:* a phone whose clock runs a year ahead renames *Dune*, and the rename reaches the laptop. The laptop's next rename is stamped later than the phone's, so it wins, also when the laptop restarted in between. The laptop knows the phone's timestamp from one row, `clock`, the latest timestamp of any event it has applied. Every materializer raises that row to its event's timestamp when that is later, in a statement that uses nothing but that timestamp, so the rule above holds for it too. The clock reads the row before it stamps an event.
+- Every event a device applies counts, its own and every other device's, also one that changes nothing else, such as a change to an object the device doesn't have. The row is in the tables, so it is there after a restart, and it is rebuilt with them from the history. It only ever rises. LiveStore sometimes undoes a device's event to apply it again after others, for example a change made while pulled events were being applied, and that undo puts back what each row held before the event. It leaves this row alone, because the table has no primary key (`packages/lake/src/Schema.ts`, `clock`).
+- The clock used to read the latest of every timestamp column instead, before every commit. That took longer with every row: with 10,000 files a change took over four times as long as in an empty Lake ([architecture.md](architecture.md#the-speed-of-a-change)).
+- A device whose clock runs ahead can win changes it shouldn't. Nothing guards against that for now. Its timestamp also stays in every other device's `clock` row, whatever its event was about, until their own clocks pass it: every change they make before then is stamped with that time and a higher counter.
 - LiveStore records no time for an event, so this clock is Knowledge OS's own code.
 
 ## The twelve events
@@ -199,6 +202,7 @@ The events above are built from teloi's two event sets, the four additions Ruby 
 | `relation_ends` | end of a relation | `relation_id`, `place`, `object_id`, `order` |
 | `texts` | text | `id`, `text`: its words now |
 | `files` | file | `id`; its current version: `content_id`, `size`, `modified_at`; where it is: `folder_id` and `path`, the folder and the path of its latest placement, both empty for a file that was never in a folder, and `gone`, set when that placement has ended |
+| `clock` | device: the table has one row, and no primary key | `id`, always 0; `latest`, the latest timestamp of any event the device has applied (see "The clock") |
 
 `created_at` is the timestamp of the object's earliest creation event, so lists keep creation order, the same on every device. Next to each value listed under "The clock", a table keeps the timestamp of its last change.
 

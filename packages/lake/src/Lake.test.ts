@@ -1,11 +1,15 @@
-import { NodeFileSystem, NodePath } from "@effect/platform-node"
+import { NodeCrypto, NodeFileSystem, NodePath } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, FileSystem, Layer, Path } from "effect"
+import { Effect, FileSystem, Layer, Path, Schema } from "effect"
+import type { Caller } from "./Caller.ts"
+import { contentId } from "./File.ts"
+import { Lake } from "./Lake.ts"
 import { events } from "./Schema.ts"
+import { Store } from "./Store.ts"
 import { systemObjectIds, systemTypes, SystemTypeId } from "./SystemObjects.ts"
 import { key, zero } from "./Hlc.ts"
 import { allRows, commit, head, inMemory, madeAt, names, onDisk, refusal, remote } from "./testing.ts"
-import { Objects, Properties, Types } from "./operations/index.ts"
+import { Files, Folders, Objects, Properties, Types } from "./operations/index.ts"
 import { Reads } from "./queries/index.ts"
 
 // Every block commits and waits for the leader to write to disk, which runs on
@@ -236,6 +240,59 @@ describe("Lake", () => {
       assert.deepStrictEqual(names(yield* Reads.elementsOf(a.id)), [note.name])
       assert.strictEqual((yield* Types.move({ id: a.id, supertypeId: SystemTypeId.thing })).supertypeId, SystemTypeId.thing)
       assert.include(names(yield* Reads.elementsOf(SystemTypeId.thing)), "Note")
+    })))
+})
+
+// The time of a change must not grow with the Lake (MAR-177). The clock read the latest of every
+// timestamp column before each commit, and every operation read every object to find the types,
+// so each change took longer with every file recorded.
+describe("What an operation reads", () => {
+  const Plan = Schema.Array(Schema.Struct({ detail: Schema.String }))
+
+  // Runs operations on a Lake of their own over this device's store, and returns each statement
+  // they read the tables with, the clock's before a commit included, with SQLite's plan for it.
+  const readsOf = Effect.fnUntraced(function*<A, E>(operations: Effect.Effect<A, E, Lake | Caller>) {
+    const store = yield* Store
+    const asked: Array<{ readonly query: string; readonly bindValues: unknown }> = []
+    const noting = new Proxy(store, {
+      get: (target, property) => {
+        if (property === "query") {
+          return (query: object, ...rest: ReadonlyArray<unknown>) => {
+            asked.push("asSql" in query && typeof query.asSql === "function" ? query.asSql() : query)
+            return Reflect.apply(target.query, target, [query, ...rest])
+          }
+        }
+        const value: unknown = Reflect.get(target, property, target)
+        return typeof value === "function" ? value.bind(target) : value
+      }
+    })
+    yield* operations.pipe(
+      Effect.provide(Lake.layer("disk").pipe(Layer.provide([Layer.succeed(Store, noting), NodeCrypto.layer])))
+    )
+    return asked.map(({ bindValues, query }) => ({
+      query,
+      plan: store.query({ query: `EXPLAIN QUERY PLAN ${query}`, bindValues: bindValues as never, schema: Plan })
+        .map((step) => step.detail)
+    }))
+  })
+
+  // SQLite's plan says "SCAN <table>" for a table it reads from end to end, and "SEARCH" where it
+  // goes to the rows through an index. The plan is the same whatever the tables hold, so a nearly
+  // empty Lake shows what a full one would do, without recording thousands of files.
+  it.live("reads no table from end to end to rename an object, or to record, change, move or lose a file", () =>
+    inMemory(Effect.gen(function*() {
+      const version = (digit: string) => ({ contentId: contentId(digit.repeat(64)), size: 12, modifiedAt: "2026-11-08T14:03:12Z" })
+      const reads = yield* readsOf(Effect.gen(function*() {
+        const dune = yield* Objects.create({ name: "Dune" })
+        yield* Objects.rename({ id: dune.id, name: "Dune Messiah" })
+        const folder = yield* Folders.record({ name: "Books" })
+        const file = yield* Files.record({ placement: { folderId: folder.id, path: "dune.epub" }, version: version("a") })
+        yield* Files.newVersion({ id: file.id, version: version("b") })
+        yield* Files.newPlacement({ id: file.id, placement: { folderId: folder.id, path: "herbert/dune.epub" } })
+        yield* Files.markGone({ id: file.id })
+      }))
+      assert.isTrue(reads.some((read) => read.query.includes("'clock'")), "the clock's read is among them")
+      assert.deepStrictEqual(reads.filter((read) => read.plan.some((step) => step.startsWith("SCAN"))), [])
     })))
 })
 

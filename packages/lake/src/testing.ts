@@ -4,12 +4,12 @@ import { NodeCrypto } from "@effect/platform-node"
 import { assert } from "@effect/vitest"
 import { makeAdapter } from "@livestore/adapter-node"
 import type { LiveStoreEvent, LiveStoreSchema } from "@livestore/livestore"
-import { Effect, Layer } from "effect"
+import { Clock, Effect, Layer } from "effect"
 import { Caller, owner } from "./Caller.ts"
 import type { Timestamp } from "./Hlc.ts"
 import type { Lake } from "./Lake.ts"
 import * as LakeStore from "./LakeStore.ts"
-import { files, objects, objectTypes, places, relationEnds, type schema, texts } from "./Schema.ts"
+import { clock, files, objects, objectTypes, places, relationEnds, type schema, texts } from "./Schema.ts"
 import * as Queries from "./queries/index.ts"
 import { Store } from "./Store.ts"
 
@@ -40,6 +40,21 @@ export const asInBrowser = (schema: LiveStoreSchema) =>
 export const onDisk = (dir: string) => <A, E>(effect: Effect.Effect<A, E, Provided>) =>
   Effect.provide(effect, lakeOn(makeAdapter({ storage: { type: "fs", baseDirectory: dir } })))
 
+// Runs `effect` on a device whose clock reads `time`, so the timestamps it makes say so.
+// Everything else, such as how long a wait takes, stays the real clock's.
+export const reading = (time: number) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.clockWith((real) =>
+    Effect.provideService(effect, Clock.Clock, {
+      currentTimeMillisUnsafe: () => time,
+      currentTimeMillis: Effect.succeed(time),
+      currentTimeNanosUnsafe: () => real.currentTimeNanosUnsafe(),
+      currentTimeNanos: real.currentTimeNanos,
+      monotonicTimeNanosUnsafe: () => real.monotonicTimeNanosUnsafe(),
+      monotonicTimeNanos: real.monotonicTimeNanos,
+      sleep: (duration) => real.sleep(duration)
+    })
+  )
+
 // The metadata of an event from another device, made at `at`.
 export const madeAt = (at: Timestamp, channel = "ui", client: string | null = null) => ({
   at,
@@ -55,7 +70,7 @@ export const remote = (n: number) => madeAt({ time: 4_000_000_000_000, counter: 
 const sorted = <A>(rows: ReadonlyArray<A>) =>
   rows.map((row) => ({ ...row })).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
 
-// Every row of every table, in a fixed order, so two states compare equal
+// Every row of every table, the clock's included, in a fixed order, so two states compare equal
 // exactly when the tables hold the same rows.
 export const allRows = Store.use((store) =>
   Effect.sync(() => ({
@@ -64,7 +79,8 @@ export const allRows = Store.use((store) =>
     places: sorted(store.query(places)),
     relationEnds: sorted(store.query(relationEnds)),
     texts: sorted(store.query(texts)),
-    files: sorted(store.query(files))
+    files: sorted(store.query(files)),
+    clock: sorted(store.query(clock))
   })))
 
 // The local head moves with every committed event, so an unchanged head means

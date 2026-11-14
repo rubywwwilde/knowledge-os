@@ -66,6 +66,12 @@ export class Lake extends Context.Service<Lake, {
         // A timestamp after every one this device has made or seen, so a change
         // made here wins over every stored value, even one from a device whose
         // clock runs ahead.
+        //
+        // What it has seen is one row, which every event this device applies raises (Schema.ts,
+        // `clock`), so reading it takes the same time however many rows the Lake holds. What it
+        // has made is kept here as well: the events of one commit are stamped before any of them
+        // reaches the tables, and the device's own timestamps then go forward whatever the
+        // tables hold.
         const nextAt = Effect.gen(function*() {
           const now = yield* Clock.currentTimeMillis
           const seen = clockRead.latestStamp() ?? zero

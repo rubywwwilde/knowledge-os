@@ -141,7 +141,7 @@ The Library's expansion moved from `localStorage` to client documents; what brow
 
 `pnpm check` type-checks everything with the Effect language service; `pnpm test` runs every package's tests:
 
-- `packages/lake`: the operations (one commit each, refusals commit nothing), the queries, the clock, sync.
+- `packages/lake`: the operations (one commit each, refusals commit nothing, no table read from end to end by a rename or a file operation), the queries, the clock, sync.
 - `apps/server`: MCP, the sync server, and the folder watch: its rules with plain values (`Reconcile.test.ts`), whole passes over a real temporary folder with a real blob store (`FolderWatch.test.ts`), and whether a directory is inside a folder, on a real disk (`Inside.test.ts`). The two tests that start the watch on another spelling of the folder run only where the disk takes the spellings for one name, as macOS's default does and the CI's Linux doesn't. The blob store's own tests (`BlobStore.test.ts`) take files in on the temporary directory. The test that a file is taken in as a clone runs only where that directory can clone, as a Mac's APFS can, and is skipped on the CI's Linux, whose ext4 can't: it tells a clone by the log having no line of a full copy and, on a Mac, by the blob having the file's modification time, where a full copy has the time it was made. A copy that set the file's time on the blob would pass it. The tests of the full copy run everywhere, on a store that is given a library whose clone fails or that can't be loaded. The two tests with a locked file run only on a Mac, which has `chflags`. No test measures the room a copy takes, since other programs fill and free the disk meanwhile.
 - `apps/web`, unit (vitest, `src/**/*.test.ts`): the screen commands on an in-memory Lake with the web app's schema (one Lake commit and at most one screen write each, refusals kept with their editor, nothing written when nothing changes), the command bus's rules (commands don't nest, one dispatched during a render from elsewhere waits, a bug alerts, a focus meant for no element is dropped), and structural sharing on a live query across commits.
 - `apps/web`, end-to-end (Playwright, `e2e/*.spec.ts`): the production build in the installed Chrome, headless but drawn as a visible page, against a real server started for each test with an empty Lake in a temporary data directory. A test about files has its server watch an empty temporary folder. Tests drive only the page, by role and label, as a person does, and call MCP over HTTP. They cover creating types, objects, properties and values, refusals, Escape, leaving a field and where focus goes, typing faster than saves, navigation and Back, reload, two tabs, a duplicated tab, two browsers syncing, changes from MCP showing in the page and the reverse, and a file written to the watched folder: its page, its content shown in the page (text, a picture, and an HTML file shown as its source without running), its download, and the same after it is deleted there. They were written before the move, against the app as it was, and passed before and after it. More than about four workers time out on a machine with few cores; CI uses two.
@@ -168,6 +168,39 @@ The check passes when all 30 runs pass. The time from the keydown to the paint i
 
 The structural side of the check is in the unit tests: Enter on 'Create' is one command, one Lake commit and one screen write (`apps/web/src/commands/commands.test.ts`), and an unchanged result stays the same value (`apps/web/src/lake/share.test.ts`).
 
+## The speed of a change
+
+The bar (MAR-177): a change to a Lake that holds 10,000 files takes about as long as the same change to an empty Lake. Two things keep it so. The clock learns the latest timestamp from one row ([events.md](events.md#the-clock)), and neither a rename nor a file operation reads a table from end to end.
+
+`pnpm -F @knowledge-os/lake perf` measures it (`packages/lake/perf/commits.ts`). Like the speed check, it isn't part of `pnpm test`.
+
+**Protocol.** A Lake in memory on Node's adapter, where an operation returns once the leader has its events, as on the server. It syncs with LiveStore's mock backend in the same process, as every real device syncs with the server. 50 renames of one object for warm-up, then 50 that are timed; then 10,000 files recorded with `Files.record`, each with a placement; then the same 50 renames again. A rename's time is the median of the 50. The check fails when a rename takes more than twice as long with the files as without.
+
+The backend matters. Without one, LiveStore 0.5 keeps every event as not yet sent and goes through them all at each commit, so a commit takes longer with every event in the history. The Lakes of the unit tests have no backend, and the first measurements of MAR-177 were made on one, so they show this growth on top of the clock's: after the fix a rename there still went from 2 ms to 6 ms. A real device has that cost only for the changes it hasn't sent yet, such as those made offline.
+
+**Results** (Apple M4 Pro, macOS 26.5, Node 24.16, 2026-11-14):
+
+| | Before, at `cf7416a` | After |
+|---|---|---|
+| A rename in an empty Lake | 2.2 ms | 2.3 ms |
+| A rename with 10,000 files | 9.9 ms | 2.0 ms |
+| Recording 10,000 files | 65 s, from 3.0 ms each for the first thousand to 10.1 ms for the last | 27 s, 2.7 to 2.9 ms each throughout |
+| The server's first pass over a folder of 12,000 small files, blob store included | 105 s | 48 s |
+
+The last row is the real server (`apps/server`) with `WATCH_DIR` on a folder of 12,000 files of some 30 bytes, timed from its log: from the line that says the folder is new to the line that sums up the pass.
+
+About 2 ms of every change here is the wait for the leader to have the events, which is checked every millisecond. The web app doesn't wait for it.
+
+**In a browser.** Measured once with the speed check above, Enter on 'Create', in the same Lake of 300 objects, with one addition that isn't kept in the repository: the test's server watched a folder of 10,000 small files, and the page was measured once the server had recorded them and the browser had pulled them all (Chrome 157, same machine and day).
+
+| | Main-thread work, median / worst | Runs of 30 under 16 ms |
+|---|---|---|
+| No files, after | 9.5 / 10.9 ms | 30 |
+| 10,000 files, before, at `cf7416a` | 15.8 / 17.2 ms | 19 |
+| 10,000 files, after | 9.3 / 9.7 ms | 30 |
+
+The structural side of the check is in the unit tests: SQLite's plan for every read that a rename and the four file operations make, the clock's included, names no table that is read from end to end (`packages/lake/src/Lake.test.ts`), and the clock's row is right after events from another device, a restart, a rebuild from the history, a sync after working offline, and LiveStore's undo of an event (`Clock.test.ts`, `Sync.test.ts`).
+
 ## Known limits
 
 - The folder watch lists the whole watched folder on every pass. It hasn't been measured on a folder with tens of thousands of files.
@@ -180,6 +213,7 @@ The structural side of the check is in the unit tests: Enter on 'Create' is one 
 - The server watches one folder at a time. The Lake doesn't say which of its folders is watched now.
 
 - Every live query runs again after every Lake commit; only the results are compared. Finer invalidation would mean queries that say which rows they read.
+- A device's commit goes through every event it hasn't sent yet (LiveStore 0.5), so a commit takes longer the more changes are waiting, about 0.15 ms more for every 1,000 events on Node's adapter: a device that works offline for long, or a Lake opened without a sync backend, as in the unit tests.
 - Each tab ever opened leaves its document behind in the browser: LiveStore 0.5 client documents can be set but not deleted. They are small; clearing the documents of sessions whose lock nobody holds is a follow-up.
 - A reloaded page waits up to 500 ms for the page before it to let go of the tab's session; a duplicated tab always waits that long before it starts a session of its own. A page before it that holds on longer (rare) leaves the reloaded tab with a new session, so its open pickers and refusals are gone.
 - A field added to the tab's document later needs its default in `emptyTab` (`src/screen/tables.ts`): LiveStore fills a document written before the field from the defaults when it reads it.

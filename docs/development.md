@@ -120,4 +120,12 @@ pnpm -F @knowledge-os/web perf
 
 It prints each check's main-thread work and its time from the key to the paint, and fails when a run's work goes over 16 ms or what the key shows misses the next frame. `PROFILE=/tmp/run.cpuprofile` writes the last run's CPU profile for Chrome's DevTools; `TASKS=1` prints the main thread's tasks of each run. The protocol and the results so far are in [architecture.md](architecture.md#the-speed-check).
 
+A second check measures whether a change to the Lake takes longer once the Lake holds 10,000 files; `FILES` sets another number:
+
+```sh
+pnpm -F @knowledge-os/lake perf
+```
+
+It prints the time of a rename in an empty Lake and with the files, and how long recording the files took, and fails when the rename takes more than twice as long with them. Its protocol and results are in [architecture.md](architecture.md#the-speed-of-a-change).
+
 CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs `pnpm install --frozen-lockfile`, `pnpm check`, `pnpm test` and `pnpm build` on every push to `main` and every pull request, on the oldest Node major that `engines.node` in `package.json` allows.
