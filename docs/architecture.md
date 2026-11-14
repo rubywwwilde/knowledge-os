@@ -9,6 +9,7 @@ key or click → KeyEventBus → CommandBus (screen command)
                                ├─→ screen service → client documents (this tab, this browser)
                                └─→ operations (packages/lake) → events → LiveStore
 MCP tool (apps/server) ────────────→ operations
+read_file, an MCP tool ────────────→ queries, and the file's bytes ← blob store
 folder watch (apps/server) ────────→ operations, and the file's bytes → blob store
 a file's content on its page ──────→ GET /content/<content ID> (apps/server) → blob store
 LiveStore → components subscribe to queries and client documents
@@ -38,10 +39,11 @@ Every device runs the same package: the browser, and the server for MCP and its 
 | `./Caller` | who makes a change: the channel, the MCP client, the person, and the run of the folder watch it is part of |
 | `./SystemObjects` | the built-in objects' IDs |
 | `./File` | the rules for a file's path and version, and the form of a content's ID and of a modification time, for the server's folder watch and blob store |
+| `./MediaType` | the media type a file's name gives, and which ones a page or an agent gets shown as a picture, a PDF, sound, video or text |
 | `./Schema` | the web app's schema: the Lake's with the web app's client documents (`apps/web/src/lake/schema.ts`), which its page and its LiveStore worker both load; the server opens its copy through `./LakeStore` and doesn't need it |
 | `./testing` | tests only: it gives raw `commit` and the tables, which apps never get |
 
-MCP's descriptions stay on the tools (`apps/server/src/Mcp.ts`): they are wording for agents, and the compiler checks each tool's input against its operation's.
+MCP's descriptions stay on the tools (`apps/server/src/Mcp.ts`): they are wording for agents, and the compiler checks each tool's input against its operation's. `read_file` (`apps/server/src/ReadFile.ts`) is apart from them: it answers with a file's bytes as text, a picture or a resource, which a toolkit tool can't, so it is registered on the MCP server directly.
 
 ## Files on the server (`apps/server`)
 

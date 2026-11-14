@@ -38,8 +38,9 @@ Tools take IDs, never names. Names may repeat; an ID identifies exactly one obje
 | `set_text` | `id` of a text, `text` | The text, with its new words |
 | `trash` | `id` | The object, marked as in the trash |
 | `restore` | `id` | The object, back from the trash |
+| `read_file` | `id` of a file | The file as JSON, then the bytes of its current version: as text, a picture or an embedded resource (below) |
 
-An object in a result has its `id`, `name`, `typeIds` in order, `supertypeId` (set for types only), `text` (set for texts only) and `trashed`. A property has its `propertyId`, `name` and `expectedTypeIds`; with values, each value has the `relationId` that links it and the value's object.
+An object in a result has its `id`, `name`, `typeIds` in order, `supertypeId` (set for types only), `text` (set for texts only), `file` (set for files only) and `trashed`. A property has its `propertyId`, `name` and `expectedTypeIds`; with values, each value has the `relationId` that links it and the value's object.
 
 - `valueKind` is `objects`, `numbers`, `dates` or `texts`. A property of numbers expects `#number`, one of dates `#date`, one of texts `#text`, and one of objects expects `expectedTypeId` or, without it, any object. `expectedTypeId` with numbers, dates or texts is refused.
 - A text value is a new text on every call, even when another text has the same words: `{"text": "A novel", "formatId": "system:plaintext"}`. `formatId` is required and is one of `system:plaintext`, `system:markdown` and `system:commonmark`; the agent says what it wrote, since the Lake can't tell a format from the words. The words are kept exactly as given and can be empty; NUL, half of a surrogate pair or more than 4096 characters is refused.
@@ -50,11 +51,28 @@ An object in a result has its `id`, `name`, `typeIds` in order, `supertypeId` (s
 - `add_value` puts the value at the end of the property's values, or right after the value whose `relationId` is `after`, or first when `after` is `null`. A value the property already has stays where it is, unless `after` is given: then it moves there. It refuses an `after` that isn't a value of the property on the object, or is in the trash.
 - `remove_value` moves the relation to the trash. The value's object stays, and the value also leaves the partner on the other object.
 - `replace_value` links the new value where the old one stood among the property's values and moves the old relation to the trash, in one commit. It is how a number or a date changes, since a number or a date itself never does. The same value commits nothing; a value the property already has moves into the old one's place. It refuses a relation in the trash, one that isn't a value on the object, a built-in relation, and a new value in the trash.
+- A file's `file` has its `path` in its folder, or the path it was last seen at when it is `gone`; its `folderId`; its `mediaType`, which the last name in the path gives; and its current `version`: `contentId`, `size` in bytes, and `modifiedAt`, the modification time the version was first seen with, in UTC. `list_objects` with `typeId` `system:file` lists the files. Files are recorded only by the server's folder watch: no tool creates a file or changes its bytes, and `create_object` refuses `system:file`.
 - Trashing a property trashes its relation class and its partner with it. The built-in objects, whose IDs start with `system:`, can't be renamed or trashed, and numbers and dates can't be renamed or trashed. Nothing in the trash can be renamed: `restore` it first.
+
+## Reading a file's bytes
+
+`read_file` gives the bytes of a file's current version, so an agent reads the file itself, not only what the Lake has about it. Its result has two content items:
+
+1. The file as JSON in a `text` item: `id`, `name`, `path`, `gone`, `mediaType` and the `version` read. The version's `contentId` names exactly the bytes given, so an agent can write down which bytes it read in one string.
+2. The bytes:
+   - a text file whose bytes are UTF-8, such as `notes/Дюна.md`, a CSV or a JSON file, as a `text` item. Which files are text comes from the media type their name gives, so a file whose extension Knowledge OS doesn't know, such as `.py` or `.log`, goes as a resource;
+   - a PNG, JPEG, GIF or WebP picture of at most 3.75 MB as an `image` item, which a model can look at: its base64 then stays within the 5 MB a model takes for one picture;
+   - anything else, such as a PDF, a DOCX, an MP4, a larger picture, or a text file whose bytes aren't UTF-8, as a `resource` item with the URI `knowledge-os://content/<contentId>`, the `mimeType` and the bytes as base64 in `blob`. Claude Code saves such bytes to a file with the matching extension and tells the model its path; the model can then open that file with its own tools, such as Claude Code's `Read` for a PDF. Whether an agent makes sense of a DOCX or a video is up to its own tools. Another client may put the base64 in the model's context instead, where a PDF or a video is of little use: Codex does.
+
+Unlike the other tools, `read_file` has no `structuredContent`: when a result has it, Claude Code gives the model only that and drops the text items, so a text file's words would never reach the model.
+
+A file that is gone from its folder reads too: its bytes stay in the blob store. `read_file` refuses an object that isn't a file, a file over 10 MB, that is 10,000,000 bytes (the owner downloads it from the file's page), and a file whose bytes the server doesn't have. At that size the answer, with the bytes as base64, stays under 16 MiB, which is what Claude Code is said to read of one answer. The server reads at most two files from the blob store at once, since each read takes the whole file into memory. `read_file` reads only, and nothing the file brings is run.
+
+`read_file` isn't in the toolkit with the other tools (`apps/server/src/ReadFile.ts`): a toolkit tool answers with JSON only, so this one is registered on the MCP server directly, with the same strict input and hints.
 
 ## Success, refusals and malformed input
 
-A successful call has `isError: false` and a `structuredContent` object; the text content holds the same result as JSON.
+A successful call has `isError: false` and a `structuredContent` object; the text content holds the same result as JSON. `read_file` is the exception: its JSON is in its first text item only (above).
 
 When an operation refuses a change, for an unknown ID, a type that isn't `#thing`, `#text` or under them, an object in the trash, or a number that isn't one, the result has `isError: true` and a text message that names what was wrong. Nothing is committed.
 
@@ -66,7 +84,7 @@ Every event an MCP call commits records the channel `mcp`, the client's name as 
 
 ## Repeating a call
 
-The tool hints say which tools only read, which only add, and which change nothing more when repeated. `add_property`, `rename`, `set_type`, `remove_value`, `set_text`, `trash` and `restore` can be repeated safely: renaming to the current name, or setting the words a text has, commits nothing. `replace_value` isn't marked so: after it, the old relation is in the trash, and a second call is refused. Nor is `add_value`: adding an object, a number or a date the property already has where it stands commits nothing, but a text is new on every call.
+The tool hints say which tools only read, which only add, and which change nothing more when repeated. The read tools, `read_file` among them, change nothing. `add_property`, `rename`, `set_type`, `remove_value`, `set_text`, `trash` and `restore` can be repeated safely: renaming to the current name, or setting the words a text has, commits nothing. `replace_value` isn't marked so: after it, the old relation is in the trash, and a second call is refused. Nor is `add_value`: adding an object, a number or a date the property already has where it stands commits nothing, but a text is new on every call.
 
 `create_object`, `create_type` and `create_property` make a new object each time, and so does `add_value` with a text. After an unclear result, read with `list_objects`, `list_types` or `get_properties` before creating again.
 
@@ -75,3 +93,4 @@ The tool hints say which tools only read, which only add, and which change nothi
 - The server's copy can be a moment behind a browser, so a rule checked over MCP can pass while a browser makes a conflicting change. The merge then applies both (see "What a merge can break" in [events.md](events.md)).
 - There are no tools yet to reorder values or properties, to move a type under another type, to add or remove one of several types on an object, or to find objects by words in their names (MAR-99).
 - Duplicate names get no warning yet (MAR-115).
+- `read_file` reads only a file's current version. An earlier version's bytes are in the blob store, but no tool lists a file's versions or reads one of them yet (MAR-164 shows them on the file's page).

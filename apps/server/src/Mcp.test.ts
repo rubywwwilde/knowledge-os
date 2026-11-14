@@ -8,11 +8,15 @@ import * as LakeStore from "@knowledge-os/lake/LakeStore"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { type Context, Effect, FileSystem, Layer, Predicate, Schema, type Scope } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
+import { lstat } from "node:fs/promises"
+import { BlobStore } from "./BlobStore.ts"
+import * as Look from "./Look.ts"
 import { instructions, McpRoutes } from "./Mcp.ts"
+import { largest, pictureAtMost } from "./ReadFile.ts"
 import * as ServerLake from "./ServerLake.ts"
 import type { SyncHistory } from "./SyncHistory.ts"
 import { browser, eventually, freshHistory, serverCopy, syncEndpoint } from "./testing.ts"
-import { type Lake, Objects as ObjectOperations } from "@knowledge-os/lake/operations"
+import { Files, Folders, type Lake, Objects as ObjectOperations } from "@knowledge-os/lake/operations"
 import { Reads } from "@knowledge-os/lake/queries"
 
 const JsonRpcResponse = Schema.Struct({
@@ -39,13 +43,47 @@ const ToolList = Schema.Struct({
 const InvalidParams = Schema.Struct({ code: Schema.Literals([-32602]), message: Schema.String })
 const Initialized = Schema.Struct({ result: Schema.Struct({ instructions: Schema.optional(Schema.String) }) })
 
+const Version = Schema.Struct({ contentId: Schema.String, size: Schema.Finite, modifiedAt: Schema.String })
+const FileView = Schema.Struct({
+  path: Schema.NullOr(Schema.String),
+  folderId: Schema.NullOr(Schema.String),
+  gone: Schema.Boolean,
+  mediaType: Schema.String,
+  version: Schema.NullOr(Version)
+})
 const ObjectView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   typeIds: Schema.Array(Schema.String),
   supertypeId: Schema.NullOr(Schema.String),
   text: Schema.NullOr(Schema.String),
+  file: Schema.NullOr(FileView),
   trashed: Schema.Boolean
+})
+// What read_file answers: the file as JSON in a text item, then its bytes as text, an image or a
+// resource. No structured content, which would hide the text items from Claude Code's model.
+const FileRead = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  path: Schema.NullOr(Schema.String),
+  gone: Schema.Boolean,
+  mediaType: Schema.String,
+  version: Version
+})
+const ReadFileResult = Schema.Struct({
+  isError: Schema.optional(Schema.Boolean),
+  structuredContent: Schema.optional(Schema.Undefined),
+  content: Schema.Tuple([
+    Schema.Struct({ type: Schema.Literal("text"), text: Schema.fromJsonString(FileRead) }),
+    Schema.Union([
+      Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
+      Schema.Struct({ type: Schema.Literal("image"), data: Schema.String, mimeType: Schema.String }),
+      Schema.Struct({
+        type: Schema.Literal("resource"),
+        resource: Schema.Struct({ uri: Schema.String, mimeType: Schema.String, blob: Schema.String })
+      })
+    ])
+  ])
 })
 const Property = Schema.Struct({ propertyId: Schema.String, name: Schema.String, expectedTypeIds: Schema.Array(Schema.String) })
 const PropertyWithValues = Schema.Struct({
@@ -73,12 +111,22 @@ const server = Effect.gen(function*() {
   return { history, copy, port }
 })
 
-// An MCP client named `clientName` on the server copy's services.
-const connect = Effect.fnUntraced(function*(context: Context.Context<Lake | LakeStore.LakeStore>, clientName = "test-agent") {
+// An MCP client named `clientName` on the server copy's services, with the blob store in
+// `blobs`, or in a directory of its own.
+const connect = Effect.fnUntraced(function*(
+  context: Context.Context<Lake | LakeStore.LakeStore>,
+  clientName = "test-agent",
+  blobs?: string
+) {
+  const store = BlobStore.layer(blobs ?? (yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped())).pipe(
+    Layer.provide(NodeServices.layer)
+  )
   const { handler } = yield* Effect.acquireRelease(
     Effect.sync(() =>
       HttpRouter.toWebHandler(
-        McpRoutes.pipe(Layer.provide([Layer.succeedContext(context), HttpServer.layerServices])),
+        // Node's services last: HttpServer.layerServices has a file system that finds no file, and
+        // read_file reads the blobs through the file system.
+        McpRoutes.pipe(Layer.provide([Layer.succeedContext(context), store, HttpServer.layerServices, NodeServices.layer])),
         { disableLogger: true }
       )
     ),
@@ -150,7 +198,10 @@ const connect = Effect.fnUntraced(function*(context: Context.Context<Lake | Lake
   const listTools = request("tools/list", {}).pipe(
     Effect.flatMap((response) => Schema.decodeUnknownEffect(ToolList)(response.result))
   )
-  return { initializeResult, post, call, refused, invalid, listTools }
+  // A call's result as it came, for a result that isn't JSON alone.
+  const raw = (name: string, args: object) =>
+    request("tools/call", { name, arguments: args }).pipe(Effect.map((response) => response.result))
+  return { initializeResult, post, call, refused, invalid, listTools, raw }
 })
 
 // The events the server's copy has pushed for its callers, leaving out the
@@ -170,7 +221,7 @@ const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Sc
 
 // Which tools only read, which only add, and which change nothing more when
 // repeated. The rest overwrite or remove.
-const readTools = ["get_object", "list_objects", "list_types", "get_properties"]
+const readTools = ["get_object", "list_objects", "list_types", "get_properties", "read_file"]
 const addingTools = ["create_object", "create_type", "create_property", "add_property", "add_value", "restore"]
 const repeatableTools = [
   ...readTools, "add_property", "rename", "set_type", "remove_value", "set_text", "trash", "restore"
@@ -401,6 +452,102 @@ describe("MCP endpoint", () => {
       yield* mcp.invalid("replace_value", { id: dune.id, relationId: "x", value: { newObject: "Paul" } })
       yield* mcp.invalid("list_types", { unexpected: true })
       assert.strictEqual((yield* serverEvents(history)).length, trashed)
+    })), 60_000)
+
+  it.live("lists files with their path and version, and reads a file's bytes as text, a picture or a resource", () =>
+    live(Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const { copy } = yield* server
+      const blobs = `${yield* fs.makeTempDirectoryScoped()}/blobs`
+      const sources = yield* fs.makeTempDirectoryScoped()
+      // Puts the bytes in the blob store, as the folder watch does, and records the file in the
+      // folder at `path`.
+      const folder = yield* copy.run(Folders.record({ name: "Library" }))
+      const file = Effect.fnUntraced(function*(path: string, bytes: Uint8Array) {
+        const source = `${sources}/${path.replaceAll("/", "-")}`
+        yield* fs.writeFile(source, bytes)
+        const look = Look.of(yield* Effect.promise(() => lstat(source, { bigint: true })))
+        const stored = yield* BlobStore.use((store) => store.put(source, look)).pipe(
+          Effect.provide(BlobStore.layer(blobs).pipe(Layer.provide(NodeServices.layer)))
+        )
+        const version = { ...stored, modifiedAt: "2026-11-14T09:00:00Z" }
+        return yield* copy.run(Files.record({ placement: { folderId: folder.id, path }, version }))
+      })
+      const words = "# Дюна\n\nA beginning is the time for taking the most delicate care.\n"
+      const note = yield* file("notes/Дюна.md", new TextEncoder().encode(words))
+      const picture = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 1, 2])
+      const dot = yield* file("pictures/dot.png", picture)
+      const pdf = new TextEncoder().encode("%PDF-1.4\n%\u00e2\u00e3\n")
+      const book = yield* file("books/Dune.pdf", pdf)
+      // Bytes that aren't UTF-8 under a text's name go as a resource.
+      const broken = yield* file("notes/broken.md", new Uint8Array([0x23, 0x20, 0xff, 0xfe]))
+
+      const mcp = yield* connect(copy.context, "test-agent", blobs)
+      const listed = (yield* mcp.call(Objects)("list_objects", { typeId: SystemTypeId.file })).objects
+      assert.sameMembers(listed.map((object) => object.file?.path), ["notes/Дюна.md", "pictures/dot.png", "books/Dune.pdf", "notes/broken.md"])
+      const noteView = (yield* mcp.call(ObjectDetails)("get_object", { id: note.id })).object
+      assert.deepStrictEqual(noteView.file, {
+        path: "notes/Дюна.md",
+        folderId: folder.id,
+        gone: false,
+        mediaType: "text/markdown",
+        version: { contentId: noteView.file!.version!.contentId, size: new TextEncoder().encode(words).length, modifiedAt: "2026-11-14T09:00:00Z" }
+      })
+      // Any other object has no file.
+      const solaris = yield* mcp.call(ObjectView)("create_object", { name: "Solaris" })
+      assert.isNull(solaris.file)
+
+      const read = (id: string) => mcp.raw("read_file", { id }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(ReadFileResult)))
+      const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64")
+
+      const text = yield* read(note.id)
+      assert.notStrictEqual(text.isError, true)
+      assert.deepStrictEqual(text.content[0].text, {
+        id: note.id,
+        name: "Дюна.md",
+        path: "notes/Дюна.md",
+        gone: false,
+        mediaType: "text/markdown",
+        version: noteView.file!.version!
+      })
+      assert.deepStrictEqual(text.content[1], { type: "text", text: words })
+
+      assert.deepStrictEqual((yield* read(dot.id)).content[1], { type: "image", data: base64(picture), mimeType: "image/png" })
+      // A picture too large for a model to take as one goes as a resource.
+      const photo = new Uint8Array(pictureAtMost + 1)
+      photo.set(picture)
+      const large = yield* file("pictures/photo.png", photo)
+      assert.deepInclude((yield* read(large.id)).content[1], { type: "resource" })
+
+      const bookRead = yield* read(book.id)
+      assert.deepStrictEqual(bookRead.content[1], {
+        type: "resource",
+        resource: {
+          uri: `knowledge-os://content/${bookRead.content[0].text.version.contentId}`,
+          mimeType: "application/pdf",
+          blob: base64(pdf)
+        }
+      })
+      assert.deepInclude((yield* read(broken.id)).content[1], { type: "resource" })
+
+      // A file gone from the folder still has its bytes.
+      yield* copy.run(Files.markGone({ id: note.id }))
+      const gone = yield* read(note.id)
+      assert.isTrue(gone.content[0].text.gone)
+      assert.deepStrictEqual(gone.content[1], { type: "text", text: words })
+
+      // What isn't a file, an unknown ID, a file too large to give and an unknown field.
+      assert.include(yield* mcp.refused("read_file", { id: solaris.id }), "isn't a file")
+      assert.include(yield* mcp.refused("read_file", { id: "no-such-id" }), "no-such-id")
+      const huge = yield* copy.run(Files.record({
+        placement: { folderId: folder.id, path: "video/long.mp4" },
+        version: { contentId: noteView.file!.version!.contentId.replace(/.$/, "0"), size: largest + 1, modifiedAt: "2026-11-14T09:00:00Z" }
+      }))
+      assert.include(yield* mcp.refused("read_file", { id: huge.id }), "at most 10.0 MB")
+      yield* mcp.invalid("read_file", { id: note.id, version: 1 })
+      yield* mcp.invalid("read_file", {})
+      // Only the server records files.
+      assert.include(yield* mcp.refused("create_object", { name: "x.pdf", typeId: SystemTypeId.file }), "can't be the type of a new object")
     })), 60_000)
 
   it.live("rejects requests from a browser page", () =>

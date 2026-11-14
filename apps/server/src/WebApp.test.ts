@@ -6,6 +6,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Context, Effect, FileSystem, Layer, Path, type Scope } from "effect"
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http"
 import { createServer, request as httpRequest } from "node:http"
+import { BlobStore } from "./BlobStore.ts"
 import { McpRoutes } from "./Mcp.ts"
 import { SyncHistory } from "./SyncHistory.ts"
 import { SyncRoutes } from "./SyncServer.ts"
@@ -190,7 +191,12 @@ const realServer = Effect.fnUntraced(function*(webDir: string) {
   const copy = yield* serverCopy(history, yield* fs.makeTempDirectoryScoped(), yield* Effect.scope)
   const context = yield* Layer.build(
     HttpRouter.serve(Layer.mergeAll(McpRoutes, SyncRoutes, WebApp.layerConfig), { disableLogger: true }).pipe(
-      Layer.provide([Layer.succeedContext(copy.context), Layer.succeed(SyncHistory, history), config({ WEB_DIR: webDir })]),
+      Layer.provide([
+        Layer.succeedContext(copy.context),
+        Layer.succeed(SyncHistory, history),
+        BlobStore.layer(yield* fs.makeTempDirectoryScoped()),
+        config({ WEB_DIR: webDir })
+      ]),
       Layer.provideMerge(NodeHttpServer.layer(createServer, { host: "127.0.0.1", port: 0 }))
     )
   )

@@ -51,3 +51,25 @@ export const valuesOf = Effect.fn("Reads.valuesOf")(function*(id: string) {
   if (values === undefined) return yield* ObjectNotFound.of(id)
   return values
 })
+
+// The object that is the file, and what the Lake has about the file now. A file whose first
+// version hasn't arrived, which only a merge can leave so, is refused as having no bytes yet.
+const fileCheck = query("fileCheck", (read, id: string) => {
+  const object = read.find(id)
+  if (object === undefined) return { found: false as const }
+  return { found: true as const, object, facts: read.fileOf(id), label: label(read, object) }
+})
+
+export const file = Effect.fn("Reads.file")(function*(id: string) {
+  const store = yield* LakeStore
+  const checked = store.run(fileCheck, id)
+  if (!checked.found) return yield* ObjectNotFound.of(id)
+  if (checked.facts === undefined) {
+    return yield* new ChangeRefused({ id, message: `${checked.label} isn't a file, so it has no bytes to read.` })
+  }
+  const version = checked.facts.version
+  if (version === null) {
+    return yield* new ChangeRefused({ id, message: `${checked.label} has no version yet, so it has no bytes to read.` })
+  }
+  return { object: checked.object, facts: checked.facts, version }
+})

@@ -28,11 +28,38 @@ import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Context, Effect, Layer, Schema } from "effect"
 import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
 import * as LocalOnly from "./LocalOnly.ts"
+import { ReadFileTool } from "./ReadFile.ts"
 
 const Id = (description: string) => Schema.String.annotate({ description })
 
+// What the Lake has about a file now (docs/model.md, "File"): where it is, and its current
+// version. Its bytes are read with read_file (ReadFile.ts).
+const FileView = Schema.Struct({
+  path: Schema.NullOr(Schema.String).annotate({
+    description: "Where the file is in its folder, such as books/Dune.pdf, or where it was last seen when it is gone. " +
+      "Null for a file that was never in a folder."
+  }),
+  folderId: Schema.NullOr(Schema.String).annotate({ description: "The folder the path is in, an object of its own." }),
+  gone: Schema.Boolean.annotate({
+    description: "Gone from the folder. Its bytes are still kept, and read_file still reads them."
+  }),
+  mediaType: Schema.String.annotate({
+    description: "What the last name in the path says of the bytes, such as application/pdf."
+  }),
+  version: Schema.NullOr(Schema.Struct({
+    contentId: Schema.String.annotate({
+      description: "The hash of the bytes, such as sha256:9f86…: it names exactly these bytes."
+    }),
+    size: Schema.Int.annotate({ description: "In bytes." }),
+    modifiedAt: Schema.String.annotate({
+      description: "The file's modification time when this version was first seen, in UTC."
+    })
+  })).annotate({ description: "The current version: the bytes the folder has now, or had last." })
+})
+
 // An object as an agent sees it. A type has a direct supertype; every other
-// object has null. A text has its text; every other object has null.
+// object has null. A text has its text, and a file what the Lake has about it;
+// every other object has null for each.
 const ObjectView = Schema.Struct({
   id: Schema.String,
   name: Schema.String.annotate({
@@ -43,6 +70,9 @@ const ObjectView = Schema.Struct({
   }),
   supertypeId: Schema.NullOr(Schema.String).annotate({ description: "A type's direct supertype; null for other objects." }),
   text: Schema.NullOr(Schema.String).annotate({ description: "A text's text, exactly as written; null for other objects." }),
+  file: Schema.NullOr(FileView).annotate({
+    description: "A file's path and current version; null for other objects. read_file gives its bytes."
+  }),
   trashed: Schema.Boolean
 })
 
@@ -327,15 +357,6 @@ export const LakeTools = Toolkit.make(
   Trash, Restore
 )
 
-const view = (object: Queries.LakeObject): typeof ObjectView.Type => ({
-  id: object.id,
-  name: object.name,
-  typeIds: object.typeIds,
-  supertypeId: object.supertypeId,
-  text: object.text,
-  trashed: object.trashed
-})
-
 // Runs an operation as the MCP client that sent the request, on behalf of the
 // owner (Caller.ts).
 const asMcpClient = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -354,6 +375,27 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
   // A change, on this Lake, as the MCP client that sent the request.
   const asChange = <A, E>(effect: Effect.Effect<A, E, Lake | LakeStore | Caller>) =>
     asMcpClient(effect.pipe(Effect.provideContext(lake)))
+
+  const fileView = (facts: Queries.FileFacts): typeof FileView.Type => ({
+    path: facts.path,
+    folderId: facts.folderId,
+    gone: facts.gone,
+    mediaType: facts.mediaType,
+    version: facts.version
+  })
+
+  const view = (object: Queries.LakeObject): typeof ObjectView.Type => {
+    const file = store.run(Queries.file, object.id)
+    return {
+      id: object.id,
+      name: object.name,
+      typeIds: object.typeIds,
+      supertypeId: object.supertypeId,
+      text: object.text,
+      file: file === undefined ? null : fileView(file),
+      trashed: object.trashed
+    }
+  }
 
   // A property's expected types are the values of its built-in property
   // *Expected types*.
@@ -470,17 +512,22 @@ export const instructions = [
   "- A title or a description is a text: add it with add_value as {text, formatId}. A note on its own is a text " +
   `too: create it with create_object, with typeId ${SystemTypeId.text} or a type under it and a formatId, then ` +
   "write its words with set_text, which also changes a text's words later.",
+  `- The owner's files, from the folders the server watches, are objects of ${SystemTypeId.file}: list_objects ` +
+  `with typeId ${SystemTypeId.file} lists them, each with its path and current version under file, and read_file ` +
+  "gives a file's bytes. Only the server records files and their bytes: no tool creates a file or changes its " +
+  "bytes, though rename, set_type and trash work on a file as on any object.",
   "- create_object, create_type and create_property make something new on every call, and so does add_value with " +
   "a text. After an unclear result, read before creating again.",
   "- A refused call changes nothing, and its message names what was wrong."
 ].join("\n")
 
-// The MCP endpoint without the Lake, so tests and main.ts can provide it. Only the
+// The MCP endpoint without the Lake and the blob store, so tests and main.ts can provide them. Only the
 // owner's devices reach it (see LocalOnly.ts). On top of that, `allowedOrigins: []`
 // rejects every request that carries an Origin header, so no web page can call the
 // tools, not even one on this machine; CLI clients such as Claude Code send none.
 export const McpRoutes = Layer.mergeAll(
   McpServer.toolkit(LakeTools),
+  ReadFileTool,
   McpServer.layerHttp({
     name: "knowledge-os",
     version: "0.0.0",
