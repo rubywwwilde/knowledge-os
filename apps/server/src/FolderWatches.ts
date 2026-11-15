@@ -24,6 +24,7 @@ import { BlobStore } from "./BlobStore.ts"
 import * as FolderWatch from "./FolderWatch.ts"
 import { isInside } from "./Inside.ts"
 import { attempt, type Unreadable } from "./Unreadable.ts"
+import { WatchedFiles } from "./WatchedFiles.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
 
 // Why the server doesn't do what was asked about a folder, in words for the person who asked.
@@ -89,7 +90,7 @@ export class FolderWatches extends Context.Service<FolderWatches, {
         const crypto = yield* Crypto.Crypto
         const path = yield* Path.Path
         const context = yield* Effect.context<
-          BlobStore | WatchedFolders | Lake | LakeStore | Crypto.Crypto | FileSystem.FileSystem | Path.Path
+          BlobStore | WatchedFolders | WatchedFiles | Lake | LakeStore | Crypto.Crypto | FileSystem.FileSystem | Path.Path
         >()
         // The watches that run, and what each last reported, both by the folder's real path.
         const watches = yield* FiberMap.make<string>()

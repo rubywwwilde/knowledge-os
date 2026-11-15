@@ -1,6 +1,6 @@
 // What is in the watched folder now: every file under it with its path, size and modification
-// time and how it looks (Look.ts), and everything that couldn't be read, with the reason
-// (docs/model.md, "Folder watch").
+// time, how it looks (Look.ts) and when it was created, and everything that couldn't be read,
+// with the reason (docs/model.md, "Folder watch").
 //
 // Paths are relative to the folder, names joined by `/`, each name exactly as the file system
 // gives it: Finder writes Cyrillic names decomposed (NFD), and the path has to find the file again.
@@ -27,6 +27,9 @@ export interface Listed {
   readonly modifiedAt: string
   // How it looked when it was listed, which tells whether it has changed since.
   readonly look: Look.Look
+  // When it was created, in nanoseconds since 1970; 0 where the file system doesn't say. The
+  // server remembers it with the inode number (WatchedFiles.ts).
+  readonly born: bigint
 }
 
 export interface NotRead {
@@ -79,7 +82,8 @@ export const list = Effect.fnUntraced(function*(root: string): Effect.fn.Return<
                 path,
                 size: Number(stats.size),
                 modifiedAt: modifiedAt(DateTime.makeUnsafe(stats.mtime)),
-                look: Look.of(stats)
+                look: Look.of(stats),
+                born: stats.birthtimeNs
               })
             }
           })

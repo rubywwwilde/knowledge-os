@@ -3,6 +3,7 @@
 // FolderWatch.test.ts covers what the watch on one folder records.
 import { NodeCrypto, NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
+import { contentId } from "@knowledge-os/lake/File"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import * as Queries from "@knowledge-os/lake/queries"
 import { Reads } from "@knowledge-os/lake/queries"
@@ -10,15 +11,25 @@ import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { inMemory, type Provided } from "@knowledge-os/lake/testing"
 import { Context, type Crypto, Duration, Effect, FileSystem, Layer, Path, type Scope } from "effect"
 import { HttpRouter } from "effect/http"
+import { createHash } from "node:crypto"
 import { BlobStore } from "./BlobStore.ts"
 import { FolderRoutes } from "./FolderRoutes.ts"
 import { FolderWatches } from "./FolderWatches.ts"
 import { eventually } from "./testing.ts"
+import { WatchedFiles } from "./WatchedFiles.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
 
 const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)
 
-type Needs = Provided | BlobStore | WatchedFolders | Crypto.Crypto | FileSystem.FileSystem | Path.Path | Scope.Scope
+type Needs =
+  | Provided
+  | BlobStore
+  | WatchedFolders
+  | WatchedFiles
+  | Crypto.Crypto
+  | FileSystem.FileSystem
+  | Path.Path
+  | Scope.Scope
 
 // A test with an empty directory to make folders in, an empty blob store beside it, an empty
 // Lake, and a server that has watched no folder yet.
@@ -28,8 +39,12 @@ const withServer = <E>(name: string, body: (parent: string) => Effect.Effect<voi
       const fs = yield* FileSystem.FileSystem
       const parent = yield* fs.realPath(yield* fs.makeTempDirectoryScoped())
       const blobs = yield* fs.makeTempDirectoryScoped()
-      const list = `${yield* fs.makeTempDirectoryScoped()}/watched-folders.json`
-      const server = Layer.mergeAll(BlobStore.layer(blobs), WatchedFolders.layer(list)).pipe(Layer.provideMerge(services))
+      const data = yield* fs.makeTempDirectoryScoped()
+      const server = Layer.mergeAll(
+        BlobStore.layer(blobs),
+        WatchedFolders.layer(`${data}/watched-folders.json`),
+        WatchedFiles.layer(`${data}/watched-files.sqlite`)
+      ).pipe(Layer.provideMerge(services))
       // The watches a test starts run until the test ends.
       yield* inMemory(Effect.scoped(body(parent)).pipe(Effect.provide(server)))
     }).pipe(Effect.scoped, Effect.provide(services)), 60_000)
@@ -131,6 +146,34 @@ describe("The folders the server watches", () => {
       assert.strictEqual(back.folderId, first.folderId)
       yield* eventually(Effect.map(pathsIn(first.folderId), (paths) => paths.join() === "late.md"))
       assert.deepStrictEqual(yield* folderNames, ["Archive", "Inbox"])
+    }))
+
+  withServer("remembers how the files of two folders looked, each folder's apart, though both are read at once", (parent) =>
+    Effect.gen(function*() {
+      const store = yield* LakeStore
+      const remembered = yield* WatchedFiles
+      // The same paths in both folders, and enough files for the two first passes to overlap.
+      const names = Array.from({ length: 40 }, (_, index) => `notes/${index}.md`)
+      const texts = (where: string) => Object.fromEntries(names.map((name) => [name, `${name} in the ${where}`]))
+      const archive = yield* folder(parent, "Archive", texts("archive"))
+      const inbox = yield* folder(parent, "Inbox", texts("inbox"))
+      const watches = yield* started
+      const first = yield* watches.add(archive)
+      const second = yield* watches.add(inbox)
+
+      for (const [folderId, where] of [[first.folderId, "archive"], [second.folderId, "inbox"]] as const) {
+        yield* eventually(Effect.map(remembered.inFolder(folderId), (rows) => rows.size === names.length))
+        const rows = yield* remembered.inFolder(folderId)
+        // Each row has the content of the file in its own folder, and the Lake's file there.
+        const inLake = new Map(store.run(Queries.filesIn, folderId).map((file) => [file.path, file.id]))
+        for (const name of names) {
+          const hash = createHash("sha256").update(texts(where)[name] ?? "").digest("hex")
+          assert.deepStrictEqual(
+            [rows.get(name)?.contentId, rows.get(name)?.fileId],
+            [contentId(hash), inLake.get(name)]
+          )
+        }
+      }
     }))
 
   withServer("watches again after a restart what was added, and not what was stopped", (parent) =>

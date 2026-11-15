@@ -3,10 +3,11 @@
 // server watches, each with a watch of its own, is in FolderWatches.ts.
 //
 // One pass lists the whole folder (FolderListing.ts), finds the folder's object in the Lake
-// (WatchedFolders.ts), puts the bytes it hasn't seen into the blob store (BlobStore.ts), works
-// out what changed among the files the Lake has in this folder (Reconcile.ts), and makes each
-// change through the file operations of packages/lake, calling with the channel `folder`. The
-// folder is only read, never written.
+// (WatchedFolders.ts), reads the files that don't look as they did when the server last read
+// them (WatchedFiles.ts) into the blob store (BlobStore.ts), works out what changed among the
+// files the Lake has in this folder (Reconcile.ts), and makes each change through the file
+// operations of packages/lake, calling with the channel `folder`. Then it remembers how the
+// files it has recorded looked. The folder is only read, never written.
 //
 // The server makes a pass when it starts, so it catches up with what happened while it was down,
 // and another after every change in the folder, once the folder has been quiet for a moment.
@@ -51,11 +52,12 @@ import { isInside } from "./Inside.ts"
 import * as Look from "./Look.ts"
 import * as Reconcile from "./Reconcile.ts"
 import type { Unreadable } from "./Unreadable.ts"
+import { type Found, type Reason, toRemember, WatchedFiles, whyRead } from "./WatchedFiles.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
 
 // What one pass found and did.
 export interface PassResult {
-  // Files in the folder that were read.
+  // Files in the folder whose content the pass knows: read now, or remembered from an earlier pass.
   readonly inFolder: number
   readonly recorded: number
   // Moved, or back after being gone.
@@ -96,6 +98,15 @@ const change = (
   }
 }
 
+// Why a pass read a file's bytes, in words for the log, each after the number of such files:
+// the three reasons of WatchedFiles.ts, and bytes that the blob store no longer has.
+const reasons: ReadonlyArray<readonly [Reason | "NoBlob", string]> = [
+  ["NotRemembered", "with no record at that path"],
+  ["LooksDifferent", "looking different from when last read"],
+  ["ReadTooSoon", "whose change time was less than a second before the last read, or later than it"],
+  ["NoBlob", "whose bytes the blob store lacks"]
+]
+
 // One pass over the folder at `root`, its real path. Fails, changing nothing, when the folder
 // itself can't be read: an unplugged disk must not mark every file as gone. So it does when the
 // server's list of watched folders can't be used (WatchedFolders.ts). The files the Lake
@@ -105,12 +116,21 @@ const change = (
 // time and its modification time (Look.ts, `writtenAt`), and by the server's clock. So a file
 // that was only renamed or moved a moment ago is settled, and is read at once. A file written at
 // a time that is ahead of the clock isn't settled: the clock is wrong, or was.
+//
+// A settled file's bytes are read unless the server remembers reading them from a file that
+// looked exactly as this one does (WatchedFiles.ts, `whyRead`). The log says in one line how
+// many files the pass read, and why.
 export const pass = Effect.fn("FolderWatch.pass")(function*(
   root: string,
   settle: Duration.Input
-): Effect.fn.Return<PassResult, Unreadable, BlobStore | WatchedFolders | Lake | LakeStore | Crypto.Crypto> {
+): Effect.fn.Return<
+  PassResult,
+  Unreadable,
+  BlobStore | WatchedFolders | WatchedFiles | Lake | LakeStore | Crypto.Crypto
+> {
   const blobs = yield* BlobStore
   const folders = yield* WatchedFolders
+  const watched = yield* WatchedFiles
   const store = yield* LakeStore
   const crypto = yield* Crypto.Crypto
   // Before the folder is listed, so a file that changes during the pass is younger than this.
@@ -123,9 +143,13 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
   const folderId = yield* folders.folderAt(root).pipe(Effect.provideService(Caller, caller))
   const files = store.run(Queries.filesIn, folderId)
 
-  // Each file's content: the one the Lake knows it has, or the bytes read into the blob store.
-  // A file that isn't settled has none yet.
-  const known = Reconcile.knownContent(files)
+  // Each file's content: the one the server remembers reading from it, or the bytes read into
+  // the blob store now. A file that isn't settled has none yet.
+  const remembered = yield* watched.inFolder(folderId)
+  // The files whose content is known, each as the server is to remember it, and how many of
+  // them were read, by the reason.
+  const known: Array<Found> = []
+  const readFor = { NotRemembered: 0, LooksDifferent: 0, ReadTooSoon: 0, NoBlob: 0 }
   const notYet = (path: string, writtenAt: number) => ({ entries: [], notRead: [], notSettled: [{ path, writtenAt }] })
   const read = yield* Effect.forEach(
     listing.files,
@@ -133,10 +157,22 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
       // It was written to a moment ago: a program may be in the middle of writing it.
       const writtenAt = Look.writtenAt(found.look)
       if (started - writtenAt < settleMillis) return notYet(found.path, writtenAt)
-      const trusted = known(found)
-      const content = trusted !== undefined && (yield* blobs.has(trusted))
-        ? { contentId: trusted, size: found.size }
+      const was = remembered.get(found.path)
+      const why = whyRead(was, found.look)
+      // What the server remembers of a file is of no use when the blob store lacks the bytes.
+      const trusted = was !== undefined && why === undefined && (yield* blobs.has(was.contentId)) ? was : undefined
+      const content = trusted !== undefined
+        ? { contentId: trusted.contentId, size: found.size }
         : yield* blobs.put(`${root}/${found.path}`, found.look)
+      if (trusted === undefined) readFor[why ?? "NoBlob"] += 1
+      // A file that wasn't read now keeps the time of the pass that read it.
+      known.push({
+        path: found.path,
+        look: found.look,
+        born: found.born,
+        contentId: content.contentId,
+        readAt: trusted?.readAt ?? started
+      })
       const version = { ...content, modifiedAt: found.modifiedAt }
       return { entries: [{ path: found.path, version }], notRead: [], notSettled: [] }
     }, (effect, found) =>
@@ -163,9 +199,16 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
   // What isn't settled is hidden from the comparison, as what couldn't be read is.
   const hidden = [...notRead, ...notSettled.map(({ path }) => ({ path, directory: false }))]
 
+  const reads = reasons.flatMap(([why, words]) => readFor[why] > 0 ? [`${readFor[why]} ${words}`] : [])
+  if (reads.length > 0) {
+    const all = Object.values(readFor).reduce((sum, count) => sum + count, 0)
+    yield* Effect.logInfo(`Folder watch: read ${all} ${all === 1 ? "file" : "files"}: ${reads.join(", ")}.`)
+  }
+
   const pathOf = new Map(files.map((file) => [file.id, file.path]))
   const done = { Record: 0, NewPlacement: 0, NewVersion: 0, MarkGone: 0 }
-  for (const next of Reconcile.plan(files, entries, hidden)) {
+  const changes = Reconcile.plan(files, entries, hidden)
+  for (const next of changes) {
     yield* change(folderId, next).pipe(
       Effect.provideService(Caller, caller),
       Effect.match({
@@ -180,6 +223,12 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
       })
     )
   }
+
+  // After the changes, so the server never remembers a file the Lake doesn't have: a row is
+  // written for a file the Lake now has at its path with the content found there, and removed
+  // where the Lake has no file any more.
+  const recorded = changes.length === 0 ? files : store.run(Queries.filesIn, folderId)
+  yield* watched.remember(folderId, toRemember(remembered, recorded, known))
 
   return {
     inFolder: entries.length,

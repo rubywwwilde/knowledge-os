@@ -3,7 +3,7 @@
 import { contentId, type Version } from "@knowledge-os/lake/File"
 import type { FileFacts } from "@knowledge-os/lake/queries"
 import { assert, describe, it } from "@effect/vitest"
-import { type Change, type Entry, knownContent, plan } from "./Reconcile.ts"
+import { type Change, type Entry, plan } from "./Reconcile.ts"
 
 // A version whose content is named by one hex digit repeated.
 const version = (digit: string, more: Partial<Version> = {}): Version => ({
@@ -196,30 +196,5 @@ describe("What changed in the watched folder", () => {
   it("two files the Lake has at one path, which only a merge can leave, end as one", () => {
     const lake = [inLake("a.md", "a", { id: "1" }), inLake("a.md", "b", { id: "2" })]
     assert.deepStrictEqual(plan(lake, [inFolder("a.md", "a")], []), [markGone("2")])
-  })
-})
-
-describe("The content the Lake already knows", () => {
-  const found = (path: string, more: { size?: number; modifiedAt?: string } = {}) => ({
-    path,
-    size: 12,
-    modifiedAt: "2026-11-08T14:03:12Z",
-    ...more
-  })
-
-  it("is that of the file at exactly this path with the same size and modification time", () => {
-    const known = knownContent([inLake("a.md", "a"), gone("b.md", "b")])
-    assert.strictEqual(known(found("a.md")), version("a").contentId)
-    // A file that was gone and is back as it was.
-    assert.strictEqual(known(found("b.md")), version("b").contentId)
-    assert.strictEqual(known(found("a.md", { size: 13 })), undefined)
-    assert.strictEqual(known(found("a.md", { modifiedAt: "2026-11-08T14:03:13Z" })), undefined)
-    assert.strictEqual(known(found("A.md")), undefined)
-    assert.strictEqual(known(found("c.md")), undefined)
-  })
-
-  it("is that of the file there now rather than of one that was there once", () => {
-    const known = knownContent([gone("a.md", "a"), inLake("a.md", "b", { id: "now" })])
-    assert.strictEqual(known(found("a.md")), version("b").contentId)
   })
 })

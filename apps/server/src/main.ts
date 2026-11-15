@@ -11,6 +11,7 @@ import * as ServerLake from "./ServerLake.ts"
 import { SyncHistory } from "./SyncHistory.ts"
 import { SyncRoutes } from "./SyncServer.ts"
 import { UploadRoutes, Uploads } from "./Upload.ts"
+import { WatchedFiles } from "./WatchedFiles.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
 import * as WebApp from "./WebApp.ts"
 
@@ -41,10 +42,11 @@ const HttpLive = HttpRouter.serve(
 )
 
 // The watches on the folders added in the web app (FolderWatches.ts), with the server's list of
-// the folders it has watched. They work in the background: the server takes requests while the
-// first passes run.
+// the folders it has watched and what it remembers of their files (WatchedFiles.ts). They work
+// in the background: the server takes requests while the first passes run.
 const WatchLive = FolderWatches.layer().pipe(
   Layer.provide(WatchedFolders.layerConfig),
+  Layer.provide(WatchedFiles.layerConfig),
   Layer.provide([NodeServices.layer, NodeCrypto.layer])
 )
 

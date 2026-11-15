@@ -27,7 +27,7 @@ The server runs its TypeScript directly with Node, without a build step. Only th
 | Variable | What it is | Example |
 |---|---|---|
 | `PORT` | The port on `127.0.0.1` | `8100` |
-| `DATA_DIR` | The sync history, the server's copy of the Lake, its list of the folders it has watched, and uploads while they arrive | `/Users/<user>/Library/Application Support/Knowledge OS` |
+| `DATA_DIR` | The sync history, the server's copy of the Lake, its list of the folders it has watched, what it remembers of their files, and uploads while they arrive | `/Users/<user>/Library/Application Support/Knowledge OS` |
 | `WEB_DIR` | The build of the web app | `/Users/<user>/Applications/knowledge-os/apps/web/dist` |
 | `ALLOWED_HOST` | The name the other devices use, without `https://` | `knowledge.example.com` |
 | `BLOB_DIR` | The blob store. Unset, it is `blobs/` in `DATA_DIR` | `/Volumes/<disk>/Knowledge OS blobs` |
@@ -149,6 +149,7 @@ Add a folder in the web app: open `#folder` in the sidebar, press "Add folder" a
   ```json
   { "folders": [{ "folderId": "<id>", "path": "/Users/<user>/Documents/Library", "directory": null }] }
   ```
+- `watched-files.sqlite` in `DATA_DIR` is another matter: it can be deleted. It holds how each file looked when the server last read it, so that a pass reads only the files that changed. Without it, and after an update that changes its shape, the server reads every file once and changes nothing in the Lake, and the log says how many: `Folder watch: read 1204 files: 1204 with no record at that path.` That takes about a second for each gigabyte in the folder where the blob store can clone; elsewhere each file is also copied in full once more. A server that is running finds the file gone when it next has something to write to it, says so in the log, and reads every file then. A file that can't be read as this record is deleted by the server itself, with a warning in the log.
 - macOS lets a program read Desktop, Documents, Downloads, iCloud Drive or a removable disk only with the user's permission. If adding the folder is refused with "The server isn't allowed to read it.", or the log says `Folder watch made no pass over the watched folder ...: The server isn't allowed to read it.`, give the `node` binary named in the plist Full Disk Access in System Settings › Privacy & Security, then stop and load the agent again. Until then the server changes nothing in the Lake and tries again every minute.
 
 After a folder's first pass the log has one line such as `Folder watch: 1204 files in the folder; 1204 new, 0 moved or back, 0 new versions, 0 gone, 2 not read.`, followed by one line for each path it couldn't read, with the reason; the folder's page in the web app lists the same paths. A later pass writes its line only when it changed something or when the list of what it couldn't read changed.

@@ -1,7 +1,8 @@
 // How a file looked at one moment: what the file system says of it that is different after any
 // change to it. Two looks that are the same say that nothing wrote to the file between them, so
-// the folder watch knows whether a file changed while it copied the bytes (BlobStore.ts), and
-// how long ago a file was last written to (FolderWatch.ts).
+// the folder watch knows whether a file changed while it copied the bytes (BlobStore.ts),
+// whether it changed since the server last read it (WatchedFiles.ts), and how long ago a file
+// was last written to (FolderWatch.ts).
 //
 // For whether a file changed between two looks, the change time is what tells: the file system
 // moves it at every write, and at a rename or a change of permissions on most file systems, and

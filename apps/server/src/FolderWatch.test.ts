@@ -1,7 +1,8 @@
 // The folder watch on a real folder: what a pass records, what it does after files move, change
-// and go (MAR-153), which folder of the Lake it takes the folder for (MAR-181), and what it does
-// with a file that is still being written (MAR-175).
-// Reconcile.test.ts covers the cases of the comparison itself.
+// and go (MAR-153), which folder of the Lake it takes the folder for (MAR-181), what it does
+// with a file that is still being written (MAR-175), and which files it reads (MAR-197).
+// Reconcile.test.ts covers the cases of the comparison itself, and WatchedFiles.test.ts the
+// rule for reading a file.
 import { NodeCrypto, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { contentId } from "@knowledge-os/lake/File"
@@ -13,29 +14,36 @@ import { inMemory, type Provided, unchanged } from "@knowledge-os/lake/testing"
 import { Clock, ConfigProvider, type Crypto, Duration, Effect, FileSystem, Layer, Logger, Option, Path } from "effect"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs"
+import { lstat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BlobStore, Changed } from "./BlobStore.ts"
 import * as FolderWatch from "./FolderWatch.ts"
+import * as Look from "./Look.ts"
 import { eventually } from "./testing.ts"
+import { WatchedFiles } from "./WatchedFiles.ts"
 import { recognise, type Watched, WatchedFolders } from "./WatchedFolders.ts"
 
 const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)
 
-type Needs = Provided | BlobStore | WatchedFolders | Crypto.Crypto | FileSystem.FileSystem | Path.Path
+type Needs = Provided | BlobStore | WatchedFolders | WatchedFiles | Crypto.Crypto | FileSystem.FileSystem | Path.Path
 
 // A test with an empty folder to watch, an empty blob store, an empty Lake, and a server that
-// has watched no folder yet. `list` is the file with the server's list of watched folders.
+// has watched no folder yet. `list` is the file with the server's list of watched folders, and
+// `record` the file with what it remembers of their files.
 const withFolderOn = (test: ReturnType<typeof it.live.skipIf>) =>
-<E>(name: string, body: (root: string, list: string) => Effect.Effect<void, E, Needs>) =>
+<E>(name: string, body: (root: string, list: string, record: string) => Effect.Effect<void, E, Needs>) =>
   test(name, () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped())
       const blobs = yield* fs.makeTempDirectoryScoped()
       const list = `${yield* fs.makeTempDirectoryScoped()}/watched-folders.json`
-      const server = Layer.mergeAll(BlobStore.layer(blobs), WatchedFolders.layer(list)).pipe(Layer.provideMerge(services))
-      yield* inMemory(body(root, list).pipe(Effect.provide(server)))
+      const record = `${yield* fs.makeTempDirectoryScoped()}/watched-files.sqlite`
+      const server = Layer.mergeAll(BlobStore.layer(blobs), WatchedFolders.layer(list), WatchedFiles.layer(record)).pipe(
+        Layer.provideMerge(services)
+      )
+      yield* inMemory(body(root, list, record).pipe(Effect.provide(server)))
     }).pipe(Effect.scoped, Effect.provide(services)), 60_000)
 
 const withFolder = withFolderOn(it.live)
@@ -85,6 +93,44 @@ const hourBehind = (clock: Clock.Clock): Clock.Clock => ({
   sleep: (duration) => clock.sleep(duration)
 })
 
+// The same pass an hour later, by the server's clock. A pass that comes at once after a file
+// changed reads it, and so does the next: the file changed less than a second before the pass
+// that read it (WatchedFiles.ts). An hour later no file of these tests is that young, so what
+// such a pass reads, it reads for another reason.
+const passLater = Effect.fnUntraced(function*(root: string) {
+  const clock = yield* Clock.Clock
+  const later: Clock.Clock = {
+    currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe() + 3_600_000,
+    currentTimeMillis: Effect.map(clock.currentTimeMillis, (now) => now + 3_600_000),
+    currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe() + 3_600_000_000_000n,
+    currentTimeNanos: Effect.map(clock.currentTimeNanos, (now) => now + 3_600_000_000_000n),
+    monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+    monotonicTimeNanos: clock.monotonicTimeNanos,
+    sleep: (duration) => clock.sleep(duration)
+  }
+  return yield* pass(root).pipe(Effect.provideService(Clock.Clock, later))
+})
+
+// The files of the folder at `root` whose bytes a pass read into the blob store, by their paths
+// in order, beside the pass's result.
+const reading = Effect.fnUntraced(function*<A, E, R>(root: string, pass: Effect.Effect<A, E, R>) {
+  const blobs = yield* BlobStore
+  const read: Array<string> = []
+  const counting = BlobStore.of({
+    ...blobs,
+    put: (source, listed) =>
+      Effect.suspend(() => {
+        read.push(source.slice(root.length + 1))
+        return blobs.put(source, listed)
+      })
+  })
+  const result = yield* pass.pipe(Effect.provideService(BlobStore, counting))
+  return { result, read: read.sort() }
+})
+
+// How the file looks now, as the folder watch's listing sees it.
+const look = (path: string) => Effect.promise(async () => Look.of(await lstat(path, { bigint: true })))
+
 // What a pass wrote to the server's log, beside its result.
 const logged = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
   const lines: Array<string> = []
@@ -124,6 +170,12 @@ const files = Effect.gen(function*() {
 const at = (path: string) => Effect.map(files, (all) => all.find((file) => file.path === path && !file.gone))
 // The folders the Lake has, in the order they were recorded.
 const folders = Reads.elementsOf(SystemTypeId.folder)
+// What the server remembers of the files of the first of them, by path.
+const remembered = Effect.gen(function*() {
+  const watched = yield* WatchedFiles
+  const [folder] = yield* folders
+  return yield* watched.inFolder(folder?.id ?? "")
+})
 
 // The bytes the blob store has for a content, read as any program would read them.
 const blob = Effect.fnUntraced(function*(id: string) {
@@ -361,6 +413,235 @@ describe("The folder watch", () => {
       // Nothing writes to it during the next pass.
       assert.strictEqual((yield* pass(root)).recorded, 1)
       assert.strictEqual((yield* at("recording.wav"))?.version?.contentId, sha256("the first part, and the second"))
+    }))
+
+  withFolder("notices an edit that keeps a file's size and puts its modification time back", (root) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      yield* write(root, "same.txt", "AAAA\n")
+      yield* fs.utimes(`${root}/same.txt`, 1_800_000_000, 1_800_000_000)
+      yield* passLater(root)
+      const before = yield* at("same.txt")
+      const looked = yield* look(`${root}/same.txt`)
+
+      // As a program that rewrites a file where it is and then gives it the time it had.
+      yield* write(root, "same.txt", "BBBB\n")
+      yield* fs.utimes(`${root}/same.txt`, 1_800_000_000, 1_800_000_000)
+      const now = yield* look(`${root}/same.txt`)
+      assert.deepStrictEqual([now.inode, now.size, now.modified], [looked.inode, looked.size, looked.modified])
+
+      const result = yield* passLater(root)
+      assert.deepStrictEqual(result, { inFolder: 1, recorded: 0, moved: 0, newVersions: 1, gone: 0, notRead: [], notSettled: [] })
+      const after = yield* at("same.txt")
+      assert.strictEqual(after?.id, before?.id)
+      assert.strictEqual(after?.version?.contentId, sha256("BBBB\n"))
+      // The bytes of both versions are in the blob store.
+      assert.strictEqual(yield* blob(sha256("AAAA\n")), "AAAA\n")
+      assert.strictEqual(yield* blob(sha256("BBBB\n")), "BBBB\n")
+    }))
+
+  withFolder("notices a file replaced by another of the same size and modification time", (root) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      yield* write(root, "report.txt", "the old one")
+      yield* write(root, "draft.txt", "the new one")
+      yield* fs.utimes(`${root}/report.txt`, 1_800_000_000, 1_800_000_000)
+      yield* fs.utimes(`${root}/draft.txt`, 1_800_000_000, 1_800_000_000)
+      yield* passLater(root)
+      const report = yield* at("report.txt")
+
+      // As a program that saves by writing another file and renaming it over this one.
+      yield* move(root, "draft.txt", "report.txt")
+      const result = yield* passLater(root)
+      assert.deepStrictEqual(result, { inFolder: 1, recorded: 0, moved: 0, newVersions: 1, gone: 1, notRead: [], notSettled: [] })
+      const after = yield* at("report.txt")
+      assert.strictEqual(after?.id, report?.id)
+      assert.strictEqual(after?.version?.contentId, sha256("the new one"))
+    }))
+
+  withFolder("notices an edit made right after a pass read the file, in the same second", (root) =>
+    Effect.gen(function*() {
+      yield* write(root, "notes.md", "first")
+      yield* pass(root)
+      // At once and with as many bytes: in the same second, on all but a few runs.
+      yield* write(root, "notes.md", "other")
+      const result = yield* pass(root)
+      assert.deepStrictEqual(result, { inFolder: 1, recorded: 0, moved: 0, newVersions: 1, gone: 0, notRead: [], notSettled: [] })
+      assert.strictEqual((yield* at("notes.md"))?.version?.contentId, sha256("other"))
+    }))
+
+  withFolder("reads a file again when it changed less than a second before the pass that read it", (root) =>
+    Effect.gen(function*() {
+      const watched = yield* WatchedFiles
+      yield* write(root, "notes.md", "first")
+      yield* pass(root)
+      const [folder] = yield* folders
+      const was = (yield* remembered).get("notes.md")
+
+      // An edit in that second. On a disk that keeps times to the second, as HFS+ does, the file
+      // looks after it as it did before. So does what the server remembers here: the look the
+      // file has now, with the bytes it had.
+      yield* write(root, "notes.md", "other")
+      yield* watched.remember(folder?.id ?? "", { write: [{ ...was!, look: yield* look(`${root}/notes.md`) }], forget: [] })
+      const { lines, result: edited } = yield* logged(reading(root, pass(root)))
+      assert.deepStrictEqual(edited.read, ["notes.md"])
+      assert.include(
+        lines.join("\n"),
+        "read 1 file: 1 whose change time was less than a second before the last read, or later than it."
+      )
+      assert.strictEqual(edited.result.newVersions, 1)
+      assert.strictEqual((yield* at("notes.md"))?.version?.contentId, sha256("other"))
+
+      // A pass that comes later reads it once more, and from then on it is known.
+      assert.deepStrictEqual((yield* reading(root, unchanged(passLater(root)))).read, ["notes.md"])
+      assert.deepStrictEqual((yield* reading(root, unchanged(pass(root)))).read, [])
+    }))
+
+  withFolder("reads no file in a pass over a folder that hasn't changed", (root) =>
+    Effect.gen(function*() {
+      yield* write(root, "notes.md", "# Notes")
+      yield* write(root, `books/${dune}`, "a book")
+      yield* write(root, "scans/empty.pdf", "")
+      const first = yield* logged(reading(root, passLater(root)))
+      assert.deepStrictEqual(first.result.read, [`books/${dune}`, "notes.md", "scans/empty.pdf"])
+      // The log says how many files the pass read, and why.
+      assert.include(first.lines.join("\n"), "read 3 files: 3 with no record at that path.")
+      const rows = yield* remembered
+
+      for (const next of [passLater(root), pass(root)]) {
+        const again = yield* logged(reading(root, unchanged(next)))
+        assert.deepStrictEqual(again.result.read, [])
+        assert.strictEqual(again.result.result.inFolder, 3)
+        assert.deepStrictEqual(again.lines, [])
+        // And it remembers each file as before, with the time of the pass that read it.
+        assert.deepStrictEqual(yield* remembered, rows)
+      }
+    }))
+
+  withFolder("reads a file once when only its modification time changed, and not at every pass after", (root) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      yield* write(root, "film.mp4", "a film")
+      yield* fs.utimes(`${root}/film.mp4`, 1_800_000_000, 1_800_000_000)
+      yield* passLater(root)
+      const before = yield* at("film.mp4")
+
+      // As `touch` does: the same bytes, a later modification time.
+      yield* fs.utimes(`${root}/film.mp4`, 1_800_000_600, 1_800_000_600)
+      const touched = yield* logged(reading(root, unchanged(passLater(root))))
+      assert.deepStrictEqual(touched.result.read, ["film.mp4"])
+      assert.include(touched.lines.join("\n"), "read 1 file: 1 looking different from when last read.")
+      // The version keeps the time it was first seen with. The server remembers how the file
+      // looks now, so the next pass knows its bytes.
+      assert.deepStrictEqual(yield* at("film.mp4"), before)
+      assert.deepStrictEqual((yield* reading(root, unchanged(passLater(root)))).read, [])
+    }))
+
+  withFolder("reads a file once more after its permissions change or it moves, and remembers it where it is", (root) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      yield* write(root, "report.docx", "a report")
+      yield* passLater(root)
+      const report = yield* at("report.docx")
+
+      // The file system moves the change time for this too, and the bytes are as they were.
+      yield* fs.chmod(`${root}/report.docx`, 0o600)
+      assert.deepStrictEqual((yield* reading(root, unchanged(passLater(root)))).read, ["report.docx"])
+      assert.deepStrictEqual((yield* reading(root, unchanged(passLater(root)))).read, [])
+
+      yield* move(root, "report.docx", "archive/report.docx")
+      const moved = yield* reading(root, passLater(root))
+      assert.deepStrictEqual(moved.read, ["archive/report.docx"])
+      assert.strictEqual(moved.result.moved, 1)
+      assert.deepStrictEqual((yield* reading(root, unchanged(passLater(root)))).read, [])
+
+      // One row, at the path the file has now: how it looks, its content, and the Lake's file.
+      const rows = yield* remembered
+      assert.deepStrictEqual([...rows.keys()], ["archive/report.docx"])
+      const row = rows.get("archive/report.docx")
+      assert.deepStrictEqual(row?.look, yield* look(`${root}/archive/report.docx`))
+      assert.deepStrictEqual([row?.contentId, row?.fileId], [sha256("a report"), report?.id])
+      // And when it was created: with the inode number, what tells a moved file (MAR-182).
+      const stats = yield* Effect.promise(() => lstat(`${root}/archive/report.docx`, { bigint: true }))
+      assert.strictEqual(row?.born, stats.birthtimeNs)
+
+      // A file that is gone leaves no row.
+      yield* fs.remove(`${root}/archive/report.docx`)
+      yield* passLater(root)
+      assert.deepStrictEqual([...(yield* remembered).keys()], [])
+    }))
+
+  withFolder("still knows a file it left for a later pass or couldn't read, when it looks as it did", (root) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      yield* write(root, "notes.md", "# Notes")
+      yield* write(root, "private/diary.md", "diary")
+      yield* passLater(root)
+
+      // A pass that takes both for written a moment ago, and one that can't open the folder of one.
+      assert.strictEqual((yield* unchanged(passTooSoon(root))).notSettled.length, 2)
+      yield* fs.chmod(`${root}/private`, 0o000)
+      yield* unchanged(passLater(root)).pipe(Effect.ensuring(Effect.ignore(fs.chmod(`${root}/private`, 0o700))))
+      assert.deepStrictEqual((yield* reading(root, unchanged(passLater(root)))).read, [])
+    }))
+
+  withFolder("reads every file once when what it remembers is lost or can't be used, and changes nothing", (root, _, record) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      yield* write(root, "notes.md", "# Notes")
+      yield* write(root, "film.mp4", "a film")
+      // One run of the server, which opens the file with what it remembers anew: two passes, and
+      // the files each read.
+      const run = Effect.gen(function*() {
+        const first = yield* reading(root, passLater(root))
+        const second = yield* reading(root, unchanged(passLater(root)))
+        return [first.read, second.read]
+      }).pipe(Effect.provide(WatchedFiles.layer(record)))
+      assert.deepStrictEqual(yield* run, [["film.mp4", "notes.md"], []])
+      const recorded = yield* files
+      assert.deepStrictEqual(yield* run, [[], []])
+
+      yield* fs.remove(record)
+      assert.deepStrictEqual(yield* unchanged(run), [["film.mp4", "notes.md"], []])
+      yield* fs.writeFileString(record, "not what the server wrote")
+      const { lines, result } = yield* logged(unchanged(run))
+      assert.deepStrictEqual(result, [["film.mp4", "notes.md"], []])
+      assert.include(lines.join("\n"), `${record}, can't be used`)
+      assert.deepStrictEqual(yield* files, recorded)
+    }))
+
+  withFolder("reads a file again when the blob store no longer has its bytes", (root) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      yield* write(root, "notes.md", "# Notes")
+      yield* passLater(root)
+      yield* fs.remove(blobs.pathOf(sha256("# Notes")) ?? "")
+
+      const { lines, result } = yield* logged(reading(root, unchanged(passLater(root))))
+      assert.deepStrictEqual(result.read, ["notes.md"])
+      assert.include(lines.join("\n"), "read 1 file: 1 whose bytes the blob store lacks.")
+      assert.strictEqual(yield* blob(sha256("# Notes")), "# Notes")
+    }))
+
+  withFolder("remembers the files of each folder apart, though their paths are the same", (parent) =>
+    Effect.gen(function*() {
+      const [archive, inbox] = [`${parent}/Archive`, `${parent}/Inbox`]
+      yield* write(archive, "notes/a.md", "in the archive")
+      yield* write(inbox, "notes/a.md", "in the inbox")
+      yield* passLater(archive)
+      yield* passLater(inbox)
+      assert.deepStrictEqual((yield* reading(archive, unchanged(passLater(archive)))).read, [])
+      assert.deepStrictEqual((yield* reading(inbox, unchanged(passLater(inbox)))).read, [])
+    }))
+
+  withRenamedFolder("knows the files of a folder that was renamed without reading them", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      yield* write(`${parent}/Archive`, "notes/a.md", "in the archive")
+      yield* passLater(`${parent}/Archive`)
+      yield* fs.rename(`${parent}/Archive`, `${parent}/Old archive`)
+      assert.deepStrictEqual((yield* reading(`${parent}/Old archive`, unchanged(passLater(`${parent}/Old archive`)))).read, [])
     }))
 
   withFolder("changes nothing when the folder itself can't be read", (parent) =>

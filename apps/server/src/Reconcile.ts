@@ -2,7 +2,8 @@
 // files that are in it now, and says which operations bring the Lake up to date (docs/model.md,
 // "Folder watch"). It reads no disk and changes nothing, so every case can be tested with plain
 // values; FolderWatch.ts lists the folder before and applies the changes after. It is given only
-// the files of one folder, so the files of another are never compared with these.
+// the files of one folder, so the files of another are never compared with these. Which file's
+// bytes have to be read to know its content is another question, answered in WatchedFiles.ts.
 //
 // Each file in the folder is the first of these that fits:
 //
@@ -72,26 +73,6 @@ const group = <A>(items: ReadonlyArray<A>, key: (item: A) => string | undefined)
     else found.push(item)
   }
   return groups
-}
-
-// The content of the file at a path, when the Lake already knows it without reading the bytes:
-// the file it has at exactly that path has the same size, and its version was first seen with
-// this modification time. A change that keeps both, within one second, goes unnoticed; reading
-// every byte on every start would cost more than that is worth. A file whose modification time
-// changed while its bytes didn't is read at every pass: its version keeps the time it was first
-// seen with, and nothing else remembers what the file looked like.
-export const knownContent = (files: ReadonlyArray<FileFacts>) => {
-  const byPath = new Map<string, WithPath>()
-  for (const file of ordered(files, (file) => file.id)) {
-    if (file.path === null) continue
-    const known = byPath.get(file.path)
-    // The file that is there now says more than one that was there once.
-    if (known === undefined || (known.gone && !file.gone)) byPath.set(file.path, { ...file, path: file.path })
-  }
-  return (found: { readonly path: string; readonly size: number; readonly modifiedAt: string }): string | undefined => {
-    const version = byPath.get(found.path)?.version
-    return version?.size === found.size && version.modifiedAt === found.modifiedAt ? version.contentId : undefined
-  }
 }
 
 export const plan = (
