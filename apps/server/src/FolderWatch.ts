@@ -1,6 +1,6 @@
 // The folder watch: keeps the Lake's files in step with one folder on the server's disk
-// (docs/model.md, "Folder watch"). WATCH_DIR names the folder; while it is unset the server
-// watches nothing.
+// (docs/model.md, "Folder watch"). This file is the watch on one folder. Which folders the
+// server watches, each with a watch of its own, is in FolderWatches.ts.
 //
 // One pass lists the whole folder (FolderListing.ts), finds the folder's object in the Lake
 // (WatchedFolders.ts), puts the bytes it hasn't seen into the blob store (BlobStore.ts), works
@@ -32,12 +32,10 @@ import {
 import * as Queries from "@knowledge-os/lake/queries"
 import {
   Clock,
-  Config,
   Crypto,
   Duration,
   Effect,
   FileSystem,
-  Layer,
   Option,
   Path,
   Queue,
@@ -54,8 +52,6 @@ import * as Look from "./Look.ts"
 import * as Reconcile from "./Reconcile.ts"
 import type { Unreadable } from "./Unreadable.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
-
-export const watchDir = Config.option(Config.String("WATCH_DIR"))
 
 // What one pass found and did.
 export interface PassResult {
@@ -242,7 +238,7 @@ const some = (paths: ReadonlyArray<string>) =>
   paths.slice(0, 3).map((path) => JSON.stringify(path)).join(", ") + (paths.length > 3 ? ` and ${paths.length - 3} more` : "")
 
 // The server keeps its data in the folder it watches: it would take in its own files, and every
-// pass would change the folder it has just read. It refuses to start, however the folder's path
+// pass would change the folder it has just read. Such a folder isn't watched, however its path
 // is spelled (Inside.ts).
 export class DataInWatchedFolder extends Schema.TaggedError<DataInWatchedFolder>()("DataInWatchedFolder", {
   message: Schema.String
@@ -259,26 +255,37 @@ export interface Options {
   readonly settle?: Duration.Input | undefined
 }
 
-// Watches the folder at `directory` for as long as the layer lives.
-export const layer = (directory: string, options: Options = {}) =>
-  Layer.effectDiscard(Effect.gen(function*() {
+// What a watch tells whoever started it, so the web app can show how a folder is doing
+// (FolderWatches.ts).
+export interface Report {
+  // A pass was made, at `at` in milliseconds since 1970.
+  readonly passed: (result: PassResult, at: number) => Effect.Effect<void>
+  // No pass could be made over the folder, and why. The watch tries again in a minute.
+  readonly failed: (reason: string) => Effect.Effect<void>
+}
+
+// Fails when the server keeps its data in the folder at `root`.
+export const refuseDataInside = Effect.fnUntraced(function*(root: string) {
+  const blobs = yield* BlobStore
+  // The data directory first: by default the blob store is in it, and the message then names
+  // the one the person set.
+  for (const [name, kept] of [["data directory", yield* DataDir.dataDir], ["blob store", blobs.directory]] as const) {
+    // A folder that isn't there yet holds nothing, and one the server can't reach it can't
+    // read either. The question isn't asked again when such a folder turns up later.
+    if (yield* isInside(kept, root).pipe(Effect.orElseSucceed(() => false))) {
+      return yield* new DataInWatchedFolder({
+        message: `The ${name} is inside the watched folder ${root}. Watch a folder that doesn't hold it.`
+      })
+    }
+  }
+})
+
+// Watches the folder at `root`, its real path, until it is interrupted: a pass now, and another
+// after every change in the folder.
+export const watch = (root: string, options: Options = {}, report?: Report) =>
+  Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const blobs = yield* BlobStore
-    // A folder that isn't there yet, such as a disk not plugged in, keeps the path as given.
-    const real = (directory: string) => fs.realPath(directory).pipe(Effect.orElseSucceed(() => path.resolve(directory)))
-    const root = yield* real(directory)
-    // The data directory first: by default the blob store is in it, and the message then names
-    // the one the person set.
-    for (const [name, kept] of [["data directory", yield* DataDir.dataDir], ["blob store", blobs.directory]] as const) {
-      // A folder that isn't there yet holds nothing, and one the server can't reach it can't
-      // read either. The question isn't asked again when such a folder turns up later.
-      if (yield* isInside(kept, root).pipe(Effect.orElseSucceed(() => false))) {
-        return yield* new DataInWatchedFolder({
-          message: `The ${name} is inside the watched folder ${root}. Set WATCH_DIR to a folder that doesn't hold it.`
-        })
-      }
-    }
 
     const quiet = Duration.fromInputUnsafe(options.quiet ?? Duration.seconds(2))
     const settle = Duration.fromInputUnsafe(options.settle ?? Duration.seconds(5))
@@ -310,6 +317,7 @@ export const layer = (directory: string, options: Options = {}) =>
       // the server's clock is a fault of the clock, and waits until the clock has passed that
       // time: the log warns of it once.
       const now = yield* Clock.currentTimeMillis
+      if (report !== undefined) yield* report.passed(result, now)
       const waited = yield* Ref.get(waiting)
       const waits = new Map<string, { readonly writtenAt: number; readonly named: boolean }>()
       const written: Array<string> = []
@@ -358,19 +366,12 @@ export const layer = (directory: string, options: Options = {}) =>
       Stream.runForEach(() => look)
     )
     yield* watching.pipe(
-      Effect.catch((error) =>
-        Effect.logWarning(
-          `Folder watch made no pass over the watched folder ${root}: ${
-            error._tag === "Unreadable" ? error.reason : error.message
-          } It changed nothing, and tries again in a minute.`
-        )
-      ),
-      Effect.repeat(Schedule.spaced(Duration.minutes(1))),
-      Effect.forkScoped
+      Effect.catch((error) => {
+        const reason = error._tag === "Unreadable" ? error.reason : error.message
+        return Effect.logWarning(
+          `Folder watch made no pass over the watched folder ${root}: ${reason} It changed nothing, and tries again in a minute.`
+        ).pipe(Effect.andThen(report === undefined ? Effect.void : report.failed(reason)))
+      }),
+      Effect.repeat(Schedule.spaced(Duration.minutes(1)))
     )
-  }))
-
-// The watch on WATCH_DIR, or none when it is unset.
-export const layerConfig = Layer.unwrap(
-  Effect.map(watchDir, Option.match({ onNone: () => Layer.empty, onSome: (directory) => layer(directory) }))
-)
+  })

@@ -4,11 +4,13 @@ import { HttpRouter } from "effect/http"
 import { createServer } from "node:http"
 import { BlobStore } from "./BlobStore.ts"
 import { ContentRoutes } from "./Content.ts"
-import * as FolderWatch from "./FolderWatch.ts"
+import { FolderRoutes } from "./FolderRoutes.ts"
+import { FolderWatches } from "./FolderWatches.ts"
 import { McpRoutes } from "./Mcp.ts"
 import * as ServerLake from "./ServerLake.ts"
 import { SyncHistory } from "./SyncHistory.ts"
 import { SyncRoutes } from "./SyncServer.ts"
+import { UploadRoutes, Uploads } from "./Upload.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
 import * as WebApp from "./WebApp.ts"
 
@@ -19,33 +21,44 @@ const LakeLive = ServerLake.layerConfig.pipe(
   Layer.provide(NodeServices.layer)
 )
 
-// MCP, sync, the bytes of files for download (Content.ts), and the built web app when WEB_DIR
-// names one (WebApp.ts).
+// MCP, sync, the bytes of files for download (Content.ts), the server's folders for the web app
+// (FolderRoutes.ts), a file uploaded there (Upload.ts), and the built web app when WEB_DIR names
+// one (WebApp.ts).
 //
 // The HTTP server is provided inside the Lake, so it starts listening only once the Lake has
 // booted. The other way round, a request that came in while the Lake booted was accepted and
 // never answered, because the routes are attached only after every layer is built.
-const HttpLive = HttpRouter.serve(Layer.mergeAll(McpRoutes, SyncRoutes, ContentRoutes, WebApp.layerConfig)).pipe(
+const HttpLive = HttpRouter.serve(
+  Layer.mergeAll(McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, WebApp.layerConfig)
+).pipe(
   Layer.provide(NodeHttpServer.layerConfig(createServer, {
     // Only this machine can connect: there is no authentication yet.
     host: Config.succeed("127.0.0.1"),
-    // Vite's proxy for `/sync`, `/mcp` and `/content` reads the same PORT (apps/web/vite.config.ts).
+    // Vite's proxy for `/sync`, `/mcp`, `/content`, `/folders` and `/files` reads the same PORT
+    // (apps/web/vite.config.ts).
     port: Config.Port("PORT").pipe(Config.withDefault(8100))
   }))
 )
 
-// The folder watch when WATCH_DIR names a folder (FolderWatch.ts), with the server's list of the
-// folders it has watched. It works in the background: the server takes requests while the first
-// pass runs.
-const WatchLive = FolderWatch.layerConfig.pipe(
+// The watches on the folders added in the web app (FolderWatches.ts), with the server's list of
+// the folders it has watched. They work in the background: the server takes requests while the
+// first passes run.
+const WatchLive = FolderWatches.layer().pipe(
   Layer.provide(WatchedFolders.layerConfig),
   Layer.provide([NodeServices.layer, NodeCrypto.layer])
 )
 
-// One blob store for both: the folder watch puts the bytes of files in, and a file's page reads
-// them.
+// One blob store for all: the folder watch and an upload put the bytes of files in, and a file's
+// page reads them.
 const BlobsLive = BlobStore.layerConfig.pipe(Layer.provide(NodeServices.layer))
 
-const ServerLive = Layer.mergeAll(HttpLive, WatchLive).pipe(Layer.provide(BlobsLive), Layer.provide(LakeLive))
+// Where an upload's bytes are written as they arrive, ready before the server listens.
+const UploadsLive = Uploads.layerConfig.pipe(Layer.provide(NodeServices.layer))
+
+const ServerLive = HttpLive.pipe(
+  Layer.provide(WatchLive),
+  Layer.provide([BlobsLive, UploadsLive]),
+  Layer.provide(LakeLive)
+)
 
 Layer.launch(ServerLive).pipe(NodeRuntime.runMain)

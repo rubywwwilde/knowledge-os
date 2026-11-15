@@ -7,6 +7,7 @@ import type { Type } from "./schema.ts"
 import { A, type RouteSectionProps, useParams } from "@solidjs/router"
 import { List, Plus, Search, Settings, Type as TextIcon } from "lucide-solid"
 import { createMemo, For, type JSX, Show } from "solid-js"
+import { AddFolder } from "./addFolder.tsx"
 import { NewRow } from "./commands/object/index.ts"
 import { type ColumnSpec, createDataTable, DataTableView, focusFromCell, RowCells } from "./dataTable.tsx"
 import { FieldValues, TypeProperties } from "./fields.tsx"
@@ -22,6 +23,7 @@ import { keys } from "./screen/keys.ts"
 import { newObjectOpen } from "./screen/tab.ts"
 import { isFileType, isFolderType, isRecordedType, isTextType, parentOf, tagList, treeRows } from "./typeTree.ts"
 import { ObjectTile, OpenTile, TypeChip, TypeTile } from "./typeMarks.tsx"
+import { UploadFile } from "./uploadFile.tsx"
 
 export function LakePage() {
   return (
@@ -185,7 +187,9 @@ function TypeTitle(props: { readonly type: Type }) {
 // the object created is a text, in plain text, and its page takes its words. Whether the row is
 // open is the tab's state (src/screen/tables.ts, `newObjects`). `#file` and `#folder` have no
 // "+ New object": their objects are the files the folder watch finds and the folders it watches
-// (docs/model.md, "File" and "Folder").
+// (docs/model.md, "File" and "Folder"). `#folder` has "+ Add folder" in its place, which has the
+// server watch one more folder (src/addFolder.tsx). `#file` has "Upload file" there, which sends
+// one file of this device to the server (src/uploadFile.tsx).
 function ObjectList(props: { readonly type: Type; readonly descendants: ReadonlyArray<Type> }): JSX.Element {
   // A memo, so the rows stay subscribed: TanStack reads them outside Solid's tracking.
   const objects = createMemo(() => live(Queries.elementsOf, props.type.id))
@@ -197,11 +201,15 @@ function ObjectList(props: { readonly type: Type; readonly descendants: Readonly
   })
   const adding = () => newObjectOpen(props.type.id)
   const line = screenElement(keys.newObjectLine(props.type.id))
-  const empty = () =>
+  const empty = (): JSX.Element =>
     isFileType(props.type)
-      ? "No files yet. They come from the folder the server watches."
+      ? (
+        <>
+          No files yet. <A href={typePath(SystemTypeId.folder)}>Add a folder</A>, and its files show here, or upload a file.
+        </>
+      )
       : isFolderType(props.type)
-      ? "No folders yet. The server records the folder it watches."
+      ? "No folders yet. Add one, and the server keeps its files here."
       : "No objects yet."
   return (
     <DataTableView data={data} caption={`Objects of #${props.type.name}`} class="kos-object-grid">
@@ -218,6 +226,20 @@ function ObjectList(props: { readonly type: Type; readonly descendants: Readonly
       </Show>
       <Show when={adding()}>
         <NewObjectRow type={props.type} span={data.span()} />
+      </Show>
+      <Show when={isFolderType(props.type)}>
+        <tr class="kos-new-row">
+          <td colSpan={data.span()}>
+            <AddFolder />
+          </td>
+        </tr>
+      </Show>
+      <Show when={isFileType(props.type)}>
+        <tr class="kos-new-row">
+          <td colSpan={data.span()}>
+            <UploadFile />
+          </td>
+        </tr>
       </Show>
       <Show when={!isRecordedType(props.type)}>
         <tr class="kos-new-row">

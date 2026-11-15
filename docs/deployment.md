@@ -18,17 +18,18 @@ One server process answers everything on one port:
 - `/sync`, a WebSocket through which every browser syncs its copy of the Lake
 - `/mcp`, the MCP endpoint for agents such as Claude Code
 - `/content/<content ID>`, where a file's page downloads the file's bytes from the blob store
-- the folder watch, when `WATCH_DIR` names a folder: every file in that folder becomes a file in the Lake, and its bytes are copied to the blob store ([model.md](model.md), "Folder watch")
+- `/folders`, where the web app lists the folders on the server's disk and has the server watch one
+- `/files`, where the web app uploads a file
+- the folder watch: every file in a watched folder becomes a file in the Lake, and its bytes are copied to the blob store ([model.md](model.md), "Folder watch")
 
 The server runs its TypeScript directly with Node, without a build step. Only the web app is built.
 
 | Variable | What it is | Example |
 |---|---|---|
 | `PORT` | The port on `127.0.0.1` | `8100` |
-| `DATA_DIR` | The sync history, the server's copy of the Lake and its list of the folders it has watched | `/Users/<user>/Library/Application Support/Knowledge OS` |
+| `DATA_DIR` | The sync history, the server's copy of the Lake, its list of the folders it has watched, and uploads while they arrive | `/Users/<user>/Library/Application Support/Knowledge OS` |
 | `WEB_DIR` | The build of the web app | `/Users/<user>/Applications/knowledge-os/apps/web/dist` |
 | `ALLOWED_HOST` | The name the other devices use, without `https://` | `knowledge.example.com` |
-| `WATCH_DIR` | The watched folder. Unset, the server watches nothing | `/Users/<user>/Documents/Library` |
 | `BLOB_DIR` | The blob store. Unset, it is `blobs/` in `DATA_DIR` | `/Volumes/<disk>/Knowledge OS blobs` |
 
 All paths must be absolute: launchd doesn't expand `~`.
@@ -125,30 +126,32 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist
 
 The server creates `DATA_DIR` on first start. It refuses to start when `WEB_DIR` holds no `index.html`, and the log says why.
 
-### The watched folder
+### The watched folders
 
-Add `WATCH_DIR`, and `BLOB_DIR` if the bytes should be elsewhere than `DATA_DIR`, to `EnvironmentVariables` in the plist, then load the agent again.
+Add a folder in the web app: open `#folder` in the sidebar, press "Add folder" and pick the folder. The server starts watching it at once and watches it again after every start. The folder's page stops the watch. To put the bytes elsewhere than `DATA_DIR`, add `BLOB_DIR` to `EnvironmentVariables` in the plist before the first folder, then load the agent again.
 
-- The server only reads the watched folder. It never changes anything in it.
+- Whoever can open the web app can see the names of the folders on this machine that the server's user may read, and can have the server take any of them in, after which its files can be downloaded from the app. So `ALLOWED_HOST` has to be a name only the owner's devices reach.
+- A folder inside a watched folder, or one that holds a watched folder, is refused.
+- The server only reads a watched folder. It never changes anything in it.
 - The blob store holds a copy of every version of every file, and nothing is deleted from it. What a copy costs depends on where the blob store is:
-  - On the same APFS volume as the watched folder, a copy is a clone. It takes no time and no room while the file stays as it is. Once the file is edited or deleted, the blob alone holds the old bytes, and takes their size. Unset, `BLOB_DIR` is in `DATA_DIR`, so this is the case when `DATA_DIR` is on the folder's volume.
-  - Anywhere else, every copy takes the file's full size and the time to write it, so the blob store grows to at least the size of the watched folder. That is so on another disk, on another volume of the same disk, and on a disk whose file system can't clone, such as an external disk with HFS+ or exFAT. The log says it at the first such file, once for each reason each time the server starts: `Blob store: "..." was copied in full, not cloned: the file is on another volume than the blob store.`
+  - On the same APFS volume as a watched folder, a copy is a clone. It takes no time and no room while the file stays as it is. Once the file is edited or deleted, the blob alone holds the old bytes, and takes their size. Unset, `BLOB_DIR` is in `DATA_DIR`, so this is the case when `DATA_DIR` is on the folder's volume.
+  - Anywhere else, every copy takes the file's full size and the time to write it, so the blob store grows to at least the size of the watched folders. That is so on another disk, on another volume of the same disk, and on a disk whose file system can't clone, such as an external disk with HFS+ or exFAT. The log says it at the first such file, once for each reason each time the server starts: `Blob store: "..." was copied in full, not cloned: the file is on another volume than the blob store.`
   - A locked file, with Locked set in Finder, is always copied in full.
   - On a Mac a clone keeps the file's Finder tags, its quarantine mark and its Hidden flag, so a blob of a hidden file is hidden in Finder too. The bytes are the same either way.
   - A clone also keeps the mark of a file that was left out of Time Machine, with `tmutil addexclusion` or by an app. So a blob taken from such a file is left out of the backup, as the file is. Nothing in the app or the log says which blobs these are. Until the blob store takes the mark off its own copies, take it off by hand: `xattr -d com.apple.metadata:com_apple_backup_excludeItem <blob>` (it fails on a blob that doesn't have the mark, and changes nothing).
-- Neither `DATA_DIR` nor the blob store can be inside the watched folder. The server refuses to start, and the log says why.
+- Neither `DATA_DIR` nor the blob store can be inside a watched folder. Such a folder is refused in the app, with the reason.
 - Back up the blob store together with `DATA_DIR`: the Lake names a file's bytes by their hash, and the bytes of earlier versions are nowhere else.
-- The watched folder is an object in the Lake, under `#folder`, and every file is in it. The server remembers which object stands for which folder in `watched-folders.json` in `DATA_DIR`. Another folder in `WATCH_DIR` becomes another object, and the files of the first stay in the Lake as they were.
-- A folder you rename or move on the same disk stays the same folder once `WATCH_DIR` names its new path. The log says which folder the server took it for: `the server hasn't watched ... before. It is a new folder in the Lake.`, `the folder that was at ... is at ... now.` or `another directory is at ... than when the server last watched it.`
-- A folder copied or moved to another disk would be taken for a new folder, and every file recorded a second time. To keep it the same folder, stop the server, change the folder's `path` in `watched-folders.json` to the new one, set `WATCH_DIR` to it, and start the server.
+- A watched folder is an object in the Lake, under `#folder`, and every file is in it. The server remembers which object stands for which folder, and which of them it was asked to watch, in `watched-folders.json` in `DATA_DIR`. A folder that is no longer watched stays in the Lake with its files as they were.
+- A folder you rename or move on the same disk stays the same folder once you add it at its new path. The log says which folder the server took it for: `the server hasn't watched ... before. It is a new folder in the Lake.`, `the folder that was at ... is at ... now.` or `another directory is at ... than when the server last watched it.`
+- A folder copied or moved to another disk would be taken for a new folder, and every file recorded a second time. To keep it the same folder, stop the server, change the folder's `path` in `watched-folders.json` to the new one, and start the server.
 - Don't delete `watched-folders.json`. When it doesn't name a folder the Lake has files in, the server makes no pass, and the log names each such folder with its ID: `Folder watch made no pass over the watched folder ...: The server's list of the folders it has watched, ..., doesn't name "Library" (<id>), which the Lake has files in.` If the list is lost or damaged, take it from a backup of `DATA_DIR`, or write it again: one entry for each folder the log names, with that ID as `folderId`, the folder's path, and `null` for `directory`.
 
   ```json
   { "folders": [{ "folderId": "<id>", "path": "/Users/<user>/Documents/Library", "directory": null }] }
   ```
-- macOS lets a program read Desktop, Documents, Downloads, iCloud Drive or a removable disk only with the user's permission. If the log says `Folder watch made no pass over the watched folder ...: The server isn't allowed to read it.`, give the `node` binary named in the plist Full Disk Access in System Settings › Privacy & Security, then stop and load the agent again. Until then the server changes nothing in the Lake and tries again every minute.
+- macOS lets a program read Desktop, Documents, Downloads, iCloud Drive or a removable disk only with the user's permission. If adding the folder is refused with "The server isn't allowed to read it.", or the log says `Folder watch made no pass over the watched folder ...: The server isn't allowed to read it.`, give the `node` binary named in the plist Full Disk Access in System Settings › Privacy & Security, then stop and load the agent again. Until then the server changes nothing in the Lake and tries again every minute.
 
-After the first start the log has one line such as `Folder watch: 1204 files in the folder; 1204 new, 0 moved or back, 0 new versions, 0 gone, 2 not read.`, followed by one line for each path it couldn't read, with the reason. A later pass writes its line only when it changed something or when the list of what it couldn't read changed.
+After a folder's first pass the log has one line such as `Folder watch: 1204 files in the folder; 1204 new, 0 moved or back, 0 new versions, 0 gone, 2 not read.`, followed by one line for each path it couldn't read, with the reason; the folder's page in the web app lists the same paths. A later pass writes its line only when it changed something or when the list of what it couldn't read changed.
 
 ### Check it before the other devices use it
 

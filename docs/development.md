@@ -18,7 +18,7 @@ pnpm build
 WEB_DIR=$PWD/apps/web/dist pnpm start   # the web app, sync and MCP on http://127.0.0.1:8100
 ```
 
-Without `WEB_DIR` the server serves no pages. With it, the server looks up every path other than `/sync`, `/mcp` and `/content` in the build. A missing path without a file extension, such as `/types/x`, is a page of the app and gets `index.html`, but only when the request accepts HTML, as a browser's does. A plain `curl` gets 404. Any other missing file gets 404 too (`apps/server/src/WebApp.ts`). The server refuses to start when `WEB_DIR` holds no `index.html` file.
+Without `WEB_DIR` the server serves no pages. With it, the server looks up every path other than its own (`/sync`, `/mcp`, `/content`, `/folders` and `/files`) in the build. A missing path without a file extension, such as `/types/x`, is a page of the app and gets `index.html`, but only when the request accepts HTML, as a browser's does. A plain `curl` gets 404. Any other missing file gets 404 too (`apps/server/src/WebApp.ts`). The server refuses to start when `WEB_DIR` holds no `index.html` file.
 
 Open the web app at http://localhost:5173 with `pnpm dev`, or at http://127.0.0.1:8100 with `WEB_DIR`. The web app keeps the Knowledge Lake in the browser and syncs it through the server (see Data).
 
@@ -40,7 +40,7 @@ To use the development web app on another device, such as an iPhone, the Mac sha
 
 4. Open the address on the iPhone.
 
-The server still listens on `127.0.0.1` only: Tailscale passes the requests to Vite on the Mac, and Vite passes `/sync`, `/mcp` and `/content`, where files are downloaded, on to the server. `ALLOWED_HOST` makes the server and Vite accept requests for that one name (`apps/server/src/LocalOnly.ts`). There is no sign-in, so every device that reaches the address can read and change everything. `tailscale serve reset` stops sharing.
+The server still listens on `127.0.0.1` only: Tailscale passes the requests to Vite on the Mac, and Vite passes the server's own paths on to it: `/sync`, `/mcp`, `/content`, where files are downloaded, `/folders`, where a folder is added, and `/files`, where a file is uploaded. `ALLOWED_HOST` makes the server and Vite accept requests for that one name (`apps/server/src/LocalOnly.ts`). There is no sign-in, so every device that reaches the address can read and change everything. `tailscale serve reset` stops sharing.
 
 The device has to be online to open the app, because nothing keeps the page for offline use yet. Once it is open, it works offline and sends its changes when it is back online.
 
@@ -62,14 +62,14 @@ The data directory is `data/` at the repository root, which is gitignored. `DATA
 DATA_DIR=/tmp/demo-a pnpm dev
 ```
 
-**Files.** `WATCH_DIR` names a folder for the server to watch ([model.md](model.md), "Folder watch"); without it the server watches nothing. The bytes go to `blobs/` in the data directory, or to `BLOB_DIR`. Neither the data directory nor the blob store can be inside the watched folder. On a Mac, with both on one APFS volume, a file is taken in as a clone, which takes no room; elsewhere, as on Linux's ext4, it is a full copy, and the server's output says so once ([architecture.md](architecture.md), "Blob store").
+**Files.** The server watches the folders added in the web app: open `#folder` in the sidebar and press "Add folder" ([model.md](model.md), "Folder watch"). The bytes go to `blobs/` in the data directory, or to `BLOB_DIR`. Neither the data directory nor the blob store can be inside a watched folder: with the default data directory, `data/` in the repository, that rules out the repository and every folder above it. On a Mac, with both on one APFS volume, a file is taken in as a clone, which takes no room; elsewhere, as on Linux's ext4, it is a full copy, and the server's output says so once ([architecture.md](architecture.md), "Blob store").
 
 ```sh
 mkdir -p /tmp/demo-files && echo "# Notes" > /tmp/demo-files/notes.md
-DATA_DIR=/tmp/demo-a WATCH_DIR=/tmp/demo-files pnpm dev
+DATA_DIR=/tmp/demo-a pnpm dev
 ```
 
-The server's output says what each pass found, and the file is under `#file` in the web app, in the folder under `#folder`. The data directory also holds `watched-folders.json`, the server's list of which folder on the disk each folder of the Lake is ([deployment.md](deployment.md), "The watched folder"). Deleting the data directory deletes the list and the blob store in it too; the next start reads the watched folder again and records the folder and every file as new.
+Then add `/tmp/demo-files` in the web app. The server's output says what each pass found, and the file is under `#file` in the web app, in the folder under `#folder`. The data directory also holds `watched-folders.json`, the server's list of which folder on the disk each folder of the Lake is ([deployment.md](deployment.md), "The watched folders"), and which of them it was asked to watch. Deleting the data directory deletes the list and the blob store in it too: after the next start the server watches nothing, and a folder added again is recorded as new, with every file.
 
 To reset the server's data, stop the server and delete the data directory (`rm -r data`). The next start creates an empty sync history and an empty copy of the Lake; clear the site data of every browser that synced, as above.
 

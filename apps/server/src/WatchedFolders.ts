@@ -21,6 +21,12 @@
 // ignores case, in the case the directory has: a path a person wrote into the list by hand finds
 // its folder however it is spelled.
 //
+// The list also says which of the folders the server was asked in the web app to watch
+// (`asked`): the server watches those again when it starts (FolderWatches.ts).
+//
+// Several folders are watched at a time, and each pass reads and may write the list, so one
+// reader or writer has it at a time.
+//
 // Without the list every watched folder would be taken for a new one and all its files recorded
 // a second time. So a list that can't be read or written fails the pass, and so does a list
 // that doesn't name a folder the Lake has files in: one that is lost, damaged, or older than the
@@ -32,7 +38,7 @@ import type { Caller } from "@knowledge-os/lake/Caller"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import { Folders, type Lake } from "@knowledge-os/lake/operations"
 import * as Queries from "@knowledge-os/lake/queries"
-import { Context, Effect, Layer, Path, Schema } from "effect"
+import { Context, Effect, Layer, Path, Schema, Semaphore } from "effect"
 import * as fs from "node:fs/promises"
 import * as DataDir from "./DataDir.ts"
 import { attempt, Unreadable } from "./Unreadable.ts"
@@ -45,18 +51,24 @@ export const Watched = Schema.Struct({
   path: Schema.String,
   // Which directory it was then: its inode number and its creation time in nanoseconds, joined by
   // `@`. Null where the file system gives no creation time.
-  directory: Schema.NullOr(Schema.String)
+  directory: Schema.NullOr(Schema.String),
+  // Whether a person asked in the web app to watch it, and hasn't asked to stop. Left out of a
+  // list written before folders were added in the app: such a folder isn't watched until it is
+  // added there.
+  asked: Schema.optionalKey(Schema.Boolean)
 })
 export interface Watched extends Schema.Schema.Type<typeof Watched> {}
 
-// The folders in the order the server last watched them, the latest last.
+// The folders in the order they were last written here, the latest last: a folder is written
+// when the server first watches it, and when its path or its directory is another than the list
+// has. So of two that were at one path, the later one was there last.
 const List = Schema.fromJsonString(Schema.Struct({ folders: Schema.Array(Watched) }), { space: 2 })
 
 // A folder as it is on the disk now.
 export type Seen = Pick<Watched, "path" | "directory">
 
 // The folder among those the server has watched that the one seen now is, by rules 1 and 2
-// above; undefined for a new folder. `known` is in the order the folders were last watched: of
+// above; undefined for a new folder. `known` is in the order of the list: of
 // two that were at one path, the later one was there last.
 export const recognise = (known: ReadonlyArray<Watched>, seen: Seen): Watched | undefined =>
   (seen.directory === null ? undefined : known.find((folder) => folder.directory === seen.directory)) ??
@@ -66,6 +78,11 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
   // The ID of the Lake's object for the folder at `root`. A folder the server hasn't watched
   // before is recorded in the Lake first.
   readonly folderAt: (root: string) => Effect.Effect<string, Unreadable, Lake | LakeStore | Caller>
+  // The folders the server has watched, each with its real path now.
+  readonly list: Effect.Effect<ReadonlyArray<Watched>, Unreadable>
+  // Writes down whether a person asked to watch the folder. Fails for a folder the list
+  // doesn't name.
+  readonly setAsked: (folderId: string, asked: boolean) => Effect.Effect<void, Unreadable>
 }>()("knowledge-os/server/WatchedFolders") {
   // The list is kept in `file`.
   static readonly layer = (file: string) =>
@@ -73,6 +90,8 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
       WatchedFolders,
       Effect.gen(function*() {
         const path = yield* Path.Path
+        // One reader or writer of the list at a time.
+        const one = yield* Semaphore.make(1)
 
         const unusable = (how: string, code: string | null = null) =>
           new Unreadable({ code, reason: `The server's list of the folders it has watched, ${file}, ${how}.` })
@@ -120,6 +139,10 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
             return { path: actual, directory: stats.birthtimeNs === 0n ? null : `${stats.ino}@${stats.birthtimeNs}` }
           })
 
+        // The entries with the paths as the file system spells them now.
+        const spelled = (entries: ReadonlyArray<Watched>) =>
+          Effect.forEach(entries, (entry) => Effect.map(real(entry.path), (path): Watched => ({ ...entry, path })))
+
         const folderAt = Effect.fn("WatchedFolders.folderAt")(function*(root: string) {
           const store = yield* LakeStore
           const seen = yield* see(root)
@@ -149,14 +172,14 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
             )
           }
 
-          const known = yield* Effect.forEach(
-            kept,
-            (entry) => Effect.map(real(entry.path), (path): Watched => ({ ...entry, path }))
-          )
+          const known = yield* spelled(kept)
           const found = recognise(known, seen)
+          // Nothing to write: the list has the folder as it is now, and it is the last of those
+          // that were at its path. With several folders watched, passes take turns, so the last
+          // of the whole list is a different one each time.
           if (
-            found !== undefined && found === known.at(-1) && forgotten.length === 0 &&
-            found.path === seen.path && found.directory === seen.directory
+            found !== undefined && found === known.findLast((entry) => entry.path === seen.path) &&
+            forgotten.length === 0 && found.path === seen.path && found.directory === seen.directory
           ) {
             return found.folderId
           }
@@ -170,7 +193,7 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
                   "It is taken for the same folder, as one restored from a backup is."
               )
             }
-            yield* save([...others, { folderId: found.folderId, ...seen }])
+            yield* save([...others, { ...found, ...seen }])
             return found.folderId
           }
           // The list is written once before the Lake gets the folder: a list that can't be
@@ -186,9 +209,19 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
           const folder = yield* Folders.record({ name: path.basename(seen.path) }).pipe(Effect.orDie)
           yield* save([...others, { folderId: folder.id, ...seen }])
           return folder.id
-        })
+        }, one.withPermit)
 
-        return WatchedFolders.of({ folderAt })
+        const list = load.pipe(Effect.flatMap(spelled), one.withPermit)
+
+        const setAsked = Effect.fn("WatchedFolders.setAsked")(function*(folderId: string, asked: boolean) {
+          const listed = yield* load
+          if (!listed.some((entry) => entry.folderId === folderId)) {
+            return yield* unusable(`doesn't name the folder ${folderId}`)
+          }
+          yield* save(listed.map((entry) => entry.folderId === folderId ? { ...entry, asked } : entry))
+        }, one.withPermit)
+
+        return WatchedFolders.of({ folderAt, list, setAsked })
       })
     )
 

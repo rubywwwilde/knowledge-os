@@ -1,6 +1,8 @@
-// How a file's page writes a version's size and modification time, and where it gets the
-// version's bytes to download and to show (src/fileRows.tsx).
+// How a file's page writes a version's size and modification time, where it gets the version's
+// bytes to download and to show (src/fileRows.tsx), and how a file is uploaded
+// (src/uploadFile.tsx).
 import { lastName } from "@knowledge-os/lake/File"
+import { Predicate } from "effect"
 
 const units = ["kilobyte", "megabyte", "gigabyte", "terabyte"] as const
 
@@ -46,6 +48,23 @@ export const readText = async (contentId: string, size: number): Promise<{ text:
 // A file that was never in a folder has only its object's name.
 export const downloadName = (path: string | null, objectName: string): string =>
   path === null ? objectName : lastName(path)
+
+const notSent = "The file didn't reach the server. Check that the server is running and the file is still where you picked it."
+
+// Sends one file of this device to the server, which keeps its bytes and records it as a file of
+// the Lake (apps/server/src/Upload.ts). Answers with the new file's ID once the server has
+// recorded it; the file itself comes to this device by sync, as every change made on the server
+// does. The browser reads the file from the disk as it sends it, with its name and its
+// modification time. A failure is an error with its reason in words for the person.
+export const uploadFile = async (file: File): Promise<string> => {
+  const asked = new URLSearchParams({ name: file.name, modified: String(file.lastModified) })
+  const response = await fetch(`/files?${asked}`, { method: "POST", body: file }).catch(() => {
+    throw new Error(notSent)
+  })
+  const answer: unknown = await response.json().catch(() => undefined)
+  if (response.ok && Predicate.hasProperty(answer, "id") && Predicate.isString(answer.id)) return answer.id
+  throw new Error(Predicate.hasProperty(answer, "message") && Predicate.isString(answer.message) ? answer.message : notSent)
+}
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
 

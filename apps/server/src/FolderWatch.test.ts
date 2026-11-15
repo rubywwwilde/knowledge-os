@@ -57,6 +57,16 @@ const sameName = (name: string, other: string) => {
 // A name with two Unicode forms: `é` is one character in NFC and two in NFD.
 const cafe = "Café"
 
+// The watch on the folder at `directory`, running until the scope closes, as the server starts
+// it for a folder that was added (FolderWatches.ts): refused when the server's data is inside
+// the folder. A folder that isn't there keeps its path as given.
+const watching = Effect.fnUntraced(function*(directory: string, options?: FolderWatch.Options) {
+  const fs = yield* FileSystem.FileSystem
+  const root = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => directory))
+  yield* FolderWatch.refuseDataInside(root)
+  yield* Effect.forkScoped(FolderWatch.watch(root, options))
+})
+
 // A pass that takes every file as settled, however lately it changed: these tests write a file
 // and look at once.
 const pass = (root: string) => FolderWatch.pass(root, Duration.zero)
@@ -375,7 +385,7 @@ describe("The folder watch", () => {
       yield* pass(archive)
       const before = yield* files
 
-      // As when WATCH_DIR names another folder: the same path there is another file, and nothing
+      // Another folder: the same path there is another file, and nothing
       // of the first folder is gone or gets a version.
       const result = yield* pass(inbox)
       assert.deepStrictEqual(result, { inFolder: 1, recorded: 1, moved: 0, newVersions: 0, gone: 0, notRead: [], notSettled: [] })
@@ -389,10 +399,10 @@ describe("The folder watch", () => {
       )
 
       // Back at the first folder, and again at the second: each is the folder it was. The list
-      // keeps the folders in the order they were last watched.
+      // isn't written for it: the passes of two watched folders take turns.
       yield* unchanged(pass(inbox))
       yield* unchanged(pass(archive))
-      assert.deepStrictEqual((yield* listIn(list)).map((entry) => entry.folderId), [second, first])
+      assert.deepStrictEqual((yield* listIn(list)).map((entry) => entry.folderId), [first, second])
       yield* unchanged(pass(inbox))
       assert.deepStrictEqual((yield* listIn(list)).map((entry) => entry.folderId), [first, second])
     }))
@@ -531,7 +541,7 @@ describe("The folder watch", () => {
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       yield* write(root, "notes.md", "# Notes")
-      yield* Layer.build(FolderWatch.layer(root, { quiet: Duration.millis(50), settle: Duration.millis(100) }))
+      yield* watching(root, { quiet: Duration.millis(50), settle: Duration.millis(100) })
       yield* eventually(Effect.map(at("notes.md"), (file) => file !== undefined))
       const notes = yield* at("notes.md")
 
@@ -549,7 +559,7 @@ describe("The folder watch", () => {
       const blobs = yield* BlobStore
       const lines: Array<string> = []
       const log = Logger.layer([Logger.make((options) => lines.push(String(options.message)))])
-      yield* Layer.build(FolderWatch.layer(root, { quiet: Duration.millis(50), settle: Duration.millis(500) })).pipe(
+      yield* watching(root, { quiet: Duration.millis(50), settle: Duration.millis(500) }).pipe(
         Effect.provide(log)
       )
 
@@ -582,7 +592,7 @@ describe("The folder watch", () => {
       const settle = Duration.millis(400)
       const lines: Array<string> = []
       const log = Logger.layer([Logger.make((options) => lines.push(String(options.message)))])
-      yield* Layer.build(FolderWatch.layer(root, { quiet: Duration.millis(50), settle })).pipe(Effect.provide(log))
+      yield* watching(root, { quiet: Duration.millis(50), settle }).pipe(Effect.provide(log))
       // The pass at start is over: the folder is in the Lake.
       yield* eventually(Effect.map(folders, (all) => all.length === 1))
 
@@ -599,7 +609,7 @@ describe("The folder watch", () => {
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       yield* write(root, "report.docx", "a report")
-      yield* Layer.build(FolderWatch.layer(root, { quiet: Duration.millis(300), settle: Duration.millis(700) }))
+      yield* watching(root, { quiet: Duration.millis(300), settle: Duration.millis(700) })
       yield* eventually(Effect.map(at("report.docx"), (file) => file !== undefined))
       const report = yield* at("report.docx")
 
@@ -628,7 +638,7 @@ describe("The folder watch", () => {
       const log = Logger.layer([Logger.make((options) => lines.push(String(options.message)))])
       // The server's clock is an hour behind the one the file system stamps files with.
       const behind = hourBehind(yield* Clock.Clock)
-      yield* Layer.build(FolderWatch.layer(root, { quiet: Duration.millis(50), settle: Duration.millis(100) })).pipe(
+      yield* watching(root, { quiet: Duration.millis(50), settle: Duration.millis(100) }).pipe(
         Effect.provideService(Clock.Clock, behind),
         Effect.provide(log)
       )
@@ -646,10 +656,10 @@ describe("The folder watch", () => {
   withFolder("refuses to watch a folder that holds the blob store or the server's data", (root) =>
     Effect.gen(function*() {
       const inside = BlobStore.layer(`${root}/blobs`)
-      const blobsIn = yield* Effect.flip(Layer.build(FolderWatch.layer(root).pipe(Layer.provide(inside))))
+      const blobsIn = yield* Effect.flip(watching(root).pipe(Effect.provide(inside)))
       assert.include(String(blobsIn), "blob store is inside the watched folder")
 
-      const dataIn = yield* Layer.build(FolderWatch.layer(root)).pipe(
+      const dataIn = yield* watching(root).pipe(
         Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: `${root}/kept/data` }))),
         Effect.flip
       )
@@ -662,7 +672,7 @@ describe("The folder watch", () => {
     const fs = yield* FileSystem.FileSystem
     yield* fs.makeDirectory(`${parent}/${made}`)
     const inside = BlobStore.layer(`${parent}/${made}/blobs`)
-    const error = yield* Effect.flip(Layer.build(FolderWatch.layer(`${parent}/${watched}`).pipe(Layer.provide(inside))))
+    const error = yield* Effect.flip(watching(`${parent}/${watched}`).pipe(Effect.provide(inside)))
     return String(error)
   }, Effect.scoped)
 
@@ -686,16 +696,16 @@ describe("The folder watch", () => {
   )
 
   withFolder("starts when the watched folder isn't there, as on a disk that isn't plugged in", (parent) =>
-    // Nobody can say what a folder that isn't there holds, and that must not stop the server:
-    // the watch tries again every minute.
-    Layer.build(FolderWatch.layer(`${parent}/Unplugged`)).pipe(Effect.scoped))
+    // Nobody can say what a folder that isn't there holds, and that must not stop its watch,
+    // which tries again every minute.
+    watching(`${parent}/Unplugged`).pipe(Effect.scoped))
 
   withFolder("watches a folder that the blob store is beside, though its path starts with the folder's", (parent) =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       yield* fs.makeDirectory(`${parent}/Library`)
       const beside = BlobStore.layer(`${parent}/Library-blobs`)
-      yield* Layer.build(FolderWatch.layer(`${parent}/Library`).pipe(Layer.provide(beside)))
+      yield* watching(`${parent}/Library`).pipe(Effect.provide(beside))
     }).pipe(Effect.scoped))
 })
 

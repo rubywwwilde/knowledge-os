@@ -3,7 +3,9 @@
 // empty data directory on the worker's server port, which `vite preview` passes `/sync` on to.
 // Each test also gets a new browser context, so its browser copy of the Lake starts empty too:
 // a test sees only what it made. A test file about files turns the folder watch on with
-// `test.use({ watch: true })`: its server then watches an empty folder of the test's own.
+// `test.use({ watch: true })`: its server is then asked, as the web app asks it, to watch an
+// empty folder of the test's own. Every test also has a second folder, which its server watches
+// only once the test adds it in the app.
 import { expect, type Page, test as base } from "@playwright/test"
 import { type ChildProcess, spawn } from "node:child_process"
 import { once } from "node:events"
@@ -131,6 +133,9 @@ export interface Lake {
   readonly mcp: Mcp
   // The folder the server watches, empty at first. Only with `test.use({ watch: true })`.
   readonly folder: string
+  // A folder beside it, named `Archive` and empty at first, which the server doesn't watch until
+  // a test adds it in the app.
+  readonly archive: string
 }
 
 interface TestFixtures {
@@ -174,21 +179,32 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     const root = await mkdtemp(join(tmpdir(), "kos-e2e-"))
     const dataDir = join(root, "data")
     const folder = join(root, "folder")
+    const archive = join(root, "Archive")
     await mkdir(folder)
+    await mkdir(archive)
     const server = spawn("node", ["src/main.ts"], {
       cwd: serverDir,
-      env: childEnv({ PORT: String(ports.server), DATA_DIR: dataDir, ...(watch ? { WATCH_DIR: folder } : {}) }),
+      env: childEnv({ PORT: String(ports.server), DATA_DIR: dataDir }),
       stdio: "pipe"
     })
     const output = capture(server)
     try {
       await reachable(`http://127.0.0.1:${ports.server}/`, "the server", server)
+      if (watch) {
+        const asked = await fetch(`http://127.0.0.1:${ports.server}/folders`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ path: folder })
+        })
+        if (!asked.ok) throw new Error(`The server didn't take the folder to watch: ${await asked.text()}`)
+      }
       await use({
         mcp: mcpClient(`http://127.0.0.1:${ports.server}/mcp`),
         get folder() {
           if (!watch) throw new Error("This test's server watches no folder. Add test.use({ watch: true }).")
           return folder
-        }
+        },
+        archive
       })
     } finally {
       await stop(server)
