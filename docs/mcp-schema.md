@@ -4,7 +4,7 @@ An agent over MCP reads and changes the same Knowledge Lake as the web app, thro
 
 The endpoint and the Claude Code setup are in [development.md](development.md#connect-claude-code).
 
-When an agent connects, the server sends `instructions` in its `initialize` result: a short overview of how the tools fit together, written in `apps/server/src/Mcp.ts`. Each tool's own rules stay in its description, and the instructions say only what no single description can: where to start, how to find an existing property before creating one, and which tools create on every call. The field is optional in MCP, so whether the model sees it is up to the client; Claude Code puts it in the model's context.
+When an agent connects, the server sends `instructions` in its `initialize` result: a short overview of how the tools fit together, written in `apps/server/src/Mcp.ts`. Each tool's own rules stay in its description, and the instructions say only what no single description can: where to start, how to find an existing record or property before creating one, and which tools create on every call. The field is optional in MCP, so whether the model sees it is up to the client; Claude Code puts it in the model's context.
 
 ## A concrete example
 
@@ -12,9 +12,10 @@ To record that Frank Herbert wrote *Dune*, an agent makes separate calls:
 
 1. `list_types` to find the IDs of `#books` and `#people`, or `create_type` for each one that is missing.
 2. `create_property` with `{"id": "<books ID>", "name": "Author", "valueKind": "objects", "expectedTypeId": "<people ID>"}`. Every book now shows *Author*, and its partner *Author of* will show on the people who are values of it.
-3. `create_object` with `{"name": "Dune", "typeId": "<books ID>"}`, and the same for Frank Herbert in `#people`.
-4. `add_value` with `{"id": "<Dune ID>", "propertyId": "<Author ID>", "value": {"objectId": "<Frank Herbert ID>"}}`.
-5. `get_object` on *Dune* to check the result.
+3. `list_objects` with `{"typeId": "<books ID>"}` to look for a record of *Dune*, and with the ID of `#people` for a record of Frank Herbert. A record with the same name may stand for another thing, so `get_object` on it shows whether it is the one meant.
+4. `create_object` with `{"name": "Dune", "typeId": "<books ID>"}` if the Lake has no record of *Dune*, and the same for Frank Herbert in `#people`.
+5. `add_value` with `{"id": "<Dune ID>", "propertyId": "<Author ID>", "value": {"objectId": "<Frank Herbert ID>"}}`.
+6. `get_object` on *Dune* to check the result.
 
 Tools take IDs, never names. Names may repeat; an ID identifies exactly one object.
 
@@ -86,7 +87,7 @@ Every event an MCP call commits records the channel `mcp`, the client's name as 
 
 The tool hints say which tools only read, which only add, and which change nothing more when repeated. The read tools, `read_file` among them, change nothing. `add_property`, `rename`, `set_type`, `remove_value`, `set_text`, `trash` and `restore` can be repeated safely: renaming to the current name, or setting the words a text has, commits nothing. `replace_value` isn't marked so: after it, the old relation is in the trash, and a second call is refused. Nor is `add_value`: adding an object, a number or a date the property already has where it stands commits nothing, but a text is new on every call.
 
-`create_object`, `create_type` and `create_property` make a new object each time, and so does `add_value` with a text. After an unclear result, read with `list_objects`, `list_types` or `get_properties` before creating again.
+`create_object`, `create_type` and `create_property` make a new object each time, and so does `add_value` with a text. So an agent looks before it creates: `list_objects` for a record of the same thing, `list_types` for the type, `get_properties` for the property. Each thing has at most one record ([model.md](model.md), under Object), nothing refuses a second one, and no tool merges two. After an unclear result, read the same way before creating again.
 
 ## Current limits
 

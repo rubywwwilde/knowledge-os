@@ -132,7 +132,9 @@ const GetObject = Tool.make("get_object", {
 
 const ListObjects = Tool.make("list_objects", {
   description: "List the objects of a type and of its subtypes, in creation order, leaving out the trash. " +
-    `Without a type, lists every individual object (${SystemTypeId.thing}).`,
+    `Without a type, lists every individual object (${SystemTypeId.thing}). ` +
+    "To look for the record of a thing before creating one, list the type the record would have and compare " +
+    "names, then read a candidate's values with get_object.",
   parameters: Schema.Struct({ typeId: Schema.optionalKey(Id(`The type's ID. Defaults to ${SystemTypeId.thing}.`)) }),
   success: Schema.Struct({ objects: Schema.Array(ObjectView) }),
   failure: Refusal
@@ -140,7 +142,7 @@ const ListObjects = Tool.make("list_objects", {
 
 const ListTypes = Tool.make("list_types", {
   description: "List every type, built-in ones included, with its direct supertype, leaving out the trash. " +
-    `Individual objects such as books and people have ${SystemTypeId.thing} or a type under it. ` +
+    `The records of individual things such as books and people have ${SystemTypeId.thing} or a type under it. ` +
     "IDs starting with system: are built in and can't be changed.",
   parameters: Tool.EmptyParams,
   success: Schema.Struct({ types: Schema.Array(ObjectView) }),
@@ -162,8 +164,10 @@ const Format = Schema.Literals([SystemTypeId.plaintext, SystemTypeId.markdown, S
 })
 
 const CreateObject = Tool.make("create_object", {
-  description: "Create an individual object, such as a book or a person. Names may repeat, so check with " +
-    "list_objects before creating again after an unclear result. " +
+  description: "Create an individual object: the record of one thing, such as a book or a person. Each thing has " +
+    "at most one record, so look for it with list_objects first, and create one only when there is none. A record " +
+    "with the same name may stand for another thing, so the name alone doesn't decide. Nothing checks this: names " +
+    "may repeat, a second record of the same thing is not refused, and no tool merges two records. " +
     `With ${SystemTypeId.text} or a type under it, such as notes, the object is a text, a document whose words the ` +
     "Lake keeps, such as a note: it needs a formatId, its words start empty, and set_text writes them. An object is " +
     "a text only from its creation. To give an object a title or a description, add a text as a value with " +
@@ -495,16 +499,21 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
 // What an agent gets on connecting, before any tool: how the tools fit together. Claude Code
 // puts it in the model's context. Each tool's own rules stay in its description, so this
 // says only what no single description can: where to start, how to find an existing
-// property across types, and which calls create on every call. An agent that has only the
+// record, or an existing property across types, and which calls create on every call. An agent that has only the
 // address is pointed here by the front page and apps/web/public/llms.txt.
 export const instructions = [
-  "Knowledge OS is a personal knowledge base. These tools read and change its Knowledge Lake: individual objects " +
-  "such as books and people, the types that class them, and properties, whose values are other objects such as " +
-  "people, numbers, dates and texts. The owner's web app changes the same Lake through the same operations, so the " +
-  "owner sees every change you make.",
+  "Knowledge OS is a personal knowledge base. These tools read and change its Knowledge Lake: records of " +
+  "individual things such as books and people, the types that class them, and properties, whose values are other " +
+  "objects such as people, numbers, dates and texts. The books and people themselves are in the world, not in the " +
+  "Lake. The owner's web app changes the same Lake through the same operations, so the owner sees every change " +
+  "you make.",
   "",
   "- Tools find everything by ID, never by name, and names can repeat. Read the IDs you need before you change " +
   "anything: start with list_types, then list_objects and get_properties for the types you work with.",
+  "- Each thing in the world has at most one record in the Lake. Before create_object, look for a record of the " +
+  "same thing: list_objects with the type the record would have. A record with the same name may stand for " +
+  "another thing, so the name alone doesn't decide: read its values with get_object. Use the record that exists " +
+  "rather than make a second. Nothing checks this: a second record is not refused, and no tool merges two records.",
   "- A property recorded on a type shows on every object of the type, and one property can be recorded on " +
   "several types. Before create_property, look for a property with the name you need: get_properties for the " +
   `type, list_objects with typeId ${SystemTypeId.property} for every property. Record one that exists with ` +
@@ -517,7 +526,7 @@ export const instructions = [
   "gives a file's bytes. Only the server records files and their bytes: no tool creates a file or changes its " +
   "bytes, though rename, set_type and trash work on a file as on any object.",
   "- create_object, create_type and create_property make something new on every call, and so does add_value with " +
-  "a text. After an unclear result, read before creating again.",
+  "a text. So look before you create, and after an unclear result, read before creating again.",
   "- A refused call changes nothing, and its message names what was wrong."
 ].join("\n")
 

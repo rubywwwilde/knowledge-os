@@ -1,6 +1,6 @@
 # Knowledge OS
 
-> A personal knowledge base of typed objects: individual objects such as books and people, the types that class them, and properties whose values link them. People use the web app at this address. AI agents use the MCP tools at `/mcp` on the same address.
+> A personal knowledge base of typed objects: records of individual things such as books and people, the types that class them, and properties whose values link them. The books and people themselves are in the world, and each has at most one record. People use the web app at this address. AI agents use the MCP tools at `/mcp` on the same address.
 
 ## Connecting over MCP
 

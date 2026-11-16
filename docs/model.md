@@ -81,7 +81,8 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 **Object.** An object is anything the Knowledge Lake keeps: a record of a book or a person, a type, a relation class, a property, a relation, a number, a date or a text. Two objects are the same object exactly when they have the same ID, so an object stays the same object when it is renamed or edited.
 
-- Each thing in the world has at most one record in the Lake. Two records stand for two things until it turns out they stand for one; then they are merged into one. *Open question:* how a merge works: which ID remains, and how the other ID still finds the record.
+- Each thing in the world has at most one record in the Lake. The app can't check this and refuses nothing: names may repeat (see Name), and a record with the same name may stand for another thing. So whoever creates a record, a person, an agent or a quarry, looks for a record of the same thing first.
+- Two records stand for two things until it turns out they stand for one; then they are merged into one. *For now* there is no merge operation, so two records of one thing stay two. This merge is not the merge of two devices' offline changes in [events.md](events.md). *Open question:* how a merge works: which ID remains, and how the other ID still finds the record.
 
 - Every object has one or more types, kept in order. These are its direct types: through the supertypes of `#books`, *Dune* is also an element of `#resources`, `#thing` and `#object`. An object always keeps at least one type.
 - *For now*, the web app shows an object's types but doesn't offer adding a second one. Changing the type on an object's page replaces it. Reordering an object's types isn't offered yet.
