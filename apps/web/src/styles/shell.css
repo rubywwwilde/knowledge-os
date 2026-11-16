@@ -483,6 +483,12 @@
     padding: 36px 56px 96px;
     overflow-wrap: anywhere;
   }
+  /* For now a type's page (src/pages.tsx, `TypePage`), known by its header, takes the pane's
+     whole width, so a table of many columns, such as #file's, fits without scrolling sideways.
+     Every other page keeps the column above. */
+  .kos-page:has(> .kos-type-head) {
+    max-width: none;
+  }
   /* A name cut to its box with an ellipsis, where breaking it would break the row. */
   .kos-truncate {
     min-width: 0;
@@ -1032,7 +1038,7 @@
     }
   }
   /* Fixed columns, at the widths the table gives them, so a long name or parent can't push the
-     others off the page: names and parents are cut with an ellipsis instead. The last column
+     others off the page: names and parents are cut with an ellipsis instead. The name column
      takes what is left of the page's width (src/dataTable.tsx). */
   .kos-grid {
     table-layout: fixed;

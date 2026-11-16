@@ -51,11 +51,13 @@ const KEY_STEP = 16
 // hover reaches the table's right edge.
 const END_WIDTH = 44
 
-// A column's width in the table. The last column that shows takes the page's width that the
-// columns leave, so a name isn't cut with an ellipsis while there is room for it, as in `#file`'s
-// table, which has the name only. Narrowing that column below its share then shows no change.
+// A column's width in the table. The first column, which names the row and is never hidden,
+// takes the page's width that the other columns leave, so a name isn't cut with an ellipsis
+// while there is room for it, whatever columns follow it, as in `#file`'s table. Every other
+// column keeps its own width. Narrowing the name column below its share then shows no change;
+// once the columns are wider than the page, it has its own width too.
 const colWidth = <Data extends RowData>(data: DataTable<Data>, id: string, index: number): string | undefined =>
-  index === data.columnIds().length - 1 ? undefined : `${data.table.getColumn(id)?.getSize() ?? MIN_WIDTH}px`
+  index === 0 ? undefined : `${data.table.getColumn(id)?.getSize() ?? MIN_WIDTH}px`
 
 export interface ColumnSpec<Data> {
   readonly id: string

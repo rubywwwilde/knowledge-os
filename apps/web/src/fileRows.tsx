@@ -170,8 +170,9 @@ function Row(props: { readonly icon: typeof FileIcon; readonly name: string; rea
 
 // The file's folder, as a value that is an object is shown in the sheet (ValueItem in
 // src/fields.tsx): its tile opens the folder's page. A folder in the trash says so, and its tile
-// opens nothing, because its page isn't shown. The name is plain text here.
-function FolderValue(props: { readonly folder: LakeObject }): JSX.Element {
+// opens nothing, because its page isn't shown. The name is plain text here. `#file`'s table shows
+// it too (src/fileColumns.tsx).
+export function FolderValue(props: { readonly folder: LakeObject }): JSX.Element {
   const type = () => {
     const typeId = shownTypeOf(props.folder.typeIds)
     return typeId === undefined ? undefined : typeById(typeId)

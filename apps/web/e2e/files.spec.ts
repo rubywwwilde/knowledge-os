@@ -61,6 +61,32 @@ test("a file in the watched folder has a page with its path and version, and dow
   expect(await download()).toEqual({ name, bytes })
 })
 
+// For now these columns aren't properties (MAR-204 makes them so).
+test("#file's table shows each file's folder, path, size, media type and modification time, and sorts by size as a number", async ({ lake, open, page }) => {
+  await mkdir(join(lake.folder, "notes"))
+  await writeFile(join(lake.folder, "notes", "plan.md"), "# Plan\n")
+  await writeFile(join(lake.folder, "big.txt"), "x".repeat(2000))
+  const fileRow = (name: string) => page.getByRole("row").filter({ has: page.getByRole("link", { name: `Open ${name}`, exact: true }) })
+
+  await open("/")
+  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await expect(fileRow("big.txt")).toBeVisible(afterAPass)
+  await expect(page.getByRole("columnheader")).toHaveText(["Name", "Folder", "Path", "Size", "Media type", "Modified", ""])
+  // The name cell holds the name's field, whose value isn't its text; the last cell ends the row.
+  await expect(fileRow("plan.md").getByRole("cell")).toHaveText(["", "folder", "notes/plan.md", "7 bytes", "text/markdown", /\d/, ""])
+  await expect(fileRow("big.txt").getByRole("cell")).toHaveText(["", "folder", "big.txt", "2 kB", "text/plain", /\d/, ""])
+  await expect(fileRow("big.txt").getByRole("link", { name: "Open folder", exact: true })).toBeVisible()
+
+  // As text, "2 kB" would come before "7 bytes".
+  await page.getByRole("button", { name: "Size, column menu" }).click()
+  await page.getByRole("menuitem", { name: "Sort ascending" }).click()
+  const paths = page.getByRole("cell").filter({ hasText: /^(notes\/plan\.md|big\.txt)$/ })
+  await expect(paths).toHaveText(["notes/plan.md", "big.txt"])
+  await page.getByRole("button", { name: "Size, column menu" }).click()
+  await page.getByRole("menuitem", { name: "Sort descending" }).click()
+  await expect(paths).toHaveText(["big.txt", "notes/plan.md"])
+})
+
 test("a file's page shows a picture, shows an HTML file as its source without running it, and only offers a file it can't show", async ({ lake, open, page }) => {
   // A PNG of one pixel.
   const png = Buffer.from(
@@ -93,8 +119,9 @@ test("a file's page shows a picture, shows an HTML file as its source without ru
 })
 
 test("a long file name shows whole in #file's table while the page has room for it", async ({ lake, open, page }) => {
-  // Wider than the name column's own width, narrower than the page. `#file`'s table has the name
-  // only, so the name column is the last and takes the page's width.
+  // Wider than the name column's own width, narrower than the page. All of `#file`'s columns are
+  // wider than this window together, so the test hides all but Size: the page then has room, and
+  // the name column takes it though Size comes after it.
   const name = "Notes from the meeting about the folder import, with every question asked.md"
   await writeFile(join(lake.folder, name), "# Notes")
 
@@ -102,6 +129,11 @@ test("a long file name shows whole in #file's table while the page has room for 
   await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
   const tile = page.getByRole("link", { name: `Open ${name}`, exact: true })
   await expect(tile).toBeVisible(afterAPass)
+  for (const column of ["Folder", "Path", "Media type", "Modified"]) {
+    await page.getByRole("button", { name: `${column}, column menu` }).click()
+    await page.getByRole("menuitem", { name: "Hide" }).click()
+  }
+  await expect(page.getByRole("columnheader")).toHaveText(["Name", "Size", ""])
   const shown = page.getByRole("row").filter({ has: tile }).locator("input, .kos-ref-name")
   await expect.poll(() => shown.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
 })

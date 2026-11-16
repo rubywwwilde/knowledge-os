@@ -10,6 +10,7 @@ import { createMemo, For, type JSX, Show } from "solid-js"
 import { AddFolder } from "./addFolder.tsx"
 import { NewRow } from "./commands/object/index.ts"
 import { type ColumnSpec, createDataTable, DataTableView, focusFromCell, RowCells } from "./dataTable.tsx"
+import { FileCell, fileColumns, isFileColumn } from "./fileColumns.tsx"
 import { FieldValues, TypeProperties } from "./fields.tsx"
 import { live } from "./lake/live.ts"
 import { kindIcon } from "./typeMarks.tsx"
@@ -181,6 +182,7 @@ function TypeTitle(props: { readonly type: Type }) {
 // The objects of the type and of its subtypes, in creation order until a column sorts them, as
 // every table does (src/dataTable.tsx). The columns are the object's name, then the fields the
 // type gives its elements, as Settings lists them; a field only some objects have isn't a column.
+// `#file`'s table has, after the name, what the Lake keeps about each file (src/fileColumns.tsx).
 // A field's cell edits its values as the object's page does. "+ New object" adds an unsaved row
 // with the cursor in it; naming the row creates the object with this type, and Escape or an
 // empty name takes the row away (docs/model.md, "Inline editing"). In `#text` or a type under it
@@ -197,7 +199,11 @@ function ObjectList(props: { readonly type: Type; readonly descendants: Readonly
   const data = createDataTable<LakeObject>({
     rows: objects,
     rowId: (object) => object.id,
-    columns: () => [nameColumn, ...fields().map((field) => fieldColumn(field.id, field.name))]
+    columns: () => [
+      nameColumn,
+      ...(isFileType(props.type) ? fileColumns : []),
+      ...fields().map((field) => fieldColumn(field.id, field.name))
+    ]
   })
   const adding = () => newObjectOpen(props.type.id)
   const line = screenElement(keys.newObjectLine(props.type.id))
@@ -304,7 +310,11 @@ function ObjectRow(props: { readonly id: string; readonly columns: () => Readonl
       <RowCells
         columns={props.columns}
         cell={(id) =>
-          id === NAME_COLUMN ? <ObjectNameCell id={props.id} /> : (
+          id === NAME_COLUMN
+            ? <ObjectNameCell id={props.id} />
+            : isFileColumn(id)
+            ? <FileCell objectId={props.id} columnId={id} />
+            : (
             <td class="kos-values-cell">
               <div class="kos-cell-values">
                 <FieldValues place="cell" objectId={props.id} propertyId={id} entry={() => entry(id)} />
