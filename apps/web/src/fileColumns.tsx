@@ -28,6 +28,9 @@ const PREFIX = "file:"
 
 export const isFileColumn = (columnId: string): boolean => columnId.startsWith(PREFIX)
 
+// The Folder column, which a folder's page hides at first (src/folderFiles.tsx).
+export const FOLDER_COLUMN = `${PREFIX}folder`
+
 interface FileColumn {
   readonly spec: ColumnSpec<LakeObject>
   readonly cell: (facts: FileFacts) => JSX.Element

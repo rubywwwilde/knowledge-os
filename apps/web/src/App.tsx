@@ -3,7 +3,7 @@ import { Layout } from "./Layout.tsx"
 import { LibraryPage, PropertiesTab, TypesTab } from "./library.tsx"
 import { ObjectPage } from "./objectPage.tsx"
 import { LakePage, NotFoundPage, TypeObjectsTab, TypePage, TypeSettingsTab } from "./pages.tsx"
-import { LIBRARY_PATH, LIBRARY_TYPES_PATH } from "./paths.ts"
+import { LIBRARY_PATH, LIBRARY_TYPES_PATH, OBJECT_TABS } from "./paths.ts"
 import { createTheme, ThemeProvider } from "./theme.ts"
 
 // Replaces the address in the history, so Back skips the redirect.
@@ -34,7 +34,9 @@ export function App() {
         <Route path="/" component={TypeObjectsTab} />
         <Route path="/settings" component={TypeSettingsTab} />
       </Route>
-      <Route path="/objects/:id" component={ObjectPage} />
+      {/* One route for both tabs of a folder's files, so the page stays as it is when the tab
+          changes: a name being edited keeps its draft and focus. */}
+      <Route path="/objects/:id/:tab?" matchFilters={{ tab: OBJECT_TABS }} component={ObjectPage} />
       <Route path="*" component={NotFoundPage} />
     </Router>
   )

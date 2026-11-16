@@ -1,10 +1,10 @@
 // Folders: a folder on the server's disk is added in the app, and its files show (docs/model.md,
 // "Folder" and "Folder watch").
-import { mkdir, realpath, writeFile } from "node:fs/promises"
+import { mkdir, realpath, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "./fixtures.ts"
-import { sidebar } from "./steps.ts"
+import { openObject, reload, sidebar } from "./steps.ts"
 
 // A pass of the folder watch records a file once nothing has written to it for 5 seconds.
 const afterAPass = { timeout: 20_000 }
@@ -86,5 +86,68 @@ test.describe("with a folder watched already", () => {
     await expect(page.getByRole("link", { name: /^Open (folder|Archive)$/ })).toHaveCount(2)
     await fileType(page).click()
     await expect(page.getByRole("link", { name: "Open a.md", exact: true })).toHaveCount(2, afterAPass)
+  })
+
+  // For now the files are found by their placement, and the tree is built from their paths: its
+  // subfolders aren't objects (MAR-166, MAR-204).
+  test("a folder's page lists its files in a table and as a tree, each tab with its address, without a file gone from it", async ({ lake, open, page }) => {
+    await mkdir(join(lake.folder, "notes", "2026"), { recursive: true })
+    await writeFile(join(lake.folder, "notes", "2026", "plan.md"), "# Plan")
+    await writeFile(join(lake.folder, "notes", "old.md"), "old")
+    await writeFile(join(lake.folder, "top.md"), "top")
+
+    await open("/")
+    await fileType(page).click()
+    await expect(page.getByRole("link", { name: /^Open (plan|old|top)\.md$/ })).toHaveCount(3, afterAPass)
+    await folderType(page).click()
+    await openObject(page, "folder")
+    const files = page.getByRole("region", { name: "Files", exact: true })
+    const tabs = files.getByRole("navigation", { name: "Files of folder", exact: true })
+    const tableTab = tabs.getByRole("link", { name: /^Table/ })
+    const treeTab = tabs.getByRole("link", { name: "Tree", exact: true })
+    const paths = files.getByRole("cell").filter({ hasText: /\.md$/ })
+    const tree = files.getByRole("list").first()
+
+    // The table first, with #file's columns but Folder, which is this folder in every row and
+    // starts hidden.
+    await expect(tableTab).toHaveAttribute("aria-current", "page")
+    await expect(tableTab).toHaveText(/^Table\s*3$/)
+    await expect(files.getByRole("columnheader")).toHaveText(["Name", "Path", "Size", "Media type", "Modified", ""])
+    await files.getByRole("button", { name: "Path, column menu" }).click()
+    await page.getByRole("menuitem", { name: "Sort ascending" }).click()
+    await expect(paths).toHaveText(["notes/2026/plan.md", "notes/old.md", "top.md"])
+    await expect(files.getByRole("button", { name: "Upload file" })).toHaveCount(0)
+
+    // The tree, at its own address, which a reload keeps. The first level: the subfolder,
+    // collapsed, then the file. A subfolder opens no page.
+    await treeTab.click()
+    await expect(page).toHaveURL(/\/tree$/)
+    await reload(page)
+    await expect(treeTab).toHaveAttribute("aria-current", "page")
+    const notes = tree.getByRole("button", { name: /^notes, / })
+    await expect(notes).toHaveAccessibleName("notes, 2 files")
+    await expect(notes).toHaveAttribute("aria-expanded", "false")
+    await expect(tree.getByRole("link")).toHaveText(["top.md"])
+    await notes.focus()
+    await page.keyboard.press("Enter")
+    await expect(notes).toHaveAttribute("aria-expanded", "true")
+    await expect(tree.getByRole("button", { name: "2026, 1 file", exact: true })).toHaveAttribute("aria-expanded", "false")
+    await expect(tree.getByRole("link")).toHaveText(["old.md", "top.md"])
+
+    // Deleted in the folder: it leaves the tree and the table, and the counts follow.
+    await rm(join(lake.folder, "notes", "old.md"))
+    await expect(tree.getByRole("link")).toHaveText(["top.md"], afterAPass)
+    await expect(notes).toHaveAccessibleName("notes, 1 file")
+    await tableTab.click()
+    await expect(tableTab).toHaveText(/^Table\s*2$/)
+    await expect(paths).toHaveCount(2)
+    await expect(paths.filter({ hasText: "old.md" })).toHaveCount(0)
+
+    // Back to the tree: the subfolder opened before is still open.
+    await treeTab.click()
+    await expect(notes).toHaveAttribute("aria-expanded", "true")
+    await tree.getByRole("button", { name: "2026, 1 file", exact: true }).click()
+    await tree.getByRole("link", { name: "plan.md", exact: true }).click()
+    await expect(page.getByLabel("Name", { exact: true })).toHaveValue("plan.md")
   })
 })

@@ -18,6 +18,7 @@ import { editsInLine, nameEdit, nameOf, objectById, shownTypeOf, type ValueKind,
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { LIBRARY_TYPES_PATH, objectPath, typePath, typeSettingsPath } from "./paths.ts"
 import { subtypesOf, typeById, types } from "./schema.ts"
+import { Tab, Tabs } from "./tabs.tsx"
 import { dispatch } from "./screen/CommandBus.ts"
 import { screenElement } from "./screen/element.ts"
 import { keys } from "./screen/keys.ts"
@@ -111,23 +112,10 @@ export function TypePage(props: RouteSectionProps) {
                 </Show>
               </div>
             </Show>
-            <nav aria-label={`#${type().name}`} class="kos-segments kos-tabs">
-              <A href={typePath(type().id)} end class="kos-segment kos-tab" activeClass="kos-segment-on" inactiveClass="">
-                <List size={15} aria-hidden="true" />
-                Objects
-                <span class="kos-count">{live(Queries.elementsOf, type().id).length}</span>
-              </A>
-              <A
-                href={typeSettingsPath(type().id)}
-                end
-                class="kos-segment kos-tab"
-                activeClass="kos-segment-on"
-                inactiveClass=""
-              >
-                <Settings size={15} aria-hidden="true" />
-                Settings
-              </A>
-            </nav>
+            <Tabs label={`#${type().name}`}>
+              <Tab href={typePath(type().id)} icon={List} label="Objects" count={live(Queries.elementsOf, type().id).length} />
+              <Tab href={typeSettingsPath(type().id)} icon={Settings} label="Settings" />
+            </Tabs>
             {props.children}
           </>
         )
@@ -192,13 +180,27 @@ function TypeTitle(props: { readonly type: Type }) {
 // (docs/model.md, "File" and "Folder"). `#folder` has "+ Add folder" in its place, which has the
 // server watch one more folder (src/addFolder.tsx). `#file` has "Upload file" there, which sends
 // one file of this device to the server (src/uploadFile.tsx).
-function ObjectList(props: { readonly type: Type; readonly descendants: ReadonlyArray<Type> }): JSX.Element {
+//
+// With `only`, the table lists those of the type's objects alone, as a folder's page lists its
+// files in `#file`'s table (src/folderFiles.tsx): with their own caption and empty line, without
+// "Upload file", and with the `hidden` columns hidden at first.
+export function ObjectList(props: {
+  readonly type: Type
+  readonly descendants: ReadonlyArray<Type>
+  readonly only?: {
+    readonly rows: () => ReadonlyArray<LakeObject>
+    readonly caption: string
+    readonly empty: string
+    readonly hidden: ReadonlyArray<string>
+  }
+}): JSX.Element {
   // A memo, so the rows stay subscribed: TanStack reads them outside Solid's tracking.
-  const objects = createMemo(() => live(Queries.elementsOf, props.type.id))
+  const objects = createMemo(() => props.only?.rows() ?? live(Queries.elementsOf, props.type.id))
   const fields = () => live(Queries.fieldsOf, props.type.id)
   const data = createDataTable<LakeObject>({
     rows: objects,
     rowId: (object) => object.id,
+    hidden: props.only?.hidden,
     columns: () => [
       nameColumn,
       ...(isFileType(props.type) ? fileColumns : []),
@@ -208,7 +210,9 @@ function ObjectList(props: { readonly type: Type; readonly descendants: Readonly
   const adding = () => newObjectOpen(props.type.id)
   const line = screenElement(keys.newObjectLine(props.type.id))
   const empty = (): JSX.Element =>
-    isFileType(props.type)
+    props.only !== undefined
+      ? props.only.empty
+      : isFileType(props.type)
       ? (
         <>
           No files yet. <A href={typePath(SystemTypeId.folder)}>Add a folder</A>, and its files show here, or upload a file.
@@ -218,7 +222,7 @@ function ObjectList(props: { readonly type: Type; readonly descendants: Readonly
       ? "No folders yet. Add one, and the server keeps its files here."
       : "No objects yet."
   return (
-    <DataTableView data={data} caption={`Objects of #${props.type.name}`} class="kos-object-grid">
+    <DataTableView data={data} caption={props.only?.caption ?? `Objects of #${props.type.name}`} class="kos-object-grid">
       <For each={data.rowIds()}>{(id) => <ObjectRow id={id} columns={data.columnIds} />}</For>
       <Show when={data.rowIds().length === 0 && !adding()}>
         <tr>
@@ -240,7 +244,7 @@ function ObjectList(props: { readonly type: Type; readonly descendants: Readonly
           </td>
         </tr>
       </Show>
-      <Show when={isFileType(props.type)}>
+      <Show when={isFileType(props.type) && props.only === undefined}>
         <tr class="kos-new-row">
           <td colSpan={data.span()}>
             <UploadFile />

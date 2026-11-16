@@ -84,11 +84,13 @@ const sameIds = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
 export type DataTable<Data extends RowData> = ReturnType<typeof createDataTable<Data>>
 
 // `rows` are the top-level rows; `subRows`, when given, the rows under each, sorted within it.
+// The `hidden` columns start hidden; the columns menu shows them.
 export const createDataTable = <Data extends RowData>(options: {
   readonly rows: () => ReadonlyArray<Data>
   readonly columns: () => ReadonlyArray<ColumnSpec<Data>>
   readonly rowId: (row: Data) => string
   readonly subRows?: (row: Data) => ReadonlyArray<Data>
+  readonly hidden?: ReadonlyArray<string> | undefined
 }) => {
   const specs = createMemo(() => new Map(options.columns().map((spec) => [spec.id, spec])))
   const columns = createMemo(() =>
@@ -114,7 +116,8 @@ export const createDataTable = <Data extends RowData>(options: {
     getRowId: (row) => options.rowId(row),
     ...(options.subRows === undefined ? {} : { getSubRows: options.subRows }),
     columnResizeMode: "onChange",
-    enableMultiSort: false
+    enableMultiSort: false,
+    initialState: { columnVisibility: Object.fromEntries((options.hidden ?? []).map((id) => [id, false])) }
   })
   // The IDs of the columns that show, in order. Equal lists are the same list, so the cells of a
   // row aren't drawn again when a column is resized or the rows are sorted.

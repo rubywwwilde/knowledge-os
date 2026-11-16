@@ -20,4 +20,18 @@ export const typeIdInPath = (pathname: string): string | undefined =>
 
 export const objectPath = (id: string): string => `/objects/${id}`
 
-export const objectIdInPath = (pathname: string): string | undefined => /^\/objects\/([^/]+)\/?$/.exec(pathname)?.[1]
+// A folder's page lists its files in a table; its Tree tab, the one other tab of an object's
+// page, has its own address (src/folderFiles.tsx). The route takes no other tab name.
+export const OBJECT_TABS = ["tree"]
+export const folderTreePath = (id: string): string => `/objects/${id}/tree`
+
+export const objectIdInPath = (pathname: string): string | undefined =>
+  /^\/objects\/([^/]+)(?:\/tree)?\/?$/.exec(pathname)?.[1]
+
+// The page a path shows: the path itself, without the tab of a folder's files, which is under the
+// page's sheet. Opening that tab is no new page, so it doesn't bring the page to its top
+// (src/Layout.tsx).
+export const pageOfPath = (pathname: string): string => {
+  const id = objectIdInPath(pathname)
+  return id === undefined ? pathname : objectPath(id)
+}

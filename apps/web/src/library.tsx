@@ -1,8 +1,8 @@
 // The Library: the page where the schema is kept, with a tab for types and a tab for properties.
 // Each tab has its own address (src/paths.ts), and the tabs are links drawn as the sidebar's
-// section switcher draws its segments.
+// section switcher draws its segments (src/tabs.tsx).
 import type { Type, TypeId } from "./schema.ts"
-import { A, type RouteSectionProps } from "@solidjs/router"
+import type { RouteSectionProps } from "@solidjs/router"
 import { ChevronRight, CornerLeftUp, Hash, List, Plus } from "lucide-solid"
 import { createMemo, For, onCleanup, Show } from "solid-js"
 import { NewType } from "./commands/library/index.ts"
@@ -10,6 +10,7 @@ import { type ColumnSpec, createDataTable, DataTableView, focusFromCell, RowCell
 import { LIBRARY_PROPERTIES_PATH, LIBRARY_TYPES_PATH, typePath } from "./paths.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { subtypesOf, typeById, types } from "./schema.ts"
+import { Tab, Tabs } from "./tabs.tsx"
 import { dispatch } from "./screen/CommandBus.ts"
 import { screenElement } from "./screen/element.ts"
 import { keys } from "./screen/keys.ts"
@@ -23,17 +24,10 @@ export function LibraryPage(props: RouteSectionProps) {
     <>
       <h1 class="kos-title">Library</h1>
       <p class="kos-lede">Types and properties give objects their structure.</p>
-      <nav aria-label="Library" class="kos-segments kos-tabs">
-        <A href={LIBRARY_TYPES_PATH} end class="kos-segment kos-tab" activeClass="kos-segment-on" inactiveClass="">
-          <Hash size={15} aria-hidden="true" />
-          Types
-          <span class="kos-count">{types().length}</span>
-        </A>
-        <A href={LIBRARY_PROPERTIES_PATH} end class="kos-segment kos-tab" activeClass="kos-segment-on" inactiveClass="">
-          <List size={15} aria-hidden="true" />
-          Properties
-        </A>
-      </nav>
+      <Tabs label="Library">
+        <Tab href={LIBRARY_TYPES_PATH} icon={Hash} label="Types" count={types().length} />
+        <Tab href={LIBRARY_PROPERTIES_PATH} icon={List} label="Properties" />
+      </Tabs>
       {props.children}
     </>
   )

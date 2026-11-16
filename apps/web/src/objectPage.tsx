@@ -3,7 +3,8 @@
 // in a field of several lines that keeps their line breaks (docs/model.md, "Text"). A file's page
 // has, as the first rows of that sheet, where the file is and its current version there, and
 // under the sheet a section with its content, to download and to look at (src/fileRows.tsx;
-// docs/model.md, "File"). A folder's page is as any object's (docs/model.md, "Folder").
+// docs/model.md, "File"). A folder's page has, under the sheet, its files, in a table
+// or as a tree, each a tab with its own address (src/folderFiles.tsx; docs/model.md, "Folder").
 import { recordedTypeIds, SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { A, useParams } from "@solidjs/router"
 import { ChevronDown } from "lucide-solid"
@@ -14,6 +15,7 @@ import { createInlineText, InlineText, InlineTextArea, InlineTextError } from ".
 import * as Queries from "@knowledge-os/lake/queries"
 import { live } from "./lake/live.ts"
 import { FileContent, FileRows } from "./fileRows.tsx"
+import { FolderFiles } from "./folderFiles.tsx"
 import { isText, nameOf, objectById, shownTypeOf } from "./objects.ts"
 import { typeById } from "./schema.ts"
 import { dispatch } from "./screen/CommandBus.ts"
@@ -87,6 +89,7 @@ function ObjectView(props: { readonly id: string }): JSX.Element {
         facts={<FileRows id={props.id} />}
       />
       <FileContent id={props.id} name={object()?.name ?? ""} />
+      <FolderFiles id={props.id} />
     </>
   )
 }
