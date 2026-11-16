@@ -51,6 +51,12 @@ const KEY_STEP = 16
 // hover reaches the table's right edge.
 const END_WIDTH = 44
 
+// A column's width in the table. The last column that shows takes the page's width that the
+// columns leave, so a name isn't cut with an ellipsis while there is room for it, as in `#file`'s
+// table, which has the name only. Narrowing that column below its share then shows no change.
+const colWidth = <Data extends RowData>(data: DataTable<Data>, id: string, index: number): string | undefined =>
+  index === data.columnIds().length - 1 ? undefined : `${data.table.getColumn(id)?.getSize() ?? MIN_WIDTH}px`
+
 export interface ColumnSpec<Data> {
   readonly id: string
   readonly label: string
@@ -145,9 +151,9 @@ export function DataTableView<Data extends RowData>(props: {
         <caption class="sr-only">{props.caption}</caption>
         <colgroup>
           <For each={props.data.columnIds()}>
-            {(id) => <col style={{ width: `${table().getColumn(id)?.getSize() ?? MIN_WIDTH}px` }} />}
+            {(id, index) => <col style={{ width: colWidth(props.data, id, index()) }} />}
           </For>
-          <col />
+          <col style={{ width: `${END_WIDTH}px` }} />
         </colgroup>
         <thead>
           <tr>

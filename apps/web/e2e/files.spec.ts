@@ -92,6 +92,41 @@ test("a file's page shows a picture, shows an HTML file as its source without ru
   await expect(body).toContainText("This kind of file isn't shown here.")
 })
 
+test("a long file name shows whole in #file's table while the page has room for it", async ({ lake, open, page }) => {
+  // Wider than the name column's own width, narrower than the page. `#file`'s table has the name
+  // only, so the name column is the last and takes the page's width.
+  const name = "Notes from the meeting about the folder import, with every question asked.md"
+  await writeFile(join(lake.folder, name), "# Notes")
+
+  await open("/")
+  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  const tile = page.getByRole("link", { name: `Open ${name}`, exact: true })
+  await expect(tile).toBeVisible(afterAPass)
+  const shown = page.getByRole("row").filter({ has: tile }).locator("input, .kos-ref-name")
+  await expect.poll(() => shown.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+})
+
+test("a file opened from far down #file's table opens at the top of its page", async ({ lake, open, page }) => {
+  // Enough rows to scroll the low window below.
+  const names = Array.from({ length: 20 }, (_, index) => `note ${String(index).padStart(2, "0")}.md`)
+  await Promise.all(names.map((name) => writeFile(join(lake.folder, name), "# Note")))
+  // A window lower than a file's page, so the browser can't bring the page to its top by having
+  // it end above the place the table was scrolled to.
+  await page.setViewportSize({ width: 1280, height: 400 })
+
+  await open("/")
+  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await expect(page.getByRole("link", { name: /^Open note \d\d\.md$/ })).toHaveCount(names.length, afterAPass)
+  // The pages scroll in the main pane (src/Layout.tsx).
+  const scrolled = () => page.locator(".kos-scroll").evaluate((element) => element.scrollTop)
+  const last = page.getByRole("link", { name: /^Open note \d\d\.md$/ }).last()
+  await last.scrollIntoViewIfNeeded()
+  expect(await scrolled()).toBeGreaterThan(0)
+  await last.click()
+  await expect(page.getByRole("link", { name: "Download" })).toBeVisible()
+  expect(await scrolled()).toBe(0)
+})
+
 test("a file named in Finder is found by its name typed on a keyboard", async ({ lake, open, page }) => {
   // Finder writes "Ё" and "й" as a letter and a combining mark (NFD); a keyboard types each as
   // one code point.

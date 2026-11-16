@@ -6,7 +6,7 @@
 import type { TypeId } from "./schema.ts"
 import { A, type RouteSectionProps, useLocation } from "@solidjs/router"
 import { Brain, ChevronRight, LibraryBig, Pickaxe, X } from "lucide-solid"
-import { For, type JSX, Match, Show, Switch } from "solid-js"
+import { createEffect, For, type JSX, Match, on, Show, Switch } from "solid-js"
 import { DismissAlert } from "./commands/screen/index.ts"
 import { lakeFailure, lakeInMemory, lakeReady, lakeReceiving, lakeStopped } from "./lake/runtime.ts"
 import { nameOf, objectById, shownTypeOf } from "./objects.ts"
@@ -150,7 +150,13 @@ function Breadcrumb() {
   )
 }
 
+// The pages scroll inside the main pane, not the window, so the browser doesn't bring a page to
+// its top. Each new page starts at its top here: a file opened from far down a long list of
+// files would otherwise open scrolled past its name.
 export function Layout(props: RouteSectionProps) {
+  const location = useLocation()
+  let scroller: HTMLDivElement | undefined
+  createEffect(on(() => location.pathname, () => scroller?.scrollTo(0, 0), { defer: true }))
   return (
     <div class="kos-shell">
       <nav aria-label="Sidebar" class="kos-pane kos-side">
@@ -181,7 +187,7 @@ export function Layout(props: RouteSectionProps) {
         <header class="kos-bar">
           <Breadcrumb />
         </header>
-        <div class="kos-scroll">
+        <div class="kos-scroll" ref={scroller}>
           <main class="kos-page">
             <LakeGate>{props.children}</LakeGate>
           </main>

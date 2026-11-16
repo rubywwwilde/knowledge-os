@@ -1032,8 +1032,8 @@
     }
   }
   /* Fixed columns, at the widths the table gives them, so a long name or parent can't push the
-     others off the page: names and parents are cut with an ellipsis instead. The space after
-     the last column takes what is left. */
+     others off the page: names and parents are cut with an ellipsis instead. The last column
+     takes what is left of the page's width (src/dataTable.tsx). */
   .kos-grid {
     table-layout: fixed;
   }
