@@ -5,8 +5,9 @@ import { Effect } from "effect"
 import { LakeStore } from "./LakeStore.ts"
 import { Objects, Properties, Types } from "./operations/index.ts"
 import * as Queries from "./queries/index.ts"
+import { events } from "./Schema.ts"
 import { SystemPropertyId, SystemTypeId } from "./SystemObjects.ts"
-import { inMemory } from "./testing.ts"
+import { commit, inMemory, remote } from "./testing.ts"
 
 const run = <Args extends ReadonlyArray<Queries.Argument>, A>(query: Queries.Query<Args, A>, ...args: Args) =>
   LakeStore.use((store) => Effect.sync(() => store.run(query, ...args)))
@@ -52,4 +53,28 @@ describe("Queries", () => {
       assert.deepStrictEqual(yield* run(Queries.expectedTypesOf, property.id), [groups.id])
       assert.deepStrictEqual(yield* run(Queries.expectedTypesOf, dune.id), [])
     })))
+
+  // A folder of some tens of thousands of files makes that many objects of `#file`. SQLite takes
+  // at most 32,766 values in one statement (Read.ts, `inParts`). The objects arrive as another
+  // device's events, a thousand to a commit, since an operation for each would take minutes.
+  it.live("elementsOf lists a type's objects when there are more of them than one statement takes values", () =>
+    inMemory(Effect.gen(function*() {
+      const count = 33_000
+      const books = yield* Types.create({ name: "books" })
+      const ids = Array.from({ length: count }, (_, i) => `book-${String(i).padStart(5, "0")}`)
+      for (let from = 0; from < count; from += 1000) {
+        yield* commit(
+          ...ids.slice(from, from + 1000).map((id, i) =>
+            events.objectCreated({ id, typeId: books.id, name: id, ...remote(from + i) })
+          )
+        )
+      }
+      const listed = yield* run(Queries.elementsOf, books.id)
+      assert.strictEqual(listed.length, count)
+      // In creation order, each with its type.
+      assert.deepStrictEqual(listed.slice(0, 2).map((book) => book.id), ids.slice(0, 2))
+      assert.deepStrictEqual(listed.at(-1)?.typeIds, [books.id])
+      // The objects under `#thing` include them all, as the pickers read them.
+      assert.isAtLeast((yield* run(Queries.elementsOf, SystemTypeId.thing)).length, count)
+    })), 60_000)
 })

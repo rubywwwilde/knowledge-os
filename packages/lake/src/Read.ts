@@ -122,6 +122,25 @@ const linkedInPlace0Query = `SELECT e0."objectId" AS "objectId", e0."order" AS "
   WHERE e1."objectId" = $objectId AND e1.place = 1`
 const LinkedRows = Schema.Array(Schema.Struct({ objectId: Schema.String, order: Schema.String, relationId: Schema.String }))
 
+// SQLite takes at most 32,766 values in one statement, and a read of the rows `IN` a list gives
+// each value of the list one. A type can have more objects than that, as `#file` has once a
+// folder of some tens of thousands of files is watched. So no read here names a list in a
+// statement itself: it asks through `inParts`, which asks for the list a part at a time and gives
+// every row found, in no order. A value named twice is asked for once.
+const MOST_VALUES = 30_000
+
+const inParts = <Value, Row>(
+  values: Iterable<Value>,
+  ask: (part: ReadonlyArray<Value>) => ReadonlyArray<Row>
+): Array<Row> => {
+  const distinct = [...new Set(values)]
+  const rows: Array<Row> = []
+  for (let from = 0; from < distinct.length; from += MOST_VALUES) {
+    for (const row of ask(distinct.slice(from, from + MOST_VALUES))) rows.push(row)
+  }
+  return rows
+}
+
 // An object with a name, as a list of names shows it.
 export interface Named {
   readonly id: string
@@ -138,10 +157,12 @@ export const makeRead = (store: Store) => {
     if (rows.length === 0) return []
     const typeRows = new Map<string, Array<ObjectTypeRow>>()
     const ids = rows.map((object) => object.id)
-    for (const row of store.query(objectTypes.where("objectId", "IN", ids))) {
+    for (const row of inParts(ids, (part) => store.query(objectTypes.where("objectId", "IN", part)))) {
       typeRows.set(row.objectId, [...(typeRows.get(row.objectId) ?? []), row])
     }
-    const textOf = new Map(store.query(texts.where("id", "IN", ids)).map((row) => [row.id, row.text]))
+    const textOf = new Map(
+      inParts(ids, (part) => store.query(texts.where("id", "IN", part))).map((row) => [row.id, row.text])
+    )
     return rows.map((row) => ({ ...row, typeIds: liveTypes(typeRows.get(row.id) ?? []), text: textOf.get(row.id) ?? null }))
   }
 
@@ -160,7 +181,9 @@ export const makeRead = (store: Store) => {
   }
 
   const findAll = (ids: Iterable<string>): Map<string, LakeObject> =>
-    new Map(withTypes(store.query(objects.where("id", "IN", [...new Set(ids)]))).map((object) => [object.id, object]))
+    new Map(
+      withTypes(inParts(ids, (part) => store.query(objects.where("id", "IN", part)))).map((object) => [object.id, object])
+    )
 
   // The IDs of the objects in place 0 linked to `objectId` (see `linkedInPlace0Query`), in order.
   const linkedInPlace0 = (relationClassId: string, objectId: string): Array<string> =>
@@ -281,12 +304,9 @@ export const makeRead = (store: Store) => {
   // Every folder, in the trash or not, in no order.
   const folders = (): Array<LakeObject> =>
     withTypes(
-      store.query(
-        objects.where(
-          "id",
-          "IN",
-          store.query(objectTypes.select("objectId").where({ typeId: SystemTypeId.folder, removed: false }))
-        )
+      inParts(
+        store.query(objectTypes.select("objectId").where({ typeId: SystemTypeId.folder, removed: false })),
+        (part) => store.query(objects.where("id", "IN", part))
       )
     )
 
@@ -301,7 +321,7 @@ export const makeRead = (store: Store) => {
   const placeOf = (propertyId: string) => store.query(places.where({ propertyId }).first())
 
   const endsOf = (relationIds: ReadonlyArray<string>) =>
-    store.query(relationEnds.where("relationId", "IN", [...relationIds]))
+    inParts(relationIds, (part) => store.query(relationEnds.where("relationId", "IN", part)))
 
   // The relations among `relationIds` that show as values, each with its
   // relation class. A relation in the trash, or of a relation class in the
@@ -447,7 +467,10 @@ export const makeRead = (store: Store) => {
   const thingTypes = (): Array<TypeRow> => {
     const ids = [...directSupertypes().keys()]
       .filter((id) => !isSystemObject(id) && (isThingType(id) || isTextType(id)))
-    return store.query(objects.select("id", "name", "supertypeId", "trashed", "createdAt").where("id", "IN", ids))
+    return inParts(
+      ids,
+      (part) => store.query(objects.select("id", "name", "supertypeId", "trashed", "createdAt").where("id", "IN", part))
+    )
       .filter((type) => !type.trashed)
       .sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id))
       .map((type) => ({ id: type.id, name: type.name, supertypeId: type.supertypeId }))
@@ -458,7 +481,10 @@ export const makeRead = (store: Store) => {
   // them all.
   const propertyNames = (): Array<Named> => {
     const ids = store.query(objectTypes.select("objectId").where({ typeId: SystemTypeId.property, removed: false }))
-    return store.query(objects.select("id", "name", "trashed", "createdAt").where("id", "IN", ids))
+    return inParts(
+      ids,
+      (part) => store.query(objects.select("id", "name", "trashed", "createdAt").where("id", "IN", part))
+    )
       .filter((property) => !property.trashed && !isSystemObject(property.id))
       .sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id))
       .map((property) => ({ id: property.id, name: property.name }))
@@ -481,8 +507,8 @@ export const makeRead = (store: Store) => {
       below.add(next)
       pending.push(...(subtypes.get(next) ?? []))
     }
-    const ids = store.query(objectTypes.where("typeId", "IN", [...below])).map((row) => row.objectId)
-    return withTypes(store.query(objects.where("id", "IN", [...new Set(ids)])))
+    const ids = inParts(below, (part) => store.query(objectTypes.where("typeId", "IN", part))).map((row) => row.objectId)
+    return withTypes(inParts(ids, (part) => store.query(objects.where("id", "IN", part))))
       .filter((object) => object.typeIds.some((id) => below.has(id)))
   }
 
