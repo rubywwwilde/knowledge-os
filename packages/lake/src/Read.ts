@@ -122,9 +122,11 @@ const linkedInPlace0Query = `SELECT e0."objectId" AS "objectId", e0."order" AS "
   WHERE e1."objectId" = $objectId AND e1.place = 1`
 const LinkedRows = Schema.Array(Schema.Struct({ objectId: Schema.String, order: Schema.String, relationId: Schema.String }))
 
-// SQLite takes at most 32,766 values in one statement, and a read of the rows `IN` a list gives
-// each value of the list one. A type can have more objects than that, as `#file` has once a
-// folder of some tens of thousands of files is watched. So no read here names a list in a
+// SQLite, as LiveStore builds it for the browser and for Node, binds at most 32,766 values in one
+// statement (its default `SQLITE_MAX_VARIABLE_NUMBER`; check it again when LiveStore is upgraded),
+// and a read of the rows `IN` a list binds one value for each item of the list. A type can have
+// more objects than that, as `#file` has once a folder of some tens of thousands of files is
+// watched. So no read here names a list in a
 // statement itself: it asks through `inParts`, which asks for the list a part at a time and gives
 // every row found, in no order. A value named twice is asked for once.
 const MOST_VALUES = 30_000
