@@ -118,7 +118,11 @@ The speed check is apart from the tests, since timings on shared machines say li
 pnpm -F @knowledge-os/web perf
 ```
 
-It prints each check's main-thread work and its time from the key to the paint, and fails when a run's work goes over 16 ms or what the key shows misses the next frame. `PROFILE=/tmp/run.cpuprofile` writes the last run's CPU profile for Chrome's DevTools; `TASKS=1` prints the main thread's tasks of each run. The protocol and the results so far are in [architecture.md](architecture.md#the-speed-check).
+It runs every check in `apps/web/e2e/perf/`; to run one, name its file, as in `pnpm -F @knowledge-os/web perf tables`.
+
+The key checks (`typePicker.perf.ts`) print each run's main-thread work and its time from the key to the paint, and fail when a run's work goes over 16 ms or what the key shows misses the next frame. `PROFILE=/tmp/run.cpuprofile` writes the last run's CPU profile for Chrome's DevTools; `TASKS=1` prints the main thread's tasks of each run. The protocol and the results so far are in [architecture.md](architecture.md#the-speed-check).
+
+The check of a long table (`tables.perf.ts`) records 10,000 files and 1,000 more, which takes several minutes. It prints the time to the first rows of a folder's page and of `#file`'s page and the main thread's long tasks; when it fails is in its protocol. `PROFILE=/tmp/run.cpuprofile` writes a CPU profile of the time the 1,000 more files arrive. Its protocol and results are in [architecture.md](architecture.md#the-speed-of-a-long-table).
 
 A second check measures whether a change to the Lake takes longer once the Lake holds 10,000 files; `FILES` sets another number:
 
@@ -129,3 +133,30 @@ pnpm -F @knowledge-os/lake perf
 It prints the time of a rename in an empty Lake and with the files, and how long recording the files took, and fails when the rename takes more than twice as long with them. Its protocol and results are in [architecture.md](architecture.md#the-speed-of-a-change).
 
 CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs `pnpm install --frozen-lockfile`, `pnpm check`, `pnpm test` and `pnpm build` on every push to `main` and every pull request, on the oldest Node major that `engines.node` in `package.json` allows.
+
+## Checking a change in the running app
+
+Passing tests is not the same as the app working: the end-to-end tests run the production build with a few made-up objects, while the app is developed with `pnpm dev` and used with a Lake of any size. A change can pass every test and still fail there. A table once passed them all and showed no rows under `pnpm dev`, whose hot reload wraps every component in a way the build doesn't. So before a change to what runs is committed, someone who didn't write it uses the app the way its user will ([AGENTS.md](../AGENTS.md), "Before a commit"). This is how to start a copy for that.
+
+**On a copy of the data.** Never run a check on someone's own data directory. Copy it while no server is using it, since a copy taken while the server writes to its SQLite files can be inconsistent. When the person's server is running, ask them to stop it for the copy: whoever checks doesn't stop someone else's server. A blob store set with `BLOB_DIR` outside the data directory isn't in the copy: copy it too and give the copy's server its path, or the copy shows no file's bytes. The copy keeps `watched-folders.json`, so the copy's server watches the same folders on the disk. It only reads them, and what it records goes into the copy, but a check that isn't about the folder watch can empty that file's list first. On a Mac, `cp -c` makes a clone that takes no room, which matters for a data directory of many gigabytes; elsewhere leave out `-c`, which means something else in GNU `cp`:
+
+```sh
+mkdir -p /tmp/check
+cp -cR <data directory> /tmp/check/data
+```
+
+**On free ports,** so nothing already running is touched. Start the server and the web app from the worktree that holds the change, each in its own terminal:
+
+```sh
+cd apps/server && DATA_DIR=/tmp/check/data PORT=8120 node src/main.ts
+cd apps/web && PORT=8120 pnpm exec vite --port 5180 --strictPort
+```
+
+This is `pnpm dev` on the copy, except that the server doesn't restart when a file changes. To check the built app as an installed copy runs it, build it and start the server with `WEB_DIR` instead (Start and restart, above).
+
+**In a real browser.** Drive the installed Chrome with the web app's Playwright, loaded from `apps/web` (`createRequire("<repository>/apps/web/package.json")("@playwright/test")`, `channel: "chrome"`), with a persistent profile in a temporary directory.
+
+- A new address is a new origin, so the browser first pulls the whole history from the server. For a Lake of tens of thousands of files that takes many minutes. Stay on one page until what it counts stops changing: a reload during the first pull can stop it (MAR-137). Keep the profile and the port for the next check, and the browser has the history already.
+- Listen to `pageerror` and console errors from the first load.
+- Measure what the change is about: the time until the rows show, the main thread's long tasks (a `PerformanceObserver` for `longtask`), whether a scroll or a key answers. Say which browser, machine and data each number is from.
+- Take a screenshot of each page checked, and look at it.

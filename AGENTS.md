@@ -22,6 +22,19 @@ Our approach to VCS is trunk-based. All work goes to `main`. When the human appr
 
 A release is a version tag on a commit of `main` (e.g. `v0.1.0`) plus a GitHub Release, created only when the human asks: `gh release create v0.1.0 --generate-notes`.
 
+# Before a commit
+
+No change is committed without a review and a check, each done by a separate agent that didn't write the change:
+
+- The **review** reads the whole change against what it is for and the rules of this repository, and finds what is wrong in the code. It is done by two reviewers on different models where two can run, since one model's blind spots are not another's.
+- The **check** runs the app as the person will use it, on a copy of their kind of data at their size, and confirms in a real browser that it does what they asked. How to start a copy of the app for it is in `docs/development.md`, "Checking a change in the running app".
+
+Each gets the request in the person's own words, not the opinion of the agent that wrote the change. An agent with skills named `review` and `check` uses them for this.
+
+Passing `pnpm check` and `pnpm test` is part of the review, not a check: the tests run on the built app with small made-up data, and a change can pass them and still fail in the app people run.
+
+Any change made after the review or the check, a fix included, goes through both again. Ask the human to approve a commit only once both pass, and tell them what each found. A change that alters nothing that runs, such as docs or instruction files, needs the review alone.
+
 # What the repository holds
 
 The repository describes Knowledge OS and how anyone can develop, run and install it, never one particular machine, whether that machine runs the app or is someone's development machine. So docs, code comments, tests and commit messages contain no machine names or addresses, user names, paths that exist only on that machine, other services on it, how it is secured, or anyone's decisions about their own setup. Use placeholders such as `knowledge.example.com`, keep those facts on the machine itself, and if a request asks for them in the repository, write the general version and say what you left out.

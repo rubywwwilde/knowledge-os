@@ -88,6 +88,34 @@ test.describe("with a folder watched already", () => {
     await expect(page.getByRole("link", { name: "Open a.md", exact: true })).toHaveCount(2, afterAPass)
   })
 
+  // A folder's Table tab is the table of objects, so it draws only the rows near the screen too
+  // (src/dataTable.tsx), and the last file is reached by scrolling.
+  test("a folder's Table tab with many files draws only some of them, and reaches the last", async ({ lake, open, page }) => {
+    test.setTimeout(90_000)
+    const count = 150
+    const name = (i: number) => `f${String(i).padStart(3, "0")}.md`
+    for (let i = 0; i < count; i++) await writeFile(join(lake.folder, name(i)), `file ${i}`)
+    await open("/")
+    await folderType(page).click()
+    await openObject(page, "folder")
+    const files = page.getByRole("region", { name: "Files", exact: true })
+    await expect(files.getByRole("link", { name: /^Table/ })).toHaveText(new RegExp(`^Table\\s*${count}$`), { timeout: 30_000 })
+    const table = files.getByRole("table")
+    // The header and every file, for a screen reader.
+    await expect(table).toHaveAttribute("aria-rowcount", String(count + 1))
+    const drawn = await table.getByRole("link", { name: /^Open f\d{3}\.md$/ }).count()
+    expect(drawn).toBeGreaterThan(0)
+    expect(drawn).toBeLessThan(count)
+    // Scrolled to the end, the last row is drawn and on the screen. The page is scrolled again
+    // until it is, as the table grows to the measured heights of the rows it draws on the way.
+    const last = table.locator(`tr[aria-rowindex="${count + 1}"]`)
+    await expect(async () => {
+      await page.locator(".kos-scroll").evaluate((scroll) => scroll.scrollTo(0, scroll.scrollHeight))
+      await expect(last).toBeInViewport({ timeout: 1_000 })
+    }).toPass({ timeout: 15_000 })
+    await expect(last.getByRole("link", { name: /^Open f\d{3}\.md$/ })).toBeVisible()
+  })
+
   // For now the files are found by their placement, and the tree is built from their paths: its
   // subfolders aren't objects (MAR-166, MAR-204).
   test("a folder's page lists its files in a table and as a tree, each tab with its address, without a file gone from it", async ({ lake, open, page }) => {

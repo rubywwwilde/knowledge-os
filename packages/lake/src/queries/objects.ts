@@ -1,5 +1,5 @@
 // Objects and their values.
-import type { LakeObject, ObjectValues } from "../Read.ts"
+import type { LakeObject, ObjectValues, Value } from "../Read.ts"
 import { query } from "./query.ts"
 
 export const object = query("object", (read, id: string): LakeObject | undefined => read.find(id))
@@ -17,6 +17,15 @@ export const valuesOf = query("valuesOf", (read, id: string): ObjectValues | und
   const found = read.find(id)
   return found === undefined ? undefined : read.valuesOf(found)
 })
+
+// One property's values on every object that has some, each object's in order: what `valuesOf`
+// gives in that property's field, on all of them at once, as a table sorting by the property
+// reads them. An object without values isn't listed.
+export const valuesOfPropertyOnAll = query(
+  "valuesOfPropertyOnAll",
+  (read, propertyId: string): ReadonlyArray<{ readonly id: string; readonly values: ReadonlyArray<Value> }> =>
+    [...read.valuesOfPropertyOnAll(propertyId)].map(([id, values]) => ({ id, values }))
+)
 
 // The objects of a type and of its subtypes, trash left out, in creation order. Relations only
 // for `#relation` or a type under it. Empty for what isn't a type.

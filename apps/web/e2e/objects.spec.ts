@@ -1,6 +1,6 @@
 // Types and objects: creating, naming and renaming them, refusals, and what a reload keeps.
 import { expect, test } from "./fixtures.ts"
-import { createObject, createType, openObject, openType, reload, sidebar } from "./steps.ts"
+import { createObject, createType, literals, openObject, openType, reload, sidebar } from "./steps.ts"
 
 test("a type made in the Library shows in the sidebar and has its own page", async ({ open, page }) => {
   await open("/")
@@ -191,4 +191,110 @@ test("a note is made as an object of a type under #text, and its page takes its 
   await expect(type.getByRole("option", { name: "#books" })).toHaveCount(1)
   await expect(type.getByRole("option", { name: "#notes" })).toHaveCount(0)
   await expect(type.getByRole("option", { name: "#text" })).toHaveCount(0)
+})
+
+// A long table draws only the rows near the screen (src/dataTable.tsx, MAR-178), and a person
+// sees no difference: the end of the table is reached by scrolling, a name being edited keeps its
+// focus and draft while its row is scrolled away, a sort orders every row, drawn or not, and a
+// row on the screen that a rename sorts elsewhere stays on the screen, and a refused value keeps
+// its text and message while its row is scrolled away.
+test("a long table draws only some of its rows, reaches its last row, and keeps a focused name", async ({ lake, open, page }) => {
+  test.setTimeout(120_000)
+  const count = 150
+  const books = await lake.mcp.call("create_type", { name: "books" })
+  const { property: pages } = await lake.mcp.call("create_property", { id: books.id, name: "Pages", valueKind: "numbers" })
+  let fewest: { id: string; relationId: string } | undefined
+  for (let i = 0; i < count; i++) {
+    const book = await lake.mcp.call("create_object", { name: `book ${String(i).padStart(3, "0")}`, typeId: books.id })
+    // The last book has the fewest pages. One book has three values, so its row is taller.
+    for (const number of i === 7 ? ["143", "1000", "2000"] : [String(count - i)]) {
+      const added = await lake.mcp.call("add_value", { id: book.id, propertyId: pages.propertyId, value: { number } })
+      if (i === count - 1) fewest = { id: book.id, relationId: added.relationId }
+    }
+  }
+  await open("/")
+  await sidebar(page).getByRole("link", { name: "books", exact: true }).click()
+  // The header, every book and "+ New object", for a screen reader.
+  const table = page.getByRole("table", { name: "Objects of #books" })
+  await expect(table).toHaveAttribute("aria-rowcount", String(count + 2), { timeout: 30_000 })
+  await expect(page.getByRole("link", { name: "Open book 000", exact: true })).toBeVisible()
+  const drawn = await page.getByRole("link", { name: /^Open book / }).count()
+  expect(drawn).toBeGreaterThan(0)
+  expect(drawn).toBeLessThan(count)
+
+  // A row in the middle, whose rows above and below come and go as the page scrolls past them.
+  await page.mouse.move(640, 400)
+  await page.mouse.wheel(0, 2600)
+  const middle = page.getByLabel("Name of book 070", { exact: true })
+  await expect(middle).toBeInViewport()
+  await middle.fill("draft of book 070")
+  const keepsItsDraft = async () => {
+    await expect(middle).toBeFocused()
+    await expect(middle).toHaveValue("draft of book 070")
+    await expect(middle).not.toBeInViewport()
+  }
+  // Scrolled up to the first row: the row is still in the page, with its draft and focus.
+  await page.mouse.wheel(0, -100_000)
+  await expect(page.getByRole("link", { name: "Open book 000", exact: true })).toBeInViewport()
+  await keepsItsDraft()
+  // And down to the last.
+  await page.getByRole("button", { name: "New object" }).scrollIntoViewIfNeeded()
+  const last = page.getByRole("link", { name: `Open book ${count - 1}`, exact: true })
+  await expect(last).toBeInViewport()
+  await expect(page.getByRole("row").filter({ has: last })).toHaveAttribute("aria-rowindex", String(count + 1))
+  await keepsItsDraft()
+  // Nothing was saved meanwhile: the draft saves once Enter is pressed.
+  const names = async () => (await lake.mcp.call("list_objects", { typeId: books.id })).objects.map((book: { name: string }) => book.name)
+  expect(await names()).toContain("book 070")
+  expect(await names()).not.toContain("draft of book 070")
+  await page.keyboard.press("Enter")
+  await expect(page.getByLabel("Name of draft of book 070", { exact: true })).toHaveValue("draft of book 070")
+  await expect.poll(names).toContain("draft of book 070")
+
+  // Sorted by Pages, the book drawn last before is first now.
+  await page.getByRole("button", { name: "Pages, column menu" }).click()
+  await page.getByRole("menuitem", { name: "Sort ascending" }).click()
+  await expect(page.getByRole("row").nth(1).getByRole("link", { name: `Open book ${count - 1}`, exact: true })).toBeVisible()
+  await expect(page.getByRole("row").nth(1)).toHaveAttribute("aria-rowindex", "2")
+  // A value changed while the column sorts sorts the rows anew: without its pages, the book goes
+  // last, and the one with the fewest pages now is first.
+  if (fewest === undefined) throw new Error("The last book got no value")
+  await lake.mcp.call("remove_value", { id: fewest.id, relationId: fewest.relationId })
+  await expect(page.getByRole("row").nth(1).getByRole("link", { name: `Open book ${count - 2}`, exact: true })).toBeVisible()
+
+  // Sorted by Name, a name on the screen renamed with Enter sorts its row to the top, and the page
+  // follows it there, with the field still focused.
+  await page.getByRole("button", { name: "Name, column menu" }).click()
+  await page.getByRole("menuitem", { name: "Sort ascending" }).click()
+  await page.mouse.wheel(0, 2600)
+  await expect(page.getByRole("link", { name: "Open book 000", exact: true })).not.toBeInViewport()
+  // The book in the middle of the screen.
+  const label = await page.evaluate(() =>
+    document.elementFromPoint(640, 400)?.closest("tr")?.querySelector("input")?.getAttribute("aria-label")
+  )
+  if (label === null || label === undefined) throw new Error("No row in the middle of the screen")
+  const renamed = page.getByLabel(label, { exact: true })
+  await expect(renamed).toBeInViewport()
+  await renamed.fill("a book")
+  await page.keyboard.press("Enter")
+  const moved = page.getByLabel("Name of a book", { exact: true })
+  await expect(page.getByRole("row").nth(1).getByRole("link", { name: "Open a book", exact: true })).toHaveCount(1)
+  await expect(moved).toBeFocused()
+  await expect(moved).toBeInViewport()
+
+  // A refused value keeps its text and its message while its row is scrolled away, though focus
+  // has left the row: scrolling isn't leaving the page.
+  await page.mouse.wheel(0, -100_000)
+  const refused = page.getByRole("row").filter({ has: page.getByRole("link", { name: "Open book 001", exact: true }) })
+  await literals(refused, "Pages").fill("lots")
+  await page.keyboard.press("Enter")
+  await expect(refused.getByRole("alert")).toContainText("isn't a number")
+  await page.getByLabel("Name of book 005", { exact: true }).click()
+  await page.getByRole("button", { name: "New object" }).scrollIntoViewIfNeeded()
+  await expect(refused).not.toBeInViewport()
+  await expect(refused.getByRole("alert")).toContainText("isn't a number")
+  await page.mouse.wheel(0, -100_000)
+  await expect(refused).toBeInViewport()
+  await expect(literals(refused, "Pages")).toHaveValue("lots")
+  await expect(refused.getByRole("alert")).toContainText("isn't a number")
 })

@@ -28,9 +28,11 @@
 // nested lists, each subfolder's button saying whether it is expanded, so Tab, Enter and Space
 // work as on any button and link, and a screen reader hears the levels.
 //
-// A known limit: the tree draws every file of an expanded subfolder at once, so a subfolder with
-// thousands of files is slow to open. The Table tab is `DataTableView`, so it gets row windowing
-// when that table does (MAR-178); the tree doesn't.
+// The tree is built only while the Tree tab shows: the Table tab of a folder of tens of thousands
+// of files doesn't build it again after every change to the Lake. The Table tab is
+// `DataTableView`, which draws only the rows near the screen (src/dataTable.tsx). A known limit:
+// the tree has no such window, and draws every file of an expanded subfolder at once, so a
+// subfolder with thousands of files is slow to open.
 import * as Queries from "@knowledge-os/lake/queries"
 import type { LakeObject } from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
@@ -136,7 +138,6 @@ function FolderPanel(props: { readonly id: string }): JSX.Element {
     const here = new Set(placed().map(({ object }) => object.id))
     return all().filter((object) => here.has(object.id))
   })
-  const levels = createMemo(() => levelsOf(placed()))
   // Here rather than in the tree, so the open subfolders stay open while the table is shown.
   const [expanded, setExpanded] = createSignal<ReadonlySet<string>>(new Set())
   const toggle = (path: string) =>
@@ -145,7 +146,6 @@ function FolderPanel(props: { readonly id: string }): JSX.Element {
       if (!after.delete(path)) after.add(path)
       return after
     })
-  const tree: Tree = { levels, objects, expanded: (path) => expanded().has(path), toggle }
   const folderName = () => {
     const folder = objectById(props.id)
     return folder === undefined ? "the folder" : nameOf(folder)
@@ -175,13 +175,27 @@ function FolderPanel(props: { readonly id: string }): JSX.Element {
           </Show>
         }
       >
-        <Show when={levels().has("")} fallback={<p class="kos-empty kos-folder-body">{noFiles}</p>}>
-          <div class="kos-folder-body">
-            <LevelList tree={tree} path="" />
-          </div>
-        </Show>
+        <FolderTree placed={placed} objects={objects} expanded={(path) => expanded().has(path)} toggle={toggle} />
       </Show>
     </section>
+  )
+}
+
+// The Tree tab: the tree is built here, so only while the tab shows.
+function FolderTree(props: {
+  readonly placed: () => ReadonlyArray<{ readonly path: string; readonly object: LakeObject }>
+  readonly objects: () => ReadonlyMap<string, LakeObject>
+  readonly expanded: (path: string) => boolean
+  readonly toggle: (path: string) => void
+}): JSX.Element {
+  const levels = createMemo(() => levelsOf(props.placed()))
+  const tree: Tree = { levels, objects: props.objects, expanded: props.expanded, toggle: props.toggle }
+  return (
+    <Show when={levels().has("")} fallback={<p class="kos-empty kos-folder-body">{noFiles}</p>}>
+      <div class="kos-folder-body">
+        <LevelList tree={tree} path="" />
+      </div>
+    </Show>
   )
 }
 

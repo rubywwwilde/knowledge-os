@@ -10,6 +10,10 @@ export const file = query("file", (read, id: string): FileFacts | undefined => r
 // the trash included. The folder watch compares them with what is in the folder on the disk.
 export const filesIn = query("filesIn", (read, folderId: string): ReadonlyArray<FileFacts> => read.filesIn(folderId))
 
+// Every file the Lake has facts about, in no order, those whose object is in the trash included:
+// what a table sorts by when it sorts by one of a file's facts, read once for all its rows.
+export const allFiles = query("allFiles", (read): ReadonlyArray<FileFacts> => read.allFiles())
+
 // Every folder the server watches or watched, in no order, those in the trash included: a folder
 // in the trash still has its files.
 export const folders = query("folders", (read): ReadonlyArray<LakeObject> => read.folders())

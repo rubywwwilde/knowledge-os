@@ -8,6 +8,9 @@
 // name, the last folder and path of a file that is gone from the folder, nothing for an uploaded
 // file's folder and path, and nothing for the size, media type and time of a file whose first
 // version hasn't arrived.
+//
+// A cell reads its own file's facts. A sort reads every file's at once (`Queries.allFiles`), so
+// sorting a table of tens of thousands of files is one query rather than one per file.
 import * as Queries from "@knowledge-os/lake/queries"
 import type { FileFacts, LakeObject } from "@knowledge-os/lake/queries"
 import { Clock, Folder, FolderTree, HardDrive, Shapes } from "lucide-solid"
@@ -45,7 +48,9 @@ const column = (
   label: string,
   icon: ColumnSpec<LakeObject>["icon"],
   width: number,
-  sortValue: (facts: FileFacts) => string | number | undefined,
+  // Called once for a sort, so what it reads besides the facts, such as the folders' names, is
+  // read for all the rows; it gives each file's value.
+  sortValue: () => (facts: FileFacts) => string | number | undefined,
   cell: (facts: FileFacts) => JSX.Element
 ): FileColumn => ({
   spec: {
@@ -53,9 +58,13 @@ const column = (
     label,
     icon,
     width,
-    sortValue: (object) => {
-      const facts = factsOf(object.id)
-      return facts === undefined ? undefined : sortValue(facts)
+    sortValues: () => {
+      const facts = new Map(live(Queries.allFiles).map((each) => [each.id, each]))
+      const valueOf = sortValue()
+      return (object) => {
+        const found = facts.get(object.id)
+        return found === undefined ? undefined : valueOf(found)
+      }
     },
     hideable: true
   },
@@ -64,17 +73,18 @@ const column = (
 
 // In the order of the file's page. Size sorts as a number, Modified by the time.
 const columns: ReadonlyArray<FileColumn> = [
-  column("folder", "Folder", Folder, 150, (facts) => {
-    const folder = folderOf(facts)
-    return folder === undefined ? undefined : nameOf(folder)
+  // By the folder's name, which the sort reads for every folder, so renaming one sorts anew.
+  column("folder", "Folder", Folder, 150, () => {
+    const names = new Map(live(Queries.folders).map((folder) => [folder.id, nameOf(folder)]))
+    return (facts) => facts.folderId === null ? undefined : names.get(facts.folderId)
   }, (facts) => <Show when={folderOf(facts)}>{(folder) => <FolderValue folder={folder()} />}</Show>),
-  column("path", "Path", FolderTree, 240, (facts) => facts.path ?? undefined, (facts) =>
+  column("path", "Path", FolderTree, 240, () => (facts) => facts.path ?? undefined, (facts) =>
     <Show when={facts.path}>{(path) => text(path())}</Show>),
-  column("size", "Size", HardDrive, 100, (facts) => facts.version?.size, (facts) =>
+  column("size", "Size", HardDrive, 100, () => (facts) => facts.version?.size, (facts) =>
     <Show when={facts.version}>{(version) => text(roundSize(version().size), exactSize(version().size))}</Show>),
-  column("mediaType", "Media type", Shapes, 150, (facts) => facts.version === null ? undefined : facts.mediaType, (facts) =>
+  column("mediaType", "Media type", Shapes, 150, () => (facts) => facts.version === null ? undefined : facts.mediaType, (facts) =>
     <Show when={facts.version}>{text(facts.mediaType)}</Show>),
-  column("modified", "Modified", Clock, 190, (facts) => {
+  column("modified", "Modified", Clock, 190, () => (facts) => {
     const time = facts.version === null ? Number.NaN : Date.parse(facts.version.modifiedAt)
     return Number.isNaN(time) ? undefined : time
   }, (facts) =>

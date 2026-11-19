@@ -1,7 +1,7 @@
 // The Lake page, a type's page with its tabs, and the not-found page. The Library, where types are created, is
 // in src/library.tsx. A type is renamed in place in either (src/inlineText.tsx).
 import * as Queries from "@knowledge-os/lake/queries"
-import type { LakeObject } from "@knowledge-os/lake/queries"
+import type { LakeObject, Value } from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import type { Type } from "./schema.ts"
 import { A, type RouteSectionProps, useParams } from "@solidjs/router"
@@ -9,7 +9,7 @@ import { List, Plus, Search, Settings, Type as TextIcon } from "lucide-solid"
 import { createMemo, For, type JSX, Show } from "solid-js"
 import { AddFolder } from "./addFolder.tsx"
 import { NewRow } from "./commands/object/index.ts"
-import { type ColumnSpec, createDataTable, DataTableView, focusFromCell, RowCells } from "./dataTable.tsx"
+import { type ColumnSpec, createDataTable, DataRow, DataTableView, focusFromCell, RowCells, type RowPlace } from "./dataTable.tsx"
 import { FileCell, fileColumns, isFileColumn } from "./fileColumns.tsx"
 import { FieldValues, TypeProperties } from "./fields.tsx"
 import { live } from "./lake/live.ts"
@@ -21,8 +21,8 @@ import { subtypesOf, typeById, types } from "./schema.ts"
 import { Tab, Tabs } from "./tabs.tsx"
 import { dispatch } from "./screen/CommandBus.ts"
 import { screenElement } from "./screen/element.ts"
-import { keys } from "./screen/keys.ts"
-import { newObjectOpen } from "./screen/tab.ts"
+import { cellObjectOf, keys } from "./screen/keys.ts"
+import { heldKeys, newObjectOpen } from "./screen/tab.ts"
 import { isFileType, isFolderType, isRecordedType, isTextType, parentOf, tagList, treeRows } from "./typeTree.ts"
 import { ObjectTile, OpenTile, TypeChip, TypeTile } from "./typeMarks.tsx"
 import { UploadFile } from "./uploadFile.tsx"
@@ -184,6 +184,10 @@ function TypeTitle(props: { readonly type: Type }) {
 // With `only`, the table lists those of the type's objects alone, as a folder's page lists its
 // files in `#file`'s table (src/folderFiles.tsx): with their own caption and empty line, without
 // "Upload file", and with the `hidden` columns hidden at first.
+//
+// The table draws only the rows near the screen (src/dataTable.tsx), so a type with tens of
+// thousands of objects draws a screenful of rows, not all of them; it still reads every object.
+// The lines after the rows are always drawn.
 export function ObjectList(props: {
   readonly type: Type
   readonly descendants: ReadonlyArray<Type>
@@ -207,6 +211,8 @@ export function ObjectList(props: {
       ...fields().map((field) => fieldColumn(field.id, field.name))
     ]
   })
+  // The rows the tab holds something for, as a refused value, which stay drawn when scrolled away.
+  const kept = createMemo(() => new Set(heldKeys().flatMap((key) => cellObjectOf(key) ?? [])))
   const adding = () => newObjectOpen(props.type.id)
   const line = screenElement(keys.newObjectLine(props.type.id))
   const empty = (): JSX.Element =>
@@ -222,51 +228,58 @@ export function ObjectList(props: {
       ? "No folders yet. Add one, and the server keeps its files here."
       : "No objects yet."
   return (
-    <DataTableView data={data} caption={props.only?.caption ?? `Objects of #${props.type.name}`} class="kos-object-grid">
-      <For each={data.rowIds()}>{(id) => <ObjectRow id={id} columns={data.columnIds} />}</For>
-      <Show when={data.rowIds().length === 0 && !adding()}>
-        <tr>
-          <td colSpan={data.span()} class="kos-grid-empty">
-            {empty()}
-            <Show when={props.descendants.length > 0}>
-              {" "}This list will include the objects of {tagList(props.descendants)} too.
-            </Show>
-          </td>
-        </tr>
-      </Show>
-      <Show when={adding()}>
-        <NewObjectRow type={props.type} span={data.span()} />
-      </Show>
-      <Show when={isFolderType(props.type)}>
-        <tr class="kos-new-row">
-          <td colSpan={data.span()}>
-            <AddFolder />
-          </td>
-        </tr>
-      </Show>
-      <Show when={isFileType(props.type) && props.only === undefined}>
-        <tr class="kos-new-row">
-          <td colSpan={data.span()}>
-            <UploadFile />
-          </td>
-        </tr>
-      </Show>
-      <Show when={!isRecordedType(props.type)}>
-        <tr class="kos-new-row">
-          <td colSpan={data.span()}>
-            <button
-              ref={line.ref}
-              type="button"
-              class="kos-new kos-new-object"
-              onClick={() => dispatch(new NewRow({ typeId: props.type.id }))}
-            >
-              <Plus size={16} aria-hidden="true" />
-              New object
-            </button>
-          </td>
-        </tr>
-      </Show>
-    </DataTableView>
+    <DataTableView
+      data={data}
+      caption={props.only?.caption ?? `Objects of #${props.type.name}`}
+      class="kos-object-grid"
+      rows={{ ids: data.rowIds, row: (id, place) => <ObjectRow id={id} place={place} columns={data.columnIds} />, kept }}
+      after={
+        <>
+          <Show when={data.rowIds().length === 0 && !adding()}>
+            <tr>
+              <td colSpan={data.span()} class="kos-grid-empty">
+                {empty()}
+                <Show when={props.descendants.length > 0}>
+                  {" "}This list will include the objects of {tagList(props.descendants)} too.
+                </Show>
+              </td>
+            </tr>
+          </Show>
+          <Show when={adding()}>
+            <NewObjectRow type={props.type} span={data.span()} />
+          </Show>
+          <Show when={isFolderType(props.type)}>
+            <tr class="kos-new-row">
+              <td colSpan={data.span()}>
+                <AddFolder />
+              </td>
+            </tr>
+          </Show>
+          <Show when={isFileType(props.type) && props.only === undefined}>
+            <tr class="kos-new-row">
+              <td colSpan={data.span()}>
+                <UploadFile />
+              </td>
+            </tr>
+          </Show>
+          <Show when={!isRecordedType(props.type)}>
+            <tr class="kos-new-row">
+              <td colSpan={data.span()}>
+                <button
+                  ref={line.ref}
+                  type="button"
+                  class="kos-new kos-new-object"
+                  onClick={() => dispatch(new NewRow({ typeId: props.type.id }))}
+                >
+                  <Plus size={16} aria-hidden="true" />
+                  New object
+                </button>
+              </td>
+            </tr>
+          </Show>
+        </>
+      }
+    />
   )
 }
 
@@ -279,12 +292,13 @@ const nameColumn: ColumnSpec<LakeObject> = {
   label: "Name",
   icon: TextIcon,
   width: 280,
-  sortValue: (object) => object.text ?? (object.name === "" ? undefined : object.name),
+  sortValues: () => (object) => object.text ?? (object.name === "" ? undefined : object.name),
   hideable: false
 }
 
 // A field's column, named by its property's ID. Numbers sort as numbers and dates by day; objects
-// by their names, the first value first. A field with no values sorts last.
+// by their names, the first value first. A field with no values sorts last. The sort reads the
+// property's values on every object at once (`Queries.valuesOfPropertyOnAll`).
 const fieldColumn = (propertyId: string, name: string): ColumnSpec<LakeObject> => {
   const kind = valueKindOf(propertyId)
   return {
@@ -292,25 +306,30 @@ const fieldColumn = (propertyId: string, name: string): ColumnSpec<LakeObject> =
     label: name,
     icon: kindIcon[kind],
     width: 200,
-    sortValue: (object) => sortValueOf(object.id, propertyId, kind),
+    sortValues: () => {
+      const valuesOn = new Map(live(Queries.valuesOfPropertyOnAll, propertyId).map((entry) => [entry.id, entry.values]))
+      return (object) => sortValueOf(valuesOn.get(object.id) ?? [], kind)
+    },
     hideable: true
   }
 }
 
-const sortValueOf = (objectId: string, propertyId: string, kind: ValueKind): string | number | undefined => {
-  const values = live(Queries.valuesOf, objectId)?.fields
-    .find((entry) => entry.property.id === propertyId)?.values ?? []
+const sortValueOf = (values: ReadonlyArray<Value>, kind: ValueKind): string | number | undefined => {
   if (values.length === 0) return undefined
   if (kind === "numbers") return Number(values[0]?.object.name)
   return values.map((value) => nameOf(value.object)).join(", ")
 }
 
 // An object's row. Its values are read once for all its cells.
-function ObjectRow(props: { readonly id: string; readonly columns: () => ReadonlyArray<string> }): JSX.Element {
+function ObjectRow(props: {
+  readonly id: string
+  readonly place: RowPlace
+  readonly columns: () => ReadonlyArray<string>
+}): JSX.Element {
   const values = () => live(Queries.valuesOf, props.id)
   const entry = (propertyId: string) => values()?.fields.find((each) => each.property.id === propertyId)
   return (
-    <tr class="kos-row">
+    <DataRow place={props.place} class="kos-row">
       <RowCells
         columns={props.columns}
         cell={(id) =>
@@ -326,7 +345,7 @@ function ObjectRow(props: { readonly id: string; readonly columns: () => Readonl
             </td>
           )}
       />
-    </tr>
+    </DataRow>
   )
 }
 

@@ -4,7 +4,7 @@
 import type { Type, TypeId } from "./schema.ts"
 import type { RouteSectionProps } from "@solidjs/router"
 import { ChevronRight, CornerLeftUp, Hash, List, Plus } from "lucide-solid"
-import { createMemo, For, onCleanup, Show } from "solid-js"
+import { createMemo, onCleanup, Show } from "solid-js"
 import { NewType } from "./commands/library/index.ts"
 import { type ColumnSpec, createDataTable, DataTableView, focusFromCell, RowCells } from "./dataTable.tsx"
 import { LIBRARY_PROPERTIES_PATH, LIBRARY_TYPES_PATH, typePath } from "./paths.ts"
@@ -52,6 +52,8 @@ export function LibraryPage(props: RouteSectionProps) {
 //
 // Collapsing a type hides the rows under it but never unmounts them, so a draft in a hidden
 // row, a rename as well as a new type's name, is still there when the type is expanded again.
+// So this table, unlike a type's, draws every row, not only those near the screen
+// (src/dataTable.tsx, `TableRows`): a row taken out of the page saves what it holds.
 export function TypesTab() {
   // True when the rows of `parentId`'s subtypes show: every type above them is expanded.
   const shown = (parentId: TypeId | null): boolean => {
@@ -104,9 +106,13 @@ export function TypesTab() {
     else go()
   }
   return (
-    <DataTableView data={data} caption="Types" ref={(table) => table.addEventListener("mousedown", onMouseDown, true)}>
-      <For each={tableItems(data.rows(), newTypeRows())}>
-        {(item) =>
+    <DataTableView
+      data={data}
+      caption="Types"
+      ref={(table) => table.addEventListener("mousedown", onMouseDown, true)}
+      rows={{
+        all: () => tableItems(data.rows(), newTypeRows()),
+        row: (item: TableItem) =>
           "subtypeOf" in item ? (
             <NewLine
               label="New subtype"
@@ -127,22 +133,26 @@ export function TypesTab() {
             />
           ) : (
             <NewTypeRow row={item} columns={data.columnIds} hidden={!shown(item.parentId)} whenPressEnds={whenPressEnds} />
-          )}
-      </For>
-      <Show when={types().length === 0 && newTypeRows().length === 0}>
-        <tr>
-          <td colSpan={data.span()} class="kos-grid-empty">
-            No types of your own yet. A type is a class of objects, such as #books.
-          </td>
-        </tr>
-      </Show>
-      <NewLine label="New type" parentId={null} depth={0} span={data.span()} hidden={false} add={() => add(null)} />
-    </DataTableView>
+          )
+      }}
+      after={
+        <>
+          <Show when={types().length === 0 && newTypeRows().length === 0}>
+            <tr>
+              <td colSpan={data.span()} class="kos-grid-empty">
+                No types of your own yet. A type is a class of objects, such as #books.
+              </td>
+            </tr>
+          </Show>
+          <NewLine label="New type" parentId={null} depth={0} span={data.span()} hidden={false} add={() => add(null)} />
+        </>
+      }
+    />
   )
 }
 
 const typeColumns: ReadonlyArray<ColumnSpec<Type>> = [
-  { id: "name", label: "Name", icon: Hash, width: 440, sortValue: (type) => type.name, hideable: false },
+  { id: "name", label: "Name", icon: Hash, width: 440, sortValues: () => (type) => type.name, hideable: false },
   { id: "parent", label: "Parent", icon: CornerLeftUp, width: 240, hideable: true }
 ]
 
@@ -175,6 +185,8 @@ interface TypeNode {
   readonly subRows: ReadonlyArray<TypeNode>
 }
 
+type TableItem = Type | NewRow | SubtypeLine
+
 // The table's rows in order. Under each type come its subtypes, each with everything under it,
 // then the type's new rows, then its "+ New subtype" line, so a new row opens just above the
 // line that added it. `#file` and `#folder` have no such line: no type goes under them. New
@@ -183,8 +195,8 @@ interface TypeNode {
 const tableItems = (
   nodes: ReadonlyArray<TypeNode>,
   rows: ReadonlyArray<NewRow>
-): ReadonlyArray<Type | NewRow | SubtypeLine> => {
-  const under = (level: ReadonlyArray<TypeNode>): ReadonlyArray<Type | NewRow | SubtypeLine> =>
+): ReadonlyArray<TableItem> => {
+  const under = (level: ReadonlyArray<TypeNode>): ReadonlyArray<TableItem> =>
     level.flatMap(({ original: type, subRows }) => [
       type,
       ...under(subRows),

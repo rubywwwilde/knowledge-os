@@ -303,6 +303,9 @@ export const makeRead = (store: Store) => {
   // folder watch keeps following a file whose object is in the trash.
   const filesIn = (folderId: string): Array<FileFacts> => store.query(files.where({ folderId })).map(fileFacts)
 
+  // Every file, in no order, trash included.
+  const allFiles = (): Array<FileFacts> => store.query(files.where({})).map(fileFacts)
+
   // Every folder, in the trash or not, in no order.
   const folders = (): Array<LakeObject> =>
     withTypes(
@@ -374,6 +377,37 @@ export const makeRead = (store: Store) => {
   // The values of one property shown on an object, in order.
   const valuesOfProperty = (objectId: string, propertyId: string): Array<Value> =>
     valuesByProperty(objectId).get(propertyId) ?? []
+
+  // The values of one property on every object that has some, by the object, each object's in
+  // order: what `valuesOfProperty` gives for each of them, in one read. The property names the
+  // place of its values, so the object that has them is in the other place. The relations are
+  // those of the property's relation class that show, by the rule `valuesByProperty` follows
+  // (`shownRelations`), so the two can't differ, even for a relation whose types a merge removed.
+  const valuesOfPropertyOnAll = (propertyId: string): Map<string, Array<Value>> => {
+    const place = placeOf(propertyId)
+    if (place === undefined) return new Map()
+    const candidates = store.query(objectTypes.select("objectId").where({ typeId: place.relationClassId }))
+    const shown = [...shownRelations(candidates)]
+      .flatMap(([relationId, relationClassId]) => relationClassId === place.relationClassId ? [relationId] : [])
+    const ends = new Map(endsOf(shown).map((end) => [end.id, end]))
+    const entries = shown.flatMap((relationId) => {
+      const holder = ends.get(relationEndId(relationId, 1 - place.place))
+      const value = ends.get(relationEndId(relationId, place.place))
+      return holder === undefined || value === undefined
+        ? []
+        : [{ holderId: holder.objectId, objectId: value.objectId, order: value.order, relationId }]
+    })
+    const linked = findAll(entries.map((entry) => entry.objectId))
+    const values = new Map<string, Array<Value>>()
+    for (const entry of entries.sort(byOrder)) {
+      const object = linked.get(entry.objectId)
+      if (object === undefined) continue
+      const held = values.get(entry.holderId)
+      if (held === undefined) values.set(entry.holderId, [{ relationId: entry.relationId, object }])
+      else held.push({ relationId: entry.relationId, object })
+    }
+    return values
+  }
 
   // For each property, when the earliest relation that has the object in the
   // place opposite the property was created, trash included.
@@ -544,6 +578,7 @@ export const makeRead = (store: Store) => {
     isFolder,
     recordedTypeOf,
     folders,
+    allFiles,
     fileOf,
     filesIn,
     filesAt,
@@ -558,6 +593,7 @@ export const makeRead = (store: Store) => {
     fieldsOf,
     valuesOf,
     valuesOfProperty,
+    valuesOfPropertyOnAll,
     linkedInPlace0,
     thingTypes,
     propertyNames,

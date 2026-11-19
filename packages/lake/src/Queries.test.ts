@@ -3,7 +3,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { LakeStore } from "./LakeStore.ts"
-import { Objects, Properties, Types } from "./operations/index.ts"
+import { Files, Folders, Objects, Properties, Types, Values } from "./operations/index.ts"
 import * as Queries from "./queries/index.ts"
 import { events } from "./Schema.ts"
 import { SystemPropertyId, SystemTypeId } from "./SystemObjects.ts"
@@ -52,6 +52,83 @@ describe("Queries", () => {
       yield* Properties.setExpectedType({ propertyId: property.id, type: { id: groups.id } })
       assert.deepStrictEqual(yield* run(Queries.expectedTypesOf, property.id), [groups.id])
       assert.deepStrictEqual(yield* run(Queries.expectedTypesOf, dune.id), [])
+    })))
+
+  // A table sorting by a property reads its values on all its rows with this one query, so it must
+  // give each object what `valuesOf` gives it in that field.
+  it.live("valuesOfPropertyOnAll gives each object's values of a property, in order, as valuesOf does", () =>
+    inMemory(Effect.gen(function*() {
+      const books = yield* Types.create({ name: "books" })
+      const people = yield* Types.create({ name: "people" })
+      const dune = yield* Objects.create({ name: "Dune", typeId: books.id })
+      const emma = yield* Objects.create({ name: "Emma", typeId: books.id })
+      const frank = yield* Objects.create({ name: "Frank Herbert", typeId: people.id })
+      const brian = yield* Objects.create({ name: "Brian Herbert", typeId: people.id })
+      const { property: author } = yield* Properties.create({ id: books.id, name: "Author", expectedTypeIds: [people.id] })
+      yield* Values.add({ id: dune.id, propertyId: author.id, value: { objectId: brian.id } })
+      yield* Values.add({ id: dune.id, propertyId: author.id, value: { objectId: frank.id }, after: null })
+      yield* Values.add({ id: emma.id, propertyId: author.id, value: { objectId: frank.id } })
+      const partner = (yield* run(Queries.properties)).find((property) => property.name === "Author of")
+      assert.isDefined(partner)
+      // What valuesOf shows in the field, for every object that has values in it.
+      const shown = (propertyId: string) =>
+        Effect.gen(function*() {
+          const all = new Map<string, ReadonlyArray<string>>()
+          for (const object of [dune, emma, frank, brian]) {
+            const values = yield* run(Queries.valuesOf, object.id)
+            const field = [...(values?.fields ?? []), ...(values?.extra ?? [])].find((each) => each.property.id === propertyId)
+            if (field !== undefined && field.values.length > 0) all.set(object.id, field.values.map((value) => value.object.id))
+          }
+          return all
+        })
+      const listed = (propertyId: string) =>
+        Effect.map(
+          run(Queries.valuesOfPropertyOnAll, propertyId),
+          (entries) => new Map(entries.map((entry) => [entry.id, entry.values.map((value) => value.object.id)]))
+        )
+      assert.deepStrictEqual(yield* listed(author.id), new Map([[dune.id, [frank.id, brian.id]], [emma.id, [frank.id]]]))
+      assert.deepStrictEqual(yield* listed(author.id), yield* shown(author.id))
+      // From the other end, the partner lists the books.
+      assert.deepStrictEqual(yield* listed(partner.id), yield* shown(partner.id))
+      assert.deepStrictEqual((yield* listed(partner.id)).get(frank.id)?.length, 2)
+      // A value removed is gone from both.
+      const relationId = (yield* run(Queries.valuesOf, emma.id))?.fields
+        .find((each) => each.property.id === author.id)?.values[0]?.relationId
+      assert.isDefined(relationId)
+      yield* Values.remove({ id: emma.id, relationId })
+      assert.deepStrictEqual(yield* listed(author.id), yield* shown(author.id))
+      assert.isFalse((yield* listed(author.id)).has(emma.id))
+      // A value in the trash stays a value, marked so, in both.
+      yield* Objects.trash({ id: brian.id })
+      assert.deepStrictEqual(yield* listed(author.id), yield* shown(author.id))
+      assert.deepStrictEqual((yield* listed(author.id)).get(dune.id), [frank.id, brian.id])
+      assert.isTrue(
+        (yield* run(Queries.valuesOfPropertyOnAll, author.id)).find((entry) => entry.id === dune.id)?.values[1]?.object.trashed
+      )
+      // With the relation class in the trash, no value of it shows, in either.
+      const relationId0 = (yield* run(Queries.valuesOf, dune.id))?.fields
+        .find((each) => each.property.id === author.id)?.values[0]?.relationId
+      assert.isDefined(relationId0)
+      const relationClassId = (yield* run(Queries.object, relationId0))?.typeIds[0]
+      assert.isDefined(relationClassId)
+      yield* Objects.trash({ id: relationClassId })
+      assert.deepStrictEqual(yield* listed(author.id), new Map())
+      assert.deepStrictEqual(yield* listed(author.id), yield* shown(author.id))
+      assert.deepStrictEqual(yield* run(Queries.valuesOfPropertyOnAll, "nothing"), [])
+    })))
+
+  it.live("allFiles gives every file's facts, as file gives each", () =>
+    inMemory(Effect.gen(function*() {
+      const folder = yield* Folders.record({ name: "Archive" })
+      const version = { contentId: `sha256:${"a".repeat(64)}`, size: 12, modifiedAt: "2026-11-08T14:03:12Z" }
+      const placed = yield* Files.record({ placement: { folderId: folder.id, path: "notes/a.md" }, version })
+      const uploaded = yield* Files.record({ name: "scan.pdf", version })
+      const all = yield* run(Queries.allFiles)
+      const each = [yield* run(Queries.file, placed.id), yield* run(Queries.file, uploaded.id)]
+      const byId = (a: { readonly id: string }, b: { readonly id: string }) => a.id < b.id ? -1 : 1
+      const found = each.filter((facts) => facts !== undefined)
+      assert.strictEqual(found.length, 2)
+      assert.deepStrictEqual([...all].sort(byId), found.sort(byId))
     })))
 
   // A folder of some tens of thousands of files makes that many objects of `#file`. SQLite takes

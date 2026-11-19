@@ -42,3 +42,14 @@ export const keys = {
   // The object page's type select.
   typeChoice: (objectId: string) => `typeChoice/${objectId}`
 }
+
+// The keys that name a place in a type's table give their place, then the object of the row.
+const cellKinds = new Set(["values", "addValue", "valueName", "name"])
+
+// The object whose row in a type's table a key is in, or undefined for a key elsewhere.
+export const cellObjectOf = (key: string): string | undefined => {
+  const [kind, place, objectId] = key.split("/")
+  return kind !== undefined && cellKinds.has(kind) && place === "cell" && objectId !== undefined && objectId !== ""
+    ? objectId
+    : undefined
+}

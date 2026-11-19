@@ -45,6 +45,14 @@ export const alertMessage = (): string | null => tab.alert
 // The person's choice for a type in the Library, or undefined when they made none.
 export const expandedChoice = (typeId: string): boolean | undefined => expanded[typeId]
 
+// The keys of the elements the tab holds something for that ends when the element leaves the page:
+// focus, an open picker, a refused text. A long table keeps their rows drawn (src/dataTable.tsx).
+export const heldKeys = (): ReadonlyArray<string> => [
+  ...(tab.focus === null ? [] : [tab.focus]),
+  ...Object.keys(tab.pickers),
+  ...Object.keys(tab.refusals)
+]
+
 // Whether the tab holds anything under `key` that ends when its element leaves the page.
 export const holds = (key: string): boolean =>
   untrack(() =>
