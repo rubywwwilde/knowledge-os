@@ -10,7 +10,7 @@ The ontology is built in three layers. Each layer uses the words of the one belo
 
 1. **BORO**, Chris Partridge's four-dimensional ontology, is the base. It supplies the categories and the only four relations we use.
 2. **The systems approach**: Levenchuk's School of Systems Management (ШСМ) and its First Principles Framework (FPF), ISO 15926-2, and the UK Government's Information Exchange Standard (IES). Knowledge OS aims to stay compatible with the systems approach wherever it can.
-3. **Our own parts**: files, the processing of files, and names.
+3. **Our own parts**: files, the processing of files, names, spaces and installations.
 
 A concept becomes a system type in the Lake only when the product's behaviour depends on it. The versions of a file and the jobs that process files are system types, because the product records and shows them. A concept the product doesn't act on, such as a reading of a book or a person's role in a project, stays in this document as the reading of what the Lake holds, and people model it with types of their own.
 
@@ -112,12 +112,13 @@ Knowledge OS takes the second. It is the only one that keeps types as objects, s
 - **Place** is not used for a position that something fills: it already means a region of space, and BORO uses it for the places of a tuple.
 - **State** means a temporal part of an individual, never "the value something has right now", as programming uses it.
 - **Individual**, never "thing", for an object such as *Dune* or a person. `#thing` is only the app's name for the type whose members are individuals, and `#thing` itself is a type, not an individual.
+- **World**. *Proposed:* only in BORO's sense: one maximal connected whole of space and time, ours or a possible one. A space is not a world (see Spaces), and "pluriverse", which in BORO is the one sum of all possible worlds, is not used for a workspace or a space.
 
 ## The Lake in these terms
 
 | Lake term ([model.md](model.md)) | Category | Reading |
 |---|---|---|
-| Object | individual: a sign | *Proposed:* an entry that stands for something: a book, a person. model.md speaks of an object as the thing it stands for, for short |
+| Object | individual: a sign | *Proposed:* an entry that stands for something: a book, a person. model.md speaks of an object as the thing it stands for, for short. One sign for all installations (see Installations) |
 | ID | sign type: an identifier | A name that is unique among Knowledge OS IDs. Most are assigned; the IDs of relations, numbers, dates and file byte sequences are computed from what the thing is |
 | Name | individual: a sign | *Proposed:* the inscription of an object's main name, a part of the object (see Names) |
 | Type | class | A class whose members are asserted, not computed. Two types with the same elements stay two types (departure 1) |
@@ -264,6 +265,66 @@ In BORO a name names one thing: "a name is only a name if it names something". W
 
 **The string is not a Lake object.** Two names with the same string are two inscriptions. Whether someone else has the same name is answered by comparing strings. Ontologically a string, like a byte sequence, is a class that many copies share; not making it a Lake object is a product choice, the same one the Lake makes for every text: a text is a document, and its string is not an object.
 
+## Spaces
+
+**Purpose.** The model has to answer three questions:
+
+- **S1.** Which types can an object in a given space have?
+- **S2.** Where did an object in a person's own space come from?
+- **S3.** Two resources say different things about one thing. Where does each say it, and what does the person hold?
+
+**Decided:**
+
+- A workspace holds spaces, and spaces nest. Some are for an area of life or one need, such as Health or Software development. Each resource that is brought in, such as an article, a book or a chat, gets a space of its own, nested in the space it was brought into.
+- A space sees its own types and the types of every space it is nested in. Its own types are not visible outside it: Health's types are not visible in Software development, and an article's types are not visible in Health.
+- A resource's space has types of its own. Most of what is read from a resource is types, because a resource mostly names concepts: `#bowel` is every bowel, not one person's.
+- What the processing of a resource writes into its space is not edited afterwards. The person edits copies in their own spaces.
+- An object is taken from a resource's space into another space by copying it. The copy is a new object and records where it came from. When the object's type isn't visible in the target space, the type is copied with it.
+- When a type copied from a second resource is the same as one the space already has, the two are merged. How a merge is modelled is open decision 12.
+
+**A space is a context, not a world.** *Proposed.* Health and Software development don't disagree about facts: kefir in both is the same kefir. They differ in which things they describe and in which types they use. Partridge makes the same point about two systems that structure the same staff differently: what dictates the structure "is not the world they describe but what we want to do with them". In FPF a bounded context is likewise where one model applies, and meanings are related across contexts, never collapsed into one.
+
+A resource's space doesn't describe a world of its own either. An article that says kefir helps the gut speaks about our gut, and it can be wrong; a world of its own would make every claim in it true by definition. A chat where Anna says kefir helps and Boris says it harms has no world in which both hold. So every object in a resource's space reads "this resource says so" about the one world all spaces describe. A world other than ours comes in only where a resource's signs stand for things that don't exist, as in fiction: Arrakis in *Dune*.
+
+| # | Thing | Category | Reading |
+|---|---|---|---|
+| 13 | Space | individual | *Proposed:* the records of the Lake objects in it, over the time they are in it. They are its **parts**. Not yet given a precision or checked on a time axis |
+| 14 | Resource's space | individual, a space | *Proposed:* the space made around one resource. The space and the resource are two things: the article is an object of type `#articles`, its space holds what was read from it |
+| 15 | Made around | tuples class | *Proposed:* ⟨resource's space, resource⟩ |
+| 16 | Nested in | tuples class | *Proposed:* ⟨inner space, outer space⟩. A tuple rather than part-whole while open decision 13 is open: if every object is in exactly one space, the article's objects are not parts of Health |
+| 17 | Declared in | tuples class | *Proposed:* ⟨type, space⟩, the space a type belongs to |
+| 18 | Taken from | tuples class | *Proposed:* ⟨copy, original⟩. Not "copy of" (row 12): an archive copy keeps the same bytes for good, while a copied object is edited away from its original |
+
+**Visibility is a rule about names.** A type is visible in a space when it is declared in that space or in a space that space is nested in, at any depth. The rule is stated on its own: it doesn't follow from how nesting is written, as a tuple or as part-whole.
+
+## Installations
+
+**Purpose.** The model has to answer two questions:
+
+- **I1.** Where did a job run?
+- **I2.** What did one installation hold at a given time?
+
+**Decided:**
+
+- The Lake has an object for each installation of Knowledge OS: the server, and each client that keeps a copy of the Lake.
+- An installation is not the machine it runs on. A server whose data directory is moved to another machine is the same installation.
+- A job runs on one installation: on the server, and some jobs can run on a client.
+- A Lake object is one sign, not one per installation.
+
+**A Lake object is a scattered sign.** Its parts are the records of it in every installation's copy of the Lake, for as long as each copy holds them, the way milk in a glass and milk in a jug are one body (Partridge). Wiping a client and rebuilding its copy from the history ends some parts and starts others, and the object stays the same, as a file stays the same through its versions. The Lake as a whole is one individual in the same way. *Purpose:* two installations that hold the same ID hold the same object, which is what lets the same link, or the same number, made on two offline devices be one object (departure 2). While two installations are out of sync, the parts of one object can disagree, for example on its name, and the clock decides which change is current once both are in one history.
+
+Every installation writes, and no copy outranks another: the later change by the clock wins, not the server's. The server is set apart only by putting events in one order, by holding the bytes of files and by creating the built-in objects.
+
+**One rule for every copy.** A copy that sync keeps bringing to the same content is a part of the sign. A copy made to stay as it was, such as an archive copy of a file or a backup, is a sign of its own and stands in "copy of".
+
+| # | Thing | Category | Reading |
+|---|---|---|---|
+| 19 | Installation | functional object | the server, or a client, over the time it keeps a copy of the Lake. The record of a Lake object held there is a **part** of the installation and a **part** of the object |
+| 20 | Machine | physical individual | the computer an installation runs on. Its state while it runs the installation is a **part** of the installation, as a pump fills a pump position. The Lake doesn't record machines |
+| 21 | Running on | part-whole | the installation's state during a job is a **part** of the job, as an archive copy's participation is (row 9) |
+
+With row 21 the chain that answers F3 gains a link: Lake object → its creation event → job → the installation it ran on, and → participation → archive copy → version → file. I2 is answered by the parts of the Lake's objects that are parts of that installation at that time.
+
 ## Open decisions
 
 **Terms**
@@ -284,9 +345,15 @@ In BORO a name names one thing: "a name is only a name if it names something". W
 8. Is a former name, such as a name before marriage, still one of the thing's names, kept as an alias, or only an earlier version of the main name in the history? As an alias it keeps old documents findable.
 9. How is it recorded when a name was used, such as "until 2015"? Aliases don't say it.
 
-**The Lake**
+**Installations**
 
-10. A Lake object is copied to every device. Is it one sign, or one per device?
+10. Which installation is a client: a browser, with all its tabs, or each tab? The clock's device ID is held per tab (see architecture.md, "A session per tab"). And how is an installation recognised, so that a moved data directory is the same one?
+
+**Spaces**
+
+11. A chat goes on after it is read. Does a new reading of it make a new space, or add to the same one?
+12. Is a merge of two types one type that replaces both, or do both stay, joined by a relation that says they are one class? The second can be undone, and departure 1 already keeps two types two until they are joined.
+13. Is every object in exactly one space?
 
 ## Sources
 
@@ -297,9 +364,10 @@ In BORO a name names one thing: "a name is only a name if it names something". W
   - states and events: chapter 8, sections 1, 2.2.1 and 3.1.1; a change as two events: section 3.1.5; tuples built from states: section 2.5; a creation event as part of a larger event: section 3.2.2;
   - names as classes of character strings, and "a name is only a name if it names something": chapter 12, sections 5.2.2 and 5.2.4;
   - a day as all of space for a period: chapter 17, section 3.1;
-  - no class among its own members, directly or around a circle: chapter 9, section 3.2.3.3; the class objects at the top: chapter 11, section 5.5.2.
+  - no class among its own members, directly or around a circle: chapter 9, section 3.2.3.3; the class objects at the top: chapter 11, section 5.5.2;
+  - two systems structuring the same world differently: chapter 3, section 5.1.2; institutions with different views of the same countries: chapter 14, section 4.3.1.
 - Levenchuk's School of Systems Management, course R3 "Рабочее моделирование в инженерии и менеджменте" (2026 edition): functional and material physical objects, roles as slots, classes and classes of classes, classification as a tuples class (section R3.2-19), signs and descriptions. Course R5 "Системное мышление": works and methods.
-- First Principles Framework, `github.com/ailev/FPF`, commit `2b12006`, CC BY 4.0: carriers (A.7), slots (A.6.5), characteristic, scale and value (A.18).
+- First Principles Framework, `github.com/ailev/FPF`, commit `2b12006`, CC BY 4.0: carriers (A.7), slots (A.6.5), characteristic, scale and value (A.18). Later edition: bounded contexts (A.1.1), relating meanings across contexts (F.9).
 - ISO 15926-2, as republished in the POSC Caesar reference data library: `FunctionalPhysicalObject`, `ArithmeticNumber`, `PeriodInTime`.
 - IES4, `github.com/IES-Org/ont-ies`: `State`, `ReplaceablePart`, `informationContent`, `Representation`, `Name`, `ParticularPeriod`.
 - Christopher Strachey, *Fundamental Concepts in Programming Languages*, 1967: locations and their contents. Rich Hickey, "The Value of Values", 2012: values.

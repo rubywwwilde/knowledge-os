@@ -12,9 +12,9 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 
 **Knowledge Lake.** The Knowledge Lake is the store of all objects: records of individual things such as books and people, and the types, relation classes, properties, relations and values that describe them. The books and people themselves are in the world, not in the Lake. The section of the app where you browse and search it has the same name. *Not to be confused with:* Quarries, which bring material in but store no objects.
 
-**Space.** A space is a part of the Knowledge Lake with its own objects and, optionally, its own schema. *For now*, there are no spaces: the whole Lake has one schema.
+**Space.** A space is a part of the Knowledge Lake with its own objects and, optionally, its own schema. Spaces nest, and a resource that is brought in gets a space of its own inside the space it was brought into (see [ontology.md](ontology.md), "Spaces"). *For now*, there are no spaces: the whole Lake has one schema.
 
-**Workspace.** A workspace is one Knowledge OS installation: its Knowledge Lake, with every object and the schema, and its settings. The sidebar shows its name. *Not to be confused with:* a space, which is a part of the Knowledge Lake.
+**Workspace.** A workspace is one Knowledge Lake, with every object and the schema, and its settings, the same on the server and on every device that syncs it. The sidebar shows its name. *Not to be confused with:* a space, which is a part of the Knowledge Lake.
 
 - *For now*, a workspace isn't shared: it has exactly one owner, and nobody else has access.
 
