@@ -91,15 +91,18 @@ test.describe("with a folder watched already", () => {
   // A folder's Table tab is the table of objects, so it draws only the rows near the screen too
   // (src/dataTable.tsx), and the last file is reached by scrolling.
   test("a folder's Table tab with many files draws only some of them, and reaches the last", async ({ lake, open, page }) => {
-    test.setTimeout(90_000)
-    const count = 150
+    test.setTimeout(150_000)
+    // More files than the table draws at once, and few enough to show in time on a slow machine:
+    // on CI the Table tab's count rose by about 4 files a second, and 150 hadn't all shown after
+    // 30 s.
+    const count = 80
     const name = (i: number) => `f${String(i).padStart(3, "0")}.md`
     for (let i = 0; i < count; i++) await writeFile(join(lake.folder, name(i)), `file ${i}`)
     await open("/")
     await folderType(page).click()
     await openObject(page, "folder")
     const files = page.getByRole("region", { name: "Files", exact: true })
-    await expect(files.getByRole("link", { name: /^Table/ })).toHaveText(new RegExp(`^Table\\s*${count}$`), { timeout: 30_000 })
+    await expect(files.getByRole("link", { name: /^Table/ })).toHaveText(new RegExp(`^Table\\s*${count}$`), { timeout: 90_000 })
     const table = files.getByRole("table")
     // The header and every file, for a screen reader.
     await expect(table).toHaveAttribute("aria-rowcount", String(count + 1))
