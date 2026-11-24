@@ -1,7 +1,7 @@
 ---
 id: T-041
 title: Give other server code a pipeline service
-status: active
+status: done
 roadmap: R-05
 spec: SPEC-030
 created: 2026-11-24
@@ -14,7 +14,7 @@ Other Knowledge OS server code (a status screen's API, MCP) can read the pipelin
 
 ## Acceptance criteria
 
-The criteria are those of [SPEC-030](../../docs/specs/SPEC-030-a-pipeline-view-for-other-server-code.md), AC-1 to AC-10, for its read part (availability, states, note); the feed, reprocess and recovery as service methods are left to T-040, so this task stays open for them.
+The criteria are those of [SPEC-030](../../docs/specs/SPEC-030-a-pipeline-view-for-other-server-code.md), AC-1 to AC-10, for its read part (availability, states, note). The feed, reprocess and recovery as service methods were moved to [T-040](../done/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md) and are accepted there.
 
 - [x] AC-1 · The service is exported with the exact names, and a composition without it does not compile
 - [x] AC-2 · Availability follows the supervisor from memory
@@ -85,3 +85,5 @@ Findings, none blocking: (1) the driver's quiet-window condition is racy by abou
 - 2026-11-24 · Implementer (Claude Sonnet 5.5). Review fixes: the 8-request gate hands a freed slot to its first waiter (`makeLimiter`, with an interleaving test that fails on the old gate); `states` answers a version whose Lake or blob read throws as that version's failure; the view's effects run on the pipeline layer's captured runtime; `dispatch_failed` is recorded only for hand-offs; the per-digest maps (queue admission counts and drop records, the view's prefix and `not_offered` verdicts) keep the newest 100,000 and drop the oldest; the hand-off rules are a constant passed in by tests; `VIEW_READ_FAILED` is not logged for `pipeline_unavailable`; the vocabulary scan also reads `Rejection`, `_rejected`, status tuples and `{"reason": …}` values (`not_described` and `not_converted` are snapshot status words, listed trace-only with a comment). SPEC-030 amendment: the folder watch's `passesStarted` and `passesHandedOff` (shared `PassCounters`), read by the view before the Lake read and after the 404, with the other conditions re-checked after the 404; three new AC-3 tests. DEC-030: two sentences on the finals' exactness and the committed-but-not-enqueued case.
 - 2026-11-24 · Implementer (Claude Sonnet 5.5). A per-version throw in `states` (Lake copy or blob store) now answers `failure { reason: "unexpected", retryable: true }`: a passing fault, retried by the consumer.
 - 2026-11-24 · Verifier (Claude Sonnet 5.5). Re-checked after the review fixes and SPEC-030's amendment: suites green (351 server, 62 browser, 989 module), AC-9 run again exactly as written (all PASS, exit 0, driver quiet window fixed), restart probe repeated (48 of 48 finals `given`, known, final; reads change nothing). AC-1 to AC-10 still hold. T-041 stays active for T-040's methods.
+- 2026-11-24 · Orchestrator. Closed: AC-1 to AC-10 of the read part accepted and pushed with the app's screen; the feed, reprocess and recovery methods are T-040's, whose specification SPEC-031 and acceptance now carry them, so nothing remains here.
+- Deviations: the service's write methods (feed, reprocess, recover) moved from this task to T-040; the live driver's quiet-window boundary artifact was fixed by the Implementer after the first acceptance; per-version throws in `states` answer `failure unexpected retryable` (spec amended).

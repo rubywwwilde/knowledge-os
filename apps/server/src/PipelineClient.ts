@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { isDeepStrictEqual } from "node:util"
 import { Schema } from "effect"
 import {
-  checkedSnapshot, Feed, ItemHistory, Operation, PipelineFailure, serviceReason, Snapshot, verifyNote, type Receipt,
+  checkedSnapshot, Feed, ItemsReply, LogReply, LookupReply, QueueReply, ItemHistory, Operation, PipelineFailure, serviceReason, Snapshot, verifyNote, type Receipt,
   type VerifiedNote
 } from "./PipelineResult.ts"
 
@@ -17,6 +17,8 @@ export type PipelineClientContext = {
   readonly markBaseline: (baseline: number) => void
   readonly markKind?: (kind: Snapshot["kind"]) => void
   readonly clock?: () => number
+  /** The service acknowledged an `again` (the baseline, and the epoch once it restarted). */
+  readonly acknowledged?: (info: {readonly baseline: number; readonly epoch: number | undefined}) => void
   /** Whether the observation limit has started (the service began the first unit of the version's epoch). */
   readonly workStarted?: () => boolean
   /** The observer saw, in the item's feed, the start of the target epoch's first unit: the limit starts now. */
@@ -40,11 +42,11 @@ export type ClientResult =
 type Observation = () => Promise<ClientResult>
 /** What a submission gives back: the observation, or, for a refused submission, the refusal that ended it. */
 export type Prepared = Observation & {readonly refused?: Extract<ClientResult, {ok: false}>}
-type ClientOptions = {readonly origin: string; readonly token: string; readonly trace: Trace}
+type ClientOptions = {readonly origin: string; readonly token: string; readonly trace: Trace; readonly quiet?: boolean}
 type Begin = (ctx: PipelineClientContext) => Promise<Observation>
-type RequestData = {readonly path?: string; readonly wait_seconds: number} & (
+type RequestData = ({readonly path?: string; readonly wait_seconds: number; readonly step?: "describe"} & (
   {readonly format: "text" | "media"; readonly expected_sha256: string} | {readonly format?: never; readonly expected_sha256?: never}
-)
+)) | {readonly sha256: ReadonlyArray<string>; readonly wait_seconds?: undefined}
 
 const MAX_REQUEST_MS = 10_000
 const FEED_LIMIT = 200
@@ -77,7 +79,7 @@ function remaining(ctx: PipelineClientContext) {
 }
 
 /** Connect to the validated origin of the host-owned process. */
-export function makePipelineClient({origin, token, trace}: ClientOptions) {
+export function makePipelineClient({origin, token, trace, quiet = false}: ClientOptions) {
   const issuer = new URL(origin)
   if (issuer.protocol !== "http:" || issuer.hostname !== "127.0.0.1" || !issuer.port ||
       issuer.origin !== origin) {
@@ -99,6 +101,8 @@ export function makePipelineClient({origin, token, trace}: ClientOptions) {
         method: body ? "POST" : "GET",
         headers: {
           Authorization: "Bearer " + token,
+          // A read of a status screen leaves no line in the service's log unless it fails (SPEC-031).
+          ...(quiet ? {"X-Log": "failures"} : {}),
           ...(body ? {"Content-Type": "application/json; charset=utf-8"} : {})
         },
         ...(body ? {body: JSON.stringify(body)} : {}),
@@ -368,13 +372,14 @@ export function makePipelineClient({origin, token, trace}: ClientOptions) {
     return () => observe(ctx, reply, undefined, undefined, textCandidate && outcome === "queued" && (reply.kind === null || reply.kind === "unknown"))
   }
 
-  async function restart(ctx: PipelineClientContext, known: Snapshot): Promise<Observation> {
+  async function restart(ctx: PipelineClientContext, known: Snapshot, step: "full" | "describe" = "full"): Promise<Observation> {
     if (!known.item_id) throw PipelineFailure.withReason("item_not_found")
     ctx.markKind?.(known.kind)
     ctx.markBaseline(known.epoch)
     log(ctx, "pipelineAgain", "BASELINE_CAPTURED", {baseline: known.epoch, itemId: known.item_id})
     const reply = validateSnapshot(
-      await request(ctx, "/v1/notes/" + ctx.digest + "/again", "again", {wait_seconds: 0}), ctx, known.item_id
+      await request(ctx, "/v1/notes/" + ctx.digest + "/again", "again",
+        {wait_seconds: 0, ...(step === "describe" ? {step} : {})}), ctx, known.item_id
     )
     const again = reply.again
     if (!again || again.from < known.epoch ||
@@ -384,6 +389,7 @@ export function makePipelineClient({origin, token, trace}: ClientOptions) {
     }
     ctx.markBaseline(again.from)
     log(ctx, "pipelineAgain", "RESTART_ACKNOWLEDGED", {baseline: again.from, epoch: again.event, itemId: reply.item_id, outcome: again.outcome}, 9)
+    ctx.acknowledged?.({baseline: again.from, epoch: again.event})
     return () => observe(ctx, reply, again.from, again.event)
   }
 
@@ -422,6 +428,17 @@ export function makePipelineClient({origin, token, trace}: ClientOptions) {
     throw PipelineFailure.withReason(lookup?.item_id ? "restart_unresolved" : "item_not_found")
   }
 
+  /** One request, its answer decoded; an answer that does not fit is `invalid_response`. */
+  async function statusRead<S extends Schema.Top>(ctx: PipelineClientContext, url: string, route: string, schema: S,
+    body?: RequestData): Promise<S["Type"]> {
+    const value = await request(ctx, url, route, body)
+    try {
+      return Schema.decodeUnknownSync(schema as never)(value) as S["Type"]
+    } catch {
+      throw PipelineFailure.withReason("invalid_response")
+    }
+  }
+
   async function prepare(ctx: PipelineClientContext, begin: Begin, initialBaseline?: number): Promise<Prepared> {
     let baseline = initialBaseline
     // Not a spread: the caller's `deadline` may be a getter, which a copy would freeze.
@@ -455,7 +472,18 @@ export function makePipelineClient({origin, token, trace}: ClientOptions) {
   return {
     submit: (path: string, ctx: PipelineClientContext, textCandidate = false, mediaCandidate = false) =>
       prepare(ctx, (tracked) => submit(path, tracked, textCandidate, mediaCandidate)),
-    again: (ctx: PipelineClientContext) => prepare(ctx, async (tracked) => restart(tracked, await read(tracked, false))),
+    again: (ctx: PipelineClientContext, step: "full" | "describe" = "full") =>
+      prepare(ctx, async (tracked) => restart(tracked, await read(tracked, false), step)),
+    // ---- The body-less reads of a status screen (SPEC-031): one request each, decoded or a failure with a code.
+    listItems: (ctx: PipelineClientContext, after: number, limit: number) =>
+      statusRead(ctx, `/v1/items?after=${after}&limit=${limit}`, "items", ItemsReply),
+    lookupMany: (ctx: PipelineClientContext, digests: ReadonlyArray<string>) =>
+      statusRead(ctx, "/v1/items/lookup", "lookup", LookupReply, {sha256: digests}),
+    serviceQueue: (ctx: PipelineClientContext, limit: number) => statusRead(ctx, `/v1/queue?limit=${limit}`, "queue", QueueReply),
+    itemLog: (ctx: PipelineClientContext, after: number, limit: number) =>
+      statusRead(ctx, `/v1/notes/${ctx.digest}/log?after_event=${after}&limit=${limit}`, "log", LogReply),
+    feed: (ctx: PipelineClientContext, after: number, limit: number) =>
+      statusRead(ctx, `/v1/changes?after_event=${after}&limit=${limit}`, "feed", Feed),
     /** Look the digest up: its snapshot, or undefined for a digest the service has no item for. Throws a failure with a code. */
     lookup: async (ctx: PipelineClientContext): Promise<Snapshot | undefined> => {
       try {

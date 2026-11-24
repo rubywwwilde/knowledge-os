@@ -1,6 +1,6 @@
 ---
 status: approved
-approved_in: Q-001
+approved_in: Q-048
 ---
 
 # Vision: mdfy-pipeline
@@ -25,7 +25,7 @@ One self-contained Markdown should answer four questions: where the original exc
 
 ## Non-goals
 
-Knowledge OS owns file management, versions, graph extraction and search. Its UI decides how to display progress. The pipeline exposes the data for that UI. Knowledge OS retains the original. The pipeline returns the converted note and exposes its processing history.
+Knowledge OS owns file management and versions. Search and the graph are not part of this module: they are separate pipelines like this one over the finished notes, integrated with Knowledge OS or built inside it; how is still to be decided (the owner, 2026-11-23 and 2026-11-24). The Knowledge OS UI decides how to display progress. The pipeline exposes the data for that UI. Knowledge OS retains the original. The pipeline returns the converted note and exposes its processing history.
 
 ## Signs of success
 

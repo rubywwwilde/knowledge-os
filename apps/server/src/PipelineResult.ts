@@ -9,6 +9,8 @@ export const Operation = Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}-[0-9
 const Counter = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
 const Sequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
 const IsDigest = Schema.is(Digest)
+/** A kind the service registered: the format converters add kinds (image, docx, ...), so it is a name, not a closed set. */
+export const KindName = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,31}$/))
 const KnownKind = Schema.Literals(["pdf", "text", "media"])
 
 export const Receipt = Schema.Struct({item_id: Uuid, epoch: Counter, kind: KnownKind, event: Sequence})
@@ -35,7 +37,7 @@ export const Snapshot = Schema.Struct({
   sha256: Digest,
   item_id: Schema.NullOr(Uuid),
   epoch: Counter,
-  kind: Schema.NullOr(Schema.Literals(["pdf", "text", "media", "unknown"])),
+  kind: Schema.NullOr(KindName),
   source: Schema.optionalKey(Schema.NullOr(Schema.String)),
   final: Schema.Boolean,
   state: Schema.Literals(["waiting", "done", "failed"]),
@@ -453,3 +455,74 @@ export class ItemHistory {
     if (this.#receipt && !this.#receiptMatched) throw PipelineFailure.withReason("event_result_mismatch")
   }
 }
+
+// ---- The body-less reads of a status screen (SPEC-031): what the service sends, before the view names it in camel case.
+const Activity = Schema.Literals(["queued", "taking_in", "waiting", "running", "idle"])
+const Step = Schema.Literals(["convert", "describe"])
+
+export const ItemRow = Schema.Struct({
+  item_id: Schema.NullOr(Uuid),
+  sha256: Digest,
+  kind: Schema.NullOr(KindName),
+  epoch: Counter,
+  received_at: Schema.NullOr(Schema.String),
+  final: Schema.Boolean,
+  state: Schema.Literals(["waiting", "done", "failed"]),
+  stage: Step,
+  reason: Schema.String,
+  stages: Snapshot.fields.stages,
+  activity: Activity,
+  running: Schema.NullOr(Step),
+  position: Schema.NullOr(Counter),
+  attempts: Schema.Struct({convert: Counter, describe: Counter}),
+  lost: Counter,
+  note: Schema.NullOr(Schema.Struct({sha256: Digest, bytes: Counter})),
+  previous_note: Schema.NullOr(Schema.Struct({epoch: Counter, sha256: Digest})),
+  refusal: Schema.NullOr(Schema.Struct({reason: Schema.String, hint: Schema.optionalKey(Schema.String)}))
+})
+export type ItemRow = typeof ItemRow.Type
+
+export const ItemsReply = Schema.Struct({
+  // Each row is decoded on its own by the view, so one unexpected row does not fail the page.
+  rows: Schema.Array(Schema.Unknown),
+  queued: Schema.Array(Schema.Unknown),
+  refused: Schema.optionalKey(Schema.Array(Schema.Struct({sha256: Digest, refused: Schema.String, hint: Schema.optionalKey(Schema.String)}))),
+  refused_more: Schema.optionalKey(Schema.Boolean),
+  next: Counter,
+  more: Schema.Boolean,
+  head: Counter,
+  worker: Schema.Struct({state: Schema.String, item: Schema.optionalKey(Schema.String), unit: Schema.optionalKey(Schema.String),
+    step: Schema.optionalKey(Step)}),
+  counts: Schema.Struct({items: Counter, queued: Counter, waiting: Counter, running: Counter, idle: Counter, failed: Counter, final: Counter, refused: Counter})
+})
+
+export const LookupReply = Schema.Struct({
+  rows: Schema.Array(Schema.Unknown)
+})
+
+export const QueueReply = Schema.Struct({
+  running: Schema.NullOr(Schema.Struct({item_id: Schema.String, sha256: Digest, step: Step, unit: Schema.String, epoch: Counter})),
+  taking_in: Schema.NullOr(Schema.Struct({sha256: Digest, hint: Schema.optionalKey(Schema.String), submission_id: Schema.optionalKey(Schema.String),
+    item_id: Schema.optionalKey(Schema.String), step: Schema.optionalKey(Schema.String)})),
+  entries: Schema.Array(Schema.Struct({
+    position: Counter, kind: Schema.Literals(["submission", "restart", "due"]), sha256: Schema.NullOr(Digest),
+    item_id: Schema.optionalKey(Schema.String), step: Schema.optionalKey(Schema.Literals(["convert", "describe", "full"])),
+    hint: Schema.optionalKey(Schema.String)
+  })),
+  total: Counter
+})
+
+export const LogReply = Schema.Struct({
+  item_id: Schema.NullOr(Uuid),
+  // Present for a digest that is pending and has no item yet: its row, with no units and no events.
+  row: Schema.Union([ItemRow, Schema.Struct({ refused: Schema.String })]),
+  sha256: Digest,
+  events: Feed.fields.items,
+  units: Schema.Array(Schema.Struct({
+    unit: Schema.String, epoch: Counter, step: Step, started_at: Schema.String,
+    ended: Schema.Literals(["finished", "stopped", "lost", "running", "unknown"]),
+    outcome: Schema.optionalKey(Schema.String), reason: Schema.optionalKey(Schema.String), ms: Schema.optionalKey(Counter)
+  })),
+  next: Counter,
+  more: Schema.Boolean
+})

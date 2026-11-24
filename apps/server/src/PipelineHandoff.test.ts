@@ -6,7 +6,7 @@ import { Duration, Effect, FileSystem, Layer } from "effect"
 import { afterEach, beforeEach, vi } from "vitest"
 import { BlobStore } from "./BlobStore.ts"
 import * as FolderWatch from "./FolderWatch.ts"
-import { makePipelineQueue, type PipelineClientLike } from "./PipelineQueue.ts"
+import { makePipelineQueue, noStatusReads, type PipelineClientLike } from "./PipelineQueue.ts"
 import { WatchedFiles } from "./WatchedFiles.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
 
@@ -30,7 +30,8 @@ const silentClient = (submitted: Array<string>): PipelineClientLike => ({
   again: () => new Promise(() => {}),
   recover: () => new Promise(() => {}),
   lookup: () => new Promise(() => {}),
-  observeFrom: () => new Promise(() => {})
+  observeFrom: () => new Promise(() => {}),
+  ...noStatusReads
 })
 
 it.live("returns from a pass of 40 started versions with all 40 recorded and enqueued while no submission has completed", () =>

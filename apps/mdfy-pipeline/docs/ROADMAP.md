@@ -1,6 +1,6 @@
 ---
 status: approved
-approved_in: Q-008
+approved_in: Q-048
 ---
 
 # Roadmap: mdfy-pipeline
@@ -25,13 +25,13 @@ Start with the [speech guide task](../tasks/active/T-012-improve-timed-note-read
 
 ### R-05 · Knowledge OS exposes the correct note or processing outcome for each file version
 
-Agree with the host maintainer where a user opens the note and how another module obtains it by version. Verify a watched file and its replacement in the running app. After restart, each result must still identify the correct source version. The caller can distinguish a fully enriched note, a base note, a partially read source, and a refusal with a stable reason. Correlate the result with the stage log.
+Delivered: the web app shows each watched file's processing in a "Processing" column and the note of the version shown in a "Note" panel ([T-060](../tasks/done/T-060-show-processing-and-the-note-in-the-web-app.md)), read through the pipeline layer's view ([T-041](../tasks/done/T-041-give-other-server-code-a-pipeline-service.md)); after a restart, converted files still read as done for their own version ([T-032](../tasks/done/T-032-the-hand-off-loses-no-file-and-never-blocks-the-folder.md)). Also delivered: the status contract — every file with its stage and error in one request, the queue on both sides, one file's history, the worker's health ([T-040](../tasks/done/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md)). Next: files uploaded with the app's button go through the same pipeline ([T-047](../tasks/backlog/T-047-hand-uploaded-files-to-the-pipeline.md), [Q-061](../OWNER.md), [Q-046](../OWNER.md)). Remaining: where a person opens the note (Markdown rendering, a reprocess button), an agent reading the status and the note over MCP ([Q-044](../OWNER.md)), and the signal that tells the next pipeline a note is ready (R-07).
 
 ## Next
 
 ### R-06 · The first release covers the agreed visual and office formats
 
-The owner set the order of the first formats ([Q-013](../OWNER.md)): standalone images and scans, then DOCX and PPTX. Visual evidence from video follows when included in the release. Converters are built in parallel, one build per format, against one stated converter contract, apart from the work on enrichment quality. Select the remaining release formats with the owner and the host maintainer. Accept each selected route through a Knowledge OS folder. For input outside the supported list or limits, provide an observable reason. HTML pages, calendars and Telegram exports are not in this release by the owner's word ([Q-033](../OWNER.md)); CSV is built with the spreadsheets ([T-025](../tasks/active/T-025-convert-spreadsheets.md)).
+The formats of the first release are pictures and scans, DOCX, PPTX, XLSX and CSV ([Q-013](../OWNER.md)); web pages, calendars and Telegram exports are put off by the owner's word ([Q-033](../OWNER.md)). They are connected to the watched folder directly first, the common converter contract following as a refactor ([Q-035](../OWNER.md)); DOCX with its embedded pictures goes first, then standalone pictures, PPTX and XLSX/CSV; DOCX, PPTX and XLSX/CSV arrive converted-only, their description next ([Q-037](../OWNER.md)). Any other placed file ends with an observable reason. A text in an older encoding is read, not refused ([Q-047](../OWNER.md)). Visual evidence from video follows when included in the release. Each route is accepted through a Knowledge OS folder.
 
 ### R-07 · The next pipeline can consume a verified note by version
 
@@ -41,9 +41,9 @@ Start downstream chunking and vectorization when the host can retrieve the corre
 
 ### R-02 · A caller can observe, restart and recover processing through either interface
 
-HTTP and the watched-folder route already expose processing, recovery and terminal evidence. [Scoping MCP parity](../tasks/backlog/T-006-scope-mcp-parity.md) stays in the backlog until reprioritized.
+HTTP and the watched-folder route already expose processing, recovery and terminal evidence. The owner chose the screen and MCP as the readers of the status ([Q-044](../OWNER.md)); MCP parity ([T-006](../tasks/backlog/T-006-scope-mcp-parity.md)) follows the status contract of R-05.
 
-Knowledge OS owns downstream graph extraction and search.
+Search and the graph are separate pipelines like this one over the finished notes, integrated with Knowledge OS or built inside it, how still to be decided (the owner, 2026-11-23 and 2026-11-24); this module delivers the notes and the signal they read.
 
 ## Done
 

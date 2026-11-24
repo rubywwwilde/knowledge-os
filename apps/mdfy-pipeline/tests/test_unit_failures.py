@@ -421,7 +421,7 @@ def test_the_reply_carries_previous_note_while_the_new_epoch_waits(tmp_path, ins
         assert first["note"] is None
 
 
-def test_schema_four_instances_open_as_five_and_keep_every_row(tmp_path, instance):
+def test_schema_four_instances_open_as_six_and_keep_every_row(tmp_path, instance):
     path, digest = text_file(tmp_path, "old.txt", "Old fictional text.\n")
     with running(instance) as service:
         submit_text(service, path, digest)
@@ -433,10 +433,152 @@ def test_schema_four_instances_open_as_five_and_keep_every_row(tmp_path, instanc
         db.execute("ALTER TABLE items DROP COLUMN previous_epoch")
         db.execute("PRAGMA user_version = 4")
     with running(instance) as service:
-        assert service.status("status")["schema_version"] == 5
+        assert service.status("status")["schema_version"] == 6
         assert service.get(digest, 0, "after") == before
         assert events(service) == history
+    assert rows(instance, "PRAGMA user_version")[0][0] == 6
+
+
+def _schema_five_instance(tmp_path, instance):
+    """A schema 5 instance that holds a note and a previous note, as a build before schema 6 left it."""
+    path, digest = text_file(tmp_path, "five.txt", "Fictional text \u2014 with a dash.\n")
+    with running(instance) as service:
+        submit_text(service, path, digest)
+        service.get(digest, 5, "done")
+    note = {"sha256": "a" * 64, "markdown": "Previous note \u00e9\n"}
+    with closing(sqlite3.connect(instance / DATABASE_NAME)) as db, db:
+        db.execute("UPDATE items SET previous_note = ?, previous_epoch = 0", (json.dumps(note, ensure_ascii=False),))
+        # Stale values the migration must overwrite, and the unreleased build's columns, which nothing reads.
+        db.execute("UPDATE items SET note_sha256 = 'stale', note_bytes = -1, previous_note_sha256 = 'stale'")
+        db.execute("PRAGMA user_version = 5")
+        stored = db.execute("SELECT note FROM items").fetchone()[0]
+    return digest, json.loads(stored), note
+
+
+def test_schema_five_instances_gain_the_note_columns_in_one_migration(tmp_path, instance):
+    digest, note, previous = _schema_five_instance(tmp_path, instance)
+    with closing(sqlite3.connect(instance / DATABASE_NAME)) as db, db:
+        db.execute("ALTER TABLE items DROP COLUMN note_sha256")
+        db.execute("ALTER TABLE items DROP COLUMN note_bytes")
+        db.execute("ALTER TABLE items DROP COLUMN previous_note_sha256")
+        db.execute("ALTER TABLE items ADD COLUMN note_sha TEXT")
+    with closing(DoorStore(instance)) as store:
+        row = store.item_light(digest)
+        assert row["note_sha256"] == note["sha256"]
+        assert row["note_bytes"] == len(note["markdown"].encode("utf-8"))
+        assert row["previous_note_sha256"] == previous["sha256"]
+        assert store.db.execute("PRAGMA user_version").fetchone()[0] == 6
+
+
+def test_the_migration_overwrites_stale_columns_and_leaves_null_where_there_is_no_note(tmp_path, instance):
+    digest, note, previous = _schema_five_instance(tmp_path, instance)
+    with closing(sqlite3.connect(instance / DATABASE_NAME)) as db, db:
+        db.execute("INSERT INTO items(item_id, sha256, source, received_at, kind, receipt, stage_at, "
+                   "note_sha256, note_bytes, previous_note_sha256) "
+                   "VALUES ('00000000-0000-7000-8000-000000000001', ?, 's', 't', 'text', 99, 't', 'x', 7, 'x')",
+                   ("b" * 64,))
+    with closing(DoorStore(instance)) as store:
+        row = store.item_light(digest)
+        assert (row["note_sha256"], row["note_bytes"]) == (note["sha256"], len(note["markdown"].encode("utf-8")))
+        assert row["previous_note_sha256"] == previous["sha256"]
+        empty = store.item_light("b" * 64)
+        assert (empty["note_sha256"], empty["note_bytes"], empty["previous_note_sha256"]) == (None, None, None)
+
+
+def test_a_schema_six_instance_is_not_changed_by_opening_it(tmp_path, instance):
+    digest, note, _ = _schema_five_instance(tmp_path, instance)
+    with closing(DoorStore(instance)) as store:
+        assert store.db.execute("PRAGMA user_version").fetchone()[0] == 6
+        store.db.execute("UPDATE items SET note_sha256 = 'kept', note_bytes = 5")
+        store.db.commit()
+    with closing(DoorStore(instance)) as store:
+        row = store.item_light(digest)
+        assert (row["note_sha256"], row["note_bytes"]) == ("kept", 5)
+
+
+def test_a_newer_schema_is_refused(tmp_path, instance):
+    _schema_five_instance(tmp_path, instance)
+    with closing(sqlite3.connect(instance / DATABASE_NAME)) as db, db:
+        db.execute("PRAGMA user_version = 7")
+    with pytest.raises(ValueError, match="unsupported schema version"):
+        DoorStore(instance)
+    assert rows(instance, "PRAGMA user_version")[0][0] == 7
+
+
+def _migration_lines(caplog):
+    return [record.getMessage() for record in caplog.records if "[migrate][MIGRATION_" in record.getMessage()]
+
+
+def test_migrate_brings_a_schema_five_instance_to_six_with_its_events_and_exits_0(tmp_path, instance, caplog):
+    digest, note, _ = _schema_five_instance(tmp_path, instance)
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        assert cli.main(["migrate", "--instance", str(instance)]) == 0
+    started, finished = _migration_lines(caplog)
+    assert "[MIGRATION_STARTED]" in started and "from_version=5" in started and "items=1" in started
+    assert "[MIGRATION_FINISHED]" in finished and "to_version=6" in finished and "items=1" in finished and "elapsed_ms=" in finished
+    assert rows(instance, "PRAGMA user_version")[0][0] == 6
+    assert rows(instance, "SELECT note_sha256 FROM items")[0][0] == note["sha256"]
+
+
+def test_migrate_on_a_current_instance_says_not_needed_and_exits_0(tmp_path, instance, caplog, monkeypatch):
+    monkeypatch.delenv("MEMORY_OS_DOOR_TOKEN", raising=False)  # `migrate` needs no token
+    _schema_five_instance(tmp_path, instance)
+    assert cli.main(["migrate", "--instance", str(instance)]) == 0
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        assert cli.main(["migrate", "--instance", str(instance)]) == 0
+    (line,) = _migration_lines(caplog)
+    assert "[MIGRATION_NOT_NEEDED]" in line and "version=6" in line
+
+
+def test_migrate_exits_3_when_the_instance_is_in_use_and_5_when_the_migration_fails(tmp_path, instance, caplog):
+    _schema_five_instance(tmp_path, instance)
+    lock = cli._instance_lock(instance)
+    try:
+        assert cli.main(["migrate", "--instance", str(instance)]) == 3
+    finally:
+        os.close(lock)
     assert rows(instance, "PRAGMA user_version")[0][0] == 5
+    with closing(sqlite3.connect(instance / DATABASE_NAME)) as db, db:
+        db.execute("PRAGMA user_version = 7")
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        assert cli.main(["migrate", "--instance", str(instance)]) == 5
+    # A store newer than the code is refused before a migration starts: only the failure is logged.
+    assert len(_migration_lines(caplog)) == 1
+    failed = [line for line in _migration_lines(caplog) if "[MIGRATION_FAILED]" in line]
+    assert len(failed) == 1 and "reason=unsupported_schema" in failed[0] and "error_class=ValueError" in failed[0]
+    assert rows(instance, "PRAGMA user_version")[0][0] == 7
+
+
+def test_a_failing_migration_rolls_back_and_the_next_start_repeats_it(tmp_path, instance, caplog, monkeypatch):
+    digest, note, _ = _schema_five_instance(tmp_path, instance)
+    original = DoorStore._migrate_to_6
+
+    def broken(self):
+        self.db.executescript("BEGIN; UPDATE items SET note_sha256 = 'half', note_bytes = 1;")
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(DoorStore, "_migrate_to_6", broken)
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        assert cli.main(["migrate", "--instance", str(instance)]) == 5
+    assert any("reason=migration_failed" in line and "error_class=RuntimeError" in line for line in _migration_lines(caplog))
+    assert rows(instance, "PRAGMA user_version")[0][0] == 5
+    monkeypatch.setattr(DoorStore, "_migrate_to_6", original)
+    assert cli.main(["migrate", "--instance", str(instance)]) == 0
+    assert rows(instance, "PRAGMA user_version")[0][0] == 6
+    assert rows(instance, "SELECT note_sha256 FROM items")[0][0] == note["sha256"]
+
+
+def test_serve_migrates_a_store_with_the_same_events(tmp_path, instance, caplog):
+    _schema_five_instance(tmp_path, instance)
+    caplog.clear()
+    with caplog.at_level("INFO"), running(instance):
+        pass
+    lines = _migration_lines(caplog)
+    assert [("STARTED" in line, "FINISHED" in line) for line in lines] == [(True, False), (False, True)]
 
 
 def test_a_describe_only_restart_of_a_missing_item_is_dropped_not_raised(tmp_path, instance):

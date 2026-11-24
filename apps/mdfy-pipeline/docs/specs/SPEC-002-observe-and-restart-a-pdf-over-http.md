@@ -7,6 +7,8 @@ created: 2026-11-20
 updated: 2026-11-20
 ---
 
+> The service has four more read routes (`GET /v1/items`, `POST /v1/items/lookup`, `GET /v1/queue`, `GET /v1/notes/{ref}/log`), a quiet-read header (`X-Log: failures`) and a description unit after every converted PDF, with no text role as for text and media: see [SPEC-031](SPEC-031-a-status-screen-sees-every-item-queue-and-log.md).
+
 ## What we build
 
 This specifies the standalone service delivered by T-002 for [SPEC-001/AC-2](SPEC-001-first-pdf-from-the-host.md#acceptance-criteria). The existing `memory_os.read_host_pdf(path, expected_sha256)` is the conversion entry point. The [design](../architecture/DESIGN.md) gives the target architecture and identifies the donor specifications. The HTTP subset follows the donor's version-2 conventions with the host-source and slice boundaries below.

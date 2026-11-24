@@ -45,7 +45,8 @@ const fake = (): Fake => ({
 // `env` is the configuration the server reads, given explicitly so the shell's own ALLOWED_HOST can't change a test.
 const served = Effect.fnUntraced(function*(pipeline: Fake, env: Record<string, string> = {}) {
   const clock = yield* TestClock.make()
-  const view = PipelineView.of({
+  // The status reads of the view (SPEC-031) are not this route's: `Layer.mock` leaves them unimplemented.
+  const view = Layer.mock(PipelineView)({
     availability: Effect.sync(() => pipeline.availability),
     states: (versions) =>
       Effect.sync(() => {
@@ -66,7 +67,7 @@ const served = Effect.fnUntraced(function*(pipeline: Fake, env: Record<string, s
     Effect.sync(() =>
       HttpRouter.toWebHandler(
         ProcessingRoutes.pipe(Layer.provide([
-          Layer.succeed(PipelineView, view),
+          view,
           Layer.succeed(Clock.Clock, clock),
           ConfigProvider.layer(ConfigProvider.fromUnknown(env)),
           NodeHttpServer.layerHttpServices
@@ -223,7 +224,7 @@ describe("POST /processing", () => {
 
   it.live("refuses a chunked body over the limit, sent without Content-Length, on a real server", () =>
     live(Effect.gen(function*() {
-      const view = PipelineView.of({
+      const view = Layer.mock(PipelineView)({
         availability: Effect.succeed({ state: "ready" }),
         states: (versions) => Effect.succeed({
           availability: { state: "ready" },
@@ -234,7 +235,7 @@ describe("POST /processing", () => {
       const context = yield* Layer.build(
         HttpRouter.serve(ProcessingRoutes, { disableLogger: true }).pipe(
           Layer.provide([
-            Layer.succeed(PipelineView, view),
+            view,
             ConfigProvider.layer(ConfigProvider.fromUnknown({}))
           ]),
           Layer.provideMerge(NodeHttpServer.layer(createServer, { host: "127.0.0.1", port: 0 }))
@@ -456,11 +457,11 @@ describe("POST /processing", () => {
         Effect.sync(() =>
           HttpRouter.toWebHandler(
             ProcessingRoutes.pipe(Layer.provide([
-              Layer.succeed(PipelineView, PipelineView.of({
+              Layer.mock(PipelineView)({
                 availability: Effect.succeed({ state: "ready" }),
                 states: () => Effect.fail(new InvalidRequest({ reason: "invalid_content_id", index: 0 })),
                 note: () => Effect.succeed({ found: false })
-              })),
+              }),
               NodeHttpServer.layerHttpServices
             ])),
             { disableLogger: true }
@@ -605,7 +606,7 @@ describe("What the route remembers", () => {
       const pipeline = fake()
       pipeline.views[idOf("a")] = given
       const { states, call } = yield* served(pipeline)
-      // Everything the route needs came from `Layer.succeed(PipelineView, …)`, the clock and the HTTP
+      // Everything the route needs came from `Layer.mock(PipelineView)(…)`, the clock and the HTTP
       // services: a write to the Lake would have no service to run on.
       for (let count = 0; count < 20; count++) yield* states("a")
       yield* call(`/notes/${idOf("a")}`)

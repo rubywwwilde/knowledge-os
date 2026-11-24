@@ -12,7 +12,7 @@ import { handOffRules, registrationFor, type HandOffRules } from "./FolderWatch.
 import * as Pipeline from "./Pipeline.ts"
 import { disabledPipelineProcess } from "./PipelineProcess.ts"
 import { PipelineFailure, type Snapshot } from "./PipelineResult.ts"
-import { hasPdfPrefix, makePipelineQueue, type PipelineClientLike, type Registration } from "./PipelineQueue.ts"
+import { hasPdfPrefix, makePipelineQueue, noStatusReads, type PipelineClientLike, type Registration } from "./PipelineQueue.ts"
 import { InvalidRequest, NoteUnavailable, PipelineView, type Availability } from "./PipelineView.ts"
 import { makeLimiter, makePipelineViewService } from "./PipelineViewLive.ts"
 
@@ -122,8 +122,46 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
   // The folder watch's pass counters, which a test moves by hand.
   const passes = { started: 0, handedOff: 0 }
 
+  let calls = 0
+  // What the service answers to the status reads of a test.
+  const replies: { -readonly [K in "listItems" | "serviceQueue" | "itemLog" | "feed"]?: PipelineClientLike[K] } = {}
+  // The service's row for what a test scripted: a snapshot of an item, or `undefined` for no item.
+  const toRow = (snapshot: Snapshot | undefined, digest: string) => {
+    if (snapshot === undefined) return null
+    const worker = snapshot.workers?.[0]
+    const running = snapshot.item_id !== null && worker?.item === snapshot.item_id && worker.step !== undefined ? worker.step : null
+    return {
+      item_id: snapshot.item_id, sha256: digest, kind: snapshot.kind, epoch: snapshot.epoch, received_at: snapshot.item_id === null ? null : "2026-11-24T10:00:00.000000+00:00",
+      final: snapshot.final, state: snapshot.state, stage: snapshot.stage, reason: snapshot.reason, stages: snapshot.stages,
+      activity: snapshot.item_id === null ? "queued" : running !== null ? "running" : snapshot.final ? "idle" : "waiting",
+      running, position: null, attempts: { convert: 0, describe: 0 }, lost: 0,
+      note: snapshot.note === null ? null : { sha256: snapshot.note.sha256, bytes: Buffer.byteLength(snapshot.note.markdown) },
+      previous_note: null, refusal: null
+    }
+  }
+  const lookupMany = async (digests: ReadonlyArray<string>) => {
+    calls += 1
+    inFlight += 1
+    peak = Math.max(peak, inFlight)
+    try {
+      if (delay !== undefined) await delay
+      const rows = []
+      for (const digest of digests) {
+        requests.push(digest)
+        const answer = script.get(digest)
+        if (answer instanceof PipelineFailure && !["transport_failed", "request_timeout", "stopping", "door_busy", "queue_full"].includes(answer.reason)) {
+          rows.push({ refused: answer.reason })
+        } else if (answer instanceof Error) throw answer
+        else rows.push(toRow(typeof answer === "function" ? await answer() : answer, digest))
+      }
+      return { rows } as never
+    } finally {
+      inFlight -= 1
+    }
+  }
   const lookupSpec = async (digest: string) => {
     requests.push(digest)
+    calls += 1
     inFlight += 1
     peak = Math.max(peak, inFlight)
     try {
@@ -141,7 +179,13 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
     again: async () => Object.assign(async () => { throw new Error("unused") }, {}),
     recover: async () => Object.assign(async () => { throw new Error("unused") }, {}),
     lookup: (ctx) => lookupSpec(ctx.digest),
-    observeFrom: async () => Object.assign(() => new Promise<never>(() => {}), {})
+    observeFrom: async () => Object.assign(() => new Promise<never>(() => {}), {}),
+    ...noStatusReads,
+    lookupMany: (_ctx, digests) => lookupMany(digests),
+    listItems: async (...args) => { calls += 1; return await (replies.listItems ?? noStatusReads.listItems)(...args) },
+    serviceQueue: async (...args) => { calls += 1; return await (replies.serviceQueue ?? noStatusReads.serviceQueue)(...args) },
+    itemLog: async (...args) => { calls += 1; return await (replies.itemLog ?? noStatusReads.itemLog)(...args) },
+    feed: async (...args) => { calls += 1; return await (replies.feed ?? noStatusReads.feed)(...args) }
   }
   const holder = { forget: (_digest: string) => {} }
   const queue = makePipelineQueue((id) => blobs.get(id), false, {
@@ -167,6 +211,11 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
       return hasPdfPrefix(path)
     },
     clock: time.clock,
+    health: () => ({ serverStartedAt: "2026-11-24T00:00:00.000Z", workerStartedAt: null, starts: 1, events: [] }),
+    holdings: () => queue.holdings(),
+    drops: () => queue.drops(),
+    reprocess: (contentId, step) => queue.reprocess(contentId, step),
+    reoffer: (registration) => queue.reconcile([registration], new AbortController().signal, { complete: false }),
     ...(rules === undefined ? {} : { rules }),
     ...(limits.verdicts === undefined ? {} : { verdictLimit: limits.verdicts })
   })
@@ -182,7 +231,7 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
     Effect.runPromise(view.service.states(refs.map(([fileId, n]) => ({ fileId, contentId: contentOf(n) }))))
   const registration = (n: number, path: string): Registration => registrationFor(`file-${n}`, "run", contentOf(n), path)
   return {
-    time, files, blobs, script, passes, requests, queue, view, blob, file, states, registration, prefixReads, folders,
+    time, files, blobs, script, passes, calls: () => calls, replies, requests, queue, view, blob, file, states, registration, prefixReads, folders,
     peak: () => peak,
     setDelay: (promise: Promise<void> | undefined) => { delay = promise },
     setAvailability: (value: Availability) => { availability = value },
@@ -426,7 +475,7 @@ describe("AC-4 answers are mapped without bodies, and failures stay per version"
       convert: { state: "done", at: "2026-11-24T10:00:00.000000+00:00", pages: { text: 1, mixed: 0, scan: 0, blank: 0, unread: 0, model_read: 0, visual_unread: 0 } },
       describe: { state: "done", reason: "described", model: "fictional.text", at: "2026-11-24T10:00:01.000000+00:00" },
       note: { sha256: sha(markdown), bytes: Buffer.byteLength(markdown) },
-      running: null
+      running: null, activity: "idle", position: null, attempts: { convert: 0, describe: 0 }, lost: 0, previousNote: null
     })
     expect(JSON.stringify(version)).not.toContain("fictional note")
   })
@@ -453,28 +502,41 @@ describe("AC-4 answers are mapped without bodies, and failures stay per version"
     expect(answer.versions[2]!.failure).toEqual({ reason: "changed_since_submitted", retryable: false })
   })
 
-  it("maps failures: retryable for a transport failure, not for an undecodable answer", async () => {
+  it("maps failures: a request that fails by transport fails every version it asked, retryable; a refusal does not", async () => {
     const h = setup()
     h.script.set(hex(1), failure("transport_failed"))
-    h.script.set(hex(2), failure("request_timeout"))
-    h.script.set(hex(3), failure("invalid_response"))
-    const answer = await h.states(["f1", 1], ["f2", 2], ["f3", 3])
-    expect(answer.versions.map((v) => v.failure)).toEqual([
-      { reason: "transport_failed", retryable: true }, { reason: "request_timeout", retryable: true },
-      { reason: "invalid_response", retryable: false }
+    const together = await h.states(["f1", 1], ["f2", 2])
+    expect(h.calls()).toBe(1)
+    expect(together.versions.map((v) => v.failure)).toEqual([
+      { reason: "transport_failed", retryable: true }, { reason: "transport_failed", retryable: true }
     ])
+    h.script.set(hex(3), failure("invalid_response"))
+    h.script.delete(hex(1))
+    const refused = await h.states(["f3", 3])
+    expect(refused.versions[0]!.failure).toEqual({ reason: "invalid_response", retryable: false })
+  })
+
+  it("fails one unreadable row of the lookup by itself, as invalid_response, and answers the others", async () => {
+    const h = setup()
+    h.script.set(hex(1), finalSnapshot(hex(1)))
+    h.script.set(hex(2), { ...finalSnapshot(hex(2)), kind: 7 } as unknown as Snapshot)
+    h.script.set(hex(3), finalSnapshot(hex(3)))
+    const answer = await h.states(["f1", 1], ["f2", 2], ["f3", 3])
+    expect(h.calls()).toBe(1)
+    expect(answer.versions.map((v) => v.service !== undefined)).toEqual([true, false, true])
+    expect(answer.versions[1]!.failure).toEqual({ reason: "invalid_response", retryable: false })
   })
 
   it("answers the other 17 of 20 when 3 reads fail", async () => {
     const h = current
     for (let n = 1; n <= 20; n++) {
       h.blob(n, "text"); h.file({ id: `f${n}`, contentId: contentOf(n), path: `f${n}.txt` })
-      h.script.set(hex(n), [4, 9, 14].includes(n) ? failure("transport_failed") : finalSnapshot(hex(n)))
+      h.script.set(hex(n), [4, 9, 14].includes(n) ? failure("changed_since_submitted", 409) : finalSnapshot(hex(n)))
     }
     const answer = await h.states(...Array.from({ length: 20 }, (_, i): [string, number] => [`f${i + 1}`, i + 1]))
+    expect(h.calls()).toBe(1)
     expect(answer.versions.filter((v) => v.failure !== undefined)).toHaveLength(3)
     expect(answer.versions.filter((v) => v.service !== undefined)).toHaveLength(17)
-    expect(blocks("VIEW_READ_FAILED")).toHaveLength(3)
   })
 
   it("gives no service and sends no request when the availability is not ready", async () => {
@@ -498,48 +560,14 @@ describe("AC-5 a final answer costs no later request until the host asks about t
     return h
   }
 
-  it("answers a final version again 10 times with no request, and a version not final on every call", async () => {
+  it("sends exactly one request per call, whatever the versions, and keeps no answer of the service", async () => {
     const h = setup()
     h.script.set(hex(1), finalSnapshot(hex(1)))
     h.script.set(hex(2), workingSnapshot(hex(2)))
-    for (let call = 0; call < 11; call++) await h.states(["f1", 1], ["f2", 2])
-    expect(h.requests.filter((digest) => digest === hex(1))).toHaveLength(1)
-    expect(h.requests.filter((digest) => digest === hex(2))).toHaveLength(11)
-  })
-
-  it("reads again after the queue admits the digest, whichever the way in", async () => {
-    const h = setup()
-    h.script.set(hex(1), finalSnapshot(hex(1)))
-    h.client.submit = async () => Object.assign(() => new Promise<never>(() => {}), {})
-    h.client.again = async () => Object.assign(() => new Promise<never>(() => {}), {})
-    h.queue.ready(connect)
-    await h.states(["f1", 1])
-    await h.states(["f1", 1])
-    expect(h.requests).toHaveLength(1)
-    void h.queue.again(contentOf(1))
-    await h.time.advance(100)
-    // The `again` is a job in either state: the answer is returned, and not kept.
-    await h.states(["f1", 1])
-    await h.states(["f1", 1])
-    expect(h.requests.length).toBeGreaterThanOrEqual(3)
-  })
-
-  it("does not keep an answer read while an admission happened during the read", async () => {
-    const h = setup()
-    h.script.set(hex(1), finalSnapshot(hex(1)))
-    // The admitted version is observed, and so given: the next call reads it, the earlier answer was not kept.
-    h.client.submit = async () => Object.assign(() => new Promise<never>(() => {}), {})
-    let release!: () => void
-    h.setDelay(new Promise<void>((resolve) => { release = resolve }))
-    const pending = h.states(["f1", 1])
-    await h.time.advance(10)
-    h.queue.enqueue(h.registration(1, "f1.txt"))
-    release()
-    expect((await pending).versions[0]!.service).toMatchObject({ final: true })
-    h.setDelay(undefined)
-    const before = h.requests.length
-    await h.states(["f1", 1])
-    expect(h.requests.length).toBeGreaterThan(before)
+    for (let call = 0; call < 11; call++) await h.states(["f1", 1], ["f2", 2], ["f1", 1])
+    // Each call is one request that asks both digests; a final answer is read again, since nothing is kept.
+    expect(h.calls()).toBe(11)
+    expect(h.requests.filter((digest) => digest === hex(1))).toHaveLength(11)
   })
 
   it("costs no request for held, dropped, not handed over or unknown versions, in any availability", async () => {
@@ -563,7 +591,7 @@ describe("AC-5 a final answer costs no later request until the host asks about t
     const refs = Array.from({ length: 200 }, (_, i): [string, number] => [`f${i + 1}`, i + 1])
     await Promise.all([h.states(...refs), h.states(...refs)])
     expect(h.peak()).toBeLessThanOrEqual(8)
-    expect(h.requests.length).toBeGreaterThanOrEqual(200)
+    expect(h.calls()).toBe(2)
   })
 
   it("keeps no markdown in its summaries", async () => {
@@ -804,6 +832,188 @@ describe("the review's fixes", () => {
       release()
       expect((await pending).versions[0]!.handOff.kind).toBe("given")
     })
+  })
+})
+
+describe("SPEC-031 the view of a status screen", () => {
+  const row = (n: number, over: Record<string, unknown> = {}) => ({
+    item_id: item, sha256: hex(n), kind: "text", epoch: 0, received_at: "2026-11-24T10:00:00.000000+00:00", final: true,
+    state: "done", stage: "describe", reason: "model_not_configured",
+    stages: { convert: { state: "done" }, describe: { state: "skipped", reason: "model_not_configured" } },
+    activity: "idle", running: null, position: null, attempts: { convert: 1, describe: 1 }, lost: 0,
+    note: { sha256: sha(markdown), bytes: 40 }, previous_note: null, refusal: null, ...over
+  })
+
+  it("passes the items through in one request, in the view's own names", async () => {
+    const h = current
+    h.replies.listItems = async () => ({
+      rows: [row(1), row(2, { activity: "waiting", position: 4, final: false, state: "waiting", lost: 1 })], queued: [row(3, {
+        item_id: null, kind: null, activity: "queued", position: 1, final: false, note: null })],
+      next: 7, more: false, head: 20, worker: { state: "idle" },
+      counts: { items: 2, queued: 1, waiting: 1, running: 0, idle: 1, failed: 0, final: 1, refused: 2 },
+      refused: [{ sha256: hex(8), refused: "media_timeout" }, { sha256: hex(9), refused: "not_text", hint: "text" }], refused_more: true
+    }) as never
+    const before = lines.length
+    const page = await Effect.runPromise(h.view.service.items({ limit: 50 }))
+    expect(h.calls()).toBe(1)
+    expect(page.rows.map((r) => [r.contentId, r.activity, r.position, r.lost])).toEqual([[contentOf(1), "idle", null, 0], [contentOf(2), "waiting", 4, 1]])
+    expect(page.queued[0]).toMatchObject({ itemId: null, activity: "queued", position: 1 })
+    expect(page).toMatchObject({ next: 7, more: false, head: 20, counts: { items: 2, queued: 1 }, availability: { state: "ready" } })
+    expect(page.refused).toEqual([{ sha256: hex(8), refused: "media_timeout" }, { sha256: hex(9), refused: "not_text", hint: "text" }])
+    expect(page).toMatchObject({ refusedMore: true, counts: { refused: 2 }, unreadable: [] })
+    expect(lines.length).toBe(before)
+    expect((await Effect.runPromise(Effect.flip(h.view.service.items({ limit: 0 }))))).toMatchObject({ reason: "empty" })
+    expect((await Effect.runPromise(Effect.flip(h.view.service.items({ limit: 1001 }))))).toMatchObject({ reason: "too_many" })
+  })
+
+  it("fails one unexpected row by itself, and lets every registered kind through", async () => {
+    const h = current
+    h.replies.listItems = async () => ({
+      rows: [row(1, { kind: "image" }), row(2, { activity: "sleeping" }), row(3, { kind: "docx" }), "not a row", { sha256: hex(5), item_id: item, kind: 7 }],
+      queued: [], next: 3, more: false, head: 3, worker: { state: "idle" },
+      counts: { items: 5, queued: 0, waiting: 0, running: 0, idle: 5, failed: 0, final: 5, refused: 0 }
+    }) as never
+    const page = await Effect.runPromise(h.view.service.items({ limit: 50 }))
+    expect(page.rows.map((r) => [r.contentId, r.kind])).toEqual([[contentOf(1), "image"], [contentOf(3), "docx"]])
+    expect(page.unreadable).toEqual([{ sha256: hex(2), itemId: item, reason: "invalid_row" }, { reason: "invalid_row" }, { sha256: hex(5), itemId: item, reason: "invalid_row" }])
+    expect(page.next).toBe(3)
+  })
+
+  it("limits the whole queue list, reports the totals and lists the host's holdings in the order they will be sent", async () => {
+    const h = current
+    for (const n of [1, 2, 3, 4, 5, 6]) { h.blob(n, "text"); h.file({ id: `f${n}`, contentId: contentOf(n), path: `f${n}.txt` }) }
+    h.client.submit = async () => await new Promise<never>(() => {})
+    h.queue.ready(connect)
+    for (const n of [1, 2, 3, 4, 5, 6]) h.queue.enqueue(h.registration(n, `f${n}.txt`))
+    await h.time.advance(100)
+    h.replies.serviceQueue = async () => ({
+      running: null, taking_in: null, total: 4,
+      entries: [1, 2, 3, 4].map((position) => ({ position, kind: "submission", sha256: hex(10 + position) }))
+    }) as never
+    const all = await Effect.runPromise(h.view.service.queue(50))
+    const held = all.entries.filter((entry) => entry.where === "host") as Array<{ contentId: string; phase: string }>
+    // In flight first (four at most), then the intake in its order.
+    expect(held.map((entry) => entry.phase)).toEqual(["submitting", "submitting", "submitting", "submitting", "intake", "intake"])
+    expect(held.slice(4).map((entry) => entry.contentId)).toEqual([contentOf(5), contentOf(6)])
+    expect(all).toMatchObject({ hostTotal: 6, serviceTotal: 4, total: 10 })
+    const some = await Effect.runPromise(h.view.service.queue(4))
+    expect(some.entries).toHaveLength(4)
+    expect(some.entries.every((entry) => entry.where === "host")).toBe(true)
+    expect(some).toMatchObject({ hostTotal: 6, serviceTotal: 4, total: 10 })
+  })
+
+  it("lists what the host holds before what the service holds, with the reasons, in one request", async () => {
+    const h = current
+    for (const n of [1, 2, 3, 4]) { h.blob(n, "text"); h.file({ id: `f${n}`, contentId: contentOf(n), path: `f${n}.txt` }) }
+    h.queue.exited("fictional")
+    h.queue.enqueue(h.registration(1, "f1.txt"))
+    h.client.submit = async (_path, ctx) => ctx.digest === hex(2)
+      ? Object.assign(async () => { throw new Error("unused") }, { refused: { ok: false as const, digest: ctx.digest, reason: "queue_full", retryable: true } })
+      : ctx.digest === hex(3) ? await new Promise<never>(() => {})
+      : ctx.digest === hex(1) ? Object.assign(() => new Promise<never>(() => {}), {}) : await Promise.reject(new TypeError("fictional"))
+    h.queue.ready(connect)
+    h.queue.enqueue(h.registration(2, "f2.txt"))
+    h.queue.enqueue(h.registration(3, "f3.txt"))
+    h.queue.enqueue(h.registration(4, "f4.txt"))
+    await h.time.advance(100)
+    h.replies.serviceQueue = async () => ({
+      running: null, taking_in: null, total: 2,
+      entries: [{ position: 1, kind: "submission", sha256: hex(9) }, { position: 2, kind: "due", sha256: hex(8), item_id: item, step: "convert" }]
+    }) as never
+    const before = h.calls()
+    const view = await Effect.runPromise(h.view.service.queue(50))
+    expect(h.calls() - before).toBe(1)
+    const host = view.entries.filter((entry) => entry.where === "host")
+    expect(host.map((entry) => (entry as { phase: string }).phase).sort()).toEqual(["dropped", "retry_wait", "submitting"])
+    expect(host.find((entry) => (entry as { phase: string }).phase === "retry_wait")).toMatchObject({ reason: "queue_full" })
+    expect(host.find((entry) => (entry as { phase: string }).phase === "dropped")).toMatchObject({ reason: "dispatch_failed" })
+    expect(view.entries.slice(-2).every((entry) => entry.where === "service")).toBe(true)
+    expect(view.serviceTotal).toBe(2)
+  })
+
+  it("passes one item's log and the feed through, one request each; an unknown item is item_not_found", async () => {
+    const h = current
+    const event = { seq: 1, change: "received", item_id: item }
+    h.replies.itemLog = async () => ({
+      item_id: item, sha256: hex(1), row: row(1), events: [event], next: 1, more: false,
+      units: [{ unit: "u1", epoch: 0, step: "convert", started_at: "2026-11-24T10:00:00.000000+00:00", ended: "lost" },
+        { unit: "u2", epoch: 0, step: "convert", started_at: "2026-11-24T10:00:01.000000+00:00", ended: "finished", outcome: "done", ms: 5 }]
+    }) as never
+    h.replies.feed = async () => ({ items: [event], next_event: 1, more_items: false }) as never
+    const before = lines.length
+    const log = await Effect.runPromise(h.view.service.log(contentOf(1)))
+    expect(h.calls()).toBe(1)
+    expect(log.units.map((unit) => [unit.unit, unit.ended, unit.startedAt, unit.ms])).toEqual([
+      ["u1", "lost", "2026-11-24T10:00:00.000000+00:00", undefined], ["u2", "finished", "2026-11-24T10:00:01.000000+00:00", 5]])
+    expect(log).toMatchObject({ contentId: contentOf(1), itemId: item, events: [event], next: 1 })
+    expect((await Effect.runPromise(h.view.service.changes(0))).items).toEqual([event])
+    expect(h.calls()).toBe(2)
+    expect(lines.length).toBe(before)
+    // A pending digest answers with its row and nothing else; a refused one with `{refused}`; a kept refusal rides on the row.
+    h.replies.itemLog = async () => ({ item_id: null, sha256: hex(5), row: row(5, { item_id: null, activity: "queued", position: 2, final: false, note: null }),
+      events: [], units: [], next: 0, more: false }) as never
+    const pending = await Effect.runPromise(h.view.service.log(contentOf(5)))
+    expect(pending).toMatchObject({ itemId: null, events: [], units: [], next: 0, more: false, row: { activity: "queued", position: 2, itemId: null } })
+    h.replies.itemLog = async () => ({ item_id: null, sha256: hex(6), row: { refused: "media_timeout" }, events: [], units: [], next: 0, more: false }) as never
+    expect((await Effect.runPromise(h.view.service.log(contentOf(6)))).row).toEqual({ refused: "media_timeout" })
+    h.replies.itemLog = async () => ({ item_id: item, sha256: hex(7), row: row(7, { refusal: { reason: "not_text", hint: "text" } }),
+      events: [], units: [], next: 0, more: false }) as never
+    expect((await Effect.runPromise(h.view.service.log(contentOf(7)))).row).toMatchObject({ refusal: { reason: "not_text", hint: "text" } })
+    h.replies.itemLog = async () => { throw failure("item_not_found", 404) }
+    const missing = await Effect.runPromise(Effect.flip(h.view.service.log(contentOf(2))))
+    expect(missing).toMatchObject({ _tag: "PipelineView/ReadError", reason: "item_not_found", retryable: false })
+    expect((await Effect.runPromise(Effect.flip(h.view.service.log("sha256:zz"))))).toMatchObject({ reason: "invalid_content_id" })
+  })
+
+  it("answers health from memory and refuses the reads when the pipeline is not ready", async () => {
+    const h = current
+    const health = await Effect.runPromise(h.view.service.health)
+    expect(h.calls()).toBe(0)
+    expect(health).toMatchObject({ availability: { state: "ready" }, serverStartedAt: "2026-11-24T00:00:00.000Z", starts: 1, events: [] })
+    h.setAvailability({ state: "starting" })
+    const reads = [h.view.service.items({}), h.view.service.queue(), h.view.service.log(contentOf(1)), h.view.service.changes(0)] as unknown as Array<Effect.Effect<never, { readonly reason: string }>>
+    for (const read of reads) {
+      expect(await Effect.runPromise(Effect.flip(read))).toMatchObject({ reason: "pipeline_unavailable", retryable: true, availability: { state: "starting" } })
+    }
+    expect(h.calls()).toBe(0)
+  })
+
+  it("reprocesses through the queue: the baseline and the epoch once restarted, a refusal, and a request already in flight", async () => {
+    const h = current
+    for (const n of [1, 2, 3]) h.blob(n, "text")
+    let acknowledge: ((info: { baseline: number; epoch: number | undefined }) => void) | undefined
+    h.client.again = async (ctx, step) => {
+      if (step === "describe") {
+        return Object.assign(async () => { throw new Error("unused") }, { refused: { ok: false as const, digest: ctx.digest, reason: "step_not_supported" } })
+      }
+      acknowledge = ctx.acknowledged
+      ctx.acknowledged?.({ baseline: 0, epoch: 6 })
+      return Object.assign(() => new Promise<never>(() => {}), {})
+    }
+    const accepted = await Effect.runPromise(h.view.service.reprocess(contentOf(1), "full"))
+    expect(accepted).toEqual({ contentId: contentOf(1), step: "full", baseline: 0, epoch: 6 })
+    expect(acknowledge).toBeDefined()
+    // The same content is already in another request.
+    const busy = await Effect.runPromise(Effect.flip(h.view.service.reprocess(contentOf(1), "full")))
+    expect(busy).toMatchObject({ _tag: "PipelineView/ReprocessRefused", reason: "digest_busy", retryable: true })
+    const refused = await Effect.runPromise(Effect.flip(h.view.service.reprocess(contentOf(2), "describe")))
+    expect(refused).toMatchObject({ reason: "step_not_supported" })
+    h.setAvailability({ state: "down", reason: "startup_timeout" })
+    expect(await Effect.runPromise(Effect.flip(h.view.service.reprocess(contentOf(3), "full")))).toMatchObject({ reason: "pipeline_unavailable", retryable: true })
+  })
+
+  it("recovers a dropped version: the queue offers it again and the answer is its hand-off", async () => {
+    const h = current
+    h.blob(1, "text"); h.file({ id: "f1", contentId: contentOf(1), path: "f1.txt" })
+    h.client.submit = async () => { throw new TypeError("fictional") }
+    h.queue.enqueue(h.registration(1, "f1.txt"))
+    await h.time.advance(100)
+    expect((await handOffOf(h, "f1", 1)).handOff).toEqual({ kind: "dropped", reason: "dispatch_failed" })
+    h.client.submit = async () => Object.assign(() => new Promise<never>(() => {}), {})
+    const answer = await Effect.runPromise(h.view.service.recover("f1"))
+    expect(["held", "given"]).toContain(answer.handOff.kind)
+    expect(h.queue.dropRecord(hex(1))).toBeUndefined()
+    expect(await Effect.runPromise(h.view.service.recover("nobody"))).toEqual({ handOff: { kind: "unknown_version" } })
   })
 })
 

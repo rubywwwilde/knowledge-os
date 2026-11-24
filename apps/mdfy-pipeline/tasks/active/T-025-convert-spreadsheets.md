@@ -5,10 +5,10 @@ status: active
 roadmap: R-06
 spec: SPEC-019
 created: 2026-11-23
-updated: 2026-11-23
+updated: 2026-11-24
 ---
 
-> **Where the code is:** the XLSX and CSV converter is built and accepted; its code is not yet in this repository. This record describes that code. It arrives with the contract slices (T-015).
+> **Where the code is:** the XLSX and CSV converter is built, and the ticked criteria below were accepted on that code outside this repository; nothing of it is integrated here yet. It arrives with the direct connection to the watched folder (owner, Q-035), which also meets the open watched-folder criteria; the converter contract (T-015) follows.
 
 ## Goal
 
@@ -32,8 +32,8 @@ Stage A, new files only, built on top of the PPTX converter:
 
 Stage B, after the SPEC-013 slices:
 
-- [ ] AC-12
-- [ ] AC-13
+- [ ] AC-12 (watched folder; met by the direct connection when it lands)
+- [ ] AC-13 (watched folder; met by the direct connection when it lands)
 
 ## Evidence
 
@@ -109,3 +109,4 @@ Every run went through `scenarios/read_host_sheet.py --kind xlsx|csv` under `/us
 - 2026-11-23 · Implementer (Sonnet). R1, R2, R4. R2 was not undone: the two-blank-line fix is intact (one blank line after every area, test in `test_sheet_large.py`). R1 cause: when I moved the blank line between the area line and `<!--rows-K-->` into the first row unit (the R2 fix), the spec's own unit list no longer matched: that blank line is a separator in N, not part of the unit (the unit holds the two delimiter lines with their LFs and the blank line after the area). Now `Placement` counts 2 bytes for it per area in N (written only if a row is placed) and the first row unit is start+LF, end+LF, blank line. The hand sums of the 30,000-row CSV and of the 10-sheet workbook test now equal the stated N exactly (CSV 1,196 after the area-line blank counted; workbook twin without picture 1,246 = written bytes + 80 + 5, equal). Two bytes remain uncounted only on a sheet with an area, a picture and an omission line (the omission line's separator after the picture: written, not in N, so the picture stays at 160 bytes), and N still counts the final line feed when an area ends the body (1 byte). R4: could not reproduce 49.5 s on an idle machine (300 sheets of 1,600 x 10 took 26.1 s before this change). Profile: no single hotspot, cost spread over expat callbacks, `_build`, `general_text` and `table_text`. Changes: parsed formats are cached per code and per style id (already), a whole number in `General` is shown as written without parsing, `general_text` returns the plain text without rounding when it already fits 11 characters, and number labels are written lazily. Numbers on an idle machine: 300 sheets 26.1 s -> 20.7 s (318 MiB); 5,000,000 cells 23.8 s -> 18.0 s (232 MiB); 50,001 rows 4.8 s -> 3.2 s (115 MiB); a decimal-heavy 300-sheet workbook (4.8M cells, mixed decimals) 28.9 s, 383 MiB. Suite: 756 passed excluding the two PPTX test files that expect `bar`. Deviations: none.
 - 2026-11-23 · Orchestrator. After the Q-027 re-acceptance: R1 counted per the spec (hand sums exact on the 30,000-row CSV and the 10-sheet workbook; three 1–2-byte exceptions recorded by the Implementer, the bound unaffected); R2 holds (one blank line after an area); R4 not reproduced as 49.5 s, and the per-cell cost reduced — 300 sheets 20.7 s, 5,000,000 cells 18.0 s, 50,001 rows 3.2 s; the slowest case found is a decimal-heavy 300-sheet workbook at 28.9 s. The Orchestrator ran the full suite: 919 passed. Stage A (AC-1…AC-11) accepted.
 - 2026-11-23 · Orchestrator. On the owner's word ("Yes, commit"), stage A is closed; its code is not part of this repository yet.
+- 2026-11-24 · Orchestrator. Review before integration found blocking defects (trace forging through a sheet state, uncapped number-format codes, 12–15-digit integers, empty shared strings, quadratic merges and hidden columns). SPEC-019 amended (AC-14 to AC-17), read and ready; whole numbers of up to 15 digits are written in full (owner, Q-034); fixes built and the route moved onto the shared picture layer and the PPTX chart reader (full suite green; real-model run and reverify pass). Open: the 1,000,000-cell run under the format caps took 62–64 s against its 60 s bound. Remaining: acceptance, both reviews again, the direct connection (converted-only, Q-037), target 2026-11-28. Not yet in this repository.

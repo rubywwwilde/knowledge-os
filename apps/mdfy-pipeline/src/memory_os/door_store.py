@@ -1,6 +1,7 @@
 """SQLite persistence for the local Door. Calls are serialized by the Door condition."""
 
 import json
+import logging
 import sqlite3
 from time import monotonic
 from datetime import UTC, datetime
@@ -10,10 +11,18 @@ from uuid import uuid7
 
 from .door_checkpoints import Checkpoints
 
-SCHEMA_VERSION = 5
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 6
 MAX_ATTEMPTS = 3
 DATABASE_NAME = "door.sqlite3"
 DUE = "(convert = 'waiting' OR describe = 'waiting')"
+
+
+def _trace(importance: int, function: str, block: str, operation: str, /, **facts) -> None:
+    details = " ".join(f"{key}={value}" for key, value in facts.items())
+    logger.log(logging.ERROR if importance == 10 else logging.INFO,
+               "[IMP:%d][%s][%s] operation=%s %s", importance, function, block, operation, details)
 
 
 def pending(item: sqlite3.Row) -> bool:
@@ -28,12 +37,24 @@ def timestamp() -> str:
 class DoorStore:
     """Keep receipts and unit history with the current result in one database."""
 
-    def __init__(self, instance: Path):
+    def __init__(self, instance: Path, operation: str = "-"):
         self.db = sqlite3.connect(instance / DATABASE_NAME, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        # Whether this open brought the store to `SCHEMA_VERSION` (`memory-os migrate` says so when it did not).
+        self.migrated = False
+        migrating = False
+        started = monotonic()
+        version = 0
         try:
             self.db.execute("PRAGMA foreign_keys = ON")
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            migrating = version != SCHEMA_VERSION
+            if version > SCHEMA_VERSION:
+                # A store newer than this code is refused before any migration starts.
+                raise ValueError("unsupported schema version")
+            if migrating:
+                items = self.db.execute("SELECT COUNT(*) FROM items").fetchone()[0] if version > 0 else 0
+                _trace(9, "migrate", "MIGRATION_STARTED", operation, from_version=version, items=items)
             if version == 0:
                 self.db.executescript("""
                     BEGIN;
@@ -91,7 +112,7 @@ class DoorStore:
                     PRAGMA user_version = 3;
                     COMMIT;
                 """)
-            elif version not in {0, 3, 4, SCHEMA_VERSION}:
+            elif version not in {0, 3, 4, 5, SCHEMA_VERSION}:
                 raise ValueError("unsupported schema version")
             if version < 4:
                 self.db.executescript("""
@@ -126,9 +147,57 @@ class DoorStore:
                     PRAGMA user_version = 5;
                     COMMIT;
                 """)
-        except BaseException:
+            if version < 6:
+                self._migrate_to_6()
+            self._status_indexes()
+            if migrating:
+                self.migrated = True
+                _trace(9, "migrate", "MIGRATION_FINISHED", operation, to_version=SCHEMA_VERSION, items=items,
+                       elapsed_ms=int((monotonic() - started) * 1000))
+        except BaseException as error:
+            if migrating and isinstance(error, Exception):
+                _trace(10, "migrate", "MIGRATION_FAILED", operation,
+                       reason="unsupported_schema" if version > SCHEMA_VERSION else "migration_failed",
+                       error_class=type(error).__name__)
             self.db.close()
             raise
+
+    def _migrate_to_6(self) -> None:
+        """Schema 6: the note's digest and size are stored beside the note (SPEC-031), in one transaction.
+
+        The columns are added only if absent, then every row is filled again, overwriting what they hold: from the
+        stored note (`sha256` of its JSON, the UTF-8 length of its `markdown`), NULL where the row has none. A status
+        read thus never parses a note body. Columns of an unreleased build (`note_sha`, `previous_sha`) are not read.
+        """
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(items)")}
+        added = "".join(f"ALTER TABLE items ADD COLUMN {name} {kind};\n"
+                        for name, kind in (("note_sha256", "TEXT"), ("note_bytes", "INTEGER"),
+                                           ("previous_note_sha256", "TEXT")) if name not in columns)
+        self.db.executescript(f"""
+            BEGIN;
+            {added}
+            UPDATE items SET
+                note_sha256 = CASE WHEN note IS NULL THEN NULL ELSE json_extract(note, '$.sha256') END,
+                note_bytes = CASE WHEN note IS NULL THEN NULL
+                                  ELSE COALESCE(length(CAST(json_extract(note, '$.markdown') AS BLOB)), 0) END,
+                previous_note_sha256 = CASE WHEN previous_note IS NULL THEN NULL
+                                            ELSE json_extract(previous_note, '$.sha256') END;
+            PRAGMA user_version = 6;
+            COMMIT;
+        """)
+
+    def _status_indexes(self) -> None:
+        with self.db:
+            # Covering partial indexes: what is due and what failed is read without touching the rows, whose
+            # bodies sit in the middle of them. Created in place, without a schema version change.
+            self.db.execute("CREATE INDEX IF NOT EXISTS attempts_released ON attempts(released)")
+            self.db.execute("CREATE INDEX IF NOT EXISTS due_convert ON items(receipt, item_id, sha256) "
+                            "WHERE convert = 'waiting'")
+            self.db.execute("CREATE INDEX IF NOT EXISTS due_describe ON items(receipt, item_id, sha256, convert) "
+                            "WHERE describe = 'waiting'")
+            self.db.execute("CREATE INDEX IF NOT EXISTS failed_convert ON items(item_id) "
+                            "WHERE convert IN ('failed', 'unsupported')")
+            self.db.execute("CREATE INDEX IF NOT EXISTS failed_describe ON items(item_id) WHERE describe = 'failed'")
 
     def close(self) -> None:
         self.db.close()
@@ -137,6 +206,104 @@ class DoorStore:
         return self.db.execute(
             "SELECT * FROM items WHERE sha256 = ? OR item_id = ?", (ref, ref),
         ).fetchone()
+
+    # ---- the body-less reads of a status screen: the note's digest and size without loading its body -------------------
+
+    # Every column but the bodies (`note`, `previous_note`, `provenance`).
+    ROW = ("item_id, sha256, source, received_at, kind, receipt, epoch, convert, reason, stage_at, convert_pages, "
+           "convert_model, describe, describe_reason, describe_at, describe_model, legacy_description, "
+           "previous_epoch, note_sha256, note_bytes, previous_note_sha256")
+
+    def has_item(self, ref: str) -> bool:
+        return self.db.execute("SELECT 1 FROM items WHERE sha256 = ? OR item_id = ?", (ref, ref)).fetchone() is not None
+
+    def item_light(self, ref: str) -> sqlite3.Row | None:
+        """The item without its bodies."""
+        return self.db.execute(f"SELECT {self.ROW} FROM items WHERE sha256 = ? OR item_id = ?", (ref, ref)).fetchone()
+
+    def row_item(self, ref: str) -> sqlite3.Row | None:
+        return self.db.execute(f"SELECT {self.ROW} FROM items WHERE sha256 = ? OR item_id = ?", (ref, ref)).fetchone()
+
+    def item_rows(self, after: int, count: int) -> list[sqlite3.Row]:
+        return self.db.execute(f"SELECT {self.ROW} FROM items WHERE receipt > ? ORDER BY receipt LIMIT ?",
+                               (after, count)).fetchall()
+
+    def item_count(self) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM items").fetchone()[0]
+
+    def due_rows(self) -> list[tuple[int, str, str, str]]:
+        """What the worker will take, in receipt order: (receipt, item_id, sha256, convert), read from indexes."""
+        found = {row[1]: tuple(row) for row in self.db.execute(
+            "SELECT receipt, item_id, sha256, 'waiting' FROM items WHERE convert = 'waiting'")}
+        for row in self.db.execute("SELECT receipt, item_id, sha256, convert FROM items WHERE describe = 'waiting'"):
+            found.setdefault(row[1], tuple(row))
+        return sorted(found.values())
+
+    def failed_ids(self) -> set[str]:
+        rows = self.db.execute("SELECT item_id FROM items WHERE convert IN ('failed', 'unsupported')").fetchall()
+        rows += self.db.execute("SELECT item_id FROM items WHERE describe = 'failed'").fetchall()
+        return {row[0] for row in rows}
+
+    @staticmethod
+    def _marks(ids: list[str]) -> str:
+        return ",".join("?" * len(ids))
+
+    def attempt_counts(self, item_ids: list[str]) -> dict[tuple[str, int, str], int]:
+        """Unreleased starts per unit step, for these items only."""
+        if not item_ids:
+            return {}
+        rows = self.db.execute(f"""SELECT item_id, epoch, step, COUNT(*) AS n FROM attempts
+                                   WHERE released = 0 AND item_id IN ({self._marks(item_ids)})
+                                   GROUP BY item_id, epoch, step""", item_ids).fetchall()
+        return {(row["item_id"], row["epoch"], row["step"]): row["n"] for row in rows}
+
+    _UNFINISHED = """released = 0 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.item_id = a.item_id
+                     AND e.change = 'step_finished' AND json_extract(e.fields, '$.unit') = a.unit)"""
+
+    def lost_units(self, item_ids: list[str]) -> dict[str, int]:
+        """Per item, the units that started, were not released by a requested stop and never finished."""
+        if not item_ids:
+            return {}
+        rows = self.db.execute(f"SELECT a.item_id, COUNT(*) AS n FROM attempts a WHERE a.item_id IN "
+                               f"({self._marks(item_ids)}) AND {self._UNFINISHED} GROUP BY a.item_id", item_ids).fetchall()
+        return {row["item_id"]: row["n"] for row in rows}
+
+    def unit_is_lost_candidate(self, unit: str) -> bool:
+        return self.db.execute(f"SELECT 1 FROM attempts a WHERE a.unit = ? AND {self._UNFINISHED}",
+                               (unit,)).fetchone() is not None
+
+    def units(self, item_id: str, running_unit: str | None) -> list[dict]:
+        """Every unit ever started for the item, and how each ended."""
+        events = self.db.execute("SELECT at, change, fields FROM events WHERE item_id = ? AND change IN "
+                                 "('step_started', 'step_finished') ORDER BY seq", (item_id,)).fetchall()
+        attempts = {row["unit"]: row["released"] for row in
+                    self.db.execute("SELECT unit, released FROM attempts WHERE item_id = ?", (item_id,))}
+        finished = {}
+        for row in events:
+            if row["change"] == "step_finished":
+                fields = json.loads(row["fields"])
+                finished[fields.get("unit")] = fields
+        units = []
+        for row in events:
+            if row["change"] != "step_started":
+                continue
+            fields = json.loads(row["fields"])
+            unit = fields["unit"]
+            entry = {"unit": unit, "epoch": fields["epoch"], "step": fields["step"], "started_at": row["at"]}
+            if unit in finished:
+                end = finished[unit]
+                entry["ended"] = "finished"
+                for key in ("outcome", "reason", "ms"):
+                    if key in end:
+                        entry[key] = end[key]
+            elif unit == running_unit:
+                entry["ended"] = "running"
+            elif unit not in attempts:
+                entry["ended"] = "unknown"
+            else:
+                entry["ended"] = "stopped" if attempts[unit] else "lost"
+            units.append(entry)
+        return units
 
     def due(self) -> sqlite3.Row | None:
         return self.db.execute(
@@ -185,8 +352,8 @@ class DoorStore:
         self.db.execute(
             """UPDATE items SET epoch = ?, convert = 'waiting', reason = NULL,
                previous_epoch = CASE WHEN note IS NOT NULL THEN epoch ELSE previous_epoch END,
-               previous_note = COALESCE(note, previous_note),
-               stage_at = ?, note = NULL, convert_pages = NULL, convert_model = NULL,
+               previous_note = COALESCE(note, previous_note), previous_note_sha256 = COALESCE(note_sha256, previous_note_sha256),
+               stage_at = ?, note = NULL, note_sha256 = NULL, note_bytes = NULL, convert_pages = NULL, convert_model = NULL,
                describe = NULL, describe_reason = NULL, describe_at = NULL, describe_model = NULL,
                provenance = NULL, legacy_description = 0
                WHERE item_id = ?""",
@@ -305,16 +472,18 @@ class DoorStore:
                 self.db.execute("DELETE FROM speech_checkpoints WHERE item_id=? AND epoch=?",
                                 (item["item_id"], item["epoch"]))
             changed = self.db.execute(
-                """UPDATE items SET convert = ?, reason = ?, stage_at = ?, note = ?,
+                """UPDATE items SET convert = ?, reason = ?, stage_at = ?, note = ?, note_sha256 = ?, note_bytes = ?,
                    convert_pages = ?, convert_model = ?, describe = ?, describe_at = ?, provenance = ?,
                    previous_note = CASE WHEN ? THEN NULL ELSE previous_note END,
+                   previous_note_sha256 = CASE WHEN ? THEN NULL ELSE previous_note_sha256 END,
                    previous_epoch = CASE WHEN ? THEN NULL ELSE previous_epoch END
                    WHERE item_id = ? AND epoch = ? AND convert = 'waiting'""",
                 (outcome, reason, at, json.dumps(note, ensure_ascii=False) if note else None,
+                 *self._note_size(note),
                  json.dumps(pages) if pages is not None else None, model,
                  "waiting" if describe_due else None, at if describe_due else None,
                  json.dumps(provenance, ensure_ascii=False) if provenance is not None else None,
-                 note is not None, note is not None,
+                 note is not None, note is not None, note is not None,
                  item["item_id"], item["epoch"]),
             )
             if changed.rowcount != 1:
@@ -333,10 +502,11 @@ class DoorStore:
                 self.require_unit(item, unit, "describe")
             changed = self.db.execute(
                 """UPDATE items SET describe = ?, describe_reason = ?, describe_at = ?,
-                   describe_model = ?, note = COALESCE(?, note)
+                   describe_model = ?, note = COALESCE(?, note), note_sha256 = COALESCE(?, note_sha256),
+                   note_bytes = COALESCE(?, note_bytes)
                    WHERE item_id = ? AND epoch = ? AND describe = 'waiting'""",
                 (outcome, reason, at, model, json.dumps(note, ensure_ascii=False) if note else None,
-                 item["item_id"], item["epoch"]),
+                 *self._note_size(note), item["item_id"], item["epoch"]),
             )
             if changed.rowcount != 1:
                 raise RuntimeError("description epoch is no longer due")
@@ -361,6 +531,13 @@ class DoorStore:
         return self._event(
             item_id, "step_finished", at, epoch=epoch, unit=unit, outcome=outcome, ms=duration, **fields,
         )
+
+    @staticmethod
+    def _note_size(note: dict | None) -> tuple:
+        """The digest and the Markdown's size in bytes that a status row shows, kept beside the note."""
+        if not note:
+            return None, None
+        return note.get("sha256"), len(str(note.get("markdown", "")).encode("utf-8"))
 
     def head(self) -> int:
         return self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]

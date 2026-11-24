@@ -7,7 +7,7 @@ created: 2026-11-24
 updated: 2026-11-24
 ---
 
-Task: [T-060](../../tasks/done/T-060-show-processing-and-the-note-in-the-web-app.md). Decision: [DEC-050](../decisions/DEC-050-processing-state-and-notes-are-served-not-recorded.md). Related tasks of the shared-pipeline session: [T-040](../../tasks/active/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md) (status contract in the Python service) and [T-041](../../tasks/active/T-041-give-other-server-code-a-pipeline-service.md) (the `PipelineView` service the host's layer provides; that session's [SPEC-030](SPEC-030-a-pipeline-view-for-other-server-code.md)). Paths are relative to the repository root.
+Task: [T-060](../../tasks/done/T-060-show-processing-and-the-note-in-the-web-app.md). Decision: [DEC-050](../decisions/DEC-050-processing-state-and-notes-are-served-not-recorded.md). Related tasks of the shared-pipeline session: [T-040](../../tasks/done/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md) (status contract in the Python service) and [T-041](../../tasks/done/T-041-give-other-server-code-a-pipeline-service.md) (the `PipelineView` service the host's layer provides; that session's [SPEC-030](SPEC-030-a-pipeline-view-for-other-server-code.md)). Paths are relative to the repository root.
 
 ## Current state (checked in the code on 2026-11-24, `main` at `6678870`; the change is built on `d2ca293`)
 

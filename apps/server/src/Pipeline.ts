@@ -83,7 +83,14 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
           view: {
             availability: () => runPromise(view.service.availability),
             states: (versions: ReadonlyArray<{ readonly fileId: string; readonly contentId: string }>) => runPromise(view.service.states(versions)),
-            note: (contentId: string) => runPromise(view.service.note(contentId))
+            note: (contentId: string) => runPromise(view.service.note(contentId)),
+            health: () => runPromise(view.service.health),
+            items: (page: { readonly after?: number; readonly limit?: number }) => runPromise(view.service.items(page)),
+            queue: (limit?: number) => runPromise(view.service.queue(limit)),
+            log: (contentId: string, page?: { readonly after?: number; readonly limit?: number }) => runPromise(view.service.log(contentId, page)),
+            changes: (after: number, limit?: number) => runPromise(view.service.changes(after, limit)),
+            reprocess: (contentId: string, step: "full" | "describe") => runPromise(view.service.reprocess(contentId, step)),
+            recover: (fileId: string) => runPromise(view.service.recover(fileId))
           }
         })
       }
@@ -100,6 +107,12 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   const view = makePipelineViewService({
     availability,
     passes: () => ({ started: counters.passesStarted, handedOff: counters.passesHandedOff }),
+    health: () => child.health(),
+    holdings: () => queue.holdings(),
+    drops: () => queue.drops(),
+    reprocess: (contentId, step) => queue.reprocess(contentId, step),
+    // Not a full reconciliation: it must not say that every candidate has been passed by.
+    reoffer: (registration) => queue.reconcile([registration], new AbortController().signal, { complete: false }),
     queue,
     fileOf: (fileId) => store.run(Queries.file, fileId),
     watchedFolders: () => runPromise(folders.list.pipe(

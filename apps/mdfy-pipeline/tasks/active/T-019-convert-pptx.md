@@ -5,10 +5,10 @@ status: active
 roadmap: R-06
 spec: SPEC-016
 created: 2026-11-23
-updated: 2026-11-23
+updated: 2026-11-24
 ---
 
-> **Where the code is:** the PPTX converter is built and accepted; its code is not yet in this repository. This record describes that code. It arrives with the contract slices (T-015).
+> **Where the code is:** the PPTX converter is built, and the ticked criteria below were accepted on that code outside this repository; nothing of it is integrated here yet. It arrives with the direct connection to the watched folder (owner, Q-035), which also meets the open watched-folder criteria; the converter contract (T-015) follows.
 
 ## Goal
 
@@ -33,8 +33,8 @@ Stage A, picture criteria, once the images core of T-017 is beside the PPTX code
 
 Stage B, after the SPEC-013 slices and its amendments recorded in T-015:
 
-- [ ] AC-9
-- [ ] AC-10
+- [ ] AC-9 (watched folder; met by the direct connection when it lands)
+- [ ] AC-10 (watched folder; met by the direct connection when it lands)
 
 ## Evidence
 
@@ -179,3 +179,4 @@ Re-check after D-3 and the escaper rewrite, 2026-11-23, Verifier (Opus), on the 
 - 2026-11-23 · Orchestrator. Chart naming defect fixed in the shared `chart_block` (a column chart was labelled `bar`; now `column`/`column3D` for `barDir` col or absent), SPEC-016 amended to match; 616 tests. The file is copied unchanged into the spreadsheet converter.
 - 2026-11-23 · Orchestrator. The chart-naming fix and the updated PPTX tests (616 tests) are copied identically into the spreadsheet converter.
 - 2026-11-23 · Orchestrator. On the owner's word ("Yes, commit"), the chart-naming fix is closed; its code is not part of this repository yet.
+- 2026-11-24 · Orchestrator. Review before integration found blocking defects (chart values adding structure, empty chart series, SmartArt depth, quadratic chart categories and anchor prefix, unescaped picture readings). SPEC-016 amended (AC-12 to AC-15), read and ready; fixes built, every hostile deck under 0.4 s and 156 MiB, and the route moved onto the shared picture layer's new interface (full suite green; real-model run and reverify pass). Remaining: acceptance, both reviews again, the direct connection (converted-only, Q-037), target 2026-11-28. Not yet in this repository.

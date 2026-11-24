@@ -5,10 +5,10 @@ status: active
 roadmap: R-06
 spec: SPEC-014
 created: 2026-11-23
-updated: 2026-11-23
+updated: 2026-11-24
 ---
 
-> **Where the code is:** the image and scan converter is built and accepted; its code is not yet in this repository. This record describes that code. It arrives with the contract slices (T-015).
+> **Where the code is:** the image and scan converter is built, and the ticked criteria below were accepted on that code outside this repository; nothing of it is integrated here yet. It arrives with the direct connection to the watched folder (owner, Q-035), which also meets the open watched-folder criteria; the converter contract (T-015) follows.
 
 ## Goal
 
@@ -22,8 +22,8 @@ Stage A, now, as new files only:
 - [x] AC-2
 - [x] AC-3
 - [x] AC-4
-- [ ] AC-5
-- [ ] AC-6
+- [ ] AC-5 (picture kinds on the real page model; accepted with the acceptance of the fixed code)
+- [ ] AC-6 (picture kinds on the real page model; accepted with the acceptance of the fixed code)
 - [x] AC-7
 - [x] AC-8
 - [x] AC-9
@@ -31,17 +31,17 @@ Stage A, now, as new files only:
 
 Amendment after real files (R-1, R-2): AC-6's repetition case changed, so AC-6 is accepted again with the amendment; AC-14's real-model part waits for the shared language task of SPEC-013.
 
-- [ ] AC-13
-- [ ] AC-14
+- [ ] AC-13 (picture kinds on the real page model; accepted with the acceptance of the fixed code)
+- [ ] AC-14 (picture kinds on the real page model; accepted with the acceptance of the fixed code)
 
 Amendment for picture kinds ([Q-024](../../OWNER.md), [DEC-018](../../docs/decisions/DEC-018-picture-kinds-as-checked-structure-rendered-by-code.md)): AC-5, AC-6 and AC-13 changed with the `describe` request and are accepted again after it is built. The checker, renderer and legend merge can be built now with stub answers; the real-model parts wait for the contract owner's ruling on where the describe request lives.
 
-- [ ] AC-15
-- [ ] AC-16
-- [ ] AC-17
-- [ ] AC-18
-- [ ] AC-19
-- [ ] AC-20
+- [ ] AC-15 (picture kinds on the real page model; accepted with the acceptance of the fixed code)
+- [ ] AC-16 (picture kinds on the real page model; accepted with the acceptance of the fixed code)
+- [ ] AC-17 (picture kinds on the real page model; accepted with the acceptance of the fixed code)
+- [ ] AC-18 (picture kinds on the real page model; accepted with the acceptance of the fixed code)
+- [ ] AC-19 (picture kinds on the real page model; accepted with the acceptance of the fixed code)
+- [ ] AC-20 (picture kinds on the real page model; accepted with the acceptance of the fixed code)
 
 Amendment: model text is placed inert (one shared escaping, `markdown_escape.py`).
 
@@ -49,8 +49,8 @@ Amendment: model text is placed inert (one shared escaping, `markdown_escape.py`
 
 Stage B, after the SPEC-013 slices land:
 
-- [ ] AC-10
-- [ ] AC-11
+- [ ] AC-10 (watched folder; met by the direct connection when it lands)
+- [ ] AC-11 (watched folder; met by the direct connection when it lands)
 
 ## Evidence
 
@@ -319,3 +319,4 @@ A Verifier (Opus) checked the code as accepted after the real-file run plus new 
   - **Findings:** two new, not blocking (9: AC-21's scene-summary wording; 10: the validator tolerates a raw `%`).
   - **Requests:** 0 real. No code was changed.
 - 2026-11-23 · Orchestrator. On the owner's word in conversation ("Yes, commit and build"), the accepted fixes are closed; their code is not part of this repository yet.
+- 2026-11-24 · Orchestrator. Review before integration (Opus, Sonnet) found blocking defects in the shared picture layer and the image route (a carriage return in a model answer lost the note and passed the escaping; quadratic legend merge; the picture input on the old reader interface; incomplete vocabulary). SPEC-014 amended (criteria AC-22 to AC-29), read by a Verifier and ready; the fixes are built (full suite green; SPEC-013 AC-9 rerun on the real page model: pass). Remaining: acceptance of the amended criteria by a Verifier, both reviews again, then the direct connection to the watched folder (owner, Q-035). Where work stopped: the fixed code waits for that acceptance; it is not yet in this repository.

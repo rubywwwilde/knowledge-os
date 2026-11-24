@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process"
+import { constants as osConstants } from "node:os"
 import { randomBytes, randomUUID } from "node:crypto"
 import { mkdir, realpath, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -50,7 +51,7 @@ const counters = new Set([
   "level", "first", "last", "records", "record", "final_round", "editorial", "source_review", "agreement_check", "attempt", "catalog_changed", "windows", "reviewed_bytes",
   "chapters_candidates", "overview_candidates", "outcomes_candidates", "reviewed_outcomes_candidates", "concept_support_candidates",
   "anchors", "unique_spans", "field_references", "index_lines", "markdown_bytes", "markdown_lines", "guide_heading_line",
-  "after_event", "baseline", "bytes", "bytes_read", "characters", "count", "due", "duration_ms", "epoch", "raw_bytes", "frontmatter_unclosed",
+  "after_event", "baseline", "bytes", "bytes_read", "characters", "count", "due", "duration_ms", "epoch", "raw_bytes", "frontmatter_unclosed", "total",
   "event", "extracted_characters", "head", "layer_characters", "ms", "next_event", "not_final", "page",
   "core", "cores", "context_start_ms", "context_end_ms", "elapsed_ms", "end_ms", "end_us", "gap_ms", "pcm_buffer_bytes", "max_asr_input_bytes",
   "recognition_calls", "seam_rereads", "rows", "samples", "segments", "silent_cores", "start_ms", "start_us", "stream", "streams",
@@ -63,7 +64,7 @@ const counters = new Set([
   "identity_dropped", "lines", "line_cuts", "line_candidates", "cap", "longest_line", "part", "passage", "start_byte", "end_byte", "unreviewed_passages", "unreviewed_bytes", "withheld_chapters",
   "withheld_overview", "withheld_outcomes", "withheld_fields", "clipped_ends", "dropped_after_end", "alignments_dropped",
   "pages", "port", "visible_characters", "hidden_characters", "raster_count", "vector_count",
-  "raster_ppm", "vector_ppm", "width", "height", "bytes_count", "input_length", "text", "mixed", "scan", "blank", "unread", "model_read", "visual_unread", "queued", "schema_version", "size_bytes", "status", "wait_seconds"
+  "raster_ppm", "vector_ppm", "width", "height", "bytes_count", "input_length", "text", "mixed", "scan", "blank", "unread", "model_read", "visual_unread", "queued", "schema_version", "from_version", "to_version", "items", "version", "size_bytes", "status", "wait_seconds"
 ])
 const codes = new Set(["address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient"])
 const flags = new Set(["final", "more", "recovering", "page_configured", "text_configured", "describe_due", "text_hint", "promoted", "recovered", "voiced", "key_sent", "released"])
@@ -194,6 +195,44 @@ export function pipelineStderr(token: string, write: typeof pipelineTrace = pipe
   }
 }
 
+/** One thing the supervisor did, for a status screen: the last 50 are kept in memory. */
+export interface SupervisorEvent {
+  readonly at: string
+  readonly event: "start_began" | "ready" | "start_failed" | "exited" | "stopping"
+  readonly reason?: string
+  readonly exitCode?: number | null
+  readonly signal?: string | null
+  /** Where `signal` came from: Node's report for the process started, or the wrapper's exit status 128 + a signal. */
+  readonly signalFrom?: "process" | "exit_code" | null
+}
+
+/**
+ * Which signal ended a process (SPEC-031), on POSIX only: the worker runs under `uv run`, so a signal that kills it
+ * reaches the host as the wrapper's exit status 128 + the signal's number and Node reports no signal. `exitCode` stays
+ * the status as received. Node's own report wins; otherwise a status from 129 to 128 + the highest signal number the
+ * platform defines names the signal; otherwise none. The service's own statuses are all below 128 (a module test
+ * keeps them so), which makes the reading exact. Windows has no such statuses and is not covered.
+ */
+export function exitReading(code: number | null, signal: NodeJS.Signals | string | null): Pick<SupervisorEvent, "exitCode" | "signal" | "signalFrom"> {
+  if (signal !== null) return { exitCode: code, signal, signalFrom: "process" }
+  if (code !== null && code > 128) {
+    const numbers = Object.values(osConstants.signals)
+    if (code <= 128 + Math.max(...numbers)) {
+      const name = Object.entries(osConstants.signals).find(([, number]) => number === code - 128)?.[0]
+      if (name !== undefined) return { exitCode: code, signal: name, signalFrom: "exit_code" }
+    }
+  }
+  return { exitCode: code, signal: null, signalFrom: null }
+}
+
+type ExitKeys = Pick<SupervisorEvent, "exitCode" | "signal" | "signalFrom">
+
+/** The three keys of a process that has not exited, or never spawned. */
+const noExit: ExitKeys = { exitCode: null, signal: null, signalFrom: null }
+
+/** How long a failed start waits for the process it started to be seen exiting (not counted in the backoff). */
+const EXIT_WAIT_MS = 1_000
+
 /** Whether the pipeline can be asked: what the supervisor is doing now, kept in memory (SPEC-030, N1). */
 export type Phase =
   | { readonly state: "starting" }
@@ -261,17 +300,26 @@ export interface Launch {
   readonly sync: readonly [string, ...Array<string>]
   /** The service itself (uv: `uv run --locked --no-sync memory-os serve --instance …`). */
   readonly serve: (instance: string) => readonly [string, ...Array<string>]
+  /** The store's migration, between the sync and the service (uv: `uv run --locked --no-sync memory-os migrate --instance …`). */
+  readonly migrate: (instance: string) => readonly [string, ...Array<string>]
   readonly syncLimitMs: number
+  /** The migration's own limit; it reads every stored note once, so it must not count against `startupMs`. */
+  readonly migrateLimitMs: number
+  /** The window of `serve` alone, from its spawn to a valid status. */
   readonly startupMs: number
+  /** How long a failed step waits to see the process it started exit; a test shortens or lengthens it. */
+  readonly exitWaitMs?: number
 }
 
 export const defaultLaunch: Launch = {
   cwd: moduleDir,
-  // The sync first, with a limit of its own, so that a first environment sync is not cut by the service's
+  // The sync first, then the store's migration, each with a limit of its own, so that neither is cut by the service's
   // 30-second window; then the service without a second sync.
   sync: ["uv", "sync", "--locked"],
   serve: (instance) => ["uv", "run", "--locked", "--no-sync", "memory-os", "serve", "--instance", instance],
+  migrate: (instance) => ["uv", "run", "--locked", "--no-sync", "memory-os", "migrate", "--instance", instance],
   syncLimitMs: 10 * 60_000,
+  migrateLimitMs: 10 * 60_000,
   startupMs: 30_000
 }
 
@@ -288,6 +336,13 @@ export const defaultBackoff: Backoff = { firstMs: 1_000, maxMs: 60_000, stableMs
 export interface PipelineProcess {
   /** The supervisor's phase, from memory. */
   readonly phase: () => Phase
+  /** This server process's start, the current worker's, how many workers it started and the last 50 events. */
+  readonly health: () => {
+    readonly serverStartedAt: string
+    readonly workerStartedAt: string | null
+    readonly starts: number
+    readonly events: ReadonlyArray<SupervisorEvent>
+  }
   readonly close: () => Promise<void>
 }
 
@@ -299,8 +354,10 @@ export interface PipelineProcess {
 export function disabledPipelineProcess(): PipelineProcess {
   pipelineTrace("PipelineProcess", "PIPELINE_DISABLED", { operation_id: randomUUID(), reason: "disabled" })
   let phase: Phase = { state: "down", reason: "disabled" }
+  const serverStartedAt = new Date().toISOString()
   return {
     phase: () => phase,
+    health: () => ({ serverStartedAt, workerStartedAt: null, starts: 0, events: [] }),
     close: async () => { phase = { state: "stopping" } }
   }
 }
@@ -335,6 +392,13 @@ export function startPipelineProcess(options: {
   // `starting` until the first start ends and again from a ready worker's exit; `down` with the latest failed
   // start's reason through the waits and retries until a start reaches `ready`.
   let phase: Phase = { state: "starting" }
+  const serverStartedAt = new Date().toISOString()
+  const history: Array<SupervisorEvent> = []
+  let workerStartedAt: string | null = null
+  const note = (event: SupervisorEvent["event"], more: Omit<SupervisorEvent, "at" | "event"> = {}) => {
+    history.push({ at: new Date().toISOString(), event, ...more })
+    if (history.length > 50) history.shift()
+  }
   let syncDetail: string | undefined
 
   // Stop one process group the way the host always has: SIGTERM, ten seconds of grace, then SIGKILL.
@@ -365,52 +429,99 @@ export function startPipelineProcess(options: {
 
   const environment = () => ({ ...(options.env ?? process.env), PYTHONDONTWRITEBYTECODE: "1" })
 
-  // `uv sync --locked`, in a process group of its own, with a limit of its own. Resolves to the reason it failed, or undefined.
-  const syncEnvironment = async (): Promise<string | undefined> => {
+  // Wait up to `EXIT_WAIT_MS` for `seen` (the exit of the process a failed step started), unless the host is stopping.
+  const awaitExit = async (seen: Promise<unknown>) => {
+    if (stopping || stop.signal.aborted) return
+    const cancel = new AbortController()
+    await Promise.race([
+      seen,
+      delay(launch.exitWaitMs ?? EXIT_WAIT_MS, undefined, { signal: AbortSignal.any([stop.signal, cancel.signal]) }).catch(() => undefined)
+    ])
+    cancel.abort()
+  }
+
+  // A start step that must end before the next begins (`uv sync --locked`, then the migration), in a process group of
+  // its own, with a limit of its own. Resolves to the reason it failed, or undefined, with the exit of that process (all
+  // null when it has not exited by the time of the report or never spawned).
+  const runStep = async (step: {
+    readonly command: readonly [string, ...Array<string>]
+    readonly limitMs: number
+    readonly name: "ENVIRONMENT_SYNC" | "MIGRATE"
+    readonly failed: string
+    readonly timedOut: string
+    /** A reason for a particular exit status, where it is not the general one (the migration's 3: instance in use). */
+    readonly byStatus?: Readonly<Record<number, string>>
+    /** Relay the step's own trace lines (the migration's `MIGRATION_*` events) into the server log, as for `serve`. */
+    readonly relay?: boolean
+  }): Promise<{ readonly failed: string | undefined; readonly exit: ExitKeys }> => {
     const started = performance.now()
     syncDetail = undefined
-    const [command, ...args] = launch.sync
+    const [command, ...args] = step.command
     const child = spawn(command, args, {
       cwd: launch.cwd, detached: true, env: environment(), stdio: ["ignore", "ignore", "pipe"]
     })
-    // The last of uv's own words says why a sync failed (a lock that is out of date, no network); only a bounded,
-    // cleaned tail is ever logged.
+    // The last of the tool's own words says why a step failed (a lock that is out of date, no network); only a
+    // bounded, cleaned tail is ever logged.
     let tail = ""
     child.stderr?.on("data", (chunk: Buffer) => { tail = (tail + chunk.toString("utf8")).slice(-2_000) })
+    // The migration has no token to keep out of the log; the relay's check needs one, so it gets a fresh unused one.
+    if (step.relay === true) {
+      child.stderr?.on("data", pipelineStderr(randomBytes(32).toString("hex"), pipelineTrace, new Set(), { operationId }))
+    }
     const group = child.pid
     if (group !== undefined) live.add(group)
-    trace("ENVIRONMENT_SYNC_STARTED", { launcher_pid: group })
-    const limit = AbortSignal.any([stop.signal, AbortSignal.timeout(launch.syncLimitMs)])
+    trace(`${step.name}_STARTED`, { launcher_pid: group })
+    const limit = AbortSignal.any([stop.signal, AbortSignal.timeout(step.limitMs)])
+    let exit: ExitKeys | undefined
+    let seenExit: () => void = () => undefined
+    const exitSeen = new Promise<void>((resolve) => { seenExit = resolve })
     const outcome = await new Promise<string | undefined>((resolve) => {
-      child.once("error", () => resolve("environment_sync_failed"))
+      child.once("error", () => resolve(step.failed))
       child.once("exit", (code, signal) => {
+        exit = exitReading(code, signal)
+        seenExit()
         if (code === 0) return resolve(undefined)
         syncDetail = syncReason(tail)
-        trace("ENVIRONMENT_SYNC_EXIT", { launcher_pid: group, exit_code: code, signal, detail: syncDetail }, 10)
-        resolve("environment_sync_failed")
+        trace(`${step.name}_EXIT`, { launcher_pid: group, exit_code: code, signal, detail: syncDetail }, 10)
+        resolve(code !== null ? step.byStatus?.[code] ?? step.failed : step.failed)
       })
-      const cancel = () => resolve(stop.signal.aborted ? "stopped" : "environment_sync_failed")
+      const cancel = () => resolve(stop.signal.aborted ? "stopped" : step.timedOut)
       if (limit.aborted) cancel()
       else limit.addEventListener("abort", cancel, { once: true })
     })
+    // A step that failed without its exit seen yet (a limit reached, a process still running) gets a moment to be
+    // seen exiting, before the host's own termination of it, which is part of the stop and is not recorded.
+    if (outcome !== undefined && exit === undefined && group !== undefined) await awaitExit(exitSeen)
+    // What the report says is fixed here, before the host ends the process itself.
+    const reported: ExitKeys = exit ?? noExit
     if (group !== undefined) {
-      // A sync that ended cleanly has nothing left to stop.
+      // A step that ended cleanly has nothing left to stop.
       if (outcome !== undefined) await terminate(group)
       live.delete(group)
     }
-    if (outcome === undefined) trace("ENVIRONMENT_SYNCED", { launcher_pid: group, elapsed_ms: Math.round(performance.now() - started) })
-    return outcome
+    if (outcome === undefined) {
+      trace(step.name === "MIGRATE" ? "MIGRATED" : "ENVIRONMENT_SYNCED", { launcher_pid: group, elapsed_ms: Math.round(performance.now() - started) })
+    }
+    return { failed: outcome, exit: reported }
   }
+
+  const syncEnvironment = () => runStep({
+    command: launch.sync, limitMs: launch.syncLimitMs, name: "ENVIRONMENT_SYNC",
+    failed: "environment_sync_failed", timedOut: "environment_sync_failed"
+  })
 
   // One start of the service. Resolves to how long it was ready (undefined when it never was).
   const startService = async (): Promise<number | undefined> => {
-    const startup = AbortSignal.any([stop.signal, AbortSignal.timeout(launch.startupMs)])
+    // The window of `serve` alone: it opens after the migration, which has its own limit.
+    let startup: AbortSignal = stop.signal
     const token = randomBytes(32).toString("hex")
     let group: number | undefined
     let workerPid: number | undefined
     let ready = false
     let readyAt: number | undefined
     let reason = "instance_setup_failed"
+    let exitedWith: ExitKeys | undefined
+    let exitedSeen: Promise<unknown> | undefined
     try {
       const instancePath = join(await realpath(options.dataDir), "mdfy-pipeline")
       const blobDir = await realpath(options.blobDir)
@@ -427,6 +538,18 @@ export function startPipelineProcess(options: {
         throw new Error(reason)
       }
       startup.throwIfAborted()
+      // The store's migration, outside the service's window. A failure or timeout is this start's failure, with the
+      // exit of the migrate process.
+      const migration = await runStep({
+        command: launch.migrate(instance), limitMs: launch.migrateLimitMs, name: "MIGRATE",
+        failed: "migration_failed", timedOut: "migration_timeout", byStatus: { 3: "instance_in_use" }, relay: true
+      })
+      if (migration.failed !== undefined) {
+        reason = migration.failed
+        exitedWith = migration.exit
+        throw new Error(reason)
+      }
+      startup = AbortSignal.any([stop.signal, AbortSignal.timeout(launch.startupMs)])
       reason = "spawn_failed"
       // A separate POSIX process group lets us stop both uv and its Python descendants.
       const [command, ...args] = launch.serve(instance)
@@ -443,9 +566,15 @@ export function startPipelineProcess(options: {
         child.once("error", () => resolve("spawn_failed"))
         child.once("exit", (code, signal) => {
           trace("CHILD_EXIT", { launcher_pid: group, worker_pid: workerPid, exit_code: code, signal })
+          exitedWith = exitReading(code, signal)
+          if (ready && !stopping) {
+            note("exited", { reason: code === 4 ? "worker_aborted" : "child_exited", ...exitedWith })
+            workerStartedAt = null
+          }
           resolve(code === 3 && !ready ? "instance_in_use" : code === 4 ? "worker_aborted" : "child_exited")
         })
       })
+      exitedSeen = exited
       child.stderr!.on("data", pipelineStderr(token, pipelineTrace, options.modelNames, { operationId }))
 
       reason = "invalid_readiness"
@@ -496,7 +625,11 @@ export function startPipelineProcess(options: {
       }
       ready = true
       readyAt = now()
-      if (!stopping) phase = { state: "ready" }
+      if (!stopping) {
+        phase = { state: "ready" }
+        workerStartedAt = origin.startedAt ?? null
+        note("ready")
+      }
       options.ready(origin)
       reason = await exited
       if (!stopping) {
@@ -507,6 +640,13 @@ export function startPipelineProcess(options: {
       if (startup.aborted && !stop.signal.aborted) reason = "startup_timeout"
       if (!stopping) {
         phase = { state: "down", reason }
+        // The worker may have died just before the failure was seen (a status read that failed, a start that timed
+        // out): give its exit up to a second to be seen, so the event carries it. All three keys are null for a worker
+        // that is still running or never spawned. The wait is not part of the backoff delay.
+        if (exitedWith === undefined && group !== undefined && exitedSeen !== undefined) await awaitExit(exitedSeen)
+      }
+      if (!stopping) {
+        note("start_failed", { reason, ...(exitedWith ?? noExit) })
         trace("STARTUP_FAILED", { reason, launcher_pid: group, worker_pid: workerPid }, 10)
         options.exited(reason)
       }
@@ -525,11 +665,13 @@ export function startPipelineProcess(options: {
     while (!stopping) {
       starts += 1
       trace("START_BEGUN", { start: starts })
-      const failed = await syncEnvironment()
+      note("start_began")
+      const { failed, exit } = await syncEnvironment()
       let readyFor: number | undefined
       if (failed === undefined) readyFor = await startService()
       else if (!stopping) {
         phase = { state: "down", reason: failed }
+        note("start_failed", { reason: failed, ...exit })
         trace("STARTUP_FAILED", { reason: failed, detail: syncDetail }, 10)
         options.exited(failed)
       }
@@ -548,9 +690,12 @@ export function startPipelineProcess(options: {
 
   return {
     phase: (): Phase => phase,
+    /** This server process's start, the current worker's, how many workers it started and the last 50 events. */
+    health: () => ({ serverStartedAt, workerStartedAt, starts, events: history.map((event) => ({ ...event })) }),
     async close() {
       stopping = true
       phase = { state: "stopping" }
+      note("stopping")
       stop.abort()
       await Promise.all([...live].map((group) => terminate(group)))
       await running

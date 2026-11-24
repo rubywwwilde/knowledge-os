@@ -229,9 +229,10 @@ os.unlink(allowed)
 def check_success(item, source_sha, sentence):
     assert item["sha256"] == source_sha
     assert item["final"] and item["kind"] == "pdf"
-    assert (item["state"], item["stage"], item["reason"]) == ("waiting", "describe", "not_described")
+    # With no text role the description unit ends at once, skipped, for a PDF as for text and media (SPEC-031).
+    assert (item["state"], item["stage"], item["reason"]) == ("done", "describe", "model_not_configured")
     assert item["stages"]["convert"]["state"] == "done"
-    assert item["stages"]["describe"]["state"] == "waiting"
+    assert item["stages"]["describe"]["state"] == "skipped"
     assert not item["review"] and not item["blocked"]
     note = item["note"]
     assert sha(note["markdown"].encode()) == note["sha256"]
@@ -253,9 +254,13 @@ def check_unit(events, item, *, successful=True):
     epoch = item["epoch"]
     unit_events = [event for event in events if event.get("epoch") == epoch]
     assert [event["change"] for event in unit_events] == (
-        ["step_started", "converted", "note_written", "step_finished"] if successful
+        # A converted item with no text role has its description unit, ended at once, skipped (SPEC-031).
+        ["step_started", "converted", "note_written", "step_finished",
+         "step_started", "description_skipped", "step_finished"] if successful
         else ["step_started", item["stages"]["convert"]["state"], "step_finished"]
     ), unit_events
+    if successful:
+        unit_events = unit_events[:4]
     start, *_, finish = unit_events
     assert start["unit"] == finish["unit"]
     UUID(start["unit"])
@@ -342,7 +347,8 @@ def acceptance_one(evidence, sources, database):
         assert repeated["final"] and repeated["received_at"] == item["received_at"]
         events = server.feed()["items"]
         assert [event["change"] for event in events] == [
-            "received", "step_started", "converted", "note_written", "step_finished", "submitted_again",
+            "received", "step_started", "converted", "note_written", "step_finished",
+            "step_started", "description_skipped", "step_finished", "submitted_again",
         ], events
         check_unit(events, item)
         for filter_ref in (None, digest, item["item_id"]):

@@ -28,3 +28,5 @@ packages = ["src/memory_os"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["scenarios"]
+markers = ["benchmark: timing bounds measured on the development machine (SPEC-031 AC-1); run with `pytest -m benchmark`"]
+addopts = "-m 'not benchmark'"

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ClientResult, PipelineClientContext, Prepared } from "./PipelineClient.ts"
-import { intakeLimit, limits, makePipelineQueue, type PipelineClientLike, type Registration } from "./PipelineQueue.ts"
+import { intakeLimit, limits, makePipelineQueue, noStatusReads, REPROCESS_ACK_MS, type PipelineClientLike, type Registration } from "./PipelineQueue.ts"
 import type { Snapshot } from "./PipelineResult.ts"
 
 // A clock and timers the test moves by hand, so that minutes pass in no time.
@@ -92,7 +92,8 @@ const fakeClient = (time: Time, script: {
     again: async () => { throw new Error("not used") },
     recover: async () => { throw new Error("not used") },
     lookup: async () => undefined,
-    observeFrom: async (ctx) => Object.assign(() => (script.observation ?? (async () => ok(ctx.digest)))(ctx), {})
+    observeFrom: async (ctx) => Object.assign(() => (script.observation ?? (async () => ok(ctx.digest)))(ctx), {}),
+    ...noStatusReads
   }
   return { client, submits, peak: () => peak }
 }
@@ -719,5 +720,34 @@ describe("PipelineQueue reconciliation", () => {
       await time.advance(1_000)
       expect(reportsOf(hex(4))).toHaveLength(1)
     })
+  })
+})
+
+describe("reprocess is bounded in time", () => {
+  it("answers a retryable refusal when the service has not acknowledged in time, and the acknowledgement still wins when it comes", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    let answer: (() => void) | undefined
+    fake.client.again = async (ctx) => {
+      await new Promise<void>((resolve) => { answer = resolve })
+      ctx.acknowledged?.({ baseline: 3, epoch: undefined })
+      return Object.assign(async () => ok(ctx.digest), {}) as never
+    }
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    const late = queue.reprocess(contentOf(1), "full")
+    await time.advance(REPROCESS_ACK_MS - 1)
+    let settled = false
+    void late.then(() => { settled = true })
+    await time.settle()
+    expect(settled).toBe(false)
+    await time.advance(2)
+    expect(await late).toEqual({ ok: false, reason: "pipeline_unavailable", retryable: true })
+    answer?.()
+    // Quick: the acknowledgement comes at once and is the answer, without waiting for the deadline.
+    const quick = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => ({
+      ...fake.client, again: async (ctx) => { ctx.acknowledged?.({ baseline: 4, epoch: 1 }); return Object.assign(async () => ok(ctx.digest), {}) as never } }) })
+    quick.ready(connect)
+    expect(await quick.reprocess(contentOf(2), "full")).toEqual({ ok: true, baseline: 4, epoch: 1 })
   })
 })

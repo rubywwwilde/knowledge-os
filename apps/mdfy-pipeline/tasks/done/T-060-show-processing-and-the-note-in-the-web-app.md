@@ -12,7 +12,7 @@ updated: 2026-11-24
 
 A person drops a book (PDF), a text and a recording into a folder connected in the Knowledge OS web app, sees each file pass its stages in a "Processing" column on the folder's page, and opens the enriched note of each in a "Note" panel on the file's page. The owner's direction of 2026-11-24 (relayed by the product session, translated): "concentrate on the pipeline from beginning to end, so that this week we already try to cross it with the UI part and see a run from raw files to enriched Markdown". Built under [SPEC-050](../../docs/specs/SPEC-050-show-processing-and-the-note-in-the-web-app.md) and [DEC-050](../../docs/decisions/DEC-050-processing-state-and-notes-are-served-not-recorded.md): two server routes read the pipeline layer's view; nothing is written to the Lake.
 
-Depends on the shared-pipeline session's `PipelineView` ([T-041](../active/T-041-give-other-server-code-a-pipeline-service.md), under that session's own specification): the route and the page are built and tested against a fake of it; the wiring in `main.ts` and every live criterion wait for its commit.
+Depends on the shared-pipeline session's `PipelineView` ([T-041](../done/T-041-give-other-server-code-a-pipeline-service.md), under that session's own specification): the route and the page are built and tested against a fake of it; the wiring in `main.ts` and every live criterion wait for its commit.
 
 ## Acceptance criteria
 

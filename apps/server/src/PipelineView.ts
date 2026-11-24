@@ -5,7 +5,7 @@
 //
 // Names are camel case, the view's own; the service's snake-case fields are mapped once, inside the layer.
 import { Context, Effect, Schema } from "effect"
-import { Snapshot } from "./PipelineResult.ts"
+import { Feed, Snapshot } from "./PipelineResult.ts"
 
 export const ContentId = Schema.String.check(Schema.isPattern(/^sha256:[0-9a-f]{64}$/))
 
@@ -69,7 +69,13 @@ export const ServiceView = Schema.Union([
     convert: ConvertView,
     describe: StageView,
     note: Schema.NullOr(Schema.Struct({ sha256: Schema.String, bytes: Schema.Int })),
-    running: Schema.NullOr(Schema.Literals(["convert", "describe"]))
+    running: Schema.NullOr(Schema.Literals(["convert", "describe"])),
+    // From the service's body-less reads (SPEC-031); a consumer that does not know them ignores them.
+    activity: Schema.optionalKey(Schema.Literals(["queued", "taking_in", "waiting", "running", "idle"])),
+    position: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+    attempts: Schema.optionalKey(Schema.Struct({ convert: Schema.Int, describe: Schema.Int })),
+    lost: Schema.optionalKey(Schema.Int),
+    previousNote: Schema.optionalKey(Schema.NullOr(Schema.Struct({ epoch: Schema.Int, sha256: Schema.String })))
   })
 ])
 export type ServiceView = typeof ServiceView.Type
@@ -101,6 +107,144 @@ export const NoteRead = Schema.Union([
 ])
 export type NoteRead = typeof NoteRead.Type
 
+// ---- What a status screen reads (SPEC-031) ------------------------------------------------------------------------
+
+export const ServiceRow = Schema.Struct({
+  itemId: Schema.NullOr(Schema.String),
+  sha256: Schema.String,
+  contentId: Schema.String,
+  kind: Snapshot.fields.kind,
+  epoch: Schema.Int,
+  receivedAt: Schema.NullOr(Schema.String),
+  final: Schema.Boolean,
+  state: Schema.Literals(["waiting", "done", "failed"]),
+  stage: Schema.Literals(["convert", "describe"]),
+  reason: Schema.String,
+  convert: ConvertView,
+  describe: StageView,
+  activity: Schema.Literals(["queued", "taking_in", "waiting", "running", "idle"]),
+  running: Schema.NullOr(Schema.Literals(["convert", "describe"])),
+  position: Schema.NullOr(Schema.Int),
+  attempts: Schema.Struct({ convert: Schema.Int, describe: Schema.Int }),
+  lost: Schema.Int,
+  note: Schema.NullOr(Schema.Struct({ sha256: Schema.String, bytes: Schema.Int })),
+  previousNote: Schema.NullOr(Schema.Struct({ epoch: Schema.Int, sha256: Schema.String })),
+  // The digest's last take-in refusal, when no later take-in received it (SPEC-031).
+  refusal: Schema.NullOr(Schema.Struct({ reason: Schema.String, hint: Schema.optionalKey(Schema.String) }))
+})
+export type ServiceRow = typeof ServiceRow.Type
+
+export const ItemsPage = Schema.Struct({
+  availability: Availability,
+  rows: Schema.Array(ServiceRow),
+  queued: Schema.Array(ServiceRow),
+  // Rows of the page that did not fit the contract: reported, never failing the page.
+  unreadable: Schema.Array(Schema.Struct({
+    sha256: Schema.optionalKey(Schema.String), itemId: Schema.optionalKey(Schema.String), reason: Schema.Literal("invalid_row")
+  })),
+  // The first page only: digests with no item whose last take-in was refused, newest first.
+  refused: Schema.Array(Schema.Struct({ sha256: Schema.String, refused: Schema.String, hint: Schema.optionalKey(Schema.String) })),
+  refusedMore: Schema.Boolean,
+  next: Schema.Int,
+  more: Schema.Boolean,
+  head: Schema.Int,
+  counts: Schema.Struct({
+    items: Schema.Int, queued: Schema.Int, waiting: Schema.Int, running: Schema.Int,
+    idle: Schema.Int, failed: Schema.Int, final: Schema.Int, refused: Schema.Int
+  })
+})
+export type ItemsPage = typeof ItemsPage.Type
+
+export const QueueEntry = Schema.Union([
+  Schema.Struct({
+    where: Schema.Literal("host"),
+    contentId: Schema.String,
+    phase: Schema.Literals(["intake", "retry_wait", "submitting", "dropped"]),
+    reason: Schema.optionalKey(Schema.String)
+  }),
+  Schema.Struct({
+    where: Schema.Literal("service"),
+    position: Schema.Int,
+    contentId: Schema.String,
+    kind: Schema.Literals(["submission", "restart", "due"]),
+    itemId: Schema.optionalKey(Schema.String),
+    step: Schema.optionalKey(Schema.Literals(["convert", "describe", "full"]))
+  })
+])
+export type QueueEntry = typeof QueueEntry.Type
+
+export const QueueView = Schema.Struct({
+  availability: Availability,
+  running: Schema.NullOr(Schema.Struct({
+    contentId: Schema.String, itemId: Schema.String, step: Schema.Literals(["convert", "describe"]), epoch: Schema.Int
+  })),
+  takingIn: Schema.NullOr(Schema.Struct({ contentId: Schema.String, hint: Schema.optionalKey(Schema.String), itemId: Schema.optionalKey(Schema.String) })),
+  entries: Schema.Array(QueueEntry),
+  // The limit applies to `entries` as a whole (the host's holdings, its drops, then the service's order); the totals count all of them.
+  hostTotal: Schema.Int,
+  serviceTotal: Schema.Int,
+  total: Schema.Int
+})
+export type QueueView = typeof QueueView.Type
+
+export const UnitView = Schema.Struct({
+  unit: Schema.String,
+  epoch: Schema.Int,
+  step: Schema.Literals(["convert", "describe"]),
+  startedAt: Schema.String,
+  ended: Schema.Literals(["finished", "stopped", "lost", "running", "unknown"]),
+  outcome: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.String),
+  ms: Schema.optionalKey(Schema.Int)
+})
+
+export const ItemLog = Schema.Struct({
+  contentId: Schema.String,
+  itemId: Schema.NullOr(Schema.String),
+  // For a digest that is queued or being taken in and has no item yet: its row; units and events are empty.
+  row: Schema.Union([ServiceRow, Schema.Struct({ refused: Schema.String })]),
+  events: Feed.fields.items,
+  units: Schema.Array(UnitView),
+  next: Schema.Int,
+  more: Schema.Boolean
+})
+export type ItemLog = typeof ItemLog.Type
+
+export const Health = Schema.Struct({
+  availability: Availability,
+  serverStartedAt: Schema.String,
+  workerStartedAt: Schema.NullOr(Schema.String),
+  starts: Schema.Int,
+  events: Schema.Array(Schema.Struct({
+    at: Schema.String,
+    event: Schema.Literals(["start_began", "ready", "start_failed", "exited", "stopping"]),
+    reason: Schema.optionalKey(Schema.String),
+    exitCode: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+    signal: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    signalFrom: Schema.optionalKey(Schema.NullOr(Schema.Literals(["process", "exit_code"])))
+  }))
+})
+export type Health = typeof Health.Type
+
+export const ReprocessAccepted = Schema.Struct({
+  contentId: Schema.String,
+  step: Schema.Literals(["full", "describe"]),
+  baseline: Schema.Int,
+  epoch: Schema.NullOr(Schema.Int)
+})
+export type ReprocessAccepted = typeof ReprocessAccepted.Type
+
+export class PipelineReadError extends Schema.TaggedError<PipelineReadError>()("PipelineView/ReadError", {
+  reason: Schema.String,
+  retryable: Schema.Boolean,
+  availability: Schema.optionalKey(Availability)
+}) {}
+
+export class ReprocessRefused extends Schema.TaggedError<ReprocessRefused>()("PipelineView/ReprocessRefused", {
+  reason: Schema.String,
+  retryable: Schema.Boolean
+}) {}
+
 export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("PipelineView/InvalidRequest", {
   reason: Schema.Literals(["empty", "too_many", "invalid_content_id"]),
   index: Schema.optionalKey(Schema.Int)
@@ -116,4 +260,12 @@ export class PipelineView extends Context.Service<PipelineView, {
   readonly availability: Effect.Effect<Availability>
   readonly states: (versions: ReadonlyArray<VersionRef>) => Effect.Effect<StatesAnswer, InvalidRequest>
   readonly note: (contentId: string) => Effect.Effect<NoteRead, NoteUnavailable>
+  // SPEC-031: what a status screen reads, and the two things it may ask the pipeline to do.
+  readonly health: Effect.Effect<Health>
+  readonly items: (page: { readonly after?: number; readonly limit?: number }) => Effect.Effect<ItemsPage, PipelineReadError | InvalidRequest>
+  readonly queue: (limit?: number) => Effect.Effect<QueueView, PipelineReadError | InvalidRequest>
+  readonly log: (contentId: string, page?: { readonly after?: number; readonly limit?: number }) => Effect.Effect<ItemLog, PipelineReadError | InvalidRequest>
+  readonly changes: (after: number, limit?: number) => Effect.Effect<typeof Feed.Type, PipelineReadError | InvalidRequest>
+  readonly reprocess: (contentId: string, step: "full" | "describe") => Effect.Effect<ReprocessAccepted, ReprocessRefused | InvalidRequest>
+  readonly recover: (fileId: string) => Effect.Effect<{ readonly handOff: HandOff }, InvalidRequest>
 }>()("knowledge-os/server/PipelineView") {}

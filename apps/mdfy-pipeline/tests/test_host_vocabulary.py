@@ -178,3 +178,80 @@ def test_the_scan_sees_reasons_in_rejections_tuples_and_dicts(tmp_path):
     found = reasons_in_source(tmp_path)
     assert {"model_timeout_x", "window_incomplete", "epoch_not_final_x", "step_not_supported_x", "budget_spent_x"} <= set(found)
     assert "not_a_status_pair" not in found
+
+
+# SPEC-031 (signal amendment, POSIX only): the host reads a worker killed by a signal as `uv run`'s exit status
+# 128 + the signal's number, which is exact only while no exit status of the service reaches 128. The statuses are
+# read from their sources: the startup refusals, `main` and `serve`, the abort status and the fault setting's exit.
+
+def _branches(node):
+    """A conditional expression is both of its branches."""
+    if isinstance(node, ast.IfExp):
+        return [*_branches(node.body), *_branches(node.orelse)]
+    return [node]
+
+
+def _int(node, constants):
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.Name) and node.id in constants:
+        return constants[node.id]
+    return None
+
+
+# The returns of `main` and `serve` that carry a status computed elsewhere in the same file: a refusal's own status
+# (read from the `StartupRefused(...)` calls) and `serve`'s result.
+DERIVED = {"refusal.status", "status"}
+
+
+def _statuses():
+    found = []
+    for path in sorted(SOURCE.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        constants = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                value = _int(node.value, {})
+                if value is not None:
+                    constants[node.targets[0].id] = value
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                name = ast.unparse(node.func)
+                if ast.unparse(node.args[0] if node.args else node) == "main()":
+                    continue  # `sys.exit(main())`: main's returns are read below
+                if name in {"os._exit", "sys.exit", "exit", "StartupRefused"} and node.args:
+                    for branch in _branches(node.args[0]):
+                        found.append((path.name, name, _int(branch, constants), node.lineno))
+        if path.name == "cli.py":
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef) and node.name in {"main", "serve", "migrate"}:
+                    for inner in ast.walk(node):
+                        if isinstance(inner, ast.Return) and inner.value is not None and node.name == "main":
+                            if ast.unparse(inner.value) in DERIVED:
+                                continue
+                            found.append((path.name, "main return", _int(inner.value, constants), inner.lineno))
+                    if node.name == "migrate":
+                        for inner in ast.walk(node):
+                            if isinstance(inner, ast.Return) and inner.value is not None:
+                                found.append((path.name, "migrate return", _int(inner.value, constants), inner.lineno))
+                    if node.name == "serve":
+                        last = node.body[-1]
+                        assert isinstance(last, ast.Return) and isinstance(last.value, ast.IfExp)
+                        for branch in (last.value.body, last.value.orelse):
+                            found.append((path.name, "serve return", _int(branch, constants), last.lineno))
+    return found
+
+
+def test_every_exit_status_in_the_module_is_a_literal_below_128():
+    found = _statuses()
+    assert found, "no exit statuses found: the reader lost its sources"
+    names = {name for _file, name, _status, _line in found}
+    # The sources the amendment names: the startup refusals, main's returns, the abort status, the fault setting's exit.
+    assert {"StartupRefused", "main return", "serve return", "migrate return", "os._exit"} <= names
+    for file, name, status, line in found:
+        assert status is not None, f"{file}:{line} {name} has a status that is not a literal"
+        assert 0 <= status < 128, f"{file}:{line} {name} exits with {status}: a status of 128 or more reads as a signal"
+
+
+def test_the_statuses_are_the_ones_the_spec_lists():
+    assert {status for _f, _n, status, _l in _statuses()} <= {0, 1, 2, 3, 4, 5, 70}

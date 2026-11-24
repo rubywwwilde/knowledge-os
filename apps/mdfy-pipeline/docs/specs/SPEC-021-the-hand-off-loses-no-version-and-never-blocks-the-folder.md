@@ -7,6 +7,8 @@ created: 2026-11-24
 updated: 2026-11-24
 ---
 
+> The start sequence is now sync, then migrate, then serve: `uv run --locked --no-sync memory-os migrate --instance …` runs between `uv sync --locked` and `serve`, under its own 10-minute limit and outside the 30-second ready window: see [SPEC-031](SPEC-031-a-status-screen-sees-every-item-queue-and-log.md).
+
 Task: [T-032](../../tasks/done/T-032-the-hand-off-loses-no-file-and-never-blocks-the-folder.md). Decision: [DEC-024](../decisions/DEC-024-reconcile-the-lake-with-the-service-instead-of-a-host-outbox.md). Source: two pre-push reviews of the module's commits, kept outside the repository; the owner chose to fix before the push everything that breaks. Paths below are relative to the repository root; `MOD` is `apps/mdfy-pipeline`.
 
 ## What the code does now (checked 2026-11-24)

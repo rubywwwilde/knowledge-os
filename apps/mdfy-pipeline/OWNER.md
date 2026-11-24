@@ -328,10 +328,37 @@
 - **Owner's answer:** 2026-11-24, in conversation: «Yes, regenerate it».
 - **Done after the answer:** The combined lock was regenerated from the existing set; it adds only `mammoth` and `cobble`.
 
+## Q-037 · decision · closed · Connect DOCX, PPTX and XLSX/CSV converted-only first, their description next?
+
+- **Created:** 2026-11-24
+- **What is needed:** Connected directly (Q-035), DOCX, PPTX and XLSX/CSV reach the watched folder as converted notes: their text, tables and picture readings, without Brief, Contents and Outcomes. Describing them needs slice 3 of the converter contract (SPEC-013), which teaches the description's checks to work on these notes. Pictures get no description either way: they have no text of their own, and their readings are part of the conversion.
+- **Options:** (a) Connect them converted-only now, and build slice 3 next so they gain the description. (b) Wait and connect them with the description.
+- **Recommendation:** (a), for the owner's priority of the next days.
+- **Owner's answer:** 2026-11-24, in conversation: «Yes, converted first».
+- **Done after the answer:** the direct connection specifies describe `skipped / description_not_built` for them; slice 3 of SPEC-013 follows.
+
+## Q-038 · decision · closed · A short text whose older encoding cannot be told: refuse it or read it as Windows-1251?
+
+- **Created:** 2026-11-24
+- **What is needed:** Reading older encodings (Q-047), a text that is not UTF-8 is read as Windows-1251 or Windows-1252 by where its letters stand. A short text such as «Rendez-vous à 5h» reads plausibly both ways.
+- **Options:** (a) Refuse it with a readable reason; nothing is read wrongly. (b) Read it as Windows-1251; a Western text may silently become Cyrillic; the header says the encoding was guessed.
+- **Recommendation:** (a).
+- **Owner's answer:** 2026-11-24, in conversation, chosen option «Читать как 1251»: such a text is read as Windows-1251, and the header says the encoding was guessed.
+- **Done after the answer:** The older-encodings specification reads an ambiguous text as Windows-1251 with its basis in the header; a text that reads plausibly in neither encoding is still refused.
+
+## Q-039 · decision · closed · CSV on the same automatic choice between Windows-1251 and Windows-1252?
+
+- **Created:** 2026-11-24
+- **What is needed:** CSV that is not UTF-8 is read only as Windows-1251 (Q-026). The text reader now chooses between Windows-1251 and Windows-1252 by the text itself.
+- **Options:** (a) One rule for text and CSV. (b) Keep CSV on Windows-1251 only.
+- **Recommendation:** (a).
+- **Owner's answer:** 2026-11-24, in conversation, chosen option «Да, одно правило».
+- **Done after the answer:** CSV uses the same decoding function as text; accepted CSV notes stay unchanged.
+
 ## Q-040 · decision · closed · When to build the pipeline's contract for a status screen
 
 - **Created:** 2026-11-24
-- **What is needed:** The owner's direction (2026-11-24) is to provide the app's developer the pipeline's contracts, so a screen can show a folder's files, their stages, what is done and what waits. That needs [T-040](tasks/active/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md) and [T-041](tasks/active/T-041-give-other-server-code-a-pipeline-service.md).
+- **What is needed:** The owner's direction (2026-11-24) is to provide the app's developer the pipeline's contracts, so a screen can show a folder's files, their stages, what is done and what waits. That needs [T-040](tasks/done/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md) and [T-041](tasks/done/T-041-give-other-server-code-a-pipeline-service.md).
 - **Options:** (a) Right after the push of the current work (header facts and hand-off fixes); the formats continue in parallel; MCP (T-006) next. (b) Specification now, code after the push. (c) After the formats are connected to the folder.
 - **Owner's answer:** 2026-11-24, in conversation (translated): "Right after the push."
 - **Done after the answer:** T-040 and T-041 start after the push.
@@ -362,8 +389,58 @@
 
 ## Q-044 · decision · closed · Who reads the status "over an API"
 
-- **Created:** 2026-11-25
+- **Created:** 2026-11-24
 - **What is needed:** The owner wants the pipeline's status and errors shown and given "over an API". Today two server routes serve the Knowledge OS screen (local only), and MCP tools for agents are planned ([T-006](tasks/backlog/T-006-scope-mcp-parity.md)); an HTTP API for another program would need network access and authentication.
 - **Options:** (a) The screen through its routes plus MCP for agents; no third API. (b) A separate HTTP API for another program. (c) All three.
-- **Owner's answer:** 2026-11-25, in conversation (translated): "Screen plus MCP."
+- **Owner's answer:** 2026-11-24, in conversation (translated): "Screen plus MCP."
 - **Done after the answer:** [SPEC-031](docs/specs/SPEC-031-a-status-screen-sees-every-item-queue-and-log.md) adds no new HTTP API; MCP follows as T-006.
+
+## Q-060 · decision · closed · Commit the app side of the visible run
+
+- **Created:** 2026-11-24
+- **What is needed:** The owner's word to commit and push T-060 (the "Processing" column and the "Note" panel) after its two reviews and the check in the running app.
+- **Options:** (a) Commit on `main` on top of the pipeline view's commit and push to `origin`. (b) Look at the running app first.
+- **Recommendation:** (a): accepted live on 11 criteria, reviewed three times by two models, checked on the final code.
+- **Blocks:** Nothing.
+- **Owner's answer:** 2026-11-24, in conversation, to the question "Commit T-060 to main of knowledge-os and push it to origin?" (translated): "Yes, commit."
+- **Done after the answer:** Committed as `29afeb0` and pushed to `origin` as `main`.
+
+## Q-045 · decision · closed · Land the CI fix as its own commit
+
+- **Created:** 2026-11-24
+- **What is needed:** The repository's CI on `main` has been red since the pipeline's first push (a supervisor test measuring wall time, and every web e2e server starting the pipeline on a runner without `uv`). The fix touches the same files as the status contract (T-040), which is still in acceptance.
+- **Options:** (a) A separate small commit now, built on `origin/main`, then T-040 on top of it. (b) Together with T-040.
+- **Owner's answer:** 2026-11-24, in conversation (translated): "As a separate commit."
+- **Done after the answer:** Task T-046 builds the fix on a clean copy of `origin/main`.
+
+## Q-061 · decision · closed · Process files uploaded in the app
+
+- **Created:** 2026-11-24
+- **What is needed:** Files added with the app's "Upload file" button are in no watched folder, so the pipeline never sees them and the app shows them as not supported.
+- **Options:** (a) Hand uploaded files of a kind the pipeline reads to it, with the same stages and note, picked up again after a restart. (b) Keep processing to watched folders only.
+- **Owner's answer:** 2026-11-24, to the question "Make files uploaded with the button processed too?" (translated): "Yes, process them." The answer was given in the product-level conversation and relayed here.
+- **Done after the answer:** The pipeline side is [T-047](tasks/backlog/T-047-hand-uploaded-files-to-the-pipeline.md); the app's upload path and labels are the app's own task.
+
+## Q-046 · decision · closed · Build uploads before the format converters' hand-off rule
+
+- **Created:** 2026-11-24
+- **What is needed:** Uploads (T-047) and the format converters' change of the hand-off rule touch neighbouring code. Waiting for that change puts uploads at the weekend at the earliest.
+- **Options:** (a) Build T-047 right after T-040 on the rule as it is today (text and media by suffix, PDF by its bytes); the converters' change rebases onto it and makes the new kinds readable for uploads too. (b) Build T-047 after the converters' change.
+- **Owner's answer:** 2026-11-24, in conversation (translated): "Yes, right after T-040."
+- **Done after the answer:** Order: the CI fix (T-046), then T-040, then T-047 with the app's part, then the converters' change rebased onto them. The app and formats sides are told.
+
+## Q-047 · decision · closed · Read a text in an older encoding instead of refusing it
+
+- **Created:** 2026-11-24
+- **What is needed:** A text file with one byte outside UTF-8 is refused whole (`invalid_text_encoding`), so a single character costs the person the whole text.
+- **Options:** (a) The text reader detects a non-UTF-8 encoding of a `.txt` or `.md`, reads it, names the encoding in the note's header, leaves the source untouched and keeps the note's evidence leading back to the exact source bytes; a file whose encoding cannot be told is still refused with a readable reason; one rule for text and CSV. (b) Keep refusing.
+- **Owner's answer:** 2026-11-24, to the question "Teach the pipeline to read texts in older encodings rather than refuse them?" (translated): "Yes, teach it." Given in the product-level conversation, relayed here and confirmed in this conversation (translated): "Yes, I confirm."
+- **Done after the answer:** The formats side, which already reads CSV in a single-byte Cyrillic encoding, takes it as a task of its own with one decoding rule shared by the text and CSV readers; acceptance planned for 2026-11-26.
+
+## Q-048 · decision · closed · Bring the vision and roadmap in step with the owner's decisions
+
+- **Created:** 2026-11-24
+- **What is needed:** The approved vision and roadmap said Knowledge OS owns search and the graph, kept R-05 as if nothing were delivered, gave the formats an older order and kept MCP for later, against the owner's later answers (Q-033, Q-035, Q-037, Q-044, Q-046, Q-047, Q-061).
+- **Options:** (a) Approve the corrected vision (Non-goals) and roadmap (R-05 delivered, in acceptance and remaining; R-06 in the owner's order of formats; R-02 MCP right after the status contract; search and the graph as separate pipelines). (b) Keep them.
+- **Owner's answer:** 2026-11-24, in conversation. On search and the graph (translated): "Maybe I put it wrongly: these are rather separate pipelines like ours, but also integrated with KOS, or inside KOS — so how to do it still needs thought." On the text reworded to that: "Approve."
+- **Done after the answer:** `docs/VISION.md` and `docs/ROADMAP.md` corrected and approved in this entry.

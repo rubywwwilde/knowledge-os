@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
-  defaultBackoff, disabledPipelineProcess, pipelineStderr, startPipelineProcess, syncReason, type Backoff, type Launch, type ReadyPipeline
+  defaultBackoff, disabledPipelineProcess, exitReading, pipelineStderr, startPipelineProcess, syncReason, type Backoff, type Launch, type ReadyPipeline
 } from "./PipelineProcess.ts"
 
 let records: Array<Record<string, unknown>> = []
@@ -21,20 +21,27 @@ afterEach(() => spy.mockRestore())
 
 // A stand-in for `memory-os serve`: it reports readiness as the service does, answers `/v1/status`, and then
 // stays until a test ends it (`endWorker`), or exits with a status when the test signals it, as its
-// arguments say. No test ends a worker by a timer: a slow machine would make the exit overtake the readiness check.
+// arguments say. No test ends a worker by a timer, with one exception: the `die` stub (see "records the exit of a worker
+// that died as its status read failed") exits 200 ms after its failing answer, and that test accepts either order.
 const stub = `
 import { createServer } from "node:http"
+// The second argument is a delay in ms after the failing answer for "die", the one timer-ended worker; "exit" and "term"
+// end on SIGUSR2 and ignore it.
 const [mode, delay, code] = process.argv.slice(2)
 if (mode === "refuse") process.exit(Number(code))
 const server = createServer((request, response) => {
   response.setHeader("content-type", "application/json")
+  if (mode === "unready" || mode === "die") response.statusCode = 500
   response.end(JSON.stringify({ contract: "memory-os-door/2", started_at: "2026-11-24T10:00:10.000000+00:00", workers: [{ state: "idle" }], models: { text: false, page: false, flag: false } }))
+  if (mode === "die") setTimeout(() => process.exit(Number(code)), Number(delay))
 })
 server.listen(0, "127.0.0.1", () => {
   const url = "http://127.0.0.1:" + server.address().port
   process.stdout.write(JSON.stringify({ ready: true, url, pid: process.pid, contract: "memory-os-door/2" }) + "\\n")
-  // Exits with its status on SIGUSR2, which the test sends once the host has validated the worker as ready.
+  // Ends on SIGUSR2, which the test sends once the host has validated the worker as ready: "exit" with its status,
+  // "term" by its own SIGTERM. No test ends a worker by a timer.
   if (mode === "exit") process.on("SIGUSR2", () => process.exit(Number(code)))
+  if (mode === "term") process.on("SIGUSR2", () => process.kill(process.pid, "SIGTERM"))
 })
 `
 
@@ -53,7 +60,10 @@ const launch = (over: Partial<Launch> & { serveArgs?: Array<string> } = {}): Lau
   cwd: directory,
   sync: ["node", "-e", "0"],
   serve: () => ["node", script, ...(over.serveArgs ?? ["stay"])],
+  // The migration of a real start is `memory-os migrate`; the stub writes a file in the instance and ends.
+  migrate: (instance) => ["node", "-e", "require('node:fs').writeFileSync(process.argv[1] + '/migrated', '')", instance],
   syncLimitMs: 10_000,
+  migrateLimitMs: 10_000,
   startupMs: 10_000,
   ...over
 })
@@ -300,8 +310,219 @@ else {
     expect(ready.length).toBeGreaterThanOrEqual(2)
     expect(ready.every((entry) => (entry.phase as { state: string }).state === "ready")).toBe(true)
     expect(seen.find((entry) => entry.at === "wait 3")!.phase).toEqual({ state: "starting" })
+    const health = child.health()
+    expect(health.starts).toBeGreaterThanOrEqual(3)
+    expect(health.events.map((entry) => entry.event)).toEqual(expect.arrayContaining(["start_began", "start_failed", "ready", "exited"]))
+    expect(health.events.find((entry) => entry.event === "start_failed")).toMatchObject({ reason: "environment_sync_failed" })
+    expect(health.events.find((entry) => entry.event === "exited")).toMatchObject({ reason: "child_exited", exitCode: null, signal: "SIGKILL", signalFrom: "process" })
     await child.close()
     expect(child.phase()).toEqual({ state: "stopping" })
+    expect(child.health().events.at(-1)).toMatchObject({ event: "stopping" })
+  })
+
+  it("tells a killed worker from a failed start in the supervisor's history,", async () => {
+    const run = begin({ launch: launch(), stopAfter: 99 })
+    await wait(() => run.ready.length === 1, "a ready worker")
+    process.kill(run.ready[0]!.pid, "SIGKILL")
+    await wait(() => run.exited.length === 1, "the exit")
+    const killed = run.child.health().events.find((entry) => entry.event === "exited")
+    expect(killed).toMatchObject({ reason: "child_exited", exitCode: null, signal: "SIGKILL", signalFrom: "process" })
+    expect(run.child.health().workerStartedAt).toBeNull()
+    expect(run.child.health().serverStartedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    await run.child.close()
+  })
+})
+
+describe("which signal ended a process (SPEC-031)", () => {
+  it("takes Node's report first, then a wrapper's status of 128 plus a signal, and otherwise none", () => {
+    expect(exitReading(null, "SIGKILL")).toEqual({ exitCode: null, signal: "SIGKILL", signalFrom: "process" })
+    expect(exitReading(137, null)).toEqual({ exitCode: 137, signal: "SIGKILL", signalFrom: "exit_code" })
+    expect(exitReading(143, null)).toEqual({ exitCode: 143, signal: "SIGTERM", signalFrom: "exit_code" })
+    expect(exitReading(129, null)).toMatchObject({ signal: "SIGHUP", signalFrom: "exit_code" })
+    // Node's own report wins over a status that also looks like a signal.
+    expect(exitReading(137, "SIGTERM")).toMatchObject({ signal: "SIGTERM", signalFrom: "process" })
+    for (const code of [0, 1, 2, 3, 4, 70, 128]) expect(exitReading(code, null)).toEqual({ exitCode: code, signal: null, signalFrom: null })
+    expect(exitReading(null, null)).toEqual({ exitCode: null, signal: null, signalFrom: null })
+    // Above the highest signal the platform defines nothing is read.
+    expect(exitReading(128 + 1000, null)).toEqual({ exitCode: 1128, signal: null, signalFrom: null })
+  })
+})
+
+describe("every exited and start_failed event carries the exit of the process its step started (SPEC-031 C)", () => {
+  const none = { exitCode: null, signal: null, signalFrom: null }
+  const events = (run: ReturnType<typeof begin>, event: string) => run.child.health().events.filter((entry) => entry.event === event)
+
+  it("reads a worker that ends after it was ready: a status, a status of 128 plus a signal, its own signal", async () => {
+    for (const [args, expected] of [
+      [["exit", "0", "4"], { exitCode: 4, signal: null, signalFrom: null }],
+      [["exit", "0", "137"], { exitCode: 137, signal: "SIGKILL", signalFrom: "exit_code" }],
+      [["term", "0", "0"], { exitCode: null, signal: "SIGTERM", signalFrom: "process" }]
+    ] as const) {
+      const run = begin({ launch: launch({ serveArgs: [...args] }), stopAfter: 1, ready: exitWorker })
+      await wait(() => run.delays.length >= 1, "an exit")
+      await run.child.close()
+      expect(events(run, "exited")).toHaveLength(1)
+      expect(events(run, "exited")[0]).toMatchObject(expected)
+    }
+  }, 30_000)
+
+  it("reads a start that failed because the worker exited before it was ready", async () => {
+    const run = begin({ launch: launch({ serveArgs: ["refuse", "0", "3"] }), stopAfter: 1 })
+    await wait(() => run.delays.length >= 1, "a refusal")
+    await run.child.close()
+    expect(events(run, "start_failed")[0]).toMatchObject({ reason: "instance_in_use", exitCode: 3, signal: null, signalFrom: null })
+  })
+
+  // The wait for an exit is a launch option: a test that needs the exit seen gives it a long one, a test whose process
+  // stays alive gives it a short one, and none of them measures time.
+  const SEEN = 30_000
+
+  it("records the exit of a worker that died as its status read failed, whichever the host saw first, and the wait is not in the backoff", async () => {
+    // The status answer is an error and the process exits 200 ms after it, with 137.
+    const run = begin({ launch: launch({ serveArgs: ["die", "200", "137"], exitWaitMs: SEEN }), stopAfter: 1 })
+    await wait(() => run.delays.length >= 1, "the failed start")
+    await run.child.close()
+    const failed = events(run, "start_failed")[0]!
+    expect(["status_failed", "child_exited"]).toContain(failed.reason)
+    expect(failed).toMatchObject({ exitCode: 137, signal: "SIGKILL", signalFrom: "exit_code" })
+    expect(run.delays).toEqual([1_000])
+  }, 30_000)
+
+  it("records all three as null when the worker is still running when the wait for its exit ends", async () => {
+    const run = begin({ launch: launch({ serveArgs: ["unready"], exitWaitMs: 50 }), stopAfter: 1 })
+    await wait(() => run.delays.length >= 1, "the failed start")
+    await run.child.close()
+    expect(events(run, "start_failed")[0]).toMatchObject({ reason: "status_failed", ...none })
+    expect(run.delays).toEqual([1_000])
+  }, 30_000)
+
+  it("records all three as null for a start that never spawned, without waiting for an exit that cannot come", async () => {
+    // With a wait of a minute, a supervisor that waited would not report before this test's own limit.
+    const run = begin({ launch: launch({ serve: () => [join(directory, "no-such-program")], exitWaitMs: 60_000 }), stopAfter: 1 })
+    await wait(() => run.delays.length >= 1, "the failed spawn", 10_000)
+    await run.child.close()
+    expect(events(run, "start_failed")[0]).toMatchObject({ reason: "spawn_failed", ...none })
+  }, 30_000)
+
+  it("reads a start that timed out while the worker still ran as null, and one whose worker exited as its exit", async () => {
+    const hang = join(directory, "hang.mjs")
+    writeFileSync(hang, "setTimeout(() => {}, 30000)")
+    const run = begin({ launch: launch({ serve: () => ["node", hang], startupMs: 300, exitWaitMs: 50 }), stopAfter: 1 })
+    await wait(() => run.delays.length >= 1, "the startup timeout", 15_000)
+    await run.child.close()
+    expect(events(run, "start_failed")[0]).toMatchObject({ reason: "startup_timeout", ...none })
+    // The worker ends 450 ms after it starts, so only after the 300 ms window of a start that began before it.
+    const dies = join(directory, "dies.mjs")
+    writeFileSync(dies, "setTimeout(() => process.exit(7), 450)")
+    const second = begin({ launch: launch({ serve: () => ["node", dies], startupMs: 300, exitWaitMs: SEEN }), stopAfter: 1 })
+    await wait(() => second.delays.length >= 1, "the startup timeout of a dying worker", 15_000)
+    await second.child.close()
+    expect(events(second, "start_failed")[0]).toMatchObject({ reason: "startup_timeout", exitCode: 7, signal: null, signalFrom: null })
+  }, 30_000)
+
+  it("reads the sync process for environment_sync_failed: its status, its signal, nothing when the limit ended it", async () => {
+    const failing = begin({ launch: launch({ sync: ["node", "-e", "process.exit(2)"] }), stopAfter: 1 })
+    await wait(() => failing.delays.length >= 1, "the failed sync")
+    await failing.child.close()
+    expect(events(failing, "start_failed")[0]).toMatchObject({ reason: "environment_sync_failed", exitCode: 2, signal: null, signalFrom: null })
+    const killed = begin({ launch: launch({ sync: ["node", "-e", "process.kill(process.pid, 'SIGKILL')"] }), stopAfter: 1 })
+    await wait(() => killed.delays.length >= 1, "the killed sync")
+    await killed.child.close()
+    expect(events(killed, "start_failed")[0]).toMatchObject({ reason: "environment_sync_failed", exitCode: null, signal: "SIGKILL", signalFrom: "process" })
+    const slow = begin({ launch: launch({ sync: ["node", "-e", "setTimeout(() => {}, 30000)"], syncLimitMs: 300, exitWaitMs: 50 }), stopAfter: 1 })
+    await wait(() => slow.delays.length >= 1, "the sync limit", 15_000)
+    await slow.child.close()
+    expect(events(slow, "start_failed")[0]).toMatchObject({ reason: "environment_sync_failed", ...none })
+    expect(slow.delays).toEqual([1_000])
+  }, 30_000)
+})
+
+describe("the migration step between the sync and the service (SPEC-031)", () => {
+  const events = (run: ReturnType<typeof begin>, event: string) => run.child.health().events.filter((entry) => entry.event === event)
+
+  it("runs after the sync and before the service, on the instance, and a start that goes well records no failure", async () => {
+    const run = begin({ launch: launch(), stopAfter: 99 })
+    await wait(() => run.ready.length === 1, "a ready worker")
+    await run.child.close()
+    const order = records.map((record) => record.block).filter((block) => ["ENVIRONMENT_SYNCED", "MIGRATED", "SPAWN"].includes(block as string))
+    expect(order.slice(0, 3)).toEqual(["ENVIRONMENT_SYNCED", "MIGRATED", "SPAWN"])
+    expect(existsSync(join(directory, "data", "mdfy-pipeline", "migrated"))).toBe(true)
+    expect(events(run, "start_failed")).toHaveLength(0)
+  }, 30_000)
+
+  it("does not count the migration against the service's window", async () => {
+    // The migration takes 2.5 s and the service's window is 2 s, which the service alone meets by a wide margin.
+    const run = begin({
+      launch: launch({ migrate: () => ["node", "-e", "setTimeout(() => {}, 2500)"], startupMs: 2_000 }), stopAfter: 99
+    })
+    await wait(() => run.ready.length === 1, "a ready worker after a long migration", 15_000)
+    expect(blocks("STARTUP_FAILED")).toHaveLength(0)
+    await run.child.close()
+  }, 30_000)
+
+  it("fails the start with migration_timeout and the exit keys when the migration outlasts its limit, then starts again after the backoff", async () => {
+    const run = begin({
+      launch: launch({ migrate: () => ["node", "-e", "setTimeout(() => {}, 30000)"], migrateLimitMs: 300, exitWaitMs: 50 }), stopAfter: 2
+    })
+    await wait(() => run.delays.length >= 2, "two failed starts", 20_000)
+    await run.child.close()
+    expect(blocks("STARTUP_FAILED").map((record) => record.reason)).toEqual(["migration_timeout", "migration_timeout"])
+    expect(run.delays).toEqual([1_000, 2_000])
+    expect(events(run, "start_failed")[0]).toMatchObject({ reason: "migration_timeout", exitCode: null, signal: null, signalFrom: null })
+    expect(run.exited).toEqual(["migration_timeout", "migration_timeout"])
+    expect(run.ready).toHaveLength(0)
+    expect(blocks("SPAWN")).toHaveLength(0)
+  }, 30_000)
+
+  it("reads the exit statuses 1, 2 and 5 of the migration as migration_failed, and 3 as instance_in_use, with the status", async () => {
+    for (const status of [1, 2, 3, 5]) {
+      const reason = status === 3 ? "instance_in_use" : "migration_failed"
+      const run = begin({ launch: launch({ migrate: () => ["node", "-e", `process.exit(${status})`] }), stopAfter: 1 })
+      await wait(() => run.delays.length >= 1, `the migration's exit ${status}`)
+      await run.child.close()
+      expect(events(run, "start_failed")[0]).toMatchObject({ reason, exitCode: status, signal: null, signalFrom: null })
+      expect(blocks("STARTUP_FAILED").map((record) => record.reason)).toEqual([reason])
+      expect(blocks("SPAWN")).toHaveLength(0)
+      records = []
+    }
+  }, 30_000)
+
+  it("retries a migration refused because the instance is in use after the backoff, as it does a refused start", async () => {
+    const run = begin({ launch: launch({ migrate: () => ["node", "-e", "process.exit(3)"] }), stopAfter: 2 })
+    await wait(() => run.delays.length >= 2, "two refusals")
+    await run.child.close()
+    expect(blocks("STARTUP_FAILED").map((record) => record.reason)).toEqual(["instance_in_use", "instance_in_use"])
+    expect(run.delays).toEqual([1_000, 2_000])
+    expect(run.exited).toEqual(["instance_in_use", "instance_in_use"])
+  }, 30_000)
+
+  it("relays the migration's own events into the log with their keys, and drops a line it does not know", async () => {
+    const operation = "0192f5a47a2b7c3d8e9f0a1b2c3d4e5f"
+    const lines = [
+      `2026-11-24 00:00:00,000 [IMP:9][migrate][MIGRATION_STARTED] operation=${operation} from_version=5 items=3`,
+      `2026-11-24 00:00:01,000 [IMP:9][migrate][MIGRATION_FINISHED] operation=${operation} to_version=6 items=3 elapsed_ms=12`,
+      `2026-11-24 00:00:02,000 [IMP:9][migrate][MIGRATION_NOT_NEEDED] operation=${operation} version=6`,
+      `2026-11-24 00:00:03,000 [IMP:10][migrate][MIGRATION_FAILED] operation=${operation} reason=migration_failed error_class=OperationalError`,
+      `2026-11-24 00:00:04,000 [IMP:9][migrate][MIGRATION_ODD] operation=${operation} unlisted_key=1`
+    ]
+    const program = `process.stderr.write(${JSON.stringify(lines.join("\n") + "\n")})`
+    const run = begin({ launch: launch({ migrate: () => ["node", "-e", program] }), stopAfter: 99 })
+    await wait(() => run.ready.length === 1, "a ready worker")
+    await run.child.close()
+    expect(blocks("MIGRATION_STARTED")).toEqual([expect.objectContaining({ source: "python", operation, from_version: 5, items: 3, importance: 9 })])
+    expect(blocks("MIGRATION_FINISHED")).toEqual([expect.objectContaining({ to_version: 6, items: 3, elapsed_ms: 12 })])
+    expect(blocks("MIGRATION_NOT_NEEDED")).toEqual([expect.objectContaining({ version: 6 })])
+    expect(blocks("MIGRATION_FAILED")).toEqual([expect.objectContaining({ reason: "migration_failed", error_class: "OperationalError", importance: 10 })])
+    expect(blocks("MIGRATION_ODD")).toEqual([])
+    expect(blocks("RELAY_DROPPED")).toEqual([expect.objectContaining({ dropped_lines: 1 })])
+  }, 30_000)
+
+  it("does not migrate when the sync failed", async () => {
+    const run = begin({ launch: launch({ sync: ["node", "-e", "process.exit(1)"] }), stopAfter: 1 })
+    await wait(() => run.delays.length >= 1, "the failed sync")
+    await run.child.close()
+    expect(blocks("MIGRATE_STARTED")).toHaveLength(0)
+    expect(existsSync(join(directory, "data", "mdfy-pipeline", "migrated"))).toBe(false)
   })
 })
 

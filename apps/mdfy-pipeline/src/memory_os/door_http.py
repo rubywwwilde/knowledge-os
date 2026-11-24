@@ -8,7 +8,7 @@ import select
 import socket
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import BoundedSemaphore, Lock
+from threading import BoundedSemaphore, Lock, local
 from time import monotonic
 from urllib.parse import parse_qsl
 from uuid import uuid7
@@ -27,7 +27,47 @@ _ROUTES = (
     ("again", "POST", re.compile(r"/v1/notes/([^/]+)/again")),
     ("changes", "GET", re.compile(r"/v1/changes")),
     ("status", "GET", re.compile(r"/v1/status")),
+    ("items", "GET", re.compile(r"/v1/items")),
+    ("lookup", "POST", re.compile(r"/v1/items/lookup")),
+    ("queue", "GET", re.compile(r"/v1/queue")),
+    ("log", "GET", re.compile(r"/v1/notes/([^/]+)/log")),
 )
+# Routes that only read: a request for one may carry `X-Log: failures`, and then writes no log line unless it fails.
+_READ_ONLY = frozenset({"read", "changes", "status", "items", "lookup", "queue", "log"})
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+class _Hold(logging.Filter):
+    """Holds this thread's log records while a quiet request runs, and lets the handler drop or replay them."""
+
+    def __init__(self):
+        super().__init__()
+        self.local = local()
+
+    def filter(self, record):
+        held = getattr(self.local, "held", None)
+        if held is None or getattr(record, "replayed", False):
+            return True
+        held.append(record)
+        return False
+
+    def start(self):
+        self.local.held = []
+
+    def finish(self, replay: bool):
+        held, self.local.held = self.local.held, None
+        if replay:
+            for record in held:
+                record.replayed = True
+                logging.getLogger(record.name).handle(record)
+
+
+_hold = _Hold()
+# A filter works on the records of the logger it sits on, not on its children's, so the hold sits on the package
+# logger and on every module logger that exists when this module loads (the service's own modules are imported by then).
+for _name in ("memory_os", "memory_os.door", "memory_os.door_store", "memory_os.reader", "memory_os.cli", __name__,
+              *(name for name in logging.root.manager.loggerDict if name.startswith("memory_os."))):
+    logging.getLogger(_name).addFilter(_hold)
 
 
 def _decimal(value: str, code: str) -> int:
@@ -298,6 +338,25 @@ class DoorHandler(BaseHTTPRequestHandler):
             ref = validate_ref(arguments[0])
             return door.again(ref, _wait(body.get("wait_seconds", 0)), operation, self._disconnected,
                               step=body.get("step", "full"))
+        if route == "items":
+            fields = self._query(query, {"after", "limit"})
+            return door.items(_decimal(fields.get("after", "0"), "invalid_cursor"),
+                              _decimal(fields.get("limit", "200"), "invalid_limit"), operation)
+        if route == "lookup":
+            self._query(query, set())
+            body = self._body({"sha256"}, required=True)
+            digests = body.get("sha256")
+            if (not isinstance(digests, list) or not 1 <= len(digests) <= 200
+                    or any(not isinstance(item, str) or not _DIGEST.fullmatch(item) for item in digests)):
+                raise DoorError(400, "usage")
+            return door.lookup(digests, operation)
+        if route == "queue":
+            fields = self._query(query, {"limit"})
+            return door.queue_view(_decimal(fields.get("limit", "200"), "invalid_limit"), operation)
+        if route == "log":
+            fields = self._query(query, {"after_event", "limit"})
+            return door.log(validate_ref(arguments[0]), _decimal(fields.get("after_event", "0"), "invalid_cursor"),
+                            _decimal(fields.get("limit", "200"), "invalid_limit"), operation)
         if route == "changes":
             fields = self._query(query, {"after_event", "limit", "item"})
             cursor = _decimal(fields.get("after_event", "0"), "invalid_cursor")
@@ -340,6 +399,11 @@ class DoorHandler(BaseHTTPRequestHandler):
         operation = str(uuid7())
         self.close_connection = True
         admitted = False
+        quiet_values = self.headers.get_all("X-Log", [])
+        quiet = quiet_values == ["failures"]
+        failed = True
+        if quiet:
+            _hold.start()
         logger.info("[IMP:8][dispatch][REQUEST_RECEIVED] operation=%s", operation)
         try:
             if self.request_version == "HTTP/0.9":
@@ -352,7 +416,10 @@ class DoorHandler(BaseHTTPRequestHandler):
                 raise DoorError(503, "door_busy")
             route, arguments, query = self._route()
             logger.info("[IMP:9][dispatch][ROUTE_SELECTED] operation=%s route=%s", operation, route)
+            if quiet_values and (not quiet or route not in _READ_ONLY):
+                raise DoorError(400, "usage")
             self._respond(200, operation, self._call(route, arguments, query, operation))
+            failed = False
         except DoorError as error:
             self._error(error.status, error.code, operation)
         except Exception as error:
@@ -363,3 +430,6 @@ class DoorHandler(BaseHTTPRequestHandler):
         finally:
             if admitted:
                 self.server.slots.release()
+            if quiet:
+                # A request that answered 200 leaves no line; any other answer writes every line it held.
+                _hold.finish(replay=failed)

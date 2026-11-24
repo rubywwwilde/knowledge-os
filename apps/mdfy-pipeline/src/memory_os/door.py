@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 from sqlite3 import Row
 from threading import Condition, Event, Thread
 from time import monotonic
@@ -148,12 +149,17 @@ class Door:
         self.restarts: dict[str, Restart] = {}
         self.ended: deque[Submission] = deque()
         self.last_refusals: dict[str, Submission] = {}
+        # SPEC-031: per digest, the last submission to end (every kind, media included), for the status routes only.
+        self.last_ended: dict[str, Submission] = {}
         self.worker_state = {"state": "idle"}
+        # The submission the worker has taken out of `queue` and is hashing: recorded under the condition before it is
+        # released to hash, cleared with the receipt or the refusal.
+        self.taking: Submission | None = None
         self.close_requested = False
         self.worker_finished = False
 
     def start(self) -> None:
-        self.store = DoorStore(self.instance)
+        self.store = DoorStore(self.instance, self.service_operation)
         self.started_at = timestamp()
         _trace(8, "start", "STORE_OPENED", self.service_operation, head=self.store.head(),
                due=self.store.due_count(), schema_version=SCHEMA_VERSION,
@@ -450,16 +456,24 @@ class Door:
             if item["note"] is None and item["previous_note"] is not None:
                 reply["previous_note"] = {"epoch": item["previous_epoch"],
                                           "note": json.loads(item["previous_note"])}
-            convert = {"state": item["convert"]}
-            convert["since" if item["convert"] == "waiting" else "at"] = item["stage_at"]
-            if item["convert"] == "waiting":
-                convert["reason"] = "intake_unfinished"
-            elif item["reason"] is not None:
-                convert["reason"] = item["reason"]
-            if item["convert_pages"] is not None:
-                convert["pages"] = json.loads(item["convert_pages"])
-            if item["convert_model"] is not None:
-                convert["model"] = item["convert_model"]
+            state, stage, reason, convert, describe, review = self._stages(item)
+        reply.update(state=state, stage=stage, reason=reason, review=review, blocked=[],
+                     stages={"convert": convert, "describe": describe}, **self._runtime())
+        return reply
+
+    @staticmethod
+    def _stages(item: Row) -> tuple:
+        """The item's top-level state, stage and reason, and its two stage views."""
+        convert = {"state": item["convert"]}
+        convert["since" if item["convert"] == "waiting" else "at"] = item["stage_at"]
+        if item["convert"] == "waiting":
+            convert["reason"] = "intake_unfinished"
+        elif item["reason"] is not None:
+            convert["reason"] = item["reason"]
+        if item["convert_pages"] is not None:
+            convert["pages"] = json.loads(item["convert_pages"])
+        if item["convert_model"] is not None:
+            convert["model"] = item["convert_model"]
 
         describe = {"state": "skipped", "reason": "not_converted"}
         review = []
@@ -482,9 +496,240 @@ class Door:
         elif convert["state"] in {"failed", "unsupported"}:
             state = "failed"
             review = [reason]
-        reply.update(state=state, stage=stage, reason=reason, review=review, blocked=[],
-                     stages={"convert": convert, "describe": describe}, **self._runtime())
-        return reply
+        return state, stage, reason, convert, describe, review
+
+
+    # ---- the body-less reads of a status screen (SPEC-031) --------------------------------------------------------
+
+    def _context(self, item_ids: tuple | list = ()) -> SimpleNamespace:
+        """One consistent moment of the worker's order, under the condition: who runs, who waits where.
+
+        Attempts and lost units are read for `item_ids` (the page asked for) and the running item only.
+        """
+        state = self.worker_state
+        running_item = state.get("item") if state.get("state") == "working" else None
+        running_unit = state.get("unit") if running_item is not None else None
+        entries = []
+        restart_position: dict[str, int | None] = {}
+        for position, entry in enumerate(self.queue, 1):
+            entries.append((position, entry))
+            if isinstance(entry, Restart):
+                restart_position[entry.item_id] = position
+        # An item that is a queued restart and still due is listed once, as the restart.
+        due_rows = [row for row in self.store.due_rows() if row[1] != running_item and row[1] not in restart_position]
+        due = [row[1] for row in due_rows]
+        due_position = {item_id: len(entries) + index for index, item_id in enumerate(due, 1)}
+        ids = list({*item_ids, *([running_item] if running_item is not None else [])})
+        lost = self.store.lost_units(ids)
+        if running_unit is not None and self.store.unit_is_lost_candidate(running_unit):
+            lost[running_item] = max(0, lost.get(running_item, 0) - 1)
+        return SimpleNamespace(
+            running_item=running_item, running_step=state.get("step") if running_item is not None else None,
+            running_unit=running_unit, entries=entries, restart_position=restart_position,
+            due_position=due_position, due=due, due_rows=due_rows, attempts=self.store.attempt_counts(ids), lost=lost)
+
+    def _refusal_of(self, digest: str | None) -> dict | None:
+        kept = self._kept_refusal(digest)
+        if kept is None:
+            return None
+        return {"reason": kept.refusal[1], **({"hint": kept.hint} if kept.hint else {})}
+
+    def _kept_refusal(self, digest: str | None) -> Submission | None:
+        """The digest's last take-in when it was refused (a later receipt replaced it), for the status routes."""
+        ended = self.last_ended.get(digest) if digest is not None else None
+        return ended if ended is not None and ended.refusal else None
+
+    def _row(self, item: Row | None, ctx: SimpleNamespace, *, digest: str | None = None,
+             taking: bool = False, position: int | None = None) -> dict:
+        """The body-less description of one item (or of a submission that has none yet)."""
+        if item is None:
+            return {
+                "item_id": None, "sha256": digest, "kind": None, "epoch": 0, "received_at": None, "final": False,
+                "state": "waiting", "stage": "convert", "reason": "queued",
+                "stages": {"convert": {"state": "waiting", "reason": "queued"},
+                           "describe": {"state": "skipped", "reason": "not_converted"}},
+                "activity": "taking_in" if taking else "queued", "running": None,
+                "position": None if taking else position, "attempts": {"convert": 0, "describe": 0}, "lost": 0,
+                "note": None, "previous_note": None, "refusal": self._refusal_of(digest),
+            }
+        item_id = item["item_id"]
+        state, stage, reason, convert, describe, _review = self._stages(item)
+        if ctx.running_item == item_id:
+            activity, running, position = "running", ctx.running_step, None
+        elif item_id in ctx.restart_position:
+            activity, running, position = "waiting", None, ctx.restart_position[item_id]
+        elif item_id in ctx.due_position:
+            activity, running, position = "waiting", None, ctx.due_position[item_id]
+        else:
+            # Nothing due: final, even while another submission of the same content is pending.
+            activity, running, position = "idle", None, None
+        note = None
+        if item["note_sha256"] is not None:
+            note = {"sha256": item["note_sha256"], "bytes": item["note_bytes"] or 0}
+        previous = None
+        if item["note_sha256"] is None and item["previous_note_sha256"] is not None:
+            previous = {"epoch": item["previous_epoch"], "sha256": item["previous_note_sha256"]}
+        return {
+            "item_id": item_id, "sha256": item["sha256"], "kind": item["kind"], "epoch": item["epoch"],
+            "received_at": item["received_at"], "final": self._final(item), "state": state, "stage": stage,
+            "reason": reason, "stages": {"convert": convert, "describe": describe}, "activity": activity,
+            "running": running, "position": position,
+            "attempts": {step: ctx.attempts.get((item_id, item["epoch"], step), 0) for step in ("convert", "describe")},
+            "lost": ctx.lost.get(item_id, 0), "note": note, "previous_note": previous,
+            "refusal": self._refusal_of(item["sha256"]),
+        }
+
+    def _queued_rows(self, ctx: SimpleNamespace) -> list[dict]:
+        rows = []
+        if self.taking is not None and not self.store.has_item(self.taking.digest):
+            rows.append(self._row(None, ctx, digest=self.taking.digest, taking=True))
+        for position, entry in ctx.entries:
+            if isinstance(entry, Submission) and not self.store.has_item(entry.digest):
+                rows.append(self._row(None, ctx, digest=entry.digest, position=position))
+        return rows
+
+    def items(self, after: int, limit: int, operation: str) -> dict:
+        with self.changed:
+            self._admitting()
+            if not 1 <= limit <= 1000:
+                raise DoorError(400, "invalid_limit")
+            if after > self.store.head():
+                raise DoorError(400, "invalid_cursor")
+            found = self.store.item_rows(after, limit + 1)
+            more = len(found) > limit
+            page = found[:limit]
+            ctx = self._context([item["item_id"] for item in page])
+            rows = [self._row(item, ctx) for item in page]
+            queued = self._queued_rows(ctx) if after == 0 else []
+            refused, refused_total, refused_more = self._refused_digests()
+            reply = {
+                "rows": rows, "queued": queued, "next": page[-1]["receipt"] if page else after, "more": more,
+                "head": self.store.head(), "worker": self.worker_state.copy(),
+                "counts": {**self._counts(ctx), "refused": refused_total},
+            }
+            if after == 0:
+                reply.update(refused=refused, refused_more=refused_more)
+            _trace(8, "items", "ITEMS_LISTED", operation, count=len(rows), more=more)
+            return reply
+
+    REFUSED_LIMIT = 1000
+
+    def _refused_digests(self) -> tuple[list[dict], int, bool]:
+        """Digests with no item whose last take-in was refused, newest first (at most REFUSED_LIMIT), and their count."""
+        found = []
+        total = 0
+        for entry in reversed(self.last_ended.values()):
+            if not entry.refusal or entry.digest in self.pending_digests or self.store.has_item(entry.digest):
+                continue
+            total += 1
+            if len(found) < self.REFUSED_LIMIT:
+                found.append({"sha256": entry.digest, "refused": entry.refusal[1],
+                              **({"hint": entry.hint} if entry.hint else {})})
+        return found, total, total > len(found)
+
+    def _counts(self, ctx: SimpleNamespace) -> dict:
+        items = self.store.item_count()
+        waiting = set(ctx.due) | set(ctx.restart_position)
+        waiting.discard(ctx.running_item)
+        running = 1 if ctx.running_item is not None and self.store.has_item(ctx.running_item) else 0
+        pending_items = {item["item_id"] for digest in self.pending_digests
+                         if (item := self.store.item_light(digest)) is not None}
+        busy = waiting | pending_items | ({ctx.running_item} if running else set())
+        failed = self.store.failed_ids() - busy
+        queued = sum(1 for entry in ([self.taking] if self.taking else []) if not self.store.has_item(entry.digest))
+        queued += sum(1 for _position, entry in ctx.entries
+                      if isinstance(entry, Submission) and not self.store.has_item(entry.digest))
+        return {"items": items, "queued": queued, "waiting": len(waiting), "running": running,
+                "idle": items - len(waiting) - running, "final": items - len(busy), "failed": len(failed)}
+
+    def lookup(self, digests: list[str], operation: str) -> dict:
+        with self.changed:
+            self._admitting()
+            found = {digest: self.store.row_item(digest) for digest in dict.fromkeys(digests)}
+            ctx = self._context([item["item_id"] for item in found.values() if item is not None])
+            answers = []
+            for digest in digests:
+                item = found[digest]
+                if item is not None:
+                    answers.append(self._row(item, ctx))
+                elif self.taking is not None and self.taking.digest == digest:
+                    answers.append(self._row(None, ctx, digest=digest, taking=True))
+                elif digest in self.pending_digests:
+                    position = next((p for p, e in ctx.entries if isinstance(e, Submission) and e.digest == digest), None)
+                    answers.append(self._row(None, ctx, digest=digest, position=position))
+                elif (kept := self._kept_refusal(digest)) is not None:
+                    answers.append({"refused": kept.refusal[1]})
+                else:
+                    answers.append(None)
+            _trace(8, "lookup", "ITEMS_LOOKED_UP", operation, count=len(digests))
+            return {"rows": answers}
+
+    def queue_view(self, limit: int, operation: str) -> dict:
+        with self.changed:
+            self._admitting()
+            if not 1 <= limit <= 1000:
+                raise DoorError(400, "invalid_limit")
+            ctx = self._context()
+            running = None
+            if ctx.running_item is not None:
+                item = self.store.item_light(ctx.running_item)
+                if item is not None:
+                    running = {"item_id": item["item_id"], "sha256": item["sha256"], "step": ctx.running_step,
+                               "unit": ctx.running_unit, "epoch": item["epoch"]}
+            taking = None
+            if self.taking is not None:
+                taking = {"sha256": self.taking.digest, **({"hint": self.taking.hint} if self.taking.hint else {}),
+                          **({"submission_id": self.taking.id} if self.taking.id else {})}
+            entries = []
+            for position, entry in ctx.entries:
+                if isinstance(entry, Submission):
+                    entries.append({"position": position, "kind": "submission", "sha256": entry.digest,
+                                    **({"hint": entry.hint} if entry.hint else {})})
+                else:
+                    item = self.store.item_light(entry.item_id)
+                    entries.append({"position": position, "kind": "restart", "sha256": item["sha256"] if item else None,
+                                    "item_id": entry.item_id, "step": entry.step})
+            total = len(ctx.entries) + len(ctx.due)
+            for _receipt, item_id, sha256, convert in ctx.due_rows:
+                if len(entries) >= limit:
+                    break
+                entries.append({"position": ctx.due_position[item_id], "kind": "due", "sha256": sha256,
+                                "item_id": item_id, "step": "convert" if convert == "waiting" else "describe"})
+            _trace(8, "queue", "QUEUE_LISTED", operation, count=len(entries), total=total)
+            return {"running": running, "taking_in": taking, "entries": entries[:limit], "total": total}
+
+    def log(self, ref: str, after_event: int, limit: int, operation: str) -> dict:
+        with self.changed:
+            self._admitting()
+            if not 1 <= limit <= 1000:
+                raise DoorError(400, "invalid_limit")
+            if not 0 <= after_event <= self.store.head():
+                raise DoorError(400, "invalid_cursor")
+            digest = _ref(ref)
+            item = self.store.item_light(digest)
+            if item is None:
+                # A digest pending take-in or conversion has no item yet: its row, no units and no events.
+                if self.taking is not None and self.taking.digest == digest:
+                    row = self._row(None, self._context(), digest=digest, taking=True)
+                elif digest in self.pending_digests:
+                    ctx = self._context()
+                    position = next((p for p, e in ctx.entries if isinstance(e, Submission) and e.digest == digest), None)
+                    row = self._row(None, ctx, digest=digest, position=position)
+                elif (kept := self._kept_refusal(digest)) is not None:
+                    row = {"refused": kept.refusal[1]}
+                else:
+                    raise DoorError(404, "item_not_found")
+                _trace(8, "log", "LOG_READ", operation, count=0, more=False, item_id="-")
+                return {"item_id": None, "sha256": digest, "row": row, "events": [], "units": [],
+                        "next": 0, "more": False}
+            page = self.store.changes(after_event, limit, item["item_id"])
+            units = self.store.units(item["item_id"], running_unit=self.worker_state.get("unit")
+                                     if self.worker_state.get("item") == item["item_id"] else None)
+            _trace(8, "log", "LOG_READ", operation, count=len(page["items"]), more=page["more_items"],
+                   item_id=item["item_id"])
+            row = self._row(item, self._context([item["item_id"]]))
+            return {"item_id": item["item_id"], "sha256": item["sha256"], "row": row, "events": page["items"], "units": units,
+                    "next": page["next_event"], "more": page["more_items"]}
 
     def _final(self, item: Row) -> bool:
         return (not pending(item) and item["sha256"] not in self.pending_digests
@@ -574,6 +819,8 @@ class Door:
                 return
             self.queue.popleft()
             self.worker_state = {"state": "working"}
+            if isinstance(entry, Submission):
+                self.taking = entry
             _trace(8, "take", "DEQUEUED", entry.operation, queued=len(self.queue),
                    kind="submit" if isinstance(entry, Submission) else "again")
             if isinstance(entry, Restart):
@@ -595,6 +842,7 @@ class Door:
                     entry.event = self.store.restart(entry.item_id)
                 restarted = self.store.item(entry.item_id)
                 self.last_refusals.pop(restarted["sha256"], None)
+                self.last_ended.pop(restarted["sha256"], None)
                 del self.restarts[entry.item_id]
                 _trace(8, "take", "RESTART_COMMITTED", entry.operation, item_id=entry.item_id,
                        baseline=entry.baseline, epoch=entry.event)
@@ -632,6 +880,7 @@ class Door:
             refusal, failure_class = (500, "unexpected"), _class(error)
 
         with self.changed:
+            self.taking = None
             if self.stopping.is_set():
                 return
             if refusal is None and media_deadline is not None and monotonic() >= media_deadline:
@@ -663,8 +912,12 @@ class Door:
                        sha256=entry.digest, reason=refusal[1], submission_id=entry.id or "-",
                        **({"error_class": failure_class} if failure_class else {}))
             self.ended.append(entry)
+            self.last_ended.pop(entry.digest, None)
+            self.last_ended[entry.digest] = entry
             if len(self.ended) > ENDED_LIMIT:
                 old = self.ended.popleft()
+                if self.last_ended.get(old.digest) is old:
+                    del self.last_ended[old.digest]
                 if old.id is not None:
                     del self.media_submissions[old.id]
                 if self.last_refusals.get(old.digest) is old:
@@ -735,7 +988,9 @@ class Door:
                     result = door_steps.StepResult("failed", "unexpected")
             duration = int((monotonic() - started) * 1000)
             if step == "convert":
-                describe_due = result.outcome == "done" and (item["kind"] in ("text", "media") or bool(self.roles.text))
+                # A description is due after every conversion that ends `done`: with no text role its unit ends at
+                # once `skipped / model_not_configured`, for a PDF as for text and media.
+                describe_due = result.outcome == "done"
                 staged = self.store.checkpoint_count(item) if media else 0
                 seq = self.store.finish(
                     item, unit, result.outcome, result.reason, result.route, result.note, duration,

@@ -5,7 +5,7 @@ status: active
 roadmap: R-06
 spec: SPEC-013
 created: 2026-11-23
-updated: 2026-11-23
+updated: 2026-11-24
 ---
 
 ## Goal
@@ -52,3 +52,4 @@ A registry of two functions exists in the module (`routes.py`, `FormatRoute`) an
 - 2026-11-24 · Orchestrator. T-041 changes the same host file, so the host's own key sets in `PipelineProcess.ts` wait for it; until then the five changes go through their two-reviewer review.
 - 2026-11-24 · Orchestrator. Pre-merge review of the five changes by two reviewers each (Opus, Sonnet): none passes as it stands. About 25 blocking findings, among them: a carriage return in a model answer loses the whole picture note and slips past `escape_block`; trace forging through a sheet's `state`; memory and time blow-ups from small hostile files (DOCX table spans, PPTX empty chart series, SmartArt depth, chart categories, anchor prefix, XLSX merges and hidden columns, number-format codes); chart values and PPTX picture readings placed without escaping; DOCX hyperlink targets breaking tables; the picture input still calling the reader the old way; host vocabulary entries incomplete or with wrong forms. To fix shared code once, the changes now build on one another in this order: describe request → images (shared picture input and escaping) → DOCX and PPTX → XLSX/CSV. Architects (Opus) amend SPEC-014, SPEC-015, SPEC-016 and SPEC-019 beside the code; a Verifier reads each before the code is fixed; both reviews run again after.
 - 2026-11-24 · Orchestrator. All four specifications amended after the review (SPEC-014, SPEC-015, SPEC-016, SPEC-019), each read by a Verifier (Opus), corrected and set ready; the owner chose that whole numbers of up to 15 digits are written in full (Q-034). The fixes are built by Implementers (Sonnet): the shared picture layer and escaping (full suite green, SPEC-013 AC-9 rerun on the real page model: pass), DOCX, PPTX and XLSX/CSV (every hostile input of the review now within its time and memory bounds). The DOCX, PPTX and XLSX picture paths are being moved onto the shared layer's new interface; then each change gets its acceptance by a Verifier and both reviews again. Not yet in this repository.
+- 2026-11-24 · Orchestrator. By the owner's choice (Q-035) the new formats are connected to the watched folder directly first; the five slices follow as a refactor, slice 1 right after the connection (proof that PDF, text and speech stay byte-identical) and slice 3 next for the description of DOCX, PPTX and XLSX/CSV (Q-037). No slice is built yet.

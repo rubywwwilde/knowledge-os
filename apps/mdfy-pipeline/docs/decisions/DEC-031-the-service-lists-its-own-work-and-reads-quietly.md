@@ -2,13 +2,13 @@
 id: DEC-031
 title: The service lists its own items, queue and per-item log in body-less read routes, answers marked reads without logging, and the host's view passes them through one request at a time
 status: accepted
-date: 2026-11-25
+date: 2026-11-24
 decided_by: architect
 ---
 
 ## Context
 
-A status screen and an API must show every file the pipeline knows, its stage, whether it is waiting or running, what is queued and in what order, its failures and crashes ([T-040](../../tasks/active/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md), [SPEC-031](../specs/SPEC-031-a-status-screen-sees-every-item-queue-and-log.md)). Checked on 2026-11-25: the service has five routes and none lists (`door_http.py:24-30`); its in-memory queue (`door.py`, `Door.queue`) leaves no event until take-in; the only per-version read sends the whole note; every request logs six lines (SPEC-030, "Not obtainable this week"); the view built from SPEC-030 reads item by item and keeps finals in a map (DEC-030).
+A status screen and an API must show every file the pipeline knows, its stage, whether it is waiting or running, what is queued and in what order, its failures and crashes ([T-040](../../tasks/done/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md), [SPEC-031](../specs/SPEC-031-a-status-screen-sees-every-item-queue-and-log.md)). Checked on 2026-11-24: the service has five routes and none lists (`door_http.py:24-30`); its in-memory queue (`door.py`, `Door.queue`) leaves no event until take-in; the only per-version read sends the whole note; every request logs six lines (SPEC-030, "Not obtainable this week"); the view built from SPEC-030 reads item by item and keeps finals in a map (DEC-030).
 
 ## Options
 
@@ -32,5 +32,5 @@ B with (ii). The service is the one place that knows its items, queue and units;
 - The service owns how "waiting", "running", "lost" and "stopped" are told apart; the host maps but never infers them.
 - Each new route is part of the HTTP contract of SPEC-002 and is tested on the service's own suite; the host decodes it with Schemas under SPEC-013's closed sets.
 - A future push channel (option C) can be added beside these routes without changing them.
-- The owner decided who reads the status from outside (OWNER.md Q-044, 2026-11-25, translated): "Screen plus MCP." The screen uses the app's routes over `PipelineView`; agents get MCP tools over the same methods (T-006); no third HTTP API is built.
+- The owner decided who reads the status from outside (OWNER.md Q-044, 2026-11-24, translated): "Screen plus MCP." The screen uses the app's routes over `PipelineView`; agents get MCP tools over the same methods (T-006); no third HTTP API is built.
 - The service, not the host, tells a submission being taken in (`taking_in`) from one still queued, so a label never steps back while a large file is hashed.

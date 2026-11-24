@@ -5,10 +5,10 @@ status: active
 roadmap: R-06
 spec: SPEC-015
 created: 2026-11-23
-updated: 2026-11-23
+updated: 2026-11-24
 ---
 
-> **Where the code is:** the DOCX converter is built and accepted; its code is not yet in this repository. This record describes that code. It arrives with the contract slices (T-015).
+> **Where the code is:** the DOCX converter is built, and the ticked criteria below were accepted on that code outside this repository; nothing of it is integrated here yet. It arrives with the direct connection to the watched folder (owner, Q-035), which also meets the open watched-folder criteria; the converter contract (T-015) follows.
 
 ## Goal
 
@@ -31,10 +31,10 @@ Stage A1 and A2 together (A2 once the images core of T-017 is beside the DOCX co
 
 Stage B, after the SPEC-013 slices and its amendments recorded in T-015:
 
-- [ ] AC-8
-- [ ] AC-9
-- [ ] AC-10
-- [ ] AC-11
+- [ ] AC-8 (watched folder; met by the direct connection when it lands)
+- [ ] AC-9 (watched folder; met by the direct connection when it lands)
+- [ ] AC-10 (watched folder; met by the direct connection when it lands)
+- [ ] AC-11 (watched folder; met by the direct connection when it lands)
 
 ## Evidence
 
@@ -81,3 +81,4 @@ Stage A2, checked 2026-11-23 by a Verifier (Opus) on the code before this change
 - 2026-11-23 · Orchestrator. On the owner's word in conversation (translated: "Yes, commit"), the accepted fixes since stage A are closed; their code is not part of this repository yet. The shared picture input is byte-identical in the three converters.
 - 2026-11-23 · Orchestrator. On the owner's word in conversation ("Yes, commit and build"), the accepted fixes are closed; their code is not part of this repository yet.
 - 2026-11-24 · Orchestrator. On the owner's «Yes, do it», DOCX moved onto the shared escaping: SPEC-015 amended (renderer version 2, per-line escaping with stand-ins for generated items, picture readings escaped, new AC-12) and SPEC-014 amended with two shared rules (a heading's closing `#` run; `!`/`^` before and `(`/`:` after a stand-in), both read by a Verifier (Opus) with two blocking findings answered and set `ready`; the amendments travel with the DOCX code, which is not part of this repository yet and arrives with the contract slices. Built by an Implementer (Sonnet) and accepted by a Verifier (Opus): AC-1, AC-2 on the real page model (the model repeated `<!-- x` from the picture and it stayed inert), AC-12 on the fixture, its twin and the Verifier's own hostile document, and the shared rules (no chunking difference on 6,000 random texts). Tests 571 passed, 1 skipped. The other format converters take the new shared module before they merge.
+- 2026-11-24 · Orchestrator. Review before integration found blocking defects (a small hostile table exhausting memory, one picture re-read per placement, link targets breaking tables, the `media_type` vocabulary form). SPEC-015 amended (AC-13 to AC-15), read and ready; fixes built and the DOCX route moved onto the shared picture layer's new interface (full suite green; real-model run and reverify pass). DOCX with embedded pictures is the owner's must-have and goes first into the watched folder, converted-only until the contract's slice 3 (Q-035, Q-037); target 2026-11-27. Remaining: acceptance by a Verifier, both reviews again, the direct connection. Not yet in this repository.

@@ -72,10 +72,12 @@ def test_pending_duplicates_and_equal_digests_share_one_conversion(tmp_path):
         assert reply["source"] == str(source)
         assert reply["note"]["markdown"].endswith(f"\n{SENTENCE}\n")
         assert reply["stage"] == "describe"
-        assert reply["reason"] == "not_described"
+        # With no text role the description unit ends at once, skipped, for a PDF as for text and media.
+        assert reply["reason"] == "model_not_configured" and reply["state"] == "done"
         events = door.changes(0, 200, digest, "feed")["items"]
         assert [event["change"] for event in events] == [
             "received", "submitted_again", "step_started", "converted", "note_written", "step_finished",
+            "step_started", "description_skipped", "step_finished",
         ]
         page = door.changes(0, 2, digest, "page")
         assert page["items"] == events[:2]
@@ -130,7 +132,7 @@ def test_interrupted_unit_resumes_in_same_epoch_and_keeps_committed_result(tmp_p
         events = door.changes(0, 200, None, "feed")["items"]
         assert events[:2] == first_events
         assert events[2]["unit"] != events[1]["unit"]
-        assert events[-1]["unit"] == events[2]["unit"]
+        assert events[5]["unit"] == events[2]["unit"]  # the convert unit; a description unit follows it
     source.unlink()
 
     with running(instance) as door:
@@ -516,7 +518,9 @@ def test_an_interrupted_describe_unit_recovers_from_the_same_kept_note(tmp_path,
 def put_note(service, markdown):
     """Make `markdown` the current note, as an earlier description would have left it."""
     note = {"markdown": markdown, "header": split_note(markdown)[0], "sha256": sha(markdown)}
-    service.store.db.execute("UPDATE items SET note = ?", (json.dumps(note, ensure_ascii=False),))
+    service.store.db.execute(
+        "UPDATE items SET note = ?, note_sha256 = ?, note_bytes = ?",
+        (json.dumps(note, ensure_ascii=False), note["sha256"], len(markdown.encode())))
     service.store.db.commit()
 
 

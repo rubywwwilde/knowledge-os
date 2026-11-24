@@ -12,13 +12,14 @@ from uuid import uuid7
 
 from .door import CONTRACT, Door, DoorHooks, parse_fault
 from .door_http import DoorServer
-from .door_store import DATABASE_NAME
+from .door_store import DATABASE_NAME, SCHEMA_VERSION, DoorStore
 from .model_roles import ModelError, ModelRoles
 
 logger = logging.getLogger(__name__)
 
 
 ABORTED_STATUS = 4
+MIGRATION_FAILED_STATUS = 5
 
 
 class StartupRefused(Exception):
@@ -128,6 +129,32 @@ def serve(instance: Path, port: int, operation: str, *, hooks: DoorHooks | None 
     return ABORTED_STATUS if door.aborted else 0
 
 
+def migrate(instance: Path, operation: str) -> int:
+    """Bring the instance's store to `SCHEMA_VERSION` and return: 0 when it is current (also when nothing was to do),
+    5 when the migration failed (`MIGRATION_FAILED`); an instance in use is refused with status 3 like `serve`.
+
+    The host runs it before `serve`, under a limit of its own, so that a long migration stays outside the ready window.
+    """
+    instance = instance.resolve()
+    lock = _instance_lock(instance)
+    try:
+        if not (instance / DATABASE_NAME).is_file() and any(instance.iterdir()):
+            raise StartupRefused(2, "invalid_instance")
+        try:
+            store = DoorStore(instance, operation)
+        except Exception:
+            # The store has logged `MIGRATION_FAILED` with its reason and error class.
+            return MIGRATION_FAILED_STATUS
+        try:
+            if not store.migrated:
+                logger.info("[IMP:9][migrate][MIGRATION_NOT_NEEDED] operation=%s version=%s", operation, SCHEMA_VERSION)
+        finally:
+            store.close()
+    finally:
+        os.close(lock)
+    return 0
+
+
 def main(argv: list[str] | None = None, *, hooks: DoorHooks | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     operation = str(uuid7())
@@ -137,8 +164,16 @@ def main(argv: list[str] | None = None, *, hooks: DoorHooks | None = None) -> in
     command = commands.add_parser("serve", help="Serve a local pipeline instance")
     command.add_argument("--instance", required=True, type=Path)
     command.add_argument("--port", type=_port, default=0)
+    migration = commands.add_parser("migrate", help="Bring a local instance's store to the current schema")
+    migration.add_argument("--instance", required=True, type=Path)
     try:
         arguments = parser.parse_args(argv)
+        if arguments.command == "migrate":
+            status = migrate(arguments.instance, operation)
+            if status == 0:
+                return 0
+            logger.error("[IMP:10][main][STOPPED] operation=%s status=%s reason=migration_failed", operation, status)
+            return status
         status = serve(arguments.instance, arguments.port, operation, hooks=hooks)
     except StartupRefused as refusal:
         logger.error("[IMP:10][main][START_REFUSED] operation=%s reason=%s error_class=%s status=%s",

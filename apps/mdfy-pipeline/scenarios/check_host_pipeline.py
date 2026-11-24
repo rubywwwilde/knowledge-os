@@ -318,10 +318,11 @@ class Host:
 
 def child_shim(arguments):
     # Intercept exactly the documented launch in the isolated host PATH: the environment sync, which has
-    # nothing to do here, and the service start after it.
+    # nothing to do here, then the migration and the service start after it (both under the same control).
     if arguments == ["sync", "--locked"]:
         return
-    assert arguments[:6] == ["run", "--locked", "--no-sync", "memory-os", "serve", "--instance"]
+    assert arguments[:5] == ["run", "--locked", "--no-sync", "memory-os", arguments[4]]
+    assert arguments[4] in {"migrate", "serve"} and arguments[5] == "--instance"
     assert len(arguments) == 7
     instance = Path(arguments[6]).resolve()
     control = Path(os.environ["PIPELINE_ACCEPTANCE_DIR"])
@@ -331,11 +332,11 @@ def child_shim(arguments):
     # preopened, dedicated trace descriptor, whose messages never contain source bytes.
     command = ["sandbox-exec", "-p", write_profile(instance, "door.sqlite3"),
                sys.executable, "-B", str(Path(__file__).resolve()), "--controlled-worker",
-               str(instance), str(trace)]
+               str(instance), str(trace), arguments[4]]
     os.execvp(command[0], command)
 
 
-def controlled_worker(instance, trace):
+def controlled_worker(instance, trace, command="serve"):
     from memory_os.cli import main
     from memory_os.door import DoorHooks
 
@@ -362,9 +363,10 @@ def controlled_worker(instance, trace):
         if verb == "PRAGMA" and "=" not in statement:
             return
         if "%PDF-" in statement or verb not in {"CREATE", "INSERT", "UPDATE", "PRAGMA"}:
-            log({"sql": "unexpected"})
+            log({"sql": "unexpected", "head": " ".join(statement.split()[:6]) if verb == "ALTER" else None})
             return
-        log({"sql": verb})
+        # The head of a schema statement (no values) names what it does, for the checks that name statements.
+        log({"sql": verb, "head": " ".join(statement.split()[:6])} if verb in {"CREATE", "PRAGMA"} else {"sql": verb})
 
     def connect(*args, **kwargs):
         db = native_connect(*args, **kwargs)
@@ -375,7 +377,7 @@ def controlled_worker(instance, trace):
     adapter = DoorHooks(pre_take=lambda stop: observe("pre_take", stop),
                         post_start=lambda stop: observe("post_start", stop),
                         wait_entered=lambda stop: observe("wait_entered", stop))
-    return main(["serve", "--instance", instance], hooks=adapter)
+    return main([command, "--instance", instance], hooks=adapter)
 
 
 def write_placement(staging, directory, name, fixture_name):
@@ -403,7 +405,9 @@ def same_note(host, result, digest, sentence, baseline=None):
     assert sha(host.content(digest)) == digest
     events = host.feed(digest)
     done = [event for event in events if event.get("epoch") == result["epoch"]]
-    assert [event["change"] for event in done] == ["step_started", "converted", "note_written", "step_finished"]
+    assert [event["change"] for event in done] == ["step_started", "converted", "note_written", "step_finished",
+                                                   "step_started", "description_skipped", "step_finished"]
+    done = done[:4]  # the conversion unit; the description unit that follows it is skipped (no text role)
     assert done[0]["unit"] == done[-1]["unit"] == result["unit"]
     assert done[2]["note_sha256"] == result["markdownSha256"] and done[-1]["outcome"] == "done"
     if baseline is not None:
@@ -512,9 +516,27 @@ def ac2_and_3(root):
         rows = sql_rows(host.instance / "door.sqlite3", "SELECT sha256, source FROM items ORDER BY receipt")
         assert rows == [{"sha256": item, "source": str(host.blobs / item)} for item in (first, second)]
         activity = [event["sql"] for event in json_lines(host.control / "child.jsonl") if "sql" in event]
-        # The v4 store additionally creates the private speech staging table and
-        # commits its schema version. Document receipts and notes still have the same writes.
-        assert sorted(activity) == sorted(["CREATE"] * 7 + ["PRAGMA"] * 4 + ["INSERT"] * 14 + ["UPDATE"] * 4 + ["unexpected"] * 2)
+        # The v6 store additionally creates the private speech staging table, the status indexes (5 CREATE, again at the
+        # service's own open after the `migrate` step's, with one more PRAGMA),
+        # adds the three note columns (3 unexpected ALTER) and fills them once (1 UPDATE), and commits its schema version.
+        # Each of the two items also has a skipped description unit (4 INSERT and 1 UPDATE each: three events, one attempt).
+        # Document receipts and notes still have the same writes.
+        assert sorted(activity) == sorted(["CREATE"] * 17 + ["PRAGMA"] * 6 + ["INSERT"] * 22 + ["UPDATE"] * 7 + ["unexpected"] * 5), \
+            {verb: activity.count(verb) for verb in sorted(set(activity))}
+        # The migration to schema 6 by its statements: the three columns added, the status indexes created, the version set.
+        heads = [event["head"] for event in json_lines(host.control / "child.jsonl") if event.get("head")]
+        assert sorted(head for head in heads if head.startswith("ALTER TABLE items ADD COLUMN")) == sorted(
+            f"ALTER TABLE items ADD COLUMN {name}" for name in
+            ("previous_note", "previous_epoch", "note_sha256", "note_bytes", "previous_note_sha256")), heads
+        for index in ("attempts_released", "due_convert", "due_describe", "failed_convert", "failed_describe"):
+            assert any(head.startswith(f"CREATE INDEX IF NOT EXISTS {index}") for head in heads), index
+        assert "PRAGMA user_version = 6;" in " ".join(heads) or any(head.startswith("PRAGMA user_version = 6") for head in heads), heads
+        # The migrate step's own lines reach the server log through the host's relay, with their keys: a real line
+        # from the store, written by the CLI's `migrate` command, not a stub's.
+        relayed = {row["block"]: row for row in host.traces() if row.get("source") == "python" and str(row["block"]).startswith("MIGRATION_")}
+        assert relayed["MIGRATION_STARTED"]["from_version"] == 0 and relayed["MIGRATION_STARTED"]["items"] == 0, relayed
+        assert relayed["MIGRATION_FINISHED"]["to_version"] == 6 and relayed["MIGRATION_FINISHED"]["items"] == 0, relayed
+        assert isinstance(relayed["MIGRATION_FINISHED"]["elapsed_ms"], int) and relayed["MIGRATION_STARTED"].get("operation"), relayed
         for stored in host.instance.iterdir():
             assert first_bytes not in stored.read_bytes() and second_bytes not in stored.read_bytes()
 
@@ -815,6 +837,6 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--child"]:
         child_shim(sys.argv[2:])
     elif sys.argv[1:2] == ["--controlled-worker"]:
-        raise SystemExit(controlled_worker(sys.argv[2], int(sys.argv[3])))
+        raise SystemExit(controlled_worker(sys.argv[2], int(sys.argv[3]), *sys.argv[4:5]))
     else:
         main()

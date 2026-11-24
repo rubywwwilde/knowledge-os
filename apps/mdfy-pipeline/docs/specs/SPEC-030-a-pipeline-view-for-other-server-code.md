@@ -7,9 +7,11 @@ created: 2026-11-24
 updated: 2026-11-24
 ---
 
+> An upload is no longer `not_watched` and `not_offered` for an upload needs its name row: N2 steps 2 and 5, the upload clauses of AC-3 and AC-9 and the reading's note on `Upload.ts` are replaced by [SPEC-032](SPEC-032-uploaded-files-are-handed-to-the-pipeline.md).
+
 > Its finals cache (N2 "What is kept", DEC-030) is removed and the cache clauses of its AC-5 are replaced by [SPEC-031](SPEC-031-a-status-screen-sees-every-item-queue-and-log.md) AC-5: `states` now costs one service request per call.
 
-Task: [T-041](../../tasks/active/T-041-give-other-server-code-a-pipeline-service.md), read part first (owner's order Q-040). Decision: [DEC-030](../decisions/DEC-030-the-pipeline-view-reads-on-demand-and-keeps-only-finals.md). Consumer: the application's processing column and note panel, which code against their own port with one adapter and need this service on 2026-11-26. Their seam, "What the route needs from the pipeline layer" (N1 availability, N2 states, N3 note, with cost bounds), is the requirement; every fact it names is obtainable below, with the one exception stated under "Not obtainable this week". Paths are relative to the repository root; `MOD` is `apps/mdfy-pipeline`. The Python service does not change.
+Task: [T-041](../../tasks/done/T-041-give-other-server-code-a-pipeline-service.md), read part first (owner's order Q-040). Decision: [DEC-030](../decisions/DEC-030-the-pipeline-view-reads-on-demand-and-keeps-only-finals.md). Consumer: the application's processing column and note panel, which code against their own port with one adapter and need this service on 2026-11-26. Their seam, "What the route needs from the pipeline layer" (N1 availability, N2 states, N3 note, with cost bounds), is the requirement; every fact it names is obtainable below, with the one exception stated under "Not obtainable this week". Paths are relative to the repository root; `MOD` is `apps/mdfy-pipeline`. The Python service does not change.
 
 ## What the code offers now (checked 2026-11-24, `6678870`)
 

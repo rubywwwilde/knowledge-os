@@ -18,7 +18,7 @@ import { constants } from "node:fs"
 import { open } from "node:fs/promises"
 import { errorClassOf, makePipelineClient, type ClientResult, type PipelineClientContext, type Prepared } from "./PipelineClient.ts"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
-import type { Snapshot } from "./PipelineResult.ts"
+import type { Feed, ItemsReply, LogReply, LookupReply, QueueReply, Snapshot } from "./PipelineResult.ts"
 
 /** How many versions the intake keeps. Past it a version is not kept and a reconciliation follows the next drain. */
 export const intakeLimit = 100_000
@@ -53,18 +53,43 @@ export interface Registration {
 
 type Request =
   | { readonly kind: "watch"; readonly registration: Registration; readonly lookup?: Snapshot }
-  | { readonly kind: "again" }
+  | {
+    readonly kind: "again"
+    readonly step?: "full" | "describe"
+    /** Told when the service acknowledged the restart, or refused it (`reprocess` waits for exactly that). */
+    readonly acknowledge?: (answer: Acknowledgement) => void
+  }
   | { readonly kind: "recover"; readonly baseline?: number; readonly registration?: Registration }
 
 /** What the queue asks of the pipeline client. The tests give it a fake. */
 export interface PipelineClientLike {
   readonly submit: (path: string, ctx: PipelineClientContext, textCandidate?: boolean, mediaCandidate?: boolean) => Promise<Prepared>
-  readonly again: (ctx: PipelineClientContext) => Promise<Prepared>
+  readonly again: (ctx: PipelineClientContext, step?: "full" | "describe") => Promise<Prepared>
   readonly recover: (path: string, ctx: PipelineClientContext, baseline?: number, textCandidate?: boolean,
     mediaCandidate?: boolean) => Promise<Prepared>
   readonly lookup: (ctx: PipelineClientContext) => Promise<Snapshot | undefined>
   readonly observeFrom: (ctx: PipelineClientContext, snapshot: Snapshot) => Promise<Prepared>
+  // The body-less reads of a status screen (SPEC-031), one request each.
+  readonly listItems: (ctx: PipelineClientContext, after: number, limit: number) => Promise<typeof ItemsReply.Type>
+  readonly lookupMany: (ctx: PipelineClientContext, digests: ReadonlyArray<string>) => Promise<typeof LookupReply.Type>
+  readonly serviceQueue: (ctx: PipelineClientContext, limit: number) => Promise<typeof QueueReply.Type>
+  readonly itemLog: (ctx: PipelineClientContext, after: number, limit: number) => Promise<typeof LogReply.Type>
+  readonly feed: (ctx: PipelineClientContext, after: number, limit: number) => Promise<typeof Feed.Type>
 }
+
+/** The status reads, for a fake client that has none: each fails the way a test notices. */
+export const noStatusReads: Pick<PipelineClientLike, "listItems" | "lookupMany" | "serviceQueue" | "itemLog" | "feed"> = {
+  listItems: async () => { throw new Error("not used") },
+  lookupMany: async () => { throw new Error("not used") },
+  serviceQueue: async () => { throw new Error("not used") },
+  itemLog: async () => { throw new Error("not used") },
+  feed: async () => { throw new Error("not used") }
+}
+
+/** What the service said to an `again`: the baseline (and the epoch once restarted), or why it refused. */
+export type Acknowledgement =
+  | { readonly ok: true; readonly baseline: number; readonly epoch: number | undefined }
+  | { readonly ok: false; readonly reason: string; readonly retryable: boolean }
 
 export interface QueueDeps {
   readonly clock?: () => number
@@ -116,6 +141,8 @@ interface Job {
   lastRefusal?: string
 }
 
+/** How long `reprocess` waits for the service to acknowledge a restart before it answers a retryable refusal. */
+export const REPROCESS_ACK_MS = 20_000
 const beforeSubmit = channel("knowledge-os.pipeline.before-submit")
 const outcomes = channel("knowledge-os.pipeline.result")
 const quiet = (fn: string, block: string, fields: TraceFields, importance = 8) => {
@@ -169,6 +196,13 @@ class Fifo<A> {
     this.#items = []
     this.#head = 0
   }
+  /** What is held, in the order it will be taken. */
+  *[Symbol.iterator](): Generator<A> {
+    for (let index = this.#head; index < this.#items.length; index++) {
+      const item = this.#items[index]
+      if (item !== undefined) yield item
+    }
+  }
 }
 
 export interface ReconcileSummary {
@@ -189,7 +223,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     return () => clearTimeout(handle)
   })
   const makeClient = deps.makeClient ?? ((connection, isQuiet) => makePipelineClient({
-    origin: connection.origin, token: connection.token, trace: isQuiet ? quiet : pipelineTrace
+    origin: connection.origin, token: connection.token, trace: isQuiet ? quiet : pipelineTrace, quiet: isQuiet
   }))
   const documentLimit = modelsConfigured ? limits.model : limits.plain
 
@@ -315,6 +349,10 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         return job.workStartedAt === undefined ? Infinity : job.workStartedAt + limitOf(job)
       },
       markBaseline: (baseline: number) => { job.baseline = baseline },
+      acknowledged: (info) => {
+        const asked = primary.request
+        if (asked.kind === "again") asked.acknowledge?.({ ok: true, baseline: info.baseline, epoch: info.epoch })
+      },
       markKind: (kind: string | null) => {
         if (kind !== null && kind !== "media" && primary.request.kind !== "watch" &&
             !("registration" in primary.request && primary.request.registration?.mediaCandidate)) {
@@ -395,7 +433,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         signal.throwIfAborted()
         prepared = await abortable(active.submit(job.path, ctx, registration.textCandidate, registration.mediaCandidate), signal)
       } else if (request.kind === "again") {
-        prepared = await abortable(active.again(ctx), signal)
+        prepared = await abortable(active.again(ctx, request.step), signal)
       } else {
         prepared = await abortable(active.recover(job.path, ctx, request.baseline, request.registration?.textCandidate,
           request.registration?.mediaCandidate), signal)
@@ -416,6 +454,9 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       return pump()
     }
     const refused = prepared.refused
+    if (refused !== undefined && request.kind === "again") {
+      request.acknowledge?.({ ok: false, reason: refused.reason, retryable: refused.retryable === true })
+    }
     if (refused !== undefined) {
       if (request.kind === "watch" && retryable.has(refused.reason)) {
         retryAfter(job, refused.reason)
@@ -587,7 +628,8 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
    * submitted, an item of an unknown kind under a text placement is submitted with the text hint, an item
    * that is not final is observed from the lookup, a final one is only counted.
    */
-  async function reconcile(registrations: ReadonlyArray<Registration>, outer: AbortSignal): Promise<ReconcileSummary> {
+  async function reconcile(registrations: ReadonlyArray<Registration>, outer: AbortSignal,
+    options: { readonly complete?: boolean } = {}): Promise<ReconcileSummary> {
     const started = performance.now()
     const startedGeneration = generation
     const signal = AbortSignal.any([outer, generationEnded.signal])
@@ -660,7 +702,10 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     await Promise.all(Array.from({ length: Math.min(lookupsAtOnce, todo.length) }, one))
     // Reconciliation offers every current candidate: once it has passed them all under this worker, a candidate that
     // nobody holds and the service does not know was never offered.
-    if (!signal.aborted && startedGeneration === generation && client !== undefined) reconciledGeneration = generation
+    // Only a reconciliation of every current candidate says that none was passed by.
+    if (options.complete !== false && !signal.aborted && startedGeneration === generation && client !== undefined) {
+      reconciledGeneration = generation
+    }
     const summary: ReconcileSummary = { versions: todo.length, ...counts, skipped }
     pipelineTrace("PipelineQueue", "RECONCILED", {
       ...summary, aborted: signal.aborted, elapsed_ms: Math.round(performance.now() - started)
@@ -676,6 +721,48 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     async again(contentId: string) {
       return await admit(contentId, { kind: "again" }, "explicit")
     },
+    /**
+     * An `again` for a status screen: answers when the service has acknowledged the restart (its baseline, and its
+     * epoch once restarted) or refused it. The outcome is observed and reported by the queue as for any `again`.
+     */
+    async reprocess(contentId: string, step: "full" | "describe"): Promise<Acknowledgement> {
+      let acknowledge!: (answer: Acknowledgement) => void
+      const acknowledged = new Promise<Acknowledgement>((resolve) => { acknowledge = resolve })
+      const outcome = admit(contentId, { kind: "again", step, acknowledge }, "explicit")
+      // A request the queue refuses at once, or that fails before the service answers, ends here as a refusal.
+      const ended = outcome?.then((result): Acknowledgement => result.ok
+        ? { ok: true, baseline: result.baseline ?? 0, epoch: result.epoch }
+        : { ok: false, reason: result.reason, retryable: result.retryable === true })
+      // A request still held in the host (intake, retry wait) when the time runs out answers a retryable refusal; it stays
+      // admitted and is delivered when the worker can take it, as every admitted `again` is.
+      let cancel: (() => void) | undefined
+      const late = new Promise<Acknowledgement>((resolve) => {
+        cancel = timer(() => resolve({ ok: false, reason: "pipeline_unavailable", retryable: true }), REPROCESS_ACK_MS)
+      })
+      try {
+        return await Promise.race([acknowledged, ...(ended === undefined ? [] : [ended]), late])
+      } finally {
+        cancel?.()
+      }
+    },
+    /** What the host itself holds before the service has the version, in the host's order, without changing anything. */
+    holdings(): Array<{ readonly digest: string; readonly phase: "intake" | "retry_wait" | "submitting"; readonly reason?: string }> {
+      // In the order they will be sent: what is in flight, then the intake in its order, then the retry waits.
+      const found: Array<{ readonly digest: string; readonly phase: "intake" | "retry_wait" | "submitting"; readonly reason?: string }> = []
+      for (const job of jobs.values()) if (job.state === "submitting") found.push({ digest: job.digest, phase: "submitting" })
+      const seen = new Set<Job>()
+      for (const job of intake) {
+        if (job.state !== "intake" || seen.has(job)) continue
+        seen.add(job)
+        found.push({ digest: job.digest, phase: "intake" })
+      }
+      for (const job of delayed) {
+        if (job.state === "delayed") found.push({ digest: job.digest, phase: "retry_wait", ...(job.lastRefusal === undefined ? {} : { reason: job.lastRefusal }) })
+      }
+      return found
+    },
+    /** The host's drop records: the keys it let go of, with the reason. */
+    drops: (): Array<{ readonly key: string; readonly reason: DropReason }> => [...drops].map(([key, reason]) => ({ key, reason })),
     async recover(contentId: string, baseline?: number) {
       return await admit(contentId, { kind: "recover", ...(baseline === undefined ? {} : { baseline }) }, "explicit")
     },

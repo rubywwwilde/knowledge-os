@@ -129,7 +129,7 @@ def test_description_resume_keeps_base_and_uses_fresh_unit_in_same_epoch(tmp_pat
         restarted = door.again(digest, 3, "explicit")
         assert restarted["final"] and restarted["epoch"] > final["epoch"]
         assert restarted["again"]["event"] == restarted["epoch"]
-        assert restarted["reason"] == ("described" if role_present else "not_described")
+        assert restarted["reason"] == ("described" if role_present else "model_not_configured")
         restarted_events = door.changes(events[-1]["seq"], 200, digest, "fresh")["items"]
         assert restarted_events[0]["change"] == "started_again"
         assert restarted_events[1]["step"] == "convert"
@@ -184,8 +184,10 @@ def test_upgrade_schema_one_preserves_final_no_model_note(tmp_path):
         legacy = door.submit(str(source), 3, "submit")
         events = door.changes(0, 200, digest, "feed")["items"]
     with closing(sqlite3.connect(instance / "door.sqlite3")) as db, db:
-        for column in ("convert_pages", "convert_model", "describe", "describe_reason", "describe_at",
-                       "describe_model", "provenance", "legacy_description"):
+        for index in ("due_convert", "due_describe", "failed_convert", "failed_describe"):
+            db.execute(f"DROP INDEX {index}")  # the status indexes of this version, which an old file lacks
+        for column in ("note_sha256", "note_bytes", "previous_note_sha256", "convert_pages", "convert_model", "describe",
+                       "describe_reason", "describe_at", "describe_model", "provenance", "legacy_description"):
             db.execute(f"ALTER TABLE items DROP COLUMN {column}")
         db.execute("PRAGMA user_version = 1")
 
@@ -195,7 +197,7 @@ def test_upgrade_schema_one_preserves_final_no_model_note(tmp_path):
         assert upgraded["final"] and upgraded["reason"] == "not_described"
         assert upgraded["note"] == legacy["note"]
         assert door.changes(0, 200, digest, "feed")["items"] == events
-        assert door.status("status")["schema_version"] == 5
+        assert door.status("status")["schema_version"] == 6
         assert role.inputs == []
 
 
