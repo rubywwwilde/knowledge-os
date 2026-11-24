@@ -67,6 +67,8 @@ Their remaining criteria are the watched-folder stage, after the contract slices
 
 The [direct connection of the new formats](../tasks/active/T-033-connect-the-new-formats-to-the-watched-folder.md) brings pictures and scans, DOCX, PPTX and XLSX/CSV into the watched folder the way PDF, text and speech are connected, by the owner's choice (Q-035), under its [ready specification](specs/SPEC-022-connect-the-new-formats-to-the-watched-folder-directly.md); DOCX, PPTX and XLSX/CSV arrive converted-only until SPEC-013's slice 3.
 
+The [older-encodings task](../tasks/active/T-034-read-text-in-an-older-encoding.md) reads a text or CSV file that is not UTF-8 instead of refusing it, by one shared decoding rule (owner, Q-047); its specification is drafted and awaits its reading.
+
 ## Next step
 
 Build the read part of the pipeline service ([T-041](../tasks/active/T-041-give-other-server-code-a-pipeline-service.md)) for the app's processing screen, usable on 2026-11-26, then the status contract ([T-040](../tasks/active/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md)) and MCP ([T-006](../tasks/backlog/T-006-scope-mcp-parity.md)); the format converters' work builds the converter contract's slices on the pushed tree. Repeat T-012's long-reading clause on the current build; the comparison on the private multi-speaker recording waits only for the owner's answer ([Q-010](../OWNER.md)).

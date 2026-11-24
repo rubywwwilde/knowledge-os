@@ -337,6 +337,24 @@
 - **Owner's answer:** 2026-11-24, in conversation: «Yes, converted first».
 - **Done after the answer:** the direct connection specifies describe `skipped / description_not_built` for them; slice 3 of SPEC-013 follows.
 
+## Q-038 · decision · closed · A short text whose older encoding cannot be told: refuse it or read it as Windows-1251?
+
+- **Created:** 2026-11-24
+- **What is needed:** Reading older encodings (Q-047), a text that is not UTF-8 is read as Windows-1251 or Windows-1252 by where its letters stand. A short text such as «Rendez-vous à 5h» reads plausibly both ways.
+- **Options:** (a) Refuse it with a readable reason; nothing is read wrongly. (b) Read it as Windows-1251; a Western text may silently become Cyrillic; the header says the encoding was guessed.
+- **Recommendation:** (a).
+- **Owner's answer:** 2026-11-24, in conversation, chosen option «Читать как 1251»: such a text is read as Windows-1251, and the header says the encoding was guessed.
+- **Done after the answer:** The older-encodings specification reads an ambiguous text as Windows-1251 with its basis in the header; a text that reads plausibly in neither encoding is still refused.
+
+## Q-039 · decision · closed · CSV on the same automatic choice between Windows-1251 and Windows-1252?
+
+- **Created:** 2026-11-24
+- **What is needed:** CSV that is not UTF-8 is read only as Windows-1251 (Q-026). The text reader now chooses between Windows-1251 and Windows-1252 by the text itself.
+- **Options:** (a) One rule for text and CSV. (b) Keep CSV on Windows-1251 only.
+- **Recommendation:** (a).
+- **Owner's answer:** 2026-11-24, in conversation, chosen option «Да, одно правило».
+- **Done after the answer:** CSV uses the same decoding function as text; accepted CSV notes stay unchanged.
+
 ## Q-040 · decision · closed · When to build the pipeline's contract for a status screen
 
 - **Created:** 2026-11-24
@@ -376,3 +394,12 @@
 - **Options:** (a) The screen through its routes plus MCP for agents; no third API. (b) A separate HTTP API for another program. (c) All three.
 - **Owner's answer:** 2026-11-25, in conversation (translated): "Screen plus MCP."
 - **Done after the answer:** [SPEC-031](docs/specs/SPEC-031-a-status-screen-sees-every-item-queue-and-log.md) adds no new HTTP API; MCP follows as T-006.
+
+## Q-047 · decision · closed · Read a text in an older encoding instead of refusing it
+
+- **Created:** 2026-11-24
+- **What is needed:** A text file with one byte outside UTF-8 is refused whole (`invalid_text_encoding`), so a single character costs the person the whole text.
+- **Options:** (a) The text reader detects a non-UTF-8 encoding of a `.txt` or `.md`, reads it, names the encoding in the note's header, leaves the source untouched and keeps the note's evidence leading back to the exact source bytes; a file whose encoding cannot be told is still refused with a readable reason; one rule for text and CSV. (b) Keep refusing.
+- **Owner's answer:** 2026-11-24, to the question "Teach the pipeline to read texts in older encodings rather than refuse them?" (translated): "Yes, teach it." Given in the product-level conversation, relayed here and confirmed in this conversation (translated): "Yes, I confirm."
+- **Done after the answer:** The formats side, which already reads CSV in a single-byte Cyrillic encoding, takes it as a task of its own with one decoding rule shared by the text and CSV readers; acceptance planned for 2026-11-26.
+
