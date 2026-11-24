@@ -12,10 +12,13 @@
 [IMP:9][read_host_pptx][PPTX_PICTURE_DECIDED] slide= picture= decision= ?reason=
 [IMP:9][read_host_pptx][PPTX_PICTURE_READ] slide= picture= characters= claims= credits=
 # The shared picture input's events pass through the same trace, with `picture=` holding the slide ordinal.
-[IMP:8][read_host_pptx][PAGE_MODEL_REFUSED] picture= mode= reason= error_class=
-[IMP:8][read_host_pptx][PAGE_MODEL_STARTED] picture= mode= language=
-[IMP:9][read_host_pptx][PAGE_MODEL_ACCEPTED] picture= mode= characters= reused=
+# The three reading lines come from the shared `read_picture` emitter and name it as their function; the reader's
+# own refusals of readings it made no request for are summed in one line per reason.
+[IMP:8][read_picture][PAGE_MODEL_REFUSED] picture= mode= reason= error_class= ?child_end= ?transport_error=
+[IMP:8][read_picture][PAGE_MODEL_STARTED] picture= mode= language= transcription=
+[IMP:9][read_picture][PAGE_MODEL_ACCEPTED] picture= mode= ?kind= characters= reused=
 [IMP:9][read_host_pptx][PAGE_EVIDENCE_VALIDATED] picture= claims= credits= dropped_claims= dropped_credits=
+[IMP:8][read_host_pptx][PICTURE_READINGS_REFUSED] reason= readings= units= first_picture=
 [IMP:9][read_host_pptx][PPTX_REVERIFIED] outcome= spans=
 [IMP:9][read_host_pptx][NOTE_RENDERED] characters= body_bytes= spans=
 [IMP:9][read_host_pptx][SOURCE_CONFIRMED]

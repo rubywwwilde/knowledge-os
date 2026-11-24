@@ -329,14 +329,14 @@ def test_ac14_the_stored_reading_is_the_unescaped_text():
     assert "\\# H\n\\- item" in saved["markdown"]
 
 
-@pytest.mark.xfail(reason="CR and CR LF line ends are SPEC-014's 'Line endings', still to land in markdown_escape.py", strict=False)
 def test_ac14_cr_and_crlf_line_ends_cannot_start_a_block():
     data = fixtures.picture_deck()
     native, _ = pptx.read_native(data)
     one, _ = two_readable(native)
+    own = [t.type for t in parse(placed(data, {one: "a"})[1].body) if t.type in ("bullet_list_open", "blockquote_open")]
     for ending in ("\r", "\r\n"):
         reading = ending.join(["a", "# H", "- item", "> q"])
         _, rendered = placed(data, {one: reading})
         tokens = parse(rendered.body)
-        assert len([t for t in tokens if t.type == "heading_open"]) == 3  # the two slides and the one picture heading
-        assert not [t for t in tokens if t.type in ("bullet_list_open", "blockquote_open")]
+        assert len([t for t in tokens if t.type == "heading_open"]) == 4  # the three slides and the one picture heading
+        assert [t.type for t in tokens if t.type in ("bullet_list_open", "blockquote_open")] == own  # the deck's own list only

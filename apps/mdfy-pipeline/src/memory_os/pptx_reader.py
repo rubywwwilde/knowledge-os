@@ -61,11 +61,11 @@ def read_host_pptx(path, expected_sha256: str, *, roles: ModelRoles | None = Non
     slides_read = False   # the deck's slides were read: a re-derivation owes one PPTX_REVERIFIED line
     reverified = False
 
-    def event(importance: int, block: str, **facts) -> None:
+    def event(importance: int, block: str, *, function: str = FUNCTION, **facts) -> None:
         details = " ".join(f"{key}={value}" for key, value in facts.items())
         level = logging.DEBUG if importance < 7 else logging.ERROR if importance == 10 else logging.INFO
         logger.log(level, "[IMP:%d][%s][%s] operation_id=%s sha256=%s reader=%s %s",
-                   importance, FUNCTION, block, operation_id, sha256 or "-", "pptx" if reader else "-", details)
+                   importance, function, block, operation_id, sha256 or "-", "pptx" if reader else "-", details)
 
     event(7, "STARTED", mode="reverify" if saved is not None else "convert")
     try:
@@ -277,7 +277,7 @@ def _read_pictures(native, package, roles, digest, visual, event):
         if (picture.declared_type or "").lower() in pptx.UNSUPPORTED_PICTURE_TYPES:
             refuse(picture, "picture_unsupported")
             continue
-        refusal = session.admit(UNIT, picture.slide, MODE, event)
+        refusal = session.admit(UNIT, picture.slide, MODE)
         if refusal is not None:
             refuse(picture, refusal.reason)
             if refusal.reason == "model_budget":
@@ -294,8 +294,10 @@ def _read_pictures(native, package, roles, digest, visual, event):
             del data
             reason = getattr(normalized, "reason", None)
             if reason is not None:
+                if reason == "model_budget":
+                    session.record(reason, picture.slide, MODE)   # the decode budget, as `admit` would have said
+                    stopped = reason
                 refuse(picture, reason)
-                stopped = reason if reason == "model_budget" else stopped
                 continue
             decided(picture, "read")
             outcome = module.read_visual(UNIT, picture.slide, normalized, slide_text[picture.slide], session,
@@ -316,4 +318,6 @@ def _read_pictures(native, package, roles, digest, visual, event):
         accepted[picture.media_part] = picture.number
         event(9, "PPTX_PICTURE_READ", slide=picture.slide, picture=picture.number, characters=len(text),
               claims=len(getattr(outcome, "claims", ()) or ()), credits=len(getattr(outcome, "credits", ()) or ()))
+    if session is not None:
+        session.summarize(event)
     return readings, unread

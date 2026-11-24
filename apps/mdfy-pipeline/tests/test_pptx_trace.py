@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 import pptx_fixtures as fixtures
 from memory_os.model_roles import ModelRoles, Role
-from pptx_support import convert, sample
+from pptx_support import convert, functions, sample
 from pptx_support import Loopback, answers_by_picture, normalized_table
 
 FORBIDDEN = ("Harbor", "Quay", "Questions welcome", "Gauge shows", "north pier", "Mention the south", "/var/", "/tmp/",
@@ -56,7 +56,7 @@ def test_every_event_matches_its_sample_line_and_every_line_is_used(tmp_path):
             keys = set(event.facts) - {"operation_id", "sha256", "reader"}
             assert required <= keys <= required | optional, (key, keys)
             assert {"operation_id", "sha256", "reader"} <= set(event.facts)
-            assert event.function == "read_host_pptx"
+            assert event.function == functions[key]
             used.add(key)
     assert used == set(table)
 
