@@ -29,6 +29,15 @@ UNSUPPORTED = {"empty_source", "not_docx", "docx_variant_unsupported", "docx_enc
 STYLE_NAME = re.compile(r"[A-Za-z0-9 _.-]{1,100}")
 BUILT_IN_HEADING = re.compile(r"heading ?[1-6]", re.IGNORECASE)
 MEDIA = re.compile(r"[a-z0-9][a-z0-9.+-]{0,60}/[a-z0-9][a-z0-9.+-]{0,60}")
+
+
+def shown_media_type(declared: str | None) -> str:
+    """The part's content type, lower-cased, when it then has the form of a media type; else `other`. It is the
+    only form that reaches the trace and the JSON."""
+    lowered = (declared or "").lower()
+    return lowered if MEDIA.fullmatch(lowered) else "other"
+
+
 INSPECT_LIMIT = 64
 INSPECT_SECONDS = 120
 DECORATIVE_EDGE = 48
@@ -123,16 +132,32 @@ def native_layer(inspected: Inspected, event) -> NativeLayer:
     event(9, "FIELDS_UNWRAPPED", fields=inspected.fields)
     package = io.BytesIO(unwrapped if unwrapped is not None else inspected.content)
     pictures: dict[str, tuple[bytes, str]] = {}
+    read_parts: dict[str, str] = {}  # archive entry name -> digest, for each picture part already read
+    failed_parts: set[str] = set()   # archive entry names whose open or read failed
 
     def convert_image(image):
+        """Each picture part is read from the archive at most once per conversion, keyed by its entry name, which
+        the opened file object carries. A later placement reuses the digest, or, for a part that failed, is dropped
+        without reading."""
         try:
             with image.open() as handle:
-                data = handle.read()
-            media_type = image.content_type or ""
+                name = getattr(handle, "name", None)
+                if name in failed_parts:
+                    return {"src": "docx-dropped"}
+                digest = read_parts.get(name) if name is not None else None
+                if digest is None:
+                    try:
+                        data = handle.read()
+                    except Exception:
+                        if name is not None:
+                            failed_parts.add(name)
+                        raise
+                    digest = hashlib.sha256(data).hexdigest()
+                    pictures.setdefault(digest, (data, image.content_type or ""))
+                    if name is not None:
+                        read_parts[name] = digest
         except Exception:  # remote, missing or unreadable: no placement, counted by the census
             return {"src": "docx-dropped"}
-        digest = hashlib.sha256(data).hexdigest()
-        pictures.setdefault(digest, (data, media_type))
         return {"src": PICTURE_PREFIX + digest}
 
     try:
@@ -144,8 +169,7 @@ def native_layer(inspected: Inspected, event) -> NativeLayer:
                           error_class=type(error).__name__) from None
     warnings = sum(1 for message in result.messages if message.type == "warning")
     rendered = Renderer().render(result.value)
-    event(9, "NATIVE_LAYER_RENDERED", blocks=len(rendered.blocks),
-          body_bytes=len(assemble(rendered.blocks, {}).body.encode("utf-8")),
+    event(9, "NATIVE_LAYER_RENDERED", blocks=len(rendered.blocks), body_bytes=rendered.body_bytes,
           warnings=warnings, pictures=len(rendered.order), placements=sum(rendered.placements.values()))
     return NativeLayer(rendered, pictures, warnings, len(result.value))
 
@@ -160,8 +184,7 @@ def _read_pictures(layer: NativeLayer, digest: str, event, visual, roles) -> tup
     spent = 0.0
     for number, picture_digest in enumerate(rendered.order, 1):
         data, media_type = layer.pictures[picture_digest]
-        shown = media_type if MEDIA.fullmatch(media_type or "") else "other"
-        event(8, "PICTURE_FOUND", picture=number, media_type=shown, bytes=len(data),
+        event(8, "PICTURE_FOUND", picture=number, media_type=shown_media_type(media_type), bytes=len(data),
               placements=rendered.placements[number])
 
         def refuse(reason: str) -> None:
@@ -239,7 +262,7 @@ def _picture_report(layer: NativeLayer, readings, unread, assembled) -> list[dic
     report = []
     for number, digest in enumerate(layer.rendered.order, 1):
         data, media_type = layer.pictures[digest]
-        entry = {"picture": number, "media_type": media_type, "bytes": len(data),
+        entry = {"picture": number, "media_type": shown_media_type(media_type), "bytes": len(data),
                  "placements": layer.rendered.placements[number], "read": number in readings,
                  "reason": unread.get(number)}
         if number in assembled.readings:

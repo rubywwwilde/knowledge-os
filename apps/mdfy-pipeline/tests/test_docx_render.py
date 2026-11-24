@@ -89,7 +89,7 @@ def test_lists_count_from_one_in_each_list_and_indent_by_marker_width():
 
 def test_a_list_item_without_text_gets_no_marker_and_its_list_keeps_the_indentation():
     assert md("<ul><li><ol><li>x</li><li>y</li></ol></li></ul>") == "1. x\n2. y\n"
-    assert md("<ul><li>a</li><li><ul><li>b</li></ul></li></ul>") == "- a\n- b\n"
+    assert md("<ul><li>a</li><li><ul><li>b</li></ul></li></ul>") == "- a\n  - b\n"
 
 
 def test_paragraphs_headings_and_blank_blocks():

@@ -1,4 +1,4 @@
-"""A test double for SPEC-014's shared picture input, `memory_os/visual_input.py`.
+"""A test double for SPEC-014's shared picture input, `memory_os/visual_input.py` (tests only).
 
 It has the same names and shapes. The default stage-A1 behaviour is kept: every reading is refused with
 `model_not_configured`, and nothing is inspected, decoded or sent anywhere. Tests replace single functions.

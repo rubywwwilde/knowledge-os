@@ -131,3 +131,23 @@ def closed_port_endpoint():
     port = holder.getsockname()[1]
     holder.close()
     return f"http://127.0.0.1:{port}/v1"
+
+
+_MEASURE = (
+    "import json, resource, subprocess, sys, time\n"
+    "done = subprocess.run(sys.argv[1:], capture_output=True, text=True)\n"
+    "usage = resource.getrusage(resource.RUSAGE_CHILDREN)\n"
+    "seconds = usage.ru_utime + usage.ru_stime\n"
+    "peak = usage.ru_maxrss * (1 if sys.platform == 'darwin' else 1024)\n"
+    "print(json.dumps({'code': done.returncode, 'out': done.stdout, 'err': done.stderr, 'seconds': seconds, 'peak': peak}))\n")
+
+
+def measure_scenario(path):
+    """Run the scenario in its own process under a wrapper that reports its processor time (user and system, so
+    a busy machine does not count) and peak memory: (exit code, JSON object or None, standard error, seconds,
+    peak bytes)."""
+    done = subprocess.run([sys.executable, "-B", "-c", _MEASURE, sys.executable, "-B", str(SCENARIO), str(path),
+                           digest(path)], capture_output=True, text=True, cwd=ROOT, timeout=600)
+    report = json.loads(done.stdout)
+    output = json.loads(report["out"]) if report["out"].strip() else None
+    return report["code"], output, report["err"], report["seconds"], report["peak"]

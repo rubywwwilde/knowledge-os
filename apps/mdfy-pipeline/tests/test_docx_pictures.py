@@ -7,7 +7,7 @@ import yaml
 
 import docx_fixtures
 from docx_support import digest, fixtures, read, run_scenario, split
-from memory_os import docx_picture_stub as stub
+import docx_picture_stub as stub
 from memory_os.converters.docx import reverify_docx
 
 ICON = docx_fixtures.flat_png(32)

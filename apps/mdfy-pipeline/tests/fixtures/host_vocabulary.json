@@ -543,6 +543,7 @@
   "not_converted",
   "not_described",
   "page_call_limit",
+  "picture_budget",
   "png_limit",
   "render_bounds",
   "render_failed",

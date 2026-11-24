@@ -129,8 +129,9 @@ def zip_bytes(entries, compression=zipfile.ZIP_DEFLATED):
 
 
 def rels_xml(items):
+    from xml.sax.saxutils import escape
     body = "".join(
-        f'<Relationship Id="{i}" Type="{t}" Target="{target}"' + (' TargetMode="External"' if ext else "") + "/>"
+        f'<Relationship Id="{i}" Type="{t}" Target="{escape(target, {chr(34): "&quot;"})}"' + (' TargetMode="External"' if ext else "") + "/>"
         for i, t, target, ext in items)
     return f'{XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{body}</Relationships>'
 
@@ -152,8 +153,9 @@ def document_xml(body, extra_ns=""):
 
 def package(body, *, parts=None, doc_rels=None, overrides=None, defaults=None, root_rels=None,
             main="word/document.xml", main_ct=MAIN_CT, compression=zipfile.ZIP_DEFLATED, extra_ns="",
-            main_xml=None):
-    """A minimal DOCX with the given body, extra parts, document relationships and overrides."""
+            main_xml=None, stored=()):
+    """A minimal DOCX with the given body, extra parts, document relationships and overrides. The parts named in
+    `stored` are written without compression."""
     entries = []
     ov = [(f"/{main}", main_ct)] + list(overrides or [])
     entries.append(("[Content_Types].xml", content_types(defaults or BASE_DEFAULTS, ov).encode()))
@@ -163,7 +165,8 @@ def package(body, *, parts=None, doc_rels=None, overrides=None, defaults=None, r
     if doc_rels is not None:
         entries.append((f"{directory}/_rels/{base}.rels" if directory else f"_rels/{base}.rels", rels_xml(doc_rels).encode()))
     for name, data in (parts or {}).items():
-        entries.append((name, data if isinstance(data, bytes) else data.encode()))
+        entry = (name, data if isinstance(data, bytes) else data.encode())
+        entries.append(entry + (zipfile.ZIP_STORED,) if name in stored else entry)
     return zip_bytes(entries, compression)
 
 
@@ -728,6 +731,187 @@ def hostile(directory, listener, sentinel):
     return out
 
 
+# -- the bounded fixtures (SPEC-015 AC-13) -----------------------------------------------------------
+
+def _tc(text="", span=None, vmerge=None):
+    props = (f'<w:gridSpan w:val="{span}"/>' if span else "") + (
+        '<w:vMerge w:val="restart"/>' if vmerge == "restart" else "<w:vMerge/>" if vmerge else "")
+    body = f'<w:p><w:r><w:t>{text}</w:t></w:r></w:p>' if text else "<w:p/>"
+    return f"<w:tc>{'<w:tcPr>' + props + '</w:tcPr>' if props else ''}{body}</w:tc>"
+
+
+def _tbl(rows):
+    return "<w:tbl>" + "".join("<w:tr>" + "".join(cells) + "</w:tr>" for cells in rows) + "</w:tbl>"
+
+
+def _wide_rows(count):
+    return _tbl([[_tc("x", span=1000)] for _ in range(count)])
+
+
+BIG_PART = 20 * MIB
+
+
+def _big_png():
+    """An invented picture part of 20 MiB: a small PNG followed by incompressible bytes."""
+    return png(64, 64, [bytes(64)] * 64) + random.Random(13).randbytes(BIG_PART)
+
+
+def _big_picture_package(count, per_paragraph=50):
+    runs = [drawing_run(blip("rIdBig"), "", number) for number in range(1, count + 1)]
+    body = p("Invented pictures") + "".join(
+        "<w:p>" + "".join(runs[i:i + per_paragraph]) + "</w:p>" for i in range(0, count, per_paragraph))
+    return package(body, parts={"word/media/big.png": _big_png()},
+                   doc_rels=[("rIdBig", REL + "image", "media/big.png", False)], stored={"word/media/big.png"})
+
+
+def break_crc(data, name):
+    """The same archive with the CRC-32 of one entry changed in its local header and in the central directory."""
+    out = bytearray(data)
+    end = data.rindex(b"PK\x05\x06")
+    count, _, offset = struct.unpack("<HII", data[end + 10:end + 20])
+    flip = lambda position: out.__setitem__(slice(position, position + 4), struct.pack(
+        "<I", struct.unpack("<I", data[position:position + 4])[0] ^ 0xFFFFFFFF))
+    for _ in range(count):
+        name_length, extra_length, comment_length = struct.unpack("<HHH", data[offset + 28:offset + 34])
+        if data[offset + 46:offset + 46 + name_length].decode() == name:
+            local = struct.unpack("<I", data[offset + 42:offset + 46])[0]
+            flip(offset + 16)
+            flip(local + 14)
+        offset += 46 + name_length + extra_length + comment_length
+    return bytes(out)
+
+
+def _escapable_body(size, seed):
+    """Paragraphs of characters the escaping doubles, in random order, `size` characters in all."""
+    rng = random.Random(seed)
+    alphabet = "*_[]`\\$~|"
+    return "".join(p("".join(rng.choice(alphabet) for _ in range(2000))) for _ in range(size // 2000))
+
+
+def bounded(directory):
+    """AC-13's fixtures and what each must give."""
+    cases = []
+
+    def add(name, data, outcome, reason=None, check=None, stage=None, note=""):
+        (directory / name).write_bytes(data)
+        cases.append({"file": name, "outcome": outcome, "reason": reason, "check": check, "stage": stage, "note": note})
+
+    heading = p("Invented table")
+    add("ac13-1-span-over-limit.docx", package(heading + _wide_rows(5000)), "failed", "docx_xml_limit", "table",
+        "render", "5,000 rows of one cell spanning 1,000 columns")
+    add("ac13-2-span-at-limit.docx", package(heading + _wide_rows(1000)), "done", note="exactly 1,000,000 slots")
+    add("ac13-3-padding-over-limit.docx",
+        package(heading + _tbl([[_tc() for _ in range(1000)]] + [[_tc("v")] for _ in range(1000)])), "failed",
+        "docx_xml_limit", "table", "render", "1,001,000 slots")
+    add("ac13-4-three-tables-over-limit.docx", package(heading + (_wide_rows(500) + p("Between")) * 3), "failed",
+        "docx_xml_limit", "table", "render", "three tables of 500,000 slots")
+    add("ac13-5-wide-merge-covers-rows.docx", package(heading + _tbl(
+        [[_tc("a", span=1000, vmerge="restart")]] + [[_tc(vmerge=True), _tc("b")] for _ in range(998)])), "done",
+        note="1,001 columns and 999 rows")
+    add("ac13-6-one-part-many-placements.docx", _big_picture_package(10000), "done",
+        note="one 20 MiB part placed 10,000 times")
+    add("ac13-7-one-reference-too-many.docx", _big_picture_package(10001), "failed", "docx_xml_limit", "pictures",
+        "inspect", "10,001 picture references")
+    add("ac13-8-body-over-limit.docx", package(_escapable_body(14 * MIB + MIB // 2, 8)), "failed", "markdown_limit",
+        None, "render", "about 14.5 MiB of escapable characters, escaped body over 16 MiB")
+    add("ac13-9-broken-part-many-placements.docx", break_crc(_big_picture_package(10000), "word/media/big.png"),
+        "done", note="the part's CRC-32 is wrong; no placement, no picture")
+    return cases
+
+
+# -- the trace-vocabulary fixtures (SPEC-015 AC-14) ----------------------------------------------------
+
+def vocabulary_fixtures(directory):
+    """An SVG part named directly; 65 distinct small pictures; picture parts with odd content types."""
+    paragraphs = p("Invented pictures")
+    package_bytes = package(
+        paragraphs + drawing(blip("rIdSvg"), "Invented vector", 1), parts={"word/media/vector.svg": SVG_WITH_DTD},
+        doc_rels=[("rIdSvg", REL + "image", "media/vector.svg", False)])
+    (directory / "ac14-1-svg-direct.docx").write_bytes(package_bytes)
+    parts = {f"word/media/small{n:02d}.png": flat_png(10, n + 1) for n in range(65)}
+    rels = [(f"rId{n}", REL + "image", f"media/small{n:02d}.png", False) for n in range(65)]
+    body = paragraphs + "".join(drawing(blip(f"rId{n}"), "", n + 1) for n in range(65))
+    (directory / "ac14-2-65-pictures.docx").write_bytes(package(body, parts=parts, doc_rels=rels))
+    kinds = ["IMAGE/PNG", "image/png; x=1", "image/" + "a" * 70]
+    parts = {f"word/media/odd{n}.bin": flat_png(10, 20 + n) for n in range(3)}
+    rels = [(f"rId{n}", REL + "image", f"media/odd{n}.bin", False) for n in range(3)]
+    overrides = [(f"/word/media/odd{n}.bin", kind) for n, kind in enumerate(kinds)]
+    body = paragraphs + "".join(drawing(blip(f"rId{n}"), "", n + 1) for n in range(3))
+    (directory / "ac14-3-content-types.docx").write_bytes(package(body, parts=parts, doc_rels=rels, overrides=overrides))
+
+
+# -- the link-target fixture and its twin (SPEC-015 AC-12) ---------------------------------------------
+
+HOSTILE_TARGETS = [
+    "https://example.invalid/a|b", "https://example.invalid/a\\", "https://example.invalid/%%c%%",
+    "https://example.invalid/?t==m==", "https://example.invalid/a`b", "https://example.invalid/?a=1&amp;b=2",
+    "https://example.invalid/a b(c)<d>", "https://example.invalid/[[w]]",
+    "https://example.invalid/^id*e*_u_~~s~~$x$\"q\"'r'", "https://example.invalid/<!-- x",
+    "https://example.invalid/a\x7fb", "https://example.invalid/?a=1&#X41;b",
+]
+VALID_TARGETS = [
+    "https://example.invalid/p?q=a%20b&lang=en#sec-2", "mailto:a@example.invalid?subject=x%2Fy", "http://[::1]/p",
+    "https://example.invalid/?a=1&b=2;c=3", "https://example.invalid/?t=abc=", "https://example.invalid/~user/a_b",
+]
+# Written by hand from "Link targets": what each target above must be written as.
+EXPECTED_TARGETS = [
+    "https://example.invalid/a%7Cb", "https://example.invalid/a%5C", "https://example.invalid/%25%25c%25%25",
+    "https://example.invalid/?t%3D%3Dm%3D%3D", "https://example.invalid/a%60b", "https://example.invalid/?a=1%26amp;b=2",
+    "https://example.invalid/a%20b%28c%29%3Cd%3E", "https://example.invalid/%5B%5Bw%5D%5D",
+    "https://example.invalid/%5Eid%2Ae%2A%5Fu%5F%7E%7Es%7E%7E%24x%24%22q%22%27r%27",
+    "https://example.invalid/%3C!--%20x", "https://example.invalid/a%7Fb", "https://example.invalid/?a=1%26#X41;b",
+    "https://example.invalid/p?q=a%20b&lang=en#sec-2", "mailto:a@example.invalid?subject=x%2Fy", "http://[::1]/p",
+    "https://example.invalid/?a=1&b=2;c=3", "https://example.invalid/?t=abc=", "https://example.invalid/%7Euser/a%5Fb",
+]
+TWIN_TARGET = "https://example.invalid/x"
+
+
+def link_targets(path, twin=False):
+    """Each target twice: an `https` link `l` alone in a paragraph, and in the first cell of a body row whose
+    second cell is `z`. The twin gives every link the plain target."""
+    targets = HOSTILE_TARGETS + VALID_TARGETS
+    body, rels = [], []
+    for number, target in enumerate(targets):
+        rid = f"rIdT{number}"
+        rels.append((rid, REL + "hyperlink", TWIN_TARGET if twin else target, True))
+        link = f'<w:hyperlink r:id="{rid}">{run("l")}</w:hyperlink>'
+        body.append(f"<w:p>{link}</w:p>")
+        body.append(_tbl([[_tc("h"), _tc("i")], ["<w:tc><w:p>" + link + "</w:p></w:tc>", _tc("z")]]))
+    Path(path).write_bytes(package("".join(body), doc_rels=rels))
+
+
+# -- the field and footnote fixtures (SPEC-015 AC-15) ----------------------------------------------------
+
+def field_fixtures(directory):
+    last = '<w:p><w:r><w:t>Before</w:t></w:r><w:fldSimple w:instr=" PAGE "/></w:p>' + p("After")
+    middle = ('<w:p><w:r><w:t>Before</w:t></w:r><w:fldSimple w:instr=" PAGE "/><w:r><w:t xml:space="preserve"> tail</w:t>'
+              '</w:r></w:p>' + p("After"))
+    (directory / "ac15-field-last.docx").write_bytes(package(last))
+    (directory / "ac15-field-middle.docx").write_bytes(package(middle))
+
+
+# Mammoth emits only the notes the body references, so footnote 3, named by footnote 1's definition, is not defined.
+FOOTNOTE_NESTED_BODY = "a[^1]\n\n[^1]: n1[^2]\n"
+
+
+def footnote_collision(path):
+    """The body references footnote 1 only; footnote 1 references footnote 3; footnote 2 nothing references.
+    Mammoth drops the notes nothing in the body references."""
+    def note(number, text, reference=None):
+        extra = f'<w:r><w:footnoteReference w:id="{reference}"/></w:r>' if reference else ""
+        return f'<w:footnote w:id="{number}"><w:p><w:r><w:t>{text}</w:t></w:r>{extra}</w:p></w:footnote>'
+
+    separators = ('<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
+                  '<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p>'
+                  '</w:footnote>')
+    notes = (f'{XML}<w:footnotes xmlns:w="{NS["w"]}">{separators}' + note(1, "n1", 3) + note(2, "unref")
+             + note(3, "n3") + "</w:footnotes>")
+    body = '<w:p><w:r><w:t>a</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>'
+    Path(path).write_bytes(package(body, parts={"word/footnotes.xml": notes},
+                                   doc_rels=[("rIdFoot", REL + "footnotes", "footnotes.xml", False)],
+                                   overrides=[("/word/footnotes.xml", CT_PREFIX + "footnotes+xml")]))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory")
@@ -745,8 +929,14 @@ def main() -> int:
     escaping(directory / "escaping.docx")
     escaping(directory / "escaping-twin.docx", twin=True)
     no_content(directory / "no-content.docx")
+    link_targets(directory / "link-targets.docx")
+    link_targets(directory / "link-targets-twin.docx", twin=True)
+    vocabulary_fixtures(directory)
+    field_fixtures(directory)
+    footnote_collision(directory / "ac15-footnotes.docx")
     expectations = {"refusals": refusals(directory, arguments.listener),
-                    "hostile": hostile(directory, arguments.listener, arguments.sentinel)}
+                    "hostile": hostile(directory, arguments.listener, arguments.sentinel),
+                    "bounded": bounded(directory)}
     (directory / "expectations.json").write_text(json.dumps(expectations, indent=2), encoding="utf-8")
     return 0
 

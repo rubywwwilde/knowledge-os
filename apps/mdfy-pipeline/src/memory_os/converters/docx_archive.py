@@ -17,6 +17,7 @@ MAX_RATIO = 200
 MAX_PART_XML = 16 * 1024 * 1024
 MAX_TOTAL_XML = 24 * 1024 * 1024
 MAX_DEPTH = 100
+MAX_PICTURE_REFERENCES = 10_000
 
 CFB_SIGNATURE = bytes.fromhex("D0CF11E0A1B11AE1")
 ZIP_SIGNATURE = b"PK\x03\x04"
@@ -137,7 +138,7 @@ class PartScan:
         self._lvl: str | None = None
         self._override: str | None = None
         self._text: list[str] = []
-        self._field_starts: list[int] = []
+        self._field_starts: list[tuple[int, int, bool]] = []
         self.root_namespace: str | None = None
 
     # -- expat handlers ------------------------------------------------------------------------
@@ -259,19 +260,23 @@ class PartScan:
     # -- simple fields: byte ranges of tags to remove --------------------------------------------
 
     def _start_field(self) -> None:
+        """Note where the field's start tag lies and whether that tag itself ends in `/>`."""
         self.counts["fields"] += 1
-        self._field_starts.append(self._parser.CurrentByteIndex)
+        start = self._parser.CurrentByteIndex
+        tag_end = _tag_end(self.data, start)
+        self._field_starts.append((start, tag_end, self.data[tag_end - 2:tag_end] == b"/>"))
 
     def _end_field(self) -> None:
-        start = self._field_starts.pop()
+        start, tag_end, self_closing = self._field_starts.pop()
+        if self_closing:
+            # No result to keep: remove the whole element. The judgment is made on the field's own start
+            # tag, never on the bytes that follow it (a paragraph's end tag may follow).
+            self.field_edits.append((start, tag_end))
+            return
         index = self._parser.CurrentByteIndex
         data = self.data
-        if data[index:index + 2] != b"</":
-            # A self-closing element: nothing to keep, remove it whole.
-            self.field_edits.append((start, index))
-            return
         self.field_edits.append((index, data.index(b">", index) + 1))
-        self.field_edits.append((start, _tag_end(data, start)))
+        self.field_edits.append((start, tag_end))
 
     def _styles_start(self, name: str, attrs: dict, stack: list[str]) -> None:
         if name == W_STYLE:
@@ -633,6 +638,11 @@ def inspect_docx(content: bytes, event) -> Inspected:
     census["numbered_paragraphs"] = _count_numbered(paragraphs, scans, roles)
     event(9, "CENSUS_COUNTED", **{k: v for k, v in census.items()
                                   if k not in ("pictures", "pictures_read", "pictures_unread", "converter_warnings")})
+
+    # Every placement mammoth makes comes from one picture reference, so this cap bounds the placements.
+    # It is checked once the guard pass and the census are complete, before any field is unwrapped.
+    if sum(len(scans[n].blips) + len(scans[n].imagedata) for n in body_names) > MAX_PICTURE_REFERENCES:
+        raise DocxRefusal("docx_xml_limit", check="pictures")
 
     field_edits = {n: scans[n].field_edits for n in body_names if scans[n].field_edits}
     fields = sum(scans[n].counts["fields"] for n in body_names)

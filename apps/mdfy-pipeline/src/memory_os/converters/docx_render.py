@@ -1,16 +1,46 @@
 """Render mammoth's small HTML vocabulary to Markdown, keeping the origin of every byte (SPEC-015)."""
 
 import re
+import unicodedata
+from collections import deque
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
 from ..markdown_escape import escape_block, escape_inline
+from ..notes import MAX_MARKDOWN_BYTES
+from .docx_archive import DocxRefusal
 
 RENDERER_VERSION = 2
 VOID = {"br", "img", "hr"}
 STAND_IN = "\ufffc"  # stands in the source of a line for each generated item, dropped again by position
 ALLOWED_SCHEMES = ("http:", "https:", "mailto:")
-LINK_ENCODE = re.compile(r"[\x00-\x20<>()]")
+MAX_TABLE_SLOTS = 1_000_000
+MAX_COLUMN_SPAN = 1000
+
+# Link targets (SPEC-015, "Link targets"): four steps, each writing % and two uppercase hexadecimal digits.
+_BAD_PERCENT = re.compile(r"%(?![0-9A-Fa-f]{2})")
+_ALWAYS_ENCODED = re.compile(r"[\x00-\x20\x7f<>()\[\]{}\\|`^\"'*_~$]")
+_REFERENCE_AMPERSAND = re.compile(r"&(?=(?:[A-Za-z][A-Za-z0-9]{0,31}|#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6});)")
+_EQUALS_RUN = re.compile(r"={2,}")
+_IPV6_HOST = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\[[0-9A-Fa-f:.]+\]")
+
+
+def _hex(match: re.Match) -> str:
+    return "".join(f"%{ord(char):02X}" for char in match.group())
+
+
+def encode_target(target: str) -> str:
+    """The link target written so that it stays one destination and adds no structure."""
+    target = _BAD_PERCENT.sub("%25", target)
+    host = _IPV6_HOST.match(target)
+    kept = host.group() if host else ""
+    target = kept + _ALWAYS_ENCODED.sub(_hex, target[len(kept):])
+    target = _REFERENCE_AMPERSAND.sub("%26", target)
+    return _EQUALS_RUN.sub(_hex_equals, target)
+
+
+def _hex_equals(match: re.Match) -> str:
+    return "%3D" * len(match.group())
 PICTURE_PREFIX = "docx-picture:"
 ALT_LIMIT = 500
 NATIVE_TEXT_LIMIT = 2000
@@ -65,7 +95,6 @@ def parse_html(html: str) -> Node:
 
 
 def _is_punctuation(char: str) -> bool:
-    import unicodedata
     return unicodedata.category(char)[0] in "PS"
 
 
@@ -117,6 +146,7 @@ class Rendered:
     blocks: list[Block]
     order: list[str]            # picture digests by number
     placements: dict[int, int]  # picture number -> placements
+    body_bytes: int = 0         # the body's UTF-8 bytes without readings, counted as the blocks were added
 
 
 class Renderer:
@@ -125,18 +155,25 @@ class Renderer:
         self.numbers: dict[str, int] = {}
         self.placements: dict[int, int] = {}
         self.labels: dict[str, dict[str, int]] = {"footnote": {}, "endnote": {}}
+        self.worklist: dict[str, deque] = {"footnote": deque(), "endnote": deque()}
+        self.slots = 0  # slots of every gridded table so far in this conversion
         self._block_pictures: list[int] = []
 
     # -- inline ------------------------------------------------------------------------------------
 
+    def _number_note(self, kind: str, key: str) -> int:
+        """The note's number in its kind's sequence; a note met for the first time takes the next one and goes to
+        the end of that kind's worklist."""
+        labels = self.labels[kind]
+        if key not in labels:
+            labels[key] = len(labels) + 1
+            self.worklist[kind].append(key)
+        return labels[key]
+
     def _note_label(self, href: str) -> str | None:
         for kind in ("footnote", "endnote"):
             if href.startswith(f"#{kind}-") and not href.startswith(f"#{kind}-ref-"):
-                labels = self.labels[kind]
-                key = href[1:]
-                if key not in labels:
-                    labels[key] = len(labels) + 1
-                number = labels[key]
+                number = self._number_note(kind, href[1:])
                 return f"[^{number}]" if kind == "footnote" else f"[^e{number}]"
         return None
 
@@ -177,6 +214,8 @@ class Renderer:
         pictures = [item for item in inner if item[0] == "pic"]
         inner = [item for item in inner if item[0] != "pic"]
         if href is not None and href.lower().startswith(ALLOWED_SCHEMES):
+            # A line break inside the text of a written link is one space of its source, as a tab is.
+            inner = [("t", " ", bold, italic) if item[0] == "br" else item for item in inner]
             # Whitespace at the edges of the link text moves outside the brackets.
             lead = trail = ""
             while inner and inner[0][0] == "t" and not inner[0][1].strip(_WS):
@@ -194,7 +233,7 @@ class Renderer:
             if any(item[0] == "t" and item[1] for item in inner):
                 if lead:
                     items.append(("t", lead, False, False))
-                items.append(("link", LINK_ENCODE.sub(lambda m: f"%{ord(m.group()):02X}", href), inner))
+                items.append(("link", encode_target(href), inner))
                 if trail:
                     items.append(("t", trail, False, False))
             else:
@@ -357,6 +396,7 @@ class Renderer:
 
     def _list(self, node: Node) -> list[Piece]:
         entries: list[list[Piece]] = []
+        last: tuple[list[Piece], str, int] | None = None  # parts, padding and paragraph count of the last marked item
         count = 0
         for item in node.children:
             if isinstance(item, str) or item.tag != "li":
@@ -381,7 +421,15 @@ class Renderer:
                     if chunk:
                         paragraphs.append(chunk)
             if not paragraphs:
-                entries.extend(nested)
+                # An item with no text of its own gets no marker. Its nested lists belong to the nearest earlier
+                # item of this list that has one; with none, they stand at the item's own indentation.
+                if last is None:
+                    entries.extend(nested)
+                else:
+                    parts, pad, paragraph_count = last
+                    for nested_list in nested:
+                        parts.extend(_eligible("\n\n" if paragraph_count > 1 else "\n"))
+                        parts.extend(indent(nested_list, pad, pad))
                 continue
             count += 1
             marker = "- " if node.tag == "ul" else f"{count}. "
@@ -394,6 +442,7 @@ class Renderer:
                 parts.extend(_eligible("\n\n" if len(paragraphs) > 1 else "\n"))
                 parts.extend(indent(nested_list, pad, pad))
             entries.append(parts)
+            last = (parts, pad, len(paragraphs))
         return join_chunks(entries, "\n")
 
     def _cell_parts(self, node: Node) -> list[list[Piece]]:
@@ -450,30 +499,62 @@ class Renderer:
         collect(table)
         return rows
 
-    def _table(self, table: Node) -> list[Piece]:
-        grid: dict[tuple[int, int], list[Piece]] = {}
-        occupied: set[tuple[int, int]] = set()
+    def _shape(self, rows: list[list[tuple[Node, int, int]]]) -> tuple[list[list[tuple[int, Node]]], int]:
+        """The table's grid in one pass over its rows: where each cell starts, and the column count.
+
+        One count per column keeps the rows a span above still covers, so each row costs its own width. The pass
+        stops, with nothing rendered, at the first row that takes the conversion past the slot limit, or at a
+        single row wider than what remains."""
+        remaining = MAX_TABLE_SLOTS - self.slots
+        count = len(rows)
+        covered: list[int] = []
+        shape: list[list[tuple[int, Node]]] = []
         columns = 0
-        rows = self._rows(table)
         for row_index, cells in enumerate(rows):
+            placed: list[tuple[int, Node]] = []
             column = 0
             for cell, colspan, rowspan in cells:
-                while (row_index, column) in occupied:
+                while column < len(covered) and covered[column] > 0:
                     column += 1
-                parts = self._cell_parts(cell)
-                grid[(row_index, column)] = join_chunks(parts, "<br>")
-                for r in range(row_index, row_index + rowspan):
-                    for c in range(column, column + colspan):
-                        occupied.add((r, c))
-                column += colspan
-            columns = max(columns, column, *(c + 1 for (r, c) in occupied if r == row_index))
-        if not rows or columns == 0:
+                end = column + colspan
+                if end > remaining:
+                    raise DocxRefusal("docx_xml_limit", stage="render", check="table")
+                if end > len(covered):
+                    covered.extend([0] * (end - len(covered)))
+                span = min(rowspan, count - row_index)  # never past the table's last row
+                for position in range(column, end):
+                    if covered[position] < span:
+                        covered[position] = span
+                placed.append((column, cell))
+                column = end
+            columns = max(columns, len(covered))
+            if (row_index + 1) * columns > remaining:
+                raise DocxRefusal("docx_xml_limit", stage="render", check="table")
+            for position in range(len(covered)):
+                if covered[position]:
+                    covered[position] -= 1
+            shape.append(placed)
+        self.slots += count * columns
+        return shape, columns
+
+    def _table(self, table: Node) -> list[Piece]:
+        rows = self._rows(table)
+        if not rows:
+            return []
+        shape, columns = self._shape(rows)
+        if columns == 0:
             return []
         lines = []
-        for row_index in range(len(rows)):
+        for row_index, placed in enumerate(shape):
             pieces = _eligible("|")
-            for column in range(columns):
-                pieces += _eligible(" ") + grid.get((row_index, column), []) + _eligible(" |")
+            position = 0
+            for column, cell in placed:
+                if column > position:  # a run of empty slots
+                    pieces += _eligible("  |" * (column - position))
+                pieces += _eligible(" ") + join_chunks(self._cell_parts(cell), "<br>") + _eligible(" |")
+                position = column + 1
+            if columns > position:
+                pieces += _eligible("  |" * (columns - position))
             lines.append(pieces)
             if row_index == 0:
                 lines.append(_eligible("|" + " --- |" * columns))
@@ -491,29 +572,43 @@ class Renderer:
         return self.inline(node.children)
 
     def _definition(self, label: str, item: Node) -> list[Piece]:
-        paragraphs: list[list[Piece]] = []
+        """A note's definition. Paragraphs, lists and tables are blocks; later ones are indented by four spaces and
+        each is separated from its neighbours by an empty line. A definition whose first block is a list or a table
+        is its label alone, an empty line, then the indented block."""
+        blocks: list[tuple[str, list[Piece]]] = []
         for kind, content in self._groups(item.children):
-            nodes = content if kind == "inline" else content.children
-            chunk = self.inline(nodes)
+            if kind == "inline":
+                chunk, shape = self.inline(content), "paragraph"
+            elif content.tag in ("ul", "ol"):
+                chunk, shape = self._list(content), "block"
+            elif content.tag == "table":
+                chunk, shape = self._table(content), "block"
+            else:
+                chunk, shape = self.inline(content.children), "paragraph"
             if chunk:
-                paragraphs.append(chunk)
-        head = _eligible(f"[^{label}]:")
-        if not paragraphs:
-            return head
-        parts = head + _eligible(" ") + indent(paragraphs[0], "", "    ")
-        for paragraph in paragraphs[1:]:
-            parts.extend(_eligible("\n\n"))
-            parts.extend(indent(paragraph, "    ", "    "))
+                blocks.append((shape, chunk))
+        parts = _eligible(f"[^{label}]:")
+        for number, (shape, chunk) in enumerate(blocks):
+            if number == 0 and shape == "paragraph":
+                parts += _eligible(" ") + indent(chunk, "", "    ")
+            else:
+                parts += _eligible("\n\n") + indent(chunk, "    ", "    ")
         return parts
 
     def render(self, html: str) -> Rendered:
         root = parse_html(html)
         blocks: list[Block] = []
         notes: dict[str, dict[str, Node]] = {"footnote": {}, "endnote": {}}
+        body_bytes = 0
 
         def add(pieces: list[Piece]) -> None:
+            nonlocal body_bytes
             if any(text.strip(_WS) for text, _, _ in pieces):
+                body_bytes += sum(len(text.encode("utf-8")) for text, _, _ in pieces) + (2 if blocks else 0)
                 blocks.append(Block(pieces, self._block_pictures))
+                # The body is the blocks, their separators and one LF. It stops as soon as it passes the note limit.
+                if body_bytes + 1 > MAX_MARKDOWN_BYTES:
+                    raise DocxRefusal("markdown_limit", stage="render")
             self._block_pictures = []
 
         for kind, content in self._groups(root.children):
@@ -529,24 +624,36 @@ class Renderer:
             else:
                 add(self._block(content))
 
-        # Definitions follow the last block: footnotes first, in order of first reference.
+        # Definitions follow the last block, footnotes first. Each kind is a worklist: the notes the body
+        # references, in order of first reference, then every note a written definition names for the first time;
+        # when it runs dry the first unnumbered note in source order is numbered and written, and the list goes on.
         for kind, prefix in (("footnote", ""), ("endnote", "e")):
-            labels = self.labels[kind]
-            ordered = sorted(notes[kind], key=lambda key: labels.get(key, len(labels) + 1))
-            unreferenced = len(labels)
-            for key in ordered:
-                if key in labels:
-                    number = labels[key]
-                else:
-                    unreferenced += 1
-                    number = unreferenced
-                add(self._definition(f"{prefix}{number}", notes[kind][key]))
-        return Rendered(blocks, list(self.order), dict(self.placements))
+            work, written = self.worklist[kind], set()
+            pending = deque(notes[kind])
+            while True:
+                while work:
+                    key = work.popleft()
+                    if key in notes[kind] and key not in written:
+                        written.add(key)
+                        add(self._definition(f"{prefix}{self.labels[kind][key]}", notes[kind][key]))
+                while pending and pending[0] in self.labels[kind]:
+                    pending.popleft()
+                if not pending:
+                    break
+                self._number_note(kind, pending.popleft())
+        return Rendered(blocks, list(self.order), dict(self.placements), body_bytes + 1 if blocks else 0)
 
 
 def _span(cell: Node, name: str) -> int:
+    """A column span is a whole number from 1 to 1,000, else 1. A row span is a whole number of at least 1, else
+    1; it has no cap here, the table's shape pass clips it to the table's last row."""
     value = cell.attrs.get(name, "1")
-    return int(value) if value.isdigit() and 1 <= int(value) <= 1000 else 1
+    if not re.fullmatch(r"[0-9]+", value):
+        return 1
+    number = int(value) if len(value) <= 12 else 10 ** 12
+    if name == "colspan":
+        return number if 1 <= number <= MAX_COLUMN_SPAN else 1
+    return number if number >= 1 else 1
 
 
 def native_text_for(blocks: list[Block], index: int) -> str:
