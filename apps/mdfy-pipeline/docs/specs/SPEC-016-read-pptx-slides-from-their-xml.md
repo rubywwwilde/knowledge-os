@@ -67,7 +67,7 @@ The source is verified as `reader.py` does it: an absolute path; a regular file,
 | The package relationship or the main part in the Strict namespaces (`http://purl.oclc.org/ooxml/…`) | `pptx_strict_unsupported` |
 | A presentation with no slides (no `p:sldIdLst`, or an empty one) | `empty_source` |
 | Broken XML, an XML part that is not UTF-8, a document type declaration, or an internal relationship target that is missing or outside the package | `pptx_malformed`, with `check=` in the trace |
-| Over a limit | `pptx_limit`, with `limit=` in the trace |
+| Over a limit | `pptx_limit`, with `limit_kind=` in the trace |
 | A note over 16 MiB | `markdown_limit` (existing) |
 
 - **CFB detection** is a search for the two UTF-16LE names. No CFB library is needed. The fixture writer builds a minimal CFB itself.
@@ -361,7 +361,7 @@ This changes AC-1, which also runs on the python-pptx decks. It also changes "Sc
   - The equation box keeps its text and gets an equation line. The waterfall chart is disclosed, and its fallback notice is absent.
   - The notes are labelled. The prompt and footer text are absent, and `boilerplate` is 1.
   - The `slides` counts equal the fixture's, and zero model requests are made.
-- **Trace:** `ROUTE_SELECTED kind=pptx`, `PPTX_INSPECTED main_type=… slides=10`, one `PPTX_SLIDE_READ` per slide with its counts, `NOTE_RENDERED`, `FINISHED outcome=success`.
+- **Trace:** `ROUTE_SELECTED kind=pptx`, `PPTX_INSPECTED main_type=… slides=10` (`main_type` is `presentation` or `presentation_macro`; every line carries `reader=pptx`, while the note header's `converter` stays `pptx-ooxml/1`), one `PPTX_SLIDE_READ` per slide with its counts, `NOTE_RENDERED`, `FINISHED outcome=success`.
 
 ### AC-2 · The same bytes give the same note, and re-derivation binds it to the source
 
@@ -430,7 +430,7 @@ This changes AC-1, which also runs on the python-pptx decks. It also changes "Sc
   - `empty_source`, `source_changed`.
 
   Each exits 1, with no Markdown and zero requests.
-- **Trace:** one `FAILED stage=… reason=… error_class=…` with `check=` or `limit=` where defined, then `FINISHED outcome=failed`. No document text and no path appear.
+- **Trace:** one `FAILED stage=… reason=… error_class=…` with `check=` or `limit_kind=` where defined, then `FINISHED outcome=failed`. No document text and no path appear.
 
 ### AC-7 · Hostile structure is refused or disclosed within bounds
 
@@ -449,14 +449,14 @@ This changes AC-1, which also runs on the python-pptx decks. It also changes "Sc
   12. external picture and video links;
   13. a macro-enabled main type with a macro part.
 - **Passes when:**
-  - Decks 1–7 give `pptx_limit`, with `limit=` `declared_size`, `ratio`, `members`, `xml_bytes`, `slides`, `depth` and `table_cells` respectively.
+  - Decks 1–7 give `pptx_limit`, with `limit_kind=` `declared_size`, `ratio`, `members`, `xml_bytes`, `slides`, `depth` and `table_cells` respectively.
   - Decks 8 and 9 give `pptx_malformed`, with `check=doctype` and `check=encoding`, and no entity is expanded.
   - Deck 10 is read.
   - Deck 11 is read, and its picture is unread with `picture_limit` and not inflated.
   - The external links are counted and never fetched.
   - The macro deck is read, and its macro part is never inflated.
   - Every run finishes in under 5 s, with peak resident memory under 400 MiB.
-- **Trace:** `FAILED stage=inspect|read reason=pptx_limit limit=…` or `reason=pptx_malformed check=…`.
+- **Trace:** `FAILED stage=inspect|read reason=pptx_limit limit_kind=…` or `reason=pptx_malformed check=…`.
 
 ### AC-8 · The log tells the story and matches its sample
 

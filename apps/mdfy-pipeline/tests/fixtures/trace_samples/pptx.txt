@@ -1,0 +1,24 @@
+# One line for every block the PPTX converter can emit. `key=` is required, `?key=` may be absent.
+# Every line also carries operation_id, sha256 and reader. Values are never document text or paths.
+[IMP:7][read_host_pptx][STARTED] mode=
+[IMP:9][read_host_pptx][VALIDATED]
+[IMP:8][read_host_pptx][ROLES_READY] page= text=
+[IMP:8][read_host_pptx][SOURCE_OPENED] size_bytes=
+[IMP:8][read_host_pptx][SOURCE_READ] bytes_read=
+[IMP:9][read_host_pptx][IDENTITY_VERIFIED]
+[IMP:9][read_host_pptx][ROUTE_SELECTED] kind=
+[IMP:9][read_host_pptx][PPTX_INSPECTED] main_type= slides= members=
+[IMP:7][read_host_pptx][PPTX_SLIDE_READ] slide= hidden= titled= blocks= pictures= tables= charts= relations= smartart= notes=
+[IMP:9][read_host_pptx][PPTX_PICTURE_DECIDED] slide= picture= decision= ?reason=
+[IMP:9][read_host_pptx][PPTX_PICTURE_READ] slide= picture= characters= claims= credits=
+# The shared picture input's events pass through the same trace, with `picture=` holding the slide ordinal.
+[IMP:8][read_host_pptx][PAGE_MODEL_REFUSED] picture= mode= reason= error_class=
+[IMP:8][read_host_pptx][PAGE_MODEL_STARTED] picture= mode= language=
+[IMP:9][read_host_pptx][PAGE_MODEL_ACCEPTED] picture= mode= characters= reused=
+[IMP:9][read_host_pptx][PAGE_EVIDENCE_VALIDATED] picture= claims= credits= dropped_claims= dropped_credits=
+[IMP:9][read_host_pptx][PPTX_REVERIFIED] outcome= spans=
+[IMP:9][read_host_pptx][NOTE_RENDERED] characters= body_bytes= spans=
+[IMP:9][read_host_pptx][SOURCE_CONFIRMED]
+[IMP:10][read_host_pptx][FAILED] stage= reason= error_class= ?check= ?limit_kind=
+[IMP:7][read_host_pptx][FINISHED] outcome= ?reason= duration_ms=
+[IMP:9][read_host_pptx][FINISHED] outcome= duration_ms=
