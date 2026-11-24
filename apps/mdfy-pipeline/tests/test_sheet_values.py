@@ -46,10 +46,10 @@ def show(code, value, system=1900):
 DISPLAY = [
     # General: 11 characters, scientific when plain does not fit
     ("General", "0.1", "0.1"), ("General", "123456789012345678", "1.23457E+17"), ("General", "1E-12", "1E-12"),
-    ("General", "0.00001234", "1.234E-05"), ("General", "-12345678901", "-1.2346E+10"),
+    ("General", "0.00001234", "1.234E-05"), ("General", "-12345678901", "-12345678901"),
     ("General", "99999999999.5", "1E+11"), ("General", "12345.6789012345", "12345.6789"),
     ("General", "123456789.123", "123456789.1"), ("General", "0", "0"), ("General", "-0.5", "-0.5"),
-    ("General", "100000000000", "1E+11"), ("General", "99999999999", "99999999999"),
+    ("General", "100000000000", "100000000000"), ("General", "99999999999", "99999999999"),
     ("General", "0.00012345678901", "0.000123457"), ("General", "1E-4", "0.0001"),
     # decimals, rounding on the decimal value, the sign judged before rounding
     ("0.00", "2.675", "2.68"), ("0.00", "-0.001", "-0.00"), ("0", "-0.4", "-0"), ("0.0", "0.05", "0.1"),
@@ -96,9 +96,10 @@ def test_values_hidden_and_unsupported_flags():
 
 def test_text_cells_use_the_text_section():
     from memory_os.converters.xlsx_values import text_display
-    assert text_display(parse_format('"Code: "@'), "x") == "Code: x"
-    assert text_display(parse_format("0;0;0;[Red]@\" !\""), "x") == "x !"
-    assert text_display(parse_format("0.00"), "x") == "x" and text_display(parse_format("0;0"), "x") == "x"
+    assert text_display(parse_format('"Code: "@'), "x") == ("Code: x", False)
+    assert text_display(parse_format("0;0;0;[Red]@\" !\""), "x") == ("x !", False)
+    assert text_display(parse_format("0.00"), "x") == ("x", False) and text_display(parse_format("0;0"), "x") == ("x", False)
+    assert text_display(parse_format("@@@"), "abc", 7) == ("abcabca", True)
 
 
 BUILT_IN = {

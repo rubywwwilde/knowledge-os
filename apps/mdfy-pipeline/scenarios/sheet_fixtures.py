@@ -299,7 +299,7 @@ G = "\u202f"
 NUMBER_CELLS = [
     ("C8", None, "0.1", "0.1"), ("D8", None, "123456789012345678", "1.23457E+17"), ("E8", None, "1E-12", "1E-12"),
     ("F8", None, "0.00001234", "1.234E-05"), ("G8", None, "999999999999999.9", "1E+15"),
-    ("C9", None, "1_000", "1_000"), ("D9", None, "-12345678901", "-1.2346E+10"),
+    ("C9", None, "1_000", "1_000"), ("D9", None, "-12345678901", "-12345678901"),
     ("E9", None, "99999999999.5", "1E+11"),
     ("C10", "0.0%", "0.125", "12.5%"), ("D10", "0.0%", "0.688188223748111", "68.8%"),
     ("E10", '#,##0.00 "₸"', "1234.5", f"1{G}234.50 ₸"), ("F10", "[$€-407] #,##0.00", "1234.5", f"€ 1{G}234.50"),
@@ -833,6 +833,156 @@ def csv_large(rows=50_001, columns=4):
     for index in range(1, rows):
         lines.append(f"{index};name{index % 7};{index % 100},{index % 10};2025-01-{index % 28 + 1:02d}")
     return ("\n".join(lines) + "\n").encode()
+
+
+# -- the pre-merge amendment (AC-14 to AC-17) ----------------------------------------------
+
+GENERAL_WHOLE = [  # (`v`, shown) in the order of AC-14: the example table of "General"
+    ("123456789012", "123456789012"), ("987654321098", "987654321098"), ("100000000001", "100000000001"),
+    ("-123456789012", "-123456789012"), ("-12345678901", "-12345678901"),
+    ("999999999999999", "999999999999999"), ("1.23456789012E+11", "123456789012"),
+    ("123456789012.0", "123456789012"), ("123456789012345.6", "123456789012346"),
+    ("123456789012.5", "1.23457E+11"), ("-12345678901.5", "-1.2346E+10"), ("1E15", "1E+15"),
+    ("999999999999999.9", "1E+15"), ("1234567890123456", "1.23457E+15"),
+]
+OVER_CAP_CODE = "0." + "0" * 40  # 41 digit placeholders, past the cap of 32
+REVIEW_CODES = ["[Blue]General", OVER_CAP_CODE, '"Code: "@', "yyyy-mm-dd", "yyyy-mm-dd hh:mm"]
+REVIEW_STYLE = {"blue": 1, "overcap": 2, "code": 3, "date": 4, "datetime": 5, "dxf_only": 6}
+REVIEW_STYLES = (
+    f'{XML_HEAD}<styleSheet xmlns="{NS_M}"><numFmts count="{len(REVIEW_CODES)}">'
+    + "".join(f'<numFmt numFmtId="{165 + i}" formatCode="{_numfmt(code)}"/>' for i, code in enumerate(REVIEW_CODES))
+    + '</numFmts><cellXfs count="7"><xf numFmtId="0"/>'
+    + "".join(f'<xf numFmtId="{165 + i}"/>' for i in range(len(REVIEW_CODES)))
+    + '<xf numFmtId="164"/></cellXfs><dxfs count="1"><dxf><numFmt numFmtId="164" formatCode="0.00%"/></dxf></dxfs>'
+    "</styleSheet>")
+
+
+def review_workbook() -> bytes:
+    """AC-14: `review.xlsx`. Every expected value is in `REVIEW_EXPECTED`, written by hand."""
+    book = Book()
+    book.styles(REVIEW_STYLES)
+    book.strings([""])
+    rows = []
+    for index, (value, _) in enumerate(GENERAL_WHOLE, 1):
+        cells = [c(f"A{index}", value)]
+        if index == 1:  # the same value under `[Blue]General` and under a code past the caps
+            cells += [c("B1", GENERAL_WHOLE[3][0], s=1), c("C1", GENERAL_WHOLE[3][0], s=2)]
+        if index == 2:
+            cells += [c("B2", GENERAL_WHOLE[8][0], s=1), c("C2", GENERAL_WHOLE[8][0], s=2)]
+        rows.append(row(index, *cells))
+    # rows 1-14 hold the General values (rows 1 and 2 also hold B and C); the other cells sit in rows 15 onwards
+    rows += [
+        row(15, c("D15", None, "s"), c("E15", "", "s"), c("F15", " ", "s")),
+        row(16, c("G16", 0, "s", s=3), c("H16", 0, "s", s=3)),
+        row(17, c("H17", inline="kept")),
+        row(18, c("A18", "45658.999999", s=4), c("B18", "45658.999999", s=5), c("C18", "45658.9999999999", s=4)),
+        row(19, c("D19", "#N/A\u0085x", "e"), c("E19", "2025-01-02_x0001_", "d"), c("F19", "1_0\u0085")),
+        row(20, c("A20", 7), c("B20", "1_0", f="1+1"), c("C20", inline="a_x0001_b"), c("D20", f="1")),
+        row(21, c("B21", "0.5", s=6)),
+    ]
+    after = '<mergeCells count="1"><mergeCell ref="A20:D20"/></mergeCells>'
+    book.sheet("Review", sheet_xml(rows, after=after))
+    for name, state in (("Odd", "x y=1"), ("Upper", "HIDDEN"), ("Hid", "hidden"), ("Deep", "veryHidden")):
+        book.sheet(name, sheet_xml([row(1, c("A1", inline=f"value {name}"))]), state=state)
+    return book.build()
+
+
+REVIEW_EXPECTED = {
+    "sheet1": {**{f"A{i}": shown for i, (_, shown) in enumerate(GENERAL_WHOLE, 1)},
+               "B1": "-123456789012", "C1": "-123456789012", "B2": "123456789012346", "C2": "123456789012346",
+               "H17": "kept", "A18": "2025-01-01", "B18": "2025-01-02 00:00", "C18": "2025-01-02",
+               "D19": "#N/Ax", "E19": "2025-01-02", "F19": "1_0", "A20": "7", "B21": "0.5"},
+    "absent_columns": ["G"], "empty_cells": ["D15", "E15", "F15", "G16", "H16"],
+    "counts": {"sheets": 5, "cells": 31, "controls_removed": 3, "values_invalid": 1, "formulas": 0,
+               "formulas_without_value": 0, "merged_ranges": 1, "merged_hidden_values": 2, "hidden_sheets": 1,
+               "very_hidden_sheets": 1, "formats_unsupported": 2, "texts_cut": 0, "dates_out_of_range": 0},
+    "states": ["visible", "other", "other", "hidden", "veryHidden"],
+}
+
+
+def review_order_workbooks():
+    """AC-14: a cell naming another row than its row's; and one after a row without `r`."""
+    named = small_workbook([row(2, c("A5", 1))])
+    unnumbered = small_workbook([row(1, c("A1", 1)), row(None, c("A3", 2))])
+    return {"named_row": named, "unnumbered_row": unnumbered}
+
+
+FORMATS_CODES = [
+    '0"' + "x" * 253 + '"',                                                 # 1: 256 characters
+    "0." + "0" * 31 + "%%%%" + '"' + "x" * 216 + '"',                      # 2: 255 characters, at every cap
+    "0." + "0" * 32,                                                        # 3: 33 digit placeholders
+    "0%%%%%",                                                               # 4a: five %
+    "0%%%%",                                                                # 4b: four %
+    "0." + "0" * 70_000,                                                    # 5: 70,002 characters
+    "@" * 255,                                                              # 6: a text section
+]
+MAX_NEGATIVE = "-1.7976931348623157E308"
+
+
+def formats_workbook(*, bulk_cells=0) -> bytes:
+    """AC-15: `formats.xlsx`, one sheet, each of the codes on its value; with `bulk_cells`, a second sheet of
+    that many cells under code 2 instead (values cycling between the two ends of the double range)."""
+    book = Book()
+    book.styles(f'{XML_HEAD}<styleSheet xmlns="{NS_M}"><numFmts count="{len(FORMATS_CODES)}">'
+                + "".join(f'<numFmt numFmtId="{165 + i}" formatCode="{_numfmt(code)}"/>'
+                          for i, code in enumerate(FORMATS_CODES))
+                + f'</numFmts><cellXfs count="{1 + len(FORMATS_CODES)}"><xf numFmtId="0"/>'
+                + "".join(f'<xf numFmtId="{165 + i}"/>' for i in range(len(FORMATS_CODES))) + "</cellXfs></styleSheet>")
+    rows = [row(1, c("A1", "5", s=1)), row(2, c("A2", "1", s=2), c("B2", MAX_NEGATIVE, s=2)),
+            row(3, c("A3", "1.5", s=3)), row(4, c("A4", "0.5", s=4), c("B4", "0.5", s=5)),
+            row(5, c("A5", "1E300", s=6)), row(6, c("A6", inline="y" * 32_767, s=7))]
+    book.sheet("Formats", sheet_xml(rows))
+    return book.build()
+
+
+def formats_expected():
+    """The shown values of AC-15, by hand. `1` under code 2 is 10^8 written out; the negative value is the 15 digits
+    of the double's maximum followed by 302 zeros."""
+    tail = "%%%%" + "x" * 216
+    return {"A1": "5", "A2": "100000000." + "0" * 31 + tail,
+            "B2": "-179769313486232" + "0" * 302 + "." + "0" * 31 + tail,
+            "A3": "1.5", "A4": "0.5", "B4": "50000000%%%%", "A5": "1E+300"}
+
+
+def csv_decimal_files():
+    """AC-17 files 1 to 9, as `name -> bytes`; the amounts are fictional."""
+    amounts = [f"{1000 + i},50" for i in range(30)]
+    small = [f"{10 + i % 90},30" for i in range(30)]
+    dates = [f"{i % 9 + 1:02d}.02.2025" for i in range(30)]
+    return {
+        "owner1": "".join(f"{d};{a};{m}\r\n" for d, a, m in zip(dates, amounts, small)).encode(),
+        "owner2": "".join(f"{d};{a};{m};Оплата, аванс\r\n" for d, a, m in zip(dates, amounts, small))
+        .encode("cp1251"),
+        "owner3": "".join(f"{a};12,30;7,5\r\n" for a in amounts).encode(),
+        "numbers": b"1,2,3\n4,5,6\n",
+        "gaps": b"a,b\n\n\nc,d\n",
+        "utf32le": b"\xff\xfe\x00\x00" + "Привет;мир\n".encode("utf-32-le"),
+        "utf32be": b"\x00\x00\xfe\xff" + "Привет;мир\n".encode("utf-32-be"),
+        "names1251": "".join(f"Иванов, И.;Оплата, аванс;{a}\r\n" for a in amounts).encode("cp1251"),
+        "comma_semicolon_text": "".join(f"{i},{i}.5,{i},ok; checked\n" for i in range(30)).encode(),
+        "comma_pipe_text": "".join(f"{i},{i}.5,{i},a|b\n" for i in range(30)).encode(),
+    }
+
+
+def whole_sheet_pictures_workbook(pictures=10_000, rows=100_000, columns=10) -> bytes:
+    """AC-16 run 7, in memory: `pictures` anchors over A1:XFD1048576 sharing one media part, over a sheet of `rows`
+    rows of `columns` numbers each (`picture_text_expected` gives what rows 1 to 64 show)."""
+    book = Book()
+    book.defaults["png"] = "image/png"
+    book.part("xl/media/image1.png", digits_png("4821"))
+    anchors = [anchor(pic(index + 2, "rId1", name=f"P{index}"), (0, 0), (16383, 1_048_575)) for index in range(pictures)]
+    book.part("xl/drawings/drawing1.xml", drawing_xml(anchors), DRAWING_CT)
+    book.part("xl/drawings/_rels/drawing1.xml.rels", rels_xml([("rId1", f"{REL}/image", "../media/image1.png", False)]))
+    book.sheet("Wide", sheet_xml([row(r, *[c(f"{chr(65 + k)}{r}", r * columns + k) for k in range(columns)])
+                                  for r in range(1, rows + 1)], after='<drawing r:id="rIdD"/>'),
+               rels=[("rIdD", f"{REL}/drawing", "../drawings/drawing1.xml", False)])
+    return book.build()
+
+
+def picture_text_expected(columns=10):
+    """The shown text of rows 1 to 64 of that sheet, row by row, cells joined by ` | `, cut at 2,000 characters."""
+    lines = [" | ".join(str(r * columns + k) for k in range(columns)) for r in range(1, 65)]
+    return "\n".join(lines)[:2000]
 
 
 def write_all(directory):

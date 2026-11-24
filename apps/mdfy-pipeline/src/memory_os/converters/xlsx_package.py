@@ -17,6 +17,7 @@ MAX_DEPTH = 64
 MAX_SHEET_PART = 256 * 1024 * 1024
 MAX_OTHER_PART = 64 * 1024 * 1024
 MAX_STREAMED = 1024 * 1024 * 1024
+MAX_ELEMENTS = 30_000_000
 OVERLAP = 8
 
 _ENCODING = re.compile(rb"^<\?xml[^>]*?encoding\s*=\s*[\"']([^\"']*)[\"']")
@@ -49,6 +50,16 @@ def translate(error: PptxError) -> XlsxError:
     return XlsxError(reason, check=error.check, limit=error.limit)
 
 
+class Budget:
+    """The elements of all the streamed parts of one workbook, each counted once at its start tag (SPEC-019)."""
+
+    __slots__ = ("used", "limit")
+
+    def __init__(self, limit: int | None = None):
+        self.used = 0
+        self.limit = MAX_ELEMENTS if limit is None else limit
+
+
 def check_streamed(package: Package, names: list[tuple[str, int]]) -> int:
     """Apply the declared-size and ratio limits to the parts that will be streamed, before any is read.
 
@@ -76,8 +87,10 @@ class Stream:
     exception.
     """
 
-    def __init__(self, package: Package, name: str, start, end, text=None, *, tracks_depth: bool = False):
+    def __init__(self, package: Package, name: str, start, end, text=None, *, tracks_depth: bool = False,
+                 budget: Budget | None = None):
         self.package = package
+        self.budget = budget  # charged here unless the handlers charge it themselves (`tracks_depth`)
         self.name = name
         self.start = start
         self.end = end
@@ -91,12 +104,17 @@ class Stream:
         parser.ordered_attributes = False
         depth = 0
         start, end, text = self.start, self.end, self.text
+        budget = self.budget
 
         def on_start(name, attributes):
             nonlocal depth
             depth += 1
             if depth > MAX_DEPTH:
                 raise over_limit("depth")
+            if budget is not None:
+                budget.used += 1
+                if budget.used > budget.limit:
+                    raise over_limit("elements")
             start(name, attributes)
 
         def on_end(name):

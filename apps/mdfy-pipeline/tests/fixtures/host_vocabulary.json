@@ -59,6 +59,14 @@
   "zero_one_none": {
    "pattern": "(?:0|1|none)",
    "sample": "none"
+  },
+  "sheet_state": {
+   "pattern": "(?:visible|hidden|veryHidden|other)",
+   "sample": "veryHidden"
+  },
+  "text_encoding": {
+   "pattern": "(?:utf-8|utf-8-bom|utf-16-le|utf-16-be|windows-1251)",
+   "sample": "utf-16-le"
   }
  },
  "keys": {
@@ -142,7 +150,7 @@
   "elapsed_ms": "counter",
   "eligible_bytes": "counter",
   "eligible_characters": "counter",
-  "encoding": "version",
+  "encoding": "text_encoding",
   "end_byte": "counter",
   "end_ms": "counter",
   "end_us": "counter",
@@ -334,7 +342,7 @@
   "start_byte": "counter",
   "start_ms": "counter",
   "start_us": "counter",
-  "state": "code",
+  "state": "sheet_state",
   "status": "counter",
   "step": "code",
   "steps": "counter",

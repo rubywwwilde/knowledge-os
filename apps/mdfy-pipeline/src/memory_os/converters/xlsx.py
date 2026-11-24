@@ -5,21 +5,23 @@ Pictures are only located here; reading them with the page model is the caller's
 (`memory_os.sheet_reader`), and `render` places any readings it is given.
 """
 
+import heapq
 import re
 import xml.etree.ElementTree as ET
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
+from operator import itemgetter
 
 from ..markdown_escape import escape_inline
-from decimal import Decimal
 
 from . import pptx
 from .pptx_package import Package, PptxError, classify_container
 from .sheet_render import (DRAWING_BUDGET, build_body, KEPT_LINE, MAX_TEXT, PH, Accumulator, Cell, Ctx, Placement, block_escape,
                            header_yaml, normalize_block, remainder_unit, split_long)
 from . import xlsx_package
-from .xlsx_package import Stream, XlsxError, check_streamed, malformed, over_limit, translate
-from .xlsx_values import (Format, builtin_format, canonical, clean_string, format_value, is_dirty, parse_format,
-                          parse_number, text_display)
+from .xlsx_package import Budget, Stream, XlsxError, check_streamed, malformed, over_limit, translate
+from .xlsx_values import (MAX_CODE, Format, builtin_format, canonical, clean_string, format_value, is_dirty,
+                          over_cap_format, parse_format, parse_number, text_display)
 
 READER = "xlsx-ooxml/2"
 
@@ -64,6 +66,11 @@ MAX_DRAWING_OBJECTS = 20_000
 MAX_CHARTS = 1000
 MAX_GROUP_DEPTH = 16
 MAX_FILL_CELLS = 2000
+MAX_NUMFMTS = 4096
+MAX_XFS = 65_536
+PICTURE_ROWS = 64  # rows of its anchor a picture collects native text from
+PICTURE_TEXT = 2000
+SHEET_STATES = ("visible", "hidden", "veryHidden")
 MAX_NAME = 200
 DECORATIVE_EMU = 457_200
 MAX_REF_COLUMN, MAX_REF_ROW = 16384, 1_048_576
@@ -167,7 +174,7 @@ class Scan:
     columns: set = field(default_factory=set)
     merges: list = field(default_factory=list)
     links: list = field(default_factory=list)
-    hidden: list = field(default_factory=list)
+    hidden: bytearray = field(default_factory=lambda: bytearray(MAX_REF_COLUMN))  # one flag per column
     link_map: dict = field(default_factory=dict)
     hf_text: bool = False
 
@@ -200,20 +207,24 @@ class Rendered:
 
 
 class Styles:
+    """The number formats of a workbook. Codes are parsed at most once per conversion, on first use, and dropped
+    with the workbook (SPEC-019, "Parsed codes are kept per conversion")."""
+
     def __init__(self):
-        self.numfmts: dict[int, str] = {}
+        self.numfmts: dict[int, str | None] = {}  # None: a code past the length cap, never kept
         self.xfs: list[int] = []
         self.cache: dict[int, Format] = {}
+        self.codes: dict[str, Format] = {}
 
     def format(self, index: int) -> Format:
         found = self.cache.get(index)
         if found is None:
             number = self.xfs[index] if 0 <= index < len(self.xfs) else 0
-            code = self.numfmts.get(number)
-            if code is not None:
-                found = parse_format(code)
+            if number in self.numfmts:
+                code = self.numfmts[number]
+                found = over_cap_format() if code is None else parse_format(code, self.codes)
             else:
-                found = builtin_format(number)
+                found = builtin_format(number, self.codes)
             self.cache[index] = found
         return found
 
@@ -243,6 +254,7 @@ class Book:
         self.order: list = []  # note order: a Picture, or the sheet ordinal of a linked picture
         self.chart_total = 0
         self.drawing_total = 0
+        self.budget = Budget()
         self.date_system = 1900
         self.overrides: dict = {}
         self.defaults: dict = {}
@@ -333,7 +345,11 @@ def _open(book: Book) -> Book:
         if len(name) > MAX_NAME:
             name = name[:MAX_NAME] + " …"
             ctx.counts["names_cut"] += 1
-        state = element.get("state") or "visible"
+        state = element.get("state")
+        if state is None:
+            state = "visible"
+        elif state not in SHEET_STATES:
+            state = "other"  # never the raw attribute: it would reach the trace
         book.sheets.append(Sheet(ordinal, name, state, rel.target, kind))
     ctx.counts["sheets"] = len(book.sheets)
     for sheet in book.sheets:
@@ -381,15 +397,15 @@ def _open(book: Book) -> Book:
     event(9, "XLSX_PARTS_CHECKED", streamed_parts=len(streamed), declared_bytes=declared)
 
     if styles:
-        _read_styles(package, styles, book.styles)
+        _read_styles(package, styles, book.styles, book.budget)
     if shared:
         _read_shared_strings(book, shared)
     event(9, "XLSX_SHARED_STRINGS_READ", strings=len(book.strings), characters=sum(len(s) for s in book.strings))
     for sheet in book.sheets:
         for part in sheet.comment_parts:
-            ctx.counts["comments"] += _count_elements(package, part, "comment")
+            ctx.counts["comments"] += _count_elements(package, part, "comment", book.budget)
         for part in sheet.threaded_parts:
-            ctx.counts["threaded_comments"] += _count_elements(package, part, "threadedComment")
+            ctx.counts["threaded_comments"] += _count_elements(package, part, "threadedComment", book.budget)
     _scan_drawings(book)
     return book
 
@@ -434,7 +450,7 @@ def _utc(text: str) -> str | None:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _count_elements(package: Package, part: str, local: str) -> int:
+def _count_elements(package: Package, part: str, local: str, budget: Budget) -> int:
     count = 0
 
     def start(name, attributes):
@@ -442,26 +458,36 @@ def _count_elements(package: Package, part: str, local: str) -> int:
         if name.rpartition(" ")[2] == local:
             count += 1
 
-    Stream(package, part, start, lambda name: None).run()
+    Stream(package, part, start, lambda name: None, budget=budget).run()
     return count
 
 
-def _read_styles(package: Package, part: str, styles: Styles) -> None:
-    state = {"xfs": False}
+def _read_styles(package: Package, part: str, styles: Styles, budget: Budget) -> None:
+    """Only `styleSheet/numFmts/numFmt` and the `numFmtId` of each `styleSheet/cellXfs/xf` are kept; a `numFmt`
+    anywhere else (inside `dxfs`, for conditional formats) is ignored. At most 4,096 and 65,536 of them."""
+    stack: list[str] = []
+    NUMFMTS, NUMFMT, CELLXFS, XF, SHEET = (f"{M} numFmts", f"{M} numFmt", f"{M} cellXfs", f"{M} xf",
+                                          f"{M} styleSheet")
+    seen = {"numfmts": 0}
 
     def start(name, attributes):
-        if name == f"{M} numFmt":
-            styles.numfmts[_int(attributes.get("numFmtId"), -1)] = attributes.get("formatCode") or ""
-        elif name == f"{M} cellXfs":
-            state["xfs"] = True
-        elif name == f"{M} xf" and state["xfs"]:
+        stack.append(name)
+        depth = len(stack)
+        if name == NUMFMT and depth == 3 and stack[1] == NUMFMTS and stack[0] == SHEET:
+            seen["numfmts"] += 1
+            if seen["numfmts"] > MAX_NUMFMTS:
+                raise over_limit("styles")
+            code = attributes.get("formatCode") or ""
+            styles.numfmts[_int(attributes.get("numFmtId"), -1)] = code if len(code) <= MAX_CODE else None
+        elif name == XF and depth == 3 and stack[1] == CELLXFS and stack[0] == SHEET:
+            if len(styles.xfs) >= MAX_XFS:
+                raise over_limit("styles")
             styles.xfs.append(_int(attributes.get("numFmtId")))
 
     def end(name):
-        if name == f"{M} cellXfs":
-            state["xfs"] = False
+        stack.pop()
 
-    Stream(package, part, start, end).run()
+    Stream(package, part, start, end, budget=budget).run()
 
 
 def _read_shared_strings(book: Book, part: str) -> None:
@@ -508,7 +534,7 @@ def _read_shared_strings(book: Book, part: str) -> None:
             if is_dirty(value):
                 dirty.add(index)
 
-    Stream(book.package, part, start, end, text).run()
+    Stream(book.package, part, start, end, text, budget=book.budget).run()
     del PHONETIC
 
 
@@ -739,22 +765,104 @@ _KIND = {f"{M} {local}": local for local in (
     "conditionalFormatting", "control", "oleObject", "headerFooter")}
 
 
-class _Sweep:
-    """Ranges (r1, c1, r2, c2, payload) met by rows in ascending order."""
+WHITE = " \t\r\n"
+ONES = b"\x01" * MAX_REF_COLUMN
+_COLUMN = itemgetter(0)  # a Cell's column
+
+
+def _range_key(item):
+    return item[0], item[1]
+
+
+def check_merges(merges) -> None:
+    """Two merged ranges of one sheet that share a cell are `xlsx_malformed` (`check=merge`), in O(m log m): the
+    ranges are swept by first row, and the ranges open at a row cannot share a column, so a new range is compared
+    only with its neighbours by first column."""
+    active: list = []  # (first column, last column) of the open ranges, ordered
+    expiry: list = []  # (last row, first column)
+    for first_row, first_col, last_row, last_col, _ in sorted(merges, key=_range_key):
+        while expiry and expiry[0][0] < first_row:
+            del active[bisect_left(active, (heapq.heappop(expiry)[1],))]
+        at = bisect_left(active, (first_col,))
+        if (at and active[at - 1][1] >= first_col) or (at < len(active) and active[at][0] <= last_col):
+            raise malformed("merge")
+        active.insert(at, (first_col, last_col))
+        heapq.heappush(expiry, (last_row, first_col))
+
+
+class _Cover:
+    """The merged ranges that cover the current row, ordered by first column (a strict order once overlaps are
+    refused). A range enters at the first row element read at or after its first row and leaves after its last
+    row; a cell's range is found by binary search on its column."""
 
     def __init__(self, ranges):
-        self.pending = sorted(ranges, key=lambda item: item[0])
+        self.pending = sorted(ranges, key=_range_key)
         self.position = 0
-        self.active: list = []
+        self.active: list = []  # (first column, last column, first row)
+        self.expiry: list = []  # (last row, first column)
 
-    def at(self, row: int) -> list:
+    def at(self, row: int) -> None:
+        active, expiry, pending = self.active, self.expiry, self.pending
+        while expiry and expiry[0][0] < row:
+            del active[bisect_left(active, (heapq.heappop(expiry)[1],))]
+        while self.position < len(pending) and pending[self.position][0] <= row:
+            first_row, first_col, last_row, last_col, _ = pending[self.position]
+            self.position += 1
+            if last_row >= row:
+                active.insert(bisect_left(active, (first_col,)), (first_col, last_col, first_row))
+                heapq.heappush(expiry, (last_row, first_col))
+
+    def covers(self, row: int, col: int) -> bool:
+        """Whether the cell lies in a range other than as its top-left cell."""
+        active = self.active
+        if not active:
+            return False
+        at = bisect_right(active, (col, MAX_REF_ROW)) - 1
+        if at < 0:
+            return False
+        first_col, last_col, first_row = active[at]
+        return last_col >= col and not (row == first_row and col == first_col)
+
+
+class _PictureText:
+    """The shown text under each picture's anchor, from at most the first 64 rows of the anchor's span that hold a
+    shown cell, and at most 2,000 characters; in a row the cells under the anchor are found by binary search."""
+
+    def __init__(self, pictures):
+        self.pending = sorted(((p.anchor[0], p) for p in pictures), key=lambda item: (item[0], item[1].number))
+        self.position = 0
+        self.active: list = []  # [picture, rows seen, length, parts]
+        self.found: dict[int, list[str]] = {}
+
+    def visit(self, row: int, cells) -> None:
         pending = self.pending
         while self.position < len(pending) and pending[self.position][0] <= row:
-            self.active.append(pending[self.position])
+            picture = pending[self.position][1]
             self.position += 1
-        if self.active:
-            self.active = [item for item in self.active if item[2] >= row]
-        return self.active
+            parts: list[str] = []
+            self.found[picture.number] = parts
+            self.active.append([picture, 0, 0, parts])
+        if not self.active:
+            return
+        keep = []
+        for entry in self.active:
+            picture = entry[0]
+            _, c1, r2, c2 = picture.anchor
+            if row > r2:
+                continue
+            entry[1] += 1
+            low = bisect_left(cells, c1, key=_COLUMN)
+            high = bisect_right(cells, c2, key=_COLUMN)
+            if low < high:
+                line = " | ".join(cell.text for cell in cells[low:high])
+                entry[3].append(line)
+                entry[2] += len(line) + 1
+            if entry[1] < PICTURE_ROWS and entry[2] < PICTURE_TEXT:
+                keep.append(entry)
+        self.active = keep
+
+    def text(self, number: int) -> str:
+        return "\n".join(self.found.get(number, []))[:PICTURE_TEXT]
 
 
 class WorksheetReader:
@@ -787,15 +895,14 @@ class WorksheetReader:
         self.in_hf = False
         self.depth = 0
         self.links = {}
-        self.sweep_merge = _Sweep(scan.merges) if second else None
-        self.sweep_pic = None
-        self.row_merges: list = []
-        self.row_pics: list = []
+        self.budget = None if second else book.budget  # the elements of the first pass are counted
+        self.cover = None
+        self.pictures = None
         if second:
             self.links = scan.link_map
-            self.sweep_pic = _Sweep([(p.anchor[0], p.anchor[1], p.anchor[2], p.anchor[3], p) for p in book.pictures
-                                     if p.sheet == sheet.ordinal and p.anchor is not None])
-            self.pic_text: dict[int, list[str]] = {}
+            self.cover = _Cover(scan.merges) if scan.merges else None
+            anchored = [p for p in book.pictures if p.sheet == sheet.ordinal and p.anchor is not None]
+            self.pictures = _PictureText(anchored) if anchored else None
 
     # -- handlers --------------------------------------------------------------------------
 
@@ -803,6 +910,11 @@ class WorksheetReader:
         self.depth += 1
         if self.depth > MAX_DEPTH:
             raise over_limit("depth")
+        budget = self.budget
+        if budget is not None:
+            budget.used += 1
+            if budget.used > budget.limit:
+                raise over_limit("elements")
         kind = _KIND.get(name)
         if kind is None:
             if self.in_hf and name.startswith(M):
@@ -841,8 +953,9 @@ class WorksheetReader:
             self._hyperlink(attributes)
         elif kind == "col":
             low, high = _int(attributes.get("min")), _int(attributes.get("max"))
-            if attributes.get("hidden") in ("1", "true") and 0 < low <= high:
-                self.scan.hidden.append((low, min(high, MAX_REF_COLUMN)))
+            if attributes.get("hidden") in ("1", "true") and 0 < low <= high and low <= MAX_REF_COLUMN:
+                high = min(high, MAX_REF_COLUMN)
+                self.scan.hidden[low - 1:high] = ONES[:high - low + 1]  # one map of flags, no list of entries
         elif kind == "dataValidation":
             self.ctx.counts["data_validations"] += 1
         elif kind == "conditionalFormatting":
@@ -943,9 +1056,8 @@ class WorksheetReader:
         self.cells = []
         self.row_values = False
         self.row_hidden = attributes.get("hidden") in ("1", "true")
-        if self.second:
-            self.row_merges = self.sweep_merge.at(row)
-            self.row_pics = self.sweep_pic.at(row)
+        if self.cover is not None:
+            self.cover.at(row)
 
     def _start_cell(self, attributes):
         ref = attributes.get("r")
@@ -957,6 +1069,8 @@ class WorksheetReader:
             parsed = parse_ref(ref)
             if parsed is None:
                 raise malformed("cell_ref")
+            if parsed[0] != self.row:
+                raise malformed("order")  # a cell names the row it stands in
             col = parsed[1]
         if col <= self.prev_col:
             raise malformed("order")
@@ -988,11 +1102,8 @@ class WorksheetReader:
             if self.row_hidden:
                 self.ctx.counts["hidden_rows"] += 1
             self.acc.add_row(self.row, cells)
-            for r1, c1, r2, c2, picture in self.row_pics:
-                parts = self.pic_text.setdefault(picture.number, [])
-                line = " | ".join(cell.text for cell in cells if c1 <= cell.col <= c2)
-                if line and sum(len(p) for p in parts) < 2000:
-                    parts.append(line)
+            if self.pictures is not None:
+                self.pictures.visit(self.row, cells)
 
     def _end_cell(self):
         cell = self.cell
@@ -1002,18 +1113,17 @@ class WorksheetReader:
         sheet = self.sheet
         col, kind = cell["col"], cell["t"]
         if not self.second:
-            value = self._value_for_scan(kind)
-            if value:
+            if self._holds_value(kind):
                 self.scan.columns.add(col)
+            return
+        row = self.row
+        if self.cover is not None and self.cover.covers(row, col):
+            if self._holds_value(kind):  # a covered cell touches no counter but this one, and builds nothing
+                self.ctx.counts["merged_hidden_values"] += 1
             return
         built = self._build(cell)
         if built is None:
             return
-        row = self.row
-        for r1, c1, r2, c2, _ in self.row_merges:
-            if c1 <= col <= c2 and (row, col) != (r1, c1):
-                self.ctx.counts["merged_hidden_values"] += 1
-                return
         link = self.links.get((row, col))
         if link:
             built = built._replace(link=link)
@@ -1021,18 +1131,36 @@ class WorksheetReader:
         if (row, col) in sheet.wanted:
             self._capture(sheet, row, col, built, cell)
 
-    def _value_for_scan(self, kind: str) -> bool:
-        """Whether the cell holds a value, by the same rule the second pass applies (a superset of it)."""
+    def _shared(self, text: str) -> str:
+        """The shared string a `v` names; `check=shared_string` when it names none."""
+        index = int(text) if text.isascii() and text.isdigit() else -1
         strings = self.book.strings
+        if not 0 <= index < len(strings):
+            raise malformed("shared_string")
+        return strings[index], index
+
+    def _holds_value(self, kind: str) -> bool:
+        """Whether the cell holds a value, by the rule of the first pass: its text, after the clean-up of strings
+        and after white space is removed at both ends, is not empty. No format is applied and nothing is counted."""
         if kind == "s":
-            text = "".join(self.v).strip()
-            index = _int(text, -1)
-            if not 0 <= index < len(strings):
-                raise malformed("shared_string")
-            return strings[index] != ""
-        if kind == "inlineStr":
-            return bool(self.i_text) and "".join(self.i_text) != ""
-        return "".join(self.v).strip() != ""
+            text = "".join(self.v).strip(WHITE)
+            if not text:
+                return False  # no shared-string index is looked up for an empty `v`
+            text, index = self._shared(text)
+            if index in self.book.dirty:
+                text = clean_string(text)[0]
+        else:
+            text = "".join(self.i_text) if kind == "inlineStr" else "".join(self.v)
+            if is_dirty(text):
+                text = clean_string(text)[0]
+        return text.strip(WHITE) != ""
+
+    def _written(self, text: str) -> str:
+        """A value shown as written is cleaned like a string."""
+        if is_dirty(text):
+            text, removed = clean_string(text)
+            self.ctx.counts["controls_removed"] += removed
+        return text
 
     def _build(self, cell) -> Cell | None:
         ctx = self.ctx
@@ -1045,16 +1173,15 @@ class WorksheetReader:
         v_text = "".join(self.v)
         cut = self.v_cut
         cls, key, label = "t", None, ""
+        is_string = kind in ("s", "inlineStr", "str")
         if kind == "s":
-            index = _int(v_text.strip(), -1)
-            strings = self.book.strings
-            if not 0 <= index < len(strings):
-                raise malformed("shared_string")
-            text = strings[index]
-            cut = index in self.book.cut
-            if index in self.book.dirty:
-                text, removed = clean_string(text)
-                counts["controls_removed"] += removed
+            text = ""
+            if v_text.strip(WHITE):
+                text, index = self._shared(v_text.strip(WHITE))
+                cut = index in self.book.cut
+                if index in self.book.dirty:
+                    text, removed = clean_string(text)
+                    counts["controls_removed"] += removed
         elif kind in ("inlineStr", "str"):
             text = "".join(self.i_text) if kind == "inlineStr" else v_text
             cut = self.i_cut if kind == "inlineStr" else cut
@@ -1067,22 +1194,22 @@ class WorksheetReader:
                 text, cls = "TRUE", "b"
             elif text.strip() == "0":
                 text, cls = "FALSE", "b"
-            elif text.strip():
+            elif text.strip(WHITE):
                 counts["values_invalid"] += 1
+                text = self._written(text)
         elif kind == "e":
-            text, cls = v_text, "e"
+            text, cls = self._written(v_text), "e"
         elif kind == "d":
-            text, cls, key, label = v_text, "d", v_text, v_text
+            text = self._written(v_text)
+            cls, key, label = "d", text, text
         else:
             text = v_text
-            fmt = self.book.styles.format(cell["s"])
-            if fmt.plain_general and not fmt.ambiguous and not cut and v_text.isdigit() and len(v_text) <= 15 and (
-                    v_text[0] != "0" or len(v_text) == 1) and v_text.isascii():
-                key, label, cls = Decimal(v_text), None, "n"  # a whole number in General shows as written
-            elif text.strip():
+            if text.strip(WHITE):
+                fmt = self.book.styles.format(cell["s"])
                 value = parse_number(text) if not cut else None
                 if value is None:
                     counts["values_invalid"] += 1
+                    text = self._written(text)
                 else:
                     if fmt.ambiguous:
                         counts["formats_ambiguous"] += 1
@@ -1091,18 +1218,21 @@ class WorksheetReader:
                     counts["dates_out_of_range"] += out_of_range
                     counts["values_hidden"] += hidden
                     counts["formats_unsupported"] += unsupported
-        if kind in ("s", "inlineStr", "str") and cell["s"]:
-            fmt = self.book.styles.format(cell["s"])
-            if fmt.kind == "number" and fmt.text_section() is not None:
-                text = text_display(fmt, text)
-        if cut and kind not in ("n", "b"):
-            text = text + " …"
-            counts["texts_cut"] += 1
-        elif cut:
+        if is_string:
+            if not text.strip(WHITE):  # an empty text is an empty cell: a text section is never applied to it
+                if cell["f"] and not v_text.strip(WHITE) and not self.i_text:
+                    counts["formulas_without_value"] += 1
+                return None
+            if cell["s"]:
+                fmt = self.book.styles.format(cell["s"])
+                if fmt.kind == "number":
+                    text, longer = text_display(fmt, text)
+                    cut = cut or longer
+        if cut or len(text) > MAX_TEXT:
             text = text[:MAX_TEXT] + " …"
             counts["texts_cut"] += 1
-        if not text.strip(" \t\r\n"):
-            if cell["f"] and not v_text.strip() and not self.i_text:
+        if not text.strip(WHITE):
+            if cell["f"] and not v_text.strip(WHITE) and not self.i_text:
                 counts["formulas_without_value"] += 1
             return None
         if cls == "t":
@@ -1145,12 +1275,13 @@ def scan_worksheet(book: Book, sheet: Sheet) -> Scan:
     scan = Scan()
     reader = WorksheetReader(book, sheet, False, scan)
     Stream(book.package, sheet.part, reader.start, reader.end, reader.text, tracks_depth=True).run()
+    check_merges(scan.merges)
     scan.link_map = _hyperlink_targets(book, sheet, scan)
     counts = book.ctx.counts
     counts["merged_ranges"] += len(scan.merges)
     counts["header_footer"] += scan.hf_text
     columns = sorted(scan.columns)
-    counts["hidden_columns"] += sum(1 for col in columns if any(low <= col <= high for low, high in scan.hidden))
+    counts["hidden_columns"] += sum(scan.hidden[col - 1] for col in columns)
     sheet.columns = columns
     sheet.scan = scan
     return scan
@@ -1160,9 +1291,10 @@ def read_worksheet(book: Book, sheet: Sheet, acc: Accumulator) -> None:
     """Pass two: stream the rows into the accumulator, and keep what charts and pictures need."""
     reader = WorksheetReader(book, sheet, True, sheet.scan, acc)
     Stream(book.package, sheet.part, reader.start, reader.end, reader.text, tracks_depth=True).run()
-    for picture in book.pictures:
-        if picture.sheet == sheet.ordinal:
-            picture.native_text = "\n".join(reader.pic_text.get(picture.number, []))[:2000]
+    if reader.pictures is not None:
+        for picture in book.pictures:
+            if picture.sheet == sheet.ordinal and picture.anchor is not None:
+                picture.native_text = reader.pictures.text(picture.number)
 
 
 # -- assembly ------------------------------------------------------------------------------

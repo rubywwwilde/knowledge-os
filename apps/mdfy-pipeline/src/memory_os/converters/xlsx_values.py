@@ -72,7 +72,10 @@ def times_hundred(value: Decimal) -> Decimal:
 # A code is split into sections; a date or time code is told from a number code by its first section, as before.
 # A number is shown as Excel displays it (SPEC-019, Q-027), with `.` as the decimal point and U+202F as the grouping.
 
-U202F = " "
+U202F = "\u202f"
+MAX_CODE = 255  # characters of a format code, as read from `formatCode`
+MAX_PLACEHOLDERS = 32  # digit placeholders in one section
+MAX_PERCENTS = 4  # `%` signs in one section
 DATE_IDS = {14, 15, 16, 17, 27, 28, 29, 30, 31, 36, 50, 51, 54, 57, 58}
 AMBIGUOUS_IDS = {34, 35, 52, 53, 55, 56}  # East Asian ids whose class depends on the locale: not guessed
 FRACTION_IDS = {12, 13}
@@ -95,7 +98,7 @@ _FRACTION_DIGITS = re.compile(r"(?:s+|\x03)\.(0+)", re.IGNORECASE)
 
 
 class Section:
-    __slots__ = ("tokens", "condition", "empty")
+    __slots__ = ("tokens", "condition", "empty", "digits", "percents")
 
     def __init__(self, text: str):
         self.empty = text == ""
@@ -154,6 +157,18 @@ class Section:
             else:
                 tokens.append(("lit", char))
                 index += 1
+        self.digits = self.percents = 0  # what the caps of SPEC-019 ("Caps on a code") count
+        for token in tokens:
+            kind = token[0]
+            if kind == "d":
+                self.digits += 1
+            elif kind == "exp":
+                self.digits += token[2]
+            elif kind == "percent":
+                self.percents += 1
+
+    def over_cap(self) -> bool:
+        return self.digits > MAX_PLACEHOLDERS or self.percents > MAX_PERCENTS
 
     def fraction(self) -> bool:
         kinds = [token[0] == "lit" and token[1] == "/" for token in self.tokens]
@@ -194,6 +209,11 @@ class Format:
 
 
 GENERAL = Format()
+
+
+def over_cap_format() -> Format:
+    """The format of a code past a cap: every number is shown by the `General` rule and counted as unsupported."""
+    return Format("number", [Section("General")], unsupported=True)
 
 
 def _split_sections(code: str) -> list[str]:
@@ -303,26 +323,34 @@ def _date_format(first: str):
     return fmt
 
 
-_CACHE: dict[str, Format] = {}
-
-
-def parse_format(code: str) -> Format:
-    found = _CACHE.get(code)
-    if found is None:
+def parse_format(code: str, cache: dict | None = None) -> Format:
+    """The parsed code. A code past a cap is not parsed (SPEC-019, "Caps on a code"). With `cache`, a code is parsed
+    once per conversion; nothing is kept between conversions."""
+    if cache is not None:
+        found = cache.get(code)
+        if found is not None:
+            return found
+    if len(code) > MAX_CODE:
+        found = over_cap_format()
+    else:
         sections = _split_sections(code)
         found = _date_format(sections[0])
         if found is None:
             parsed = [Section(text) for text in sections[:4]]
-            found = Format("number", parsed, unsupported=any(s.condition or s.fraction() for s in parsed))
-        _CACHE[code] = found
+            found = Format("number", parsed, unsupported=any(s.condition or s.fraction() or s.over_cap()
+                                                              for s in parsed))
+        elif found.fraction_digits > MAX_PLACEHOLDERS:
+            found = over_cap_format()
+    if cache is not None:
+        cache[code] = found
     return found
 
 
-def builtin_format(number: int) -> Format:
+def builtin_format(number: int, cache: dict | None = None) -> Format:
     if number in AMBIGUOUS_IDS:
         return Format("number", ambiguous=True)
     code = BUILTIN_CODES.get(number)
-    return parse_format(code) if code else GENERAL
+    return parse_format(code, cache) if code else GENERAL
 
 
 # -- display of numbers --------------------------------------------------------------------
@@ -336,20 +364,19 @@ def _quantize(value: Decimal, places: int) -> Decimal:
     return PRECISE.quantize(value, Decimal(1).scaleb(-places))
 
 
-LOW4, HIGH11 = Decimal("1E-4"), Decimal("1E11")
+LOW4, HIGH11, HIGH15 = Decimal("1E-4"), Decimal("1E11"), Decimal("1E15")
 
 
 def general_text(value: Decimal) -> str:
-    """Excel's `General` in a column of standard width: at most 11 characters, scientific when plain does not fit."""
+    """Excel's `General` in a column of standard width: at most 11 characters, scientific when plain does not fit;
+    but a whole number of up to 15 digits keeps all of them (the owner's choice, Q-034)."""
     if value == 0:
         return "0"
     sign = "-" if value < 0 else ""
     magnitude = abs(value)
+    if magnitude < HIGH15 and magnitude == magnitude.to_integral_value():
+        return sign + str(int(magnitude))
     budget = 11 - len(sign)
-    if value.as_tuple().exponent >= 0 and magnitude < HIGH11:  # a whole number: its digits, if they fit
-        text = format(magnitude, "f")
-        if len(text) <= budget:
-            return sign + text
     if LOW4 <= magnitude < HIGH11:
         text = format(magnitude, "f")  # a value of at most 15 digits usually fits as written: no rounding needed
         if len(text) <= budget:
@@ -526,12 +553,27 @@ def number_display(value: Decimal, fmt: Format):
     return (sign + text).strip(" "), hidden
 
 
-def text_display(fmt: Format, text: str) -> str:
-    """A text cell under the text section of its format; the text itself when there is none."""
+def text_display(fmt: Format, text: str, limit: int = MAX_TEXT) -> tuple[str, bool]:
+    """(display, cut): a text cell under the text section of its format, built only up to `limit` characters;
+    the text itself when there is no text section."""
     section = fmt.text_section()
     if section is None:
-        return text
-    return "".join(text if t[0] == "at" else t[1] if t[0] == "lit" else "" for t in section.tokens)
+        return text, False
+    parts, size = [], 0
+    for token in section.tokens:
+        if token[0] == "at":
+            piece = text
+        elif token[0] == "lit":
+            piece = token[1]
+        else:
+            continue
+        room = limit - size
+        if len(piece) > room:
+            parts.append(piece[:max(room, 0)])
+            return "".join(parts), True
+        parts.append(piece)
+        size += len(piece)
+    return "".join(parts), False
 
 
 # -- dates ---------------------------------------------------------------------------------
@@ -593,11 +635,16 @@ def date_display(value: Decimal, fmt: Format, system: int) -> str | None:
         return _clock(fmt, PRECISE.quantize(PRECISE.multiply(value, Decimal(86400)), unit))
     if fmt.has_date and value > Decimal(3_000_000):
         return None
+    shows_time = fmt.hours or fmt.minutes or fmt.seconds
+    if not shows_time:
+        # a date-only format rounds no time: the day is the integer part of the value rounded to the millisecond
+        day = int(PRECISE.quantize(PRECISE.multiply(value, Decimal(86_400_000)), Decimal(1)) // 86_400_000)
+        text = _date_text(day, system) if fmt.has_date else None
+        return text
     day = int(value.to_integral_value(ROUND_FLOOR))
     seconds = PRECISE.quantize(PRECISE.multiply(PRECISE.subtract(value, Decimal(day)), Decimal(86400)), unit)
     if seconds >= 86400:
         day, seconds = day + 1, seconds - 86400
-    shows_time = fmt.hours or fmt.minutes or fmt.seconds
     parts = []
     if fmt.has_date:
         text = _date_text(day, system)
@@ -610,14 +657,18 @@ def date_display(value: Decimal, fmt: Format, system: int) -> str | None:
 
 
 def format_value(value: Decimal, fmt: Format, system: int):
-    """Return (text, class, key, label, range, hidden, unsupported) for a valid number."""
+    """Return (text, class, key, label, range, hidden, unsupported) for a valid number. Displaying a number never
+    fails the conversion: an arithmetic error shows it by the `General` rule and counts it as unsupported."""
     exact = round15(value)  # the label of a number is None: the profile writes its canonical form when it needs it
-    if fmt.kind in ("date", "elapsed"):
-        text = date_display(value, fmt, system)
-        if text is not None:
-            return text, "d", value, text, False, False, False
-        return general_text(exact), "n", exact, None, True, False, False
-    if fmt.plain_general:
-        return general_text(exact), "n", exact, None, False, False, False
-    text, hidden = number_display(exact, fmt)
-    return text, "n", exact, None, False, hidden, fmt.unsupported
+    try:
+        if fmt.kind in ("date", "elapsed"):
+            text = date_display(value, fmt, system)
+            if text is not None:
+                return text, "d", value, text, False, False, False
+            return general_text(exact), "n", exact, None, True, False, False
+        if fmt.plain_general:
+            return general_text(exact), "n", exact, None, False, False, False
+        text, hidden = number_display(exact, fmt)
+        return text, "n", exact, None, False, hidden, fmt.unsupported
+    except (ArithmeticError, ValueError):
+        return general_text(exact), "n", exact, None, False, False, True

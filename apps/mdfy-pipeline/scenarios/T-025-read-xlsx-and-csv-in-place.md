@@ -25,6 +25,14 @@ the steps.
 8. Reconstruct one successful and one failed run of each kind from standard error alone and compare with the JSON
    result (AC-11). `tests/test_sheet_trace.py` compares every event with `tests/fixtures/trace_samples/xlsx.txt` and
    `csv.txt`.
+9. The pre-merge amendment (AC-14 to AC-17): `sheet_fixtures.review_workbook()` writes `review.xlsx` (expected values
+   in `REVIEW_EXPECTED`, the `General` table in `GENERAL_WHOLE`), `formats_workbook()` writes `formats.xlsx` (expected
+   displays in `formats_expected()`), `review_order_workbooks()` the two `check=order` inputs and `csv_decimal_files()`
+   the CSV files of AC-17; run each through `read_host_sheet.py` with the matching `--kind`. The heavy runs of AC-15
+   and AC-16 are `check_sheet_limits.py` scenarios (`number_formats`, `bulk_formats_1000000`, `merges_16384_columns`,
+   `merges_overlapping_100000`, `merges_disjoint_100000`, `hidden_columns_1000000`, `elements_30000000`,
+   `elements_30000001`, `styles_at_limits`, `styles_over_numfmts`, `styles_over_xfs`, `pictures_over_whole_sheet`);
+   scaled copies of all of them are in `tests/test_sheet_review.py`.
 
 ## Run the caller
 

@@ -23,11 +23,14 @@ SAMPLE_BYTES = 1024 * 1024
 SAMPLE_RECORDS = 100
 COUNTERS = ("rows", "columns", "cells", "ragged_rows", "quote_irregular", "controls_removed", "long_cells",
             "texts_cut", "large_sheets", "sheets_not_sent", "rows_not_sent", "rows_omitted")
-DELIMITERS = (",", ";", "\t", "|")
+DELIMITERS = (";", ",", "\t", "|")  # in the order that settles a full tie: the semicolon first
 LABELS = {",": "comma", ";": "semicolon", "\t": "tab", "|": "pipe"}
 BINARY = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08", b"\x1f\x8b",
           b"\x7fELF", bytes.fromhex("d0cf11e0a1b11ae1"))
 _CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x80-\x9f]")
+# a decimal-comma number: a sign, digits and the three group separators (space, no-break space, narrow no-break
+# space) before a comma and its decimals, as `1 234,50` (SPEC-019, "Dialect and parsing")
+_DECIMAL_COMMA = re.compile("[+-]?[0-9][0-9 \u00a0\u202f]*,[0-9]+")
 _RUN = re.compile(r"[\r\n]+")  # a class, not an alternation: no backtracking state per line break
 
 
@@ -67,6 +70,8 @@ def decode(data: bytes, setting: str) -> Decoded:
     bare = data[3:] if data.startswith(b"\xef\xbb\xbf") else data
     if bare.startswith(BINARY):
         raise CsvError("csv_not_text")
+    if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        raise CsvError("csv_encoding_unsupported")  # UTF-32 is refused, not read as UTF-16
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         encoding = "utf-16-le" if data.startswith(b"\xff\xfe") else "utf-16-be"
         try:
@@ -105,8 +110,9 @@ class Dialect(NamedTuple):
     width: int
 
 
-def records(text: str, delimiter: str | None, start: int = 0, strict: bool = True):
-    """Yield (ordinal, fields, irregular) for each non-empty-line record; empty lines keep their ordinal."""
+def records(text: str, delimiter: str | None, start: int = 0, strict: bool = True, tally: list | None = None):
+    """Yield (ordinal, fields, irregular) for each non-empty-line record; empty lines keep their ordinal. With
+    `tally`, its first item ends as the number of records parsed, empty lines included."""
     length = len(text)
     position = start
     ordinal = 0
@@ -116,9 +122,13 @@ def records(text: str, delimiter: str | None, start: int = 0, strict: bool = Tru
             found = _RUN.match(text, position)
             run = found.group()
             ordinal += run.count("\n") + run.count("\r") - run.count("\r\n")
+            if tally is not None:
+                tally[0] = ordinal
             position = found.end()
             continue
         ordinal += 1
+        if tally is not None:
+            tally[0] = ordinal
         fields = []
         irregular = False
         while True:
@@ -159,8 +169,16 @@ def records(text: str, delimiter: str | None, start: int = 0, strict: bool = Tru
         yield ordinal, fields, irregular
 
 
+def _decimal_comma(field: str) -> bool:
+    return _DECIMAL_COMMA.fullmatch(field.strip(" \t\r\n")) is not None
+
+
 def choose_dialect(text: str) -> Dialect:
-    """The `sep=` line, else the delimiter whose first 100 records agree best on a width of two or more."""
+    """The `sep=` line, else the delimiter whose first 100 records agree best on a width of two or more.
+
+    The comma is set aside when another candidate's fields hold decimal-comma numbers in at least half of its
+    sampled records: a file saved where the comma is the decimal separator uses `;` between fields. Among the
+    candidates left, the highest score wins, then the larger width, then the order semicolon, comma, tab, pipe."""
     end = len(text)
     for index, char in enumerate(text[:8]):
         if char in "\r\n":
@@ -172,30 +190,31 @@ def choose_dialect(text: str) -> Dialect:
         delimiter = first[4]
         return Dialect(delimiter, LABELS.get(delimiter, "other"), True, start, 0, 0, 0)
     sample = text[:SAMPLE_BYTES]
-    best = None
     sampled = 0
-    for order, delimiter in enumerate(DELIMITERS):
+    candidates = {}  # delimiter -> (score, width, decimal commas in at least half of its records)
+    for delimiter in DELIMITERS:
         widths = Counter()
-        count = 0
+        count = decimal = 0
         for _, fields, _ in records(sample, delimiter, 0, strict=False):
             if not any(field.strip(" \t\r\n") for field in fields):
                 continue
             widths[len(fields)] += 1
             count += 1
+            decimal += any(_decimal_comma(field) for field in fields)
             if count >= SAMPLE_RECORDS:
                 break
         sampled = max(sampled, count)
         if not widths:
             continue
         width = max(widths, key=lambda w: (widths[w], w))
-        if width < 2:
-            continue
-        rank = (widths[width], width, -order)
-        if best is None or rank > best[0]:
-            best = (rank, delimiter, widths[width], width)
-    if best is None:
+        if width >= 2:
+            candidates[delimiter] = (widths[width], width, 2 * decimal >= count)
+    if "," in candidates and any(found[2] for delimiter, found in candidates.items() if delimiter != ","):
+        del candidates[","]
+    if not candidates:
         return Dialect(None, "none", False, 0, sampled, 0, 0)
-    _, delimiter, score, width = best
+    delimiter = max(candidates, key=lambda d: (candidates[d][0], candidates[d][1], -DELIMITERS.index(d)))
+    score, width, _ = candidates[delimiter]
     return Dialect(delimiter, LABELS[delimiter], False, 0, sampled, score, width)
 
 
@@ -256,7 +275,8 @@ def read_native(data: bytes, event) -> CsvNative:
     columns: set[int] = set()
     widths: Counter = Counter()
     rows = fields_total = irregular_records = 0
-    for _, fields, irregular in records(text, dialect.delimiter, dialect.start):
+    tally = [0]
+    for _, fields, irregular in records(text, dialect.delimiter, dialect.start, tally=tally):
         if len(fields) > MAX_COLUMNS:
             raise CsvError("csv_limit", limit="columns")
         if not any(field.strip(" \t\r\n") for field in fields):
@@ -299,7 +319,7 @@ def read_native(data: bytes, event) -> CsvNative:
     if items and items[0][0] == "S":
         items = items[1:]
     items.append(("O", 1))
-    event(9, "CSV_PARSED", records=rows, rows=rows, columns=len(columns), cells=ctx.counts["cells"],
+    event(9, "CSV_PARSED", records=tally[0], rows=rows, columns=len(columns), cells=ctx.counts["cells"],
           ragged_rows=ctx.counts["ragged_rows"], quote_irregular=irregular_records, form=content.form)
     placed = Placement(ctx, items, 0).run()
     ctx.counts["rows_omitted"] = placed.rows_omitted
