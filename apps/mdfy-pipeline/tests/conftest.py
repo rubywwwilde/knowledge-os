@@ -1,10 +1,16 @@
-"""A session-wide collector: every trace line a test emits in-process must be known to the host."""
+"""Shared fixtures: the host-vocabulary collector every in-process trace line must pass, the invented
+pictures of SPEC-014 and a loopback page-model stub."""
 
+import json
 import logging
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+import image_fixtures
 from host_vocabulary import EVENT, check_line, load, reasons_of
+from memory_os.model_roles import ModelRoles, Role
 
 
 class Collector(logging.Handler):
@@ -43,3 +49,64 @@ def host_vocabulary_collector():
         "tests/fixtures/host_vocabulary.json and the host's sets, or stop emitting them):\n"
         + "\n".join(map(str, unique[:40]))
     )
+
+
+@pytest.fixture(scope="session")
+def pictures(tmp_path_factory):
+    root = tmp_path_factory.mktemp("pictures")
+    expect = image_fixtures.build(root)
+    return root, expect
+
+
+class Stub:
+    """A loopback Chat Completions server that counts requests and answers through a callable."""
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.requests = []
+        stub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                stub.requests.append(body)
+                content, status = stub.answer(body)
+                data = json.dumps({"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.endpoint = f"http://127.0.0.1:{self.server.server_port}/v1"
+
+    def roles(self, **restrictions):
+        return ModelRoles(page_role=Role("stub-model", self.endpoint, ""), **restrictions)
+
+    def close(self):
+        self.server.shutdown()
+
+
+def reading(text, claims=()):
+    return json.dumps({"text": text, "claims": list(claims), "credits": []}), 200
+
+
+def is_description(body):
+    return body["messages"][1]["content"][0]["text"].startswith("Describe only")
+
+
+@pytest.fixture
+def stub():
+    made = []
+
+    def make(answer):
+        made.append(Stub(answer))
+        return made[-1]
+
+    yield make
+    for item in made:
+        item.close()
