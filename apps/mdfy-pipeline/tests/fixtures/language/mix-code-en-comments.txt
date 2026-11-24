@@ -1,0 +1,47 @@
+import csv
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Reading:
+    sensor_id: str
+    timestamp: int
+    value: float
+
+
+def load_readings(path: Path) -> list[Reading]:
+    # Skip the header row and any blank lines.
+    readings = []
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.reader(handle)
+        next(reader, None)
+        for row in reader:
+            if not row:
+                continue
+            sensor_id, timestamp, value = row
+            readings.append(Reading(sensor_id, int(timestamp), float(value)))
+    return readings
+
+
+def average_by_sensor(readings: list[Reading]) -> dict[str, float]:
+    totals: dict[str, float] = {}
+    counts: dict[str, int] = {}
+    for reading in readings:
+        totals[reading.sensor_id] = totals.get(reading.sensor_id, 0.0) + reading.value
+        counts[reading.sensor_id] = counts.get(reading.sensor_id, 0) + 1
+    # Mean per sensor, two decimal places.
+    return {
+        sensor_id: round(totals[sensor_id] / counts[sensor_id], 2)
+        for sensor_id in totals
+    }
+
+
+def main() -> None:
+    readings = load_readings(Path("readings.csv"))
+    for sensor_id, mean in sorted(average_by_sensor(readings).items()):
+        print(f"{sensor_id}\t{mean:.2f}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,48 @@
+---
+id: T-015
+title: Give format converters one contract so formats can be built side by side
+status: active
+roadmap: R-06
+spec: SPEC-013
+created: 2026-11-23
+updated: 2026-11-23
+---
+
+## Goal
+
+A new input format is its own files plus one registration on each side, the module and the host, so that standalone images and scans, DOCX and PPTX can be built at the same time in separate working copies without editing the same shared lines. The kinds that work today keep their behaviour byte for byte.
+
+## Acceptance criteria
+
+- [ ] AC-1
+- [ ] AC-2
+- [ ] AC-3
+- [ ] AC-4
+- [ ] AC-5
+- [ ] AC-6
+- [ ] AC-7
+
+## Evidence
+
+### Reconnaissance (read-only agent, Sonnet, 2026-11-23; nothing run)
+
+A registry of two functions exists in the module (`routes.py`, `FormatRoute`) and only PDF and text use it; speech is wired by branches on its kind in about eight shared places. A new format today edits about five host files and seven shared module files: the format is decided in three places (the host's suffix test, the host's queue admission, the module's signature or hint), and the result header and the stage reasons are closed sets on both sides. A DOCX or PPTX note cannot take the native text description path unchanged, because description re-reads the source as UTF-8 text and compares the note with that reading. Of the PDF page reading, the prompt, the answer schema, the evidence validator, the call budgets and the egress binding can serve a standalone image; rendering a page picture is tied to PDF pages, and the lockfile holds no image decoder. The donor has a converter protocol with one list of converters and readers for DOCX, images (through a system text recognizer of one operating system), HTML, CSV and calendar files; none for PPTX or video frames. The agent's statements are measured by reading unless marked inferred; its full map with file and line references is kept outside the repository with the other working evidence.
+
+## Work log
+
+- 2026-11-23 · Orchestrator. The owner asked to run format converters in parallel teams apart from the work on enrichment quality, and set the order of the first formats (owner request Q-013): standalone images and scans, then DOCX and PPTX. Reconnaissance first, as above. An Architect (Opus) writes the contract before any format is started; the format work starts in separate working copies once the current work is committed, which is the owner's separate word.
+- 2026-11-23 · Architect (Opus). Wrote SPEC-013 (draft) and DEC-013 from the code at the code before this change plus the working tree. The spec covers the module record, the host table, the default re-verification by digest, the shared visual reading, five migration slices behind goldens and the merge rule. It replaces the three provisional criteria with AC-1 to AC-7. Where the code differs from the reconnaissance, the spec follows the code: re-verification differs per kind; the host's header schema ignores extra keys; the trace filter drops the whole line; speech's intake is a lane. Next: one independent reading by a Verifier; then the Orchestrator puts the host maintainer's question to the owner before slice 5.
+- 2026-11-23 · Architect (Opus). Answered the Verifier's 13 findings in SPEC-013 (still draft). The shape changed in three places, and DEC-013 was corrected in place:
+  - every format re-derives its eligible text before description, instead of re-hashing and trusting stored spans;
+  - container formats are admitted by suffix hint plus their own inspection, not by a byte signature;
+  - AC-4 now merges two probe formats built in separate copies.
+
+  The spec now also names a replay provider and a per-format trace sample, and starts slice 1 only after the T-012 and T-014 work is committed. Waits for the Verifier's check of the corrected lines.
+- 2026-11-23 · Architect (Opus). Answered Findings 14–17 in SPEC-013 (still draft). Re-verification is now a declared binding: `rederive` for PDF, text and new formats; `stored_reading` for speech. Each kind keeps its mismatch reason. Extra span keys are declared, and `reverify` returns the model-reading ranges. DEC-013 was corrected in place to match.
+- 2026-11-23 · Orchestrator. [SPEC-013](../../docs/specs/SPEC-013-one-registration-per-format.md) is `ready` with [DEC-013](../../docs/decisions/DEC-013-a-format-is-a-registration.md): written by an Architect (Opus), read by a separate Verifier (Opus) in three passes, corrected by 17 findings, 8 of them blocking. What the readings changed: the default check before description (a format declares how its eligible text is bound to the source version — re-derived from the file, or a stored local reading checked against the note's digests, as speech does); container formats are admitted by suffix and their own inspection, not by a byte signature; unchanged behaviour is proven with a replay of recorded model answers on fictional fixtures; acceptance merges two probe formats built in two working copies; every format brings sample log lines under the guard the speech guide introduced. One wording note is left for the Implementer (text stores no spans, so "reproduce the stored body and spans" means the note for text). The first slice starts only after the work of T-012 and T-014 is committed, because the migration rewrites the same shared files and its reference results are taken from that commit. The question for the host maintainer is owner request Q-014; it blocks only the last slice.
+- 2026-11-23 · Orchestrator (formats session). The owner asked in conversation (translated) that this session "take on finishing the remaining formats while the other session works on enriching the Markdown we already get". The contract slices still wait for the commit of T-012/T-014, so the three formats of Q-013 start now as their own tasks (T-017 images and scans, T-018 DOCX, T-019 PPTX), each built as new files only and registered once slices 2–4 land. Three Architects (Opus) write their specifications in parallel; the images specification owns the shared picture input (decoding and limits) that DOCX and PPTX reuse for embedded pictures, and a temporary adapter over the PDF page reading until slice 4. The next free specification, decision and owner-request numbers were split with the enrichment session so that the two sessions do not collide.
+- 2026-11-23 · Orchestrator (formats session). The reading of the DOCX specification found two gaps in this contract that every non-text format will hit in its watched-folder stage; they are amendments to SPEC-013 for its Architect before slice 3, not format work: (1) the v3 writer's evidence shape (`text_guide._Evidence`) and the offline reader's `kind: text` check (`scenarios/compact_note_reader.py`) accept only text's two-span layout and must accept any registered kind's eligible spans; (2) the format record needs a field naming which of its reasons the worker records as `unsupported` rather than `failed` (today only two reasons, `door_steps.py:131-134`). A further limit seen in the images reading: `authorized_text_role` refuses every non-PDF kind while the allowed-pages list is set (`model_roles.py:182`), which the record's `egress_unit` change in this contract resolves.
+- 2026-11-23 · Orchestrator (formats session). The reading of the PPTX specification adds two more contract amendments for slice 3: (3) a format declares its unit starts (a slide heading) as fragment-start candidates, because `section_windows.py:157-167` accepts a block only when its eligible text starts at the line start, so no slide heading becomes a fragment start today; (4) the conversion summary key is the format's own, because the host's closed check of the PDF `pages` summary would refuse or drop another format's summary under that name.
+- 2026-11-24 · Orchestrator (formats session). By agreement with the main-tree Orchestrator, the formats session builds the `describe` request (T-024, accepted) and slices 1–4, and slice 5 after the owner's Q-014 answer, each on top of the published code that carries T-032. Before slice 1, from SPEC-021 ("How this fits SPEC-013"): AC-2 and AC-3 examples are recorded on a tree with T-032 (new host events, removed offer/admission events, the reply field `previous_note`); SPEC-013's line references into `PipelineQueue.ts`, `PipelineProcess.ts`, `door.py`, `door_store.py` and `door_steps.py` are corrected in place, and the PDF signature is now read by the dispatcher, not at admission; slice 5 assembles its closed sets from the shared sets as T-032 extends them, and `tests/fixtures/host_vocabulary.json`'s test reads the assembled sets. No code edits to those host and door files until that code is published.
+- 2026-11-24 · Orchestrator (formats session). Taken into the slices at the main-tree Orchestrator's request (the owner's direction that the app shows a folder's files, their stages and the queue): a placed file the host filters out today (not text, not media, no `%PDF-` prefix) never reaches the service, so it has no item and no status, only `PREFIX_SKIPPED` in the host log. Slice 5's host table changes this so that such a file reaches the service and gets an item with a stable "not supported" outcome a status screen can show; SPEC-013 is amended for it before slice 5 is built.
+- 2026-11-24 · Orchestrator (formats session). Agreed shape of that item with the main-tree Orchestrator (T-040's status contract reads it): a final item whose convert stage is `skipped` (not `failed`), with the result reason `unsupported_source` (today a trace-only name in `tests/fixtures/host_vocabulary.json`, promoted to a result reason) and no describe stage. A different shape from the Architect is put to the other Orchestrator before the amendment is ready.

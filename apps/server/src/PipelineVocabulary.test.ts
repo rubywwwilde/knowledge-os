@@ -1,0 +1,102 @@
+import { readFileSync } from "node:fs"
+import { describe, expect, it } from "vitest"
+import { pipelineStderr } from "./PipelineProcess.ts"
+import { PipelineFailure, serviceReason } from "./PipelineResult.ts"
+
+// The vocabulary the module shares with the host (SPEC-021, F): `tests/fixtures/host_vocabulary.json` of the
+// module is read by the module's own collectors and here. Every listed key must be relayed with a sample value
+// of its form; every listed reason must be accepted.
+const vocabulary = JSON.parse(readFileSync(
+  new URL("../../mdfy-pipeline/tests/fixtures/host_vocabulary.json", import.meta.url), "utf8"
+)) as {
+  forms: Record<string, { pattern: string; sample: string }>
+  keys: Record<string, string>
+  reasons: Array<string>
+  trace_only_reasons: Array<string>
+}
+
+const token = "a".repeat(64)
+const stamp = "2026-11-24 00:00:00,000"
+const operation = "0192f5a47a2b7c3d8e9f0a1b2c3d4e5f"
+
+const relay = (facts: string, models: ReadonlyArray<string> = []) => {
+  const relayed: Array<{ fields: Record<string, unknown> }> = []
+  const dropped: Array<Record<string, unknown>> = []
+  pipelineStderr(token, (_fn, block, fields) => {
+    if (block === "RELAY_DROPPED") dropped.push(fields)
+    else relayed.push({ fields })
+  }, new Set(models))(Buffer.from(`${stamp} [IMP:8][fn][SOME_BLOCK] ${facts}\n`))
+  return { relayed, dropped }
+}
+
+const asText = (value: unknown) => value === null ? "None" : typeof value === "boolean" ? (value ? "True" : "False") : String(value)
+
+describe("the module's vocabulary of trace keys", () => {
+  it("lists keys with forms that exist, and samples that fit them", () => {
+    expect(Object.keys(vocabulary.keys).length).toBeGreaterThan(200)
+    for (const form of new Set(Object.values(vocabulary.keys))) expect(vocabulary.forms[form], form).toBeDefined()
+    for (const [name, { pattern, sample }] of Object.entries(vocabulary.forms)) {
+      expect(new RegExp(`^(?:${pattern})$`).test(sample), name).toBe(true)
+    }
+  })
+
+  it("relays every listed key with a sample value of its form", () => {
+    for (const [key, form] of Object.entries(vocabulary.keys)) {
+      const sample = vocabulary.forms[form]!.sample
+      const facts = key === "operation_id" || key === "operation" ? `${key}=${operation}` : `operation_id=${operation} ${key}=${sample}`
+      const { relayed, dropped } = relay(facts, key === "model" ? [sample] : [])
+      expect(dropped, key).toEqual([])
+      expect(relayed, key).toHaveLength(1)
+      const got = relayed[0]!.fields[key]
+      expect(asText(got), key).toBe(key === "operation_id" || key === "operation" ? operation : sample)
+    }
+  })
+
+  it("drops a line whole for a value outside its key's form, and counts it", () => {
+    for (const [key, form] of Object.entries(vocabulary.keys)) {
+      if (key === "operation_id" || key === "operation" || form === "model") continue
+      const { relayed, dropped } = relay(`operation_id=${operation} ${key}=not.a.value!`)
+      expect(relayed, key).toEqual([])
+      expect(dropped, key).toEqual([{ dropped_lines: 1, block: "SOME_BLOCK" }])
+    }
+  })
+
+  it("drops a line with a key that is not listed, counts it, and does not name the key", () => {
+    const { relayed, dropped } = relay(`operation_id=${operation} count=3 not_in_the_vocabulary=1`)
+    expect(relayed).toEqual([])
+    expect(dropped).toEqual([{ dropped_lines: 1, block: "SOME_BLOCK" }])
+    expect(JSON.stringify(dropped)).not.toContain("not_in_the_vocabulary")
+  })
+
+  it("relays TEXT_NORMALIZED with the two counters the module emits", () => {
+    const { relayed, dropped } = relay(
+      `operation_id=${operation} sha256=${"0123456789abcdef".repeat(4)} reader=utf8 raw_bytes=24 body_bytes=24 local_bytes=0 frontmatter_unclosed=0`
+    )
+    expect(dropped).toEqual([])
+    expect(relayed[0]!.fields).toMatchObject({ raw_bytes: 24, frontmatter_unclosed: 0 })
+  })
+})
+
+describe("the module's failure reasons", () => {
+  it("accepts every listed reason and keeps its name", () => {
+    expect(vocabulary.reasons.length).toBeGreaterThan(70)
+    for (const reason of vocabulary.reasons) expect(serviceReason(reason), reason).toBe(reason)
+  })
+
+  it("names the reasons that SPEC-021 added to the host's set", () => {
+    for (const reason of [
+      "invalid_model_config", "invalid_language", "step_not_supported", "epoch_not_final", "base_unavailable",
+      "attempts_exhausted", "model_request_invalid"
+    ]) {
+      expect(vocabulary.reasons).toContain(reason)
+    }
+  })
+
+  it("turns a reason that is not listed into invalid_response, and leaves the trace-only ones out of the set", () => {
+    expect(() => serviceReason("a_reason_nobody_listed")).toThrow(PipelineFailure)
+    for (const reason of vocabulary.trace_only_reasons) {
+      expect(vocabulary.reasons).not.toContain(reason)
+      expect(() => serviceReason(reason), reason).toThrow()
+    }
+  })
+})

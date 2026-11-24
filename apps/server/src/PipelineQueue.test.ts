@@ -1,0 +1,723 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { subscribe, unsubscribe } from "node:diagnostics_channel"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { ClientResult, PipelineClientContext, Prepared } from "./PipelineClient.ts"
+import { intakeLimit, limits, makePipelineQueue, type PipelineClientLike, type Registration } from "./PipelineQueue.ts"
+import type { Snapshot } from "./PipelineResult.ts"
+
+// A clock and timers the test moves by hand, so that minutes pass in no time.
+class Time {
+  now = 0
+  #timers: Array<{ at: number; run: () => void; live: boolean }> = []
+  readonly clock = () => this.now
+  readonly timer = (run: () => void, ms: number) => {
+    const entry = { at: this.now + ms, run, live: true }
+    this.#timers.push(entry)
+    return () => { entry.live = false }
+  }
+  sleep(ms: number) {
+    return new Promise<void>((resolve) => { this.timer(resolve, ms) })
+  }
+  async settle() {
+    for (let turn = 0; turn < 30; turn++) await Promise.resolve()
+  }
+  async advance(ms: number) {
+    const end = this.now + ms
+    await this.settle()
+    while (true) {
+      const next = this.#timers.filter((entry) => entry.live && entry.at <= end).sort((a, b) => a.at - b.at)[0]
+      if (next === undefined) break
+      next.live = false
+      this.now = Math.max(this.now, next.at)
+      next.run()
+      await this.settle()
+    }
+    this.now = end
+    await this.settle()
+  }
+}
+
+const hex = (n: number) => n.toString(16).padStart(64, "0")
+const contentOf = (n: number) => `sha256:${hex(n)}`
+const registration = (n: number, extra: Partial<Registration> = {}): Registration => ({
+  fileId: `file-${n}`, run: "run", contentId: contentOf(n), textCandidate: true, ...extra
+})
+
+const ok = (digest: string): ClientResult => ({
+  ok: true, digest, itemId: "item", epoch: 0, unit: "unit", markdownSha256: "m", bodySha256: "b",
+  describe: { state: "skipped", reason: "model_not_configured" }, convert: { state: "done" }, markdown: "x"
+} as unknown as ClientResult)
+
+// The trace lines as written; a test parses only the blocks it asks for (a hundred thousand lines are written by one).
+let lines: Array<string> = []
+let spy: ReturnType<typeof vi.spyOn>
+const blocks = (block: string) =>
+  lines.filter((line) => line.includes(`"block":"${block}"`)).map((line) => JSON.parse(line) as Record<string, unknown>)
+
+beforeEach(() => {
+  lines = []
+  spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+    for (const line of String(chunk).split("\n")) if (line !== "") lines.push(line)
+    return true
+  })
+})
+afterEach(() => spy.mockRestore())
+
+/** A service stand-in: what it answers to a submission, and how an observation of it goes. */
+const fakeClient = (time: Time, script: {
+  submit?: (path: string, ctx: PipelineClientContext, calls: number) => Prepared | Promise<Prepared>
+  observation?: (ctx: PipelineClientContext) => Promise<ClientResult>
+}) => {
+  const submits: Array<{ digest: string; at: number }> = []
+  let inFlight = 0
+  let peak = 0
+  const calls = new Map<string, number>()
+  const client: { -readonly [K in keyof PipelineClientLike]: PipelineClientLike[K] } = {
+    submit: async (_path, ctx) => {
+      submits.push({ digest: ctx.digest, at: time.now })
+      const count = (calls.get(ctx.digest) ?? 0) + 1
+      calls.set(ctx.digest, count)
+      inFlight += 1
+      peak = Math.max(peak, inFlight)
+      try {
+        await time.sleep(10)
+        if (script.submit) return await script.submit(_path, ctx, count)
+        return Object.assign(() => (script.observation ?? (async () => ok(ctx.digest)))(ctx), {})
+      } finally {
+        inFlight -= 1
+      }
+    },
+    again: async () => { throw new Error("not used") },
+    recover: async () => { throw new Error("not used") },
+    lookup: async () => undefined,
+    observeFrom: async (ctx) => Object.assign(() => (script.observation ?? (async () => ok(ctx.digest)))(ctx), {})
+  }
+  return { client, submits, peak: () => peak }
+}
+
+const outcomesOf = () => {
+  const seen: Array<{ operationId: string; result: ClientResult }> = []
+  const listener = (message: unknown) => seen.push(message as { operationId: string; result: ClientResult })
+  subscribe("knowledge-os.pipeline.result", listener)
+  return { seen, stop: () => unsubscribe("knowledge-os.pipeline.result", listener) }
+}
+
+const connect = { origin: "http://127.0.0.1:1", token: "t" }
+
+describe("PipelineQueue hand-off", () => {
+  it("takes 40 versions in memory at once and submits them with at most 4 in flight, in order", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    for (let n = 1; n <= 40; n++) queue.enqueue(registration(n))
+    // Enqueueing is synchronous: all 40 are held, none submitted, no worker yet.
+    expect(blocks("HANDOFF_ENQUEUED")).toHaveLength(40)
+    expect(fake.submits).toHaveLength(0)
+    queue.ready(connect)
+    await time.advance(1)
+    expect(fake.submits).toHaveLength(4)
+    await time.advance(2_000)
+    expect(fake.submits).toHaveLength(40)
+    expect(fake.peak()).toBeLessThanOrEqual(4)
+    expect(fake.submits.map((entry) => entry.digest)).toEqual(Array.from({ length: 40 }, (_, n) => hex(n + 1)))
+    expect(blocks("OUTCOME")).toHaveLength(40)
+    expect(blocks("ADMISSION_SUSPENDED")).toHaveLength(0)
+    expect(lines.join("\n")).not.toMatch(/watch_interrupted|admission_timeout|queue_busy/)
+  })
+
+  it("submits every version before the first conversion ends and ends them all ok, with no deadline, when each takes 5 minutes", async () => {
+    const time = new Time()
+    // The service converts one version at a time, five minutes each; the observation limit runs from the start of its work.
+    let serviceFree = 0
+    const fake = fakeClient(time, {
+      observation: async (ctx) => {
+        const start = Math.max(time.now, serviceFree)
+        serviceFree = start + 5 * 60_000
+        await time.sleep(start - time.now)
+        ctx.markWorkStarted?.()
+        await time.sleep(5 * 60_000)
+        if (time.now >= ctx.deadline) return { ok: false, digest: ctx.digest, reason: "deadline", retryable: true }
+        return ok(ctx.digest)
+      }
+    })
+    const queue = makePipelineQueue(() => "/fictional/blob", true, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    for (let n = 1; n <= 20; n++) queue.enqueue(registration(n))
+    await time.advance(5_000)
+    expect(fake.submits).toHaveLength(20)
+    expect(blocks("OUTCOME")).toHaveLength(0)
+    expect(fake.peak()).toBeLessThanOrEqual(4)
+    await time.advance(21 * 5 * 60_000)
+    const done = blocks("OUTCOME")
+    expect(done).toHaveLength(20)
+    expect(done.every((record) => record.ok === true)).toBe(true)
+    expect(blocks("LIMIT_STARTED")).toHaveLength(20)
+    expect(blocks("LIMIT_STARTED").every((record) => record.limit_ms === limits.model)).toBe(true)
+  })
+
+  it("ends a version whose work started longer ago than its lane's limit with the reason deadline", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {
+      observation: async (ctx) => {
+        ctx.markWorkStarted?.()
+        expect(ctx.deadline).toBe(time.now + limits.plain)
+        await time.sleep(limits.plain + 1_000)
+        return time.now >= ctx.deadline ? { ok: false, digest: ctx.digest, reason: "deadline", retryable: true } : ok(ctx.digest)
+      }
+    })
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    queue.enqueue(registration(1))
+    await time.advance(limits.plain + 5_000)
+    expect(blocks("OUTCOME").map((record) => [record.ok, record.reason])).toEqual([[false, "deadline"]])
+  })
+
+  it("has no limit while the version waits in the service, and gives each lane its own", async () => {
+    const time = new Time()
+    const seen: Array<{ deadline: number }> = []
+    const fake = fakeClient(time, {
+      observation: async (ctx) => {
+        seen.push({ deadline: ctx.deadline })
+        ctx.markWorkStarted?.()
+        seen.push({ deadline: ctx.deadline - time.now })
+        return ok(ctx.digest)
+      }
+    })
+    const queue = makePipelineQueue(() => "/fictional/blob", true, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    queue.enqueue(registration(1))
+    queue.enqueue(registration(2, { mediaCandidate: true, textCandidate: false }))
+    await time.advance(100)
+    expect(seen.map((entry) => entry.deadline)).toEqual([Infinity, limits.model, Infinity, limits.media])
+  })
+
+  it("retries a retryable refusal after 1 s and then 2 s, and ends a refusal that is not retryable at once", async () => {
+    const time = new Time()
+    const refused = (reason: string) => Object.assign(async () => ok("x"), {
+      refused: { ok: false, digest: "x", reason, retryable: true } as const
+    })
+    const fake = fakeClient(time, {
+      submit: (_path, ctx, count) => ctx.digest === hex(1)
+        ? (count <= 2 ? refused("queue_full") : Object.assign(async () => ok(ctx.digest), {}))
+        : Object.assign(async () => ok(ctx.digest), { refused: { ok: false as const, digest: ctx.digest, reason: "source_digest_mismatch" } })
+    })
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    queue.enqueue(registration(1))
+    queue.enqueue(registration(2))
+    await time.advance(10_000)
+    const first = fake.submits.filter((entry) => entry.digest === hex(1)).map((entry) => entry.at)
+    // Each attempt takes the fake service 10 ms to answer: the waits are 1 s and 2 s after the answers.
+    expect(first.map((at) => at - first[0]!)).toEqual([0, 1_010, 3_020])
+    expect(blocks("SUBMIT_RETRY_SCHEDULED").map((record) => record.delay_ms)).toEqual([1_000, 2_000])
+    const outcomes = blocks("OUTCOME")
+    expect(outcomes.map((record) => [record.digest, record.ok, record.reason])).toEqual([
+      [hex(2), false, "source_digest_mismatch"], [hex(1), true, undefined]
+    ])
+    expect(fake.submits.filter((entry) => entry.digest === hex(2))).toHaveLength(1)
+  })
+
+  it("doubles the wait up to 30 s", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {
+      submit: () => Object.assign(async () => ok("x"), { refused: { ok: false as const, digest: "x", reason: "transport_failed", retryable: true } })
+    })
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    queue.enqueue(registration(1))
+    await time.advance(200_000)
+    expect(blocks("SUBMIT_RETRY_SCHEDULED").map((record) => record.delay_ms).slice(0, 8))
+      .toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000])
+  })
+
+  it("gives two entries for one digest one submission and two outcomes with the same result", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    const published = outcomesOf()
+    try {
+      queue.ready(connect)
+      queue.enqueue(registration(1))
+      queue.enqueue(registration(1, { fileId: "another-file" }))
+      await time.advance(1_000)
+      expect(fake.submits).toHaveLength(1)
+      expect(blocks("LINKED")).toHaveLength(1)
+      const outcomes = blocks("OUTCOME")
+      expect(outcomes).toHaveLength(2)
+      expect(new Set(outcomes.map((record) => record.operation_id)).size).toBe(2)
+      expect(published.seen).toHaveLength(2)
+      expect(published.seen[0]!.result).toBe(published.seen[1]!.result)
+    } finally {
+      published.stop()
+    }
+  })
+
+  it("holds an entry for a PDF placement until the dispatcher has read the blob's prefix, and ends a non-PDF with not_pdf", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "pipeline-queue-"))
+    try {
+      writeFileSync(join(folder, "a"), "not a pdf at all")
+      writeFileSync(join(folder, "b"), "%PDF-1.7 fictional")
+      const time = new Time()
+      const fake = fakeClient(time, {})
+      const paths: Record<string, string> = { [contentOf(1)]: join(folder, "a"), [contentOf(2)]: join(folder, "b") }
+      const queue = makePipelineQueue((id) => paths[id], false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+      queue.ready(connect)
+      queue.enqueue(registration(1, { textCandidate: false }))
+      queue.enqueue(registration(2, { textCandidate: false }))
+      // The pass itself read no blob: the dispatcher did (real file reads), and ended the first at once.
+      await vi.waitFor(async () => {
+        await time.advance(10)
+        expect(blocks("OUTCOME").map((record) => [record.digest, record.reason])).toContainEqual([hex(1), "not_pdf"])
+        expect(fake.submits).toHaveLength(1)
+      })
+      expect(fake.submits.map((entry) => entry.digest)).toEqual([hex(2)])
+      expect(blocks("PREFIX_SKIPPED")).toHaveLength(1)
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
+
+  it("keeps 100,000 entries, drops the rest with a count, and asks for a reconciliation when the intake has drained", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    let asked = 0
+    const queue = makePipelineQueue(() => "/fictional/blob", false, {
+      clock: time.clock, timer: time.timer, makeClient: () => fake.client, reconcile: () => { asked += 1 }
+    })
+    for (let n = 1; n <= intakeLimit + 3; n++) queue.enqueue(registration(n))
+    expect(blocks("OUTCOME")).toHaveLength(0)
+    const overflow = blocks("HANDOFF_OVERFLOW")
+    expect(overflow).toHaveLength(3)
+    expect(overflow[0]).toMatchObject({ intake: intakeLimit, limit: intakeLimit, importance: 10 })
+    expect(asked).toBe(0)
+    queue.ready(connect)
+    await time.advance(1)
+    expect(asked).toBe(0)
+    await time.advance(500_000)
+    expect(asked).toBe(1)
+    expect(fake.submits).toHaveLength(intakeLimit)
+  }, 240_000)
+
+  it("refuses an explicit request only with digest_busy, never queue_busy", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    fake.client.again = async (ctx) => Object.assign(() => Promise.resolve(ok(ctx.digest)), {})
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    for (let n = 1; n <= 40; n++) queue.enqueue(registration(n))
+    const busy = await queue.again(contentOf(5))
+    expect(busy).toMatchObject({ ok: false, reason: "digest_busy", retryable: true })
+    const other = queue.again(contentOf(500))
+    queue.ready(connect)
+    await time.advance(5_000)
+    expect(await other).toMatchObject({ ok: true })
+  })
+})
+
+describe("PipelineQueue worker lifecycle", () => {
+  it("suspends observations when the worker exits, keeps the intake, and submits it to the next worker", async () => {
+    const time = new Time()
+    const generations: Array<number> = []
+    let current = 0
+    const waiters: Array<() => void> = []
+    const fake = fakeClient(time, {
+      observation: async (ctx) => {
+        generations.push(current)
+        // Never ends by itself: the worker is killed.
+        await new Promise<void>((_, reject) => ctx.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }))
+        waiters.push(() => undefined)
+        return ok(ctx.digest)
+      }
+    })
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    for (let n = 1; n <= 8; n++) queue.enqueue(registration(n))
+    await time.advance(1_000)
+    expect(blocks("OBSERVATION_STARTED")).toHaveLength(4)
+    expect(fake.submits).toHaveLength(8)
+    current = 1
+    queue.exited("child_exited")
+    await time.advance(1)
+    expect(blocks("OBSERVATION_SUSPENDED")).toHaveLength(8)
+    expect(blocks("OBSERVATION_SUSPENDED")[0]).toMatchObject({ reason: "child_exited" })
+    expect(blocks("OUTCOME")).toHaveLength(0)
+    // New entries added while no worker runs stay in the intake.
+    queue.enqueue(registration(9))
+    queue.enqueue(registration(10))
+    await time.advance(5_000)
+    expect(fake.submits).toHaveLength(8)
+    queue.ready(connect)
+    await time.advance(1_000)
+    expect(fake.submits.slice(8).map((entry) => entry.digest)).toEqual([hex(9), hex(10)])
+    expect(blocks("CHILD_UNAVAILABLE")).toHaveLength(1)
+  })
+
+  it("keeps entries across three exits and submits them each time the worker is ready", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.enqueue(registration(1))
+    for (let round = 0; round < 3; round++) {
+      queue.exited("child_exited")
+      queue.enqueue(registration(10 + round))
+    }
+    expect(fake.submits).toHaveLength(0)
+    queue.ready(connect)
+    await time.advance(1_000)
+    expect(fake.submits.map((entry) => entry.digest)).toEqual([hex(1), hex(10), hex(11), hex(12)])
+    expect(blocks("OUTCOME")).toHaveLength(4)
+  })
+
+  it("resubmits a submission that was in flight when the worker went away", async () => {
+    const time = new Time()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    let first = true
+    const fake = fakeClient(time, {
+      submit: async (_path, ctx) => {
+        if (first) {
+          first = false
+          await held
+          return Object.assign(async () => ok(ctx.digest), { refused: { ok: false as const, digest: ctx.digest, reason: "transport_failed", retryable: true } })
+        }
+        return Object.assign(async () => ok(ctx.digest), {})
+      }
+    })
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    queue.enqueue(registration(1))
+    await time.advance(100)
+    queue.exited("child_exited")
+    release()
+    await time.advance(100)
+    expect(blocks("OUTCOME")).toHaveLength(0)
+    queue.ready(connect)
+    await time.advance(1_000)
+    expect(fake.submits).toHaveLength(2)
+    expect(blocks("OUTCOME")).toHaveLength(1)
+  })
+
+  it("stops on host shutdown without an outcome for the versions it held, and answers an explicit request", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.enqueue(registration(1))
+    const waiting = queue.again(contentOf(2))
+    queue.close("host_shutdown")
+    expect(await waiting).toMatchObject({ ok: false, reason: "host_shutdown", retryable: true })
+    expect(blocks("INTAKE_STOPPED")).toHaveLength(1)
+    queue.enqueue(registration(3))
+    expect(blocks("HANDOFF_ENQUEUED")).toHaveLength(1)
+    expect(blocks("OFFER_REJECTED").map((record) => record.reason)).toEqual(["host_shutdown"])
+    expect(fake.submits).toHaveLength(0)
+  })
+})
+
+describe("PipelineQueue reconciliation", () => {
+  const snapshot = (over: Partial<Snapshot>): Snapshot => ({
+    sha256: hex(0), item_id: "00000000-0000-7000-8000-000000000001", epoch: 0, kind: "text", final: true, state: "done",
+    stage: "describe", reason: "described", stages: { convert: { state: "done" }, describe: { state: "done" } }, note: null, ...over
+  } as unknown as Snapshot)
+
+  it("looks every current version up first and submits, observes or counts it", async () => {
+    const time = new Time()
+    const looked: Array<string> = []
+    const states: Record<string, Snapshot | undefined> = {
+      [hex(1)]: undefined,
+      [hex(2)]: snapshot({ kind: "unknown", final: true }),
+      [hex(3)]: snapshot({ final: false }),
+      [hex(4)]: snapshot({ final: true }),
+      [hex(5)]: undefined
+    }
+    const fake = fakeClient(time, {})
+    fake.client.lookup = async (ctx) => {
+      looked.push(ctx.digest)
+      return states[ctx.digest]
+    }
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    const observedFrom: Array<string> = []
+    const original = fake.client.observeFrom
+    fake.client.observeFrom = (ctx, from) => { observedFrom.push(ctx.digest); return original(ctx, from) }
+    const regs = [
+      registration(1), registration(2), registration(3), registration(4), registration(4, { fileId: "copy" }),
+      registration(5, { mediaCandidate: true, textCandidate: false })
+    ]
+    const summary = await queue.reconcile([...regs, { ...registration(6), textCandidate: false, mediaCandidate: false }], new AbortController().signal)
+    // The sixth is a placement of no accepted kind: its blob has no PDF prefix (the path is not readable).
+    expect(summary).toEqual({ versions: 5, final: 1, observed: 1, submitted: 3, lookup_failed: 0, reported: 0, skipped: 1 })
+    expect(looked.sort()).toEqual([hex(1), hex(2), hex(3), hex(4), hex(5)])
+    await time.advance(2_000)
+    // Observed from its lookup, not submitted; the other three were submitted (media with its own lane).
+    expect(observedFrom).toEqual([hex(3)])
+    expect(fake.submits.map((entry) => entry.digest).sort()).toEqual([hex(1), hex(2), hex(5)])
+    const line = blocks("RECONCILED")[0]!
+    expect(line).toMatchObject({ versions: 5, final: 1, observed: 1, submitted: 3, lookup_failed: 0, skipped: 1 })
+    expect(line.versions).toBe((line.final as number) + (line.observed as number) + (line.submitted as number) + (line.lookup_failed as number))
+    expect(typeof line.elapsed_ms).toBe("number")
+  })
+
+  it("retries a lookup that fails while the worker is ready", async () => {
+    const time = new Time()
+    let calls = 0
+    const fake = fakeClient(time, {})
+    fake.client.lookup = async () => {
+      calls += 1
+      if (calls < 3) throw new Error("down")
+      return snapshot({})
+    }
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    const done = queue.reconcile([registration(1)], new AbortController().signal)
+    await time.advance(10_000)
+    expect(await done).toMatchObject({ versions: 1, final: 1, lookup_failed: 0 })
+    expect(calls).toBe(3)
+    expect(blocks("LOOKUP_RETRY_SCHEDULED").map((record) => record.delay_ms)).toEqual([1_000, 2_000])
+  })
+
+  it("counts the lookups it could not finish when the worker goes away", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    fake.client.lookup = async () => { throw new Error("down") }
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    const done = queue.reconcile([registration(1), registration(2)], new AbortController().signal)
+    await time.advance(500)
+    queue.exited("child_exited")
+    await time.advance(1)
+    expect(await done).toMatchObject({ versions: 2, final: 0, observed: 0, submitted: 0, lookup_failed: 2 })
+  })
+
+  it("does not look up a version the host is already handling", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    let looked = 0
+    fake.client.lookup = async () => { looked += 1; return undefined }
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.enqueue(registration(1))
+    queue.ready(connect)
+    const summary = await queue.reconcile([registration(1)], new AbortController().signal)
+    expect(looked).toBe(0)
+    expect(summary).toMatchObject({ versions: 1, observed: 1 })
+  })
+  it("gives a lookup that fails for another reason than transport three tries, then counts it as failed and goes on", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    let tries = 0
+    fake.client.lookup = async (ctx) => {
+      if (ctx.digest === hex(1)) {
+        tries += 1
+        throw Object.assign(new Error("undecodable"), { reason: "invalid_response" })
+      }
+      return snapshot({})
+    }
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    const done = queue.reconcile([registration(1), registration(2)], new AbortController().signal)
+    await time.advance(10_000)
+    expect(await done).toMatchObject({ versions: 2, final: 1, lookup_failed: 1 })
+    expect(tries).toBe(3)
+    expect(blocks("RECONCILED")).toHaveLength(1)
+  })
+
+  it("retries a lookup that fails by transport for as long as the worker is ready", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    let tries = 0
+    fake.client.lookup = async () => {
+      tries += 1
+      if (tries < 6) throw Object.assign(new Error("down"), { reason: "transport_failed" })
+      return snapshot({})
+    }
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    const done = queue.reconcile([registration(1)], new AbortController().signal)
+    await time.advance(120_000)
+    expect(await done).toMatchObject({ final: 1, lookup_failed: 0 })
+    expect(tries).toBe(6)
+  })
+
+  it("reports a version again when it became final after its observation ended by a transport failure", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, { observation: async (ctx) => ({ ok: false, digest: ctx.digest, reason: "transport_failed", retryable: true }) })
+    fake.client.lookup = async () => snapshot({})
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    queue.enqueue(registration(1))
+    await time.advance(2_000)
+    expect(blocks("OUTCOME").map((record) => record.ok)).toEqual([false])
+    fake.client.observeFrom = async (ctx) => Object.assign(() => Promise.resolve(ok(ctx.digest)), {})
+    await queue.reconcile([registration(1)], new AbortController().signal)
+    await time.advance(1_000)
+    expect(blocks("OUTCOME").map((record) => record.ok)).toEqual([false, true])
+    await queue.reconcile([registration(1)], new AbortController().signal)
+    await time.advance(1_000)
+    expect(blocks("OUTCOME")).toHaveLength(2)
+  })
+
+  it("gives a version taken by the hand-off while its lookup was out no second outcome", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    fake.client.lookup = async () => { await held; return undefined }
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    const done = queue.reconcile([registration(1)], new AbortController().signal)
+    await time.advance(10)
+    queue.enqueue(registration(1))
+    release()
+    await time.advance(1_000)
+    expect(await done).toMatchObject({ versions: 1, observed: 1, submitted: 0 })
+    expect(blocks("OUTCOME")).toHaveLength(1)
+    expect(blocks("LINKED")).toHaveLength(0)
+    expect(fake.submits).toHaveLength(1)
+  })
+
+  it("does not observe a stale snapshot of an epoch the hand-off has already reported", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    fake.client.lookup = async () => { await held; return snapshot({ final: false }) }
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    const done = queue.reconcile([registration(1)], new AbortController().signal)
+    await time.advance(10)
+    // The hand-off takes the digest and reports it while the lookup is out.
+    queue.enqueue(registration(1))
+    await time.advance(1_000)
+    expect(blocks("OUTCOME")).toHaveLength(1)
+    release()
+    await time.advance(1_000)
+    expect(await done).toMatchObject({ versions: 1 })
+    expect(blocks("OUTCOME")).toHaveLength(1)
+    expect(blocks("OBSERVATION_STARTED").map((record) => record.via)).toEqual(["submit"])
+  })
+
+  it("logs a lookup cancelled by the worker's exit as a cancellation, not as giving up", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    let tries = 0
+    fake.client.lookup = async () => {
+      tries += 1
+      if (tries === 3) queue.exited("child_exited")
+      throw Object.assign(new Error("undecodable"), { reason: "invalid_response" })
+    }
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    const done = queue.reconcile([registration(1)], new AbortController().signal)
+    await time.advance(10_000)
+    expect(await done).toMatchObject({ versions: 1, lookup_failed: 1 })
+    expect(blocks("LOOKUP_GAVE_UP")).toHaveLength(0)
+    expect(blocks("LOOKUP_CANCELLED")).toHaveLength(1)
+  })
+
+  it("lets a settled version's report go ahead of observations that wait for the service", async () => {
+    const time = new Time()
+    const finish: Array<() => void> = []
+    const fake = fakeClient(time, {
+      observation: (ctx) => new Promise<ClientResult>((resolve) => { finish.push(() => resolve(ok(ctx.digest))) })
+    })
+    const waiting = snapshot({ final: false })
+    const settledLate = snapshot({
+      stages: { convert: { state: "done", at: "2026-11-24T10:00:20.000000+00:00" }, describe: { state: "skipped", at: "2026-11-24T10:00:20.000000+00:00" } }
+    } as unknown as Partial<Snapshot>)
+    fake.client.lookup = async (ctx) => (ctx.digest === hex(10) ? waiting : ctx.digest === hex(11) ? settledLate : undefined)
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready({ ...connect, startedAt: "2026-11-24T10:00:10.000000+00:00" })
+    for (let n = 1; n <= 4; n++) queue.enqueue(registration(n))
+    await time.advance(1_000)
+    expect(blocks("OBSERVATION_STARTED")).toHaveLength(4)
+    await queue.reconcile([registration(10), registration(11)], new AbortController().signal)
+    await time.advance(1_000)
+    expect(blocks("OBSERVATION_STARTED")).toHaveLength(4)
+    finish[0]!()
+    await time.advance(1_000)
+    // One slot freed: the settled version's report takes it, though its lookup came second.
+    expect(blocks("OBSERVATION_STARTED").at(-1)).toMatchObject({ digest: hex(11), via: "reconcile" })
+  })
+
+  describe("the report a final version is owed", () => {
+    const settled = (end: string): Snapshot => snapshot({
+      stages: { convert: { state: "done", at: end }, describe: { state: "skipped", reason: "model_not_configured", at: end } }
+    } as unknown as Partial<Snapshot>)
+    const started = "2026-11-24T10:00:10.000000+00:00"
+    const after = "2026-11-24T10:00:20.000000+00:00"
+    const before = "2026-11-24T10:00:05.000000+00:00"
+
+    const setup = (states: Record<string, Snapshot | undefined>) => {
+      const time = new Time()
+      const fake = fakeClient(time, {})
+      fake.client.lookup = async (ctx) => states[ctx.digest]
+      const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+      queue.ready({ ...connect, startedAt: started })
+      return { time, fake, queue }
+    }
+    const reportsOf = (digest: string) => blocks("OUTCOME").filter((record) => record.digest === digest)
+
+    it("writes one OUTCOME for a version that became final after the worker started, and says how it found it", async () => {
+      const { time, fake, queue } = setup({ [hex(1)]: settled(after) })
+      const summary = await queue.reconcile([registration(1)], new AbortController().signal)
+      await time.advance(1_000)
+      expect(summary).toMatchObject({ versions: 1, final: 1, reported: 1, submitted: 0, observed: 0 })
+      expect(reportsOf(hex(1))).toHaveLength(1)
+      expect(blocks("RECONCILE_FOUND")[0]).toMatchObject({ digest: hex(1), epoch: 0, final: true, owed: true })
+      expect(blocks("OBSERVATION_STARTED")[0]).toMatchObject({ via: "reconcile" })
+      expect(blocks("SUBMITTED")).toHaveLength(0)
+      expect(fake.submits).toHaveLength(0)
+      expect(blocks("RECONCILED")[0]).toMatchObject({ reported: 1 })
+    })
+
+    it("writes none for a version that was final before the worker started and that this process never handled", async () => {
+      const { time, queue } = setup({ [hex(2)]: settled(before) })
+      const summary = await queue.reconcile([registration(2)], new AbortController().signal)
+      await time.advance(1_000)
+      expect(summary).toMatchObject({ final: 1, reported: 0 })
+      expect(reportsOf(hex(2))).toHaveLength(0)
+      expect(blocks("RECONCILE_FOUND")[0]).toMatchObject({ final: true, owed: false })
+      expect(blocks("OBSERVATION_STARTED")).toHaveLength(0)
+    })
+
+    it("writes one for a version this process handled and has not reported, even if it was final before the start", async () => {
+      const { time, fake, queue } = setup({ [hex(3)]: settled(before) })
+      // The observation of the first run never ends by itself: the worker goes away under it.
+      const original = fake.client.submit
+      fake.client.submit = async (path, ctx, text, media) => {
+        await original(path, ctx, text, media)
+        return Object.assign(() => new Promise<ClientResult>((_, reject) => ctx.signal.addEventListener("abort", () => reject(new Error("aborted")))), {})
+      }
+      queue.enqueue(registration(3))
+      await time.advance(100)
+      queue.exited("child_exited")
+      queue.ready({ ...connect, startedAt: started })
+      // The first observation was suspended without an OUTCOME; the service has settled the version meanwhile.
+      expect(reportsOf(hex(3))).toHaveLength(0)
+      await queue.reconcile([registration(3)], new AbortController().signal)
+      await time.advance(1_000)
+      expect(blocks("RECONCILE_FOUND").at(-1)).toMatchObject({ digest: hex(3), owed: true })
+      expect(reportsOf(hex(3))).toHaveLength(1)
+    })
+
+    it("writes no second OUTCOME for the same digest and epoch when it reconciles again", async () => {
+      const { time, queue } = setup({ [hex(1)]: settled(after) })
+      await queue.reconcile([registration(1)], new AbortController().signal)
+      await time.advance(1_000)
+      await queue.reconcile([registration(1)], new AbortController().signal)
+      await time.advance(1_000)
+      expect(reportsOf(hex(1))).toHaveLength(1)
+      expect(blocks("RECONCILE_FOUND").map((record) => record.owed)).toEqual([true, false])
+    })
+
+    it("compares the later of the two stages' times", async () => {
+      const mixed = snapshot({
+        stages: { convert: { state: "done", at: before }, describe: { state: "done", at: after } }
+      } as unknown as Partial<Snapshot>)
+      const { time, queue } = setup({ [hex(4)]: mixed })
+      await queue.reconcile([registration(4)], new AbortController().signal)
+      await time.advance(1_000)
+      expect(reportsOf(hex(4))).toHaveLength(1)
+    })
+  })
+})

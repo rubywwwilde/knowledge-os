@@ -1,0 +1,3 @@
+Nightly backup of the shared folder
+
+The job starts every night at two o'clock. First it checks that the external drive is connected and has at least twenty gigabytes of free space. It then copies only the files that have changed since the last run, comparing their size and modification time. If the drive cannot be found, the job ends with an error and writes a short message to the log, without paths or file names. Restoring is a manual step: choose the date of the copy and the folder where the data should go back.

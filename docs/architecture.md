@@ -11,6 +11,7 @@ key or click → KeyEventBus → CommandBus (screen command)
 MCP tool (apps/server) ────────────→ operations
 read_file, an MCP tool ────────────→ queries, and the file's bytes ← blob store
 folder watch (apps/server) ────────→ operations, and the file's bytes → blob store
+supported watched file version ────→ pipeline client → local Python service → verified Markdown
 a file's content on its page ──────→ GET /content/<content ID> (apps/server) → blob store
 a file uploaded in the web app ────→ POST /files (apps/server) → blob store, and operations
 LiveStore → components subscribe to queries and client documents
@@ -47,6 +48,8 @@ Every device runs the same package: the browser, and the server for MCP and its 
 MCP's descriptions stay on the tools (`apps/server/src/Mcp.ts`): they are wording for agents, and the compiler checks each tool's input against its operation's. `read_file` (`apps/server/src/ReadFile.ts`) is apart from them: it answers with a file's bytes as text, a picture or a resource, which a toolkit tool can't, so it is registered on the MCP server directly.
 
 ## Files on the server (`apps/server`)
+
+The folder watch passes the blob-store path of a supported version to the bundled Python service. The PDF reader extracts native text and can describe selected visual pages. Its enriched note includes a whole-document header and linked section map. Watched TXT and Markdown can produce a compact guide with references into the normalized source. For audio and the sound track of video, local recognition produces a transcript on the original playback clock. An authorized text model can add a brief, thematic contents and outcomes. The host verifies the current unit history, note digest and format-specific evidence of each result and records the outcome in the server's log. The note is not yet shown in Knowledge OS and cannot be read through it: delivery is planned. The service retains the current note and processing history in its own SQLite instance, and its address and token are private to the host. The folder watch hands each version to the pipeline in memory and goes on, so folder registration and file reads never wait for a conversion. The host starts the pipeline again after any exit, and at every start it asks the pipeline about each current version in the watched folders and gives it what it lacks. See the [module commands and acceptance scenarios](../apps/mdfy-pipeline/AGENTS.md).
 
 The words are defined under File, Folder, Folder watch and Blob store in [model.md](model.md). Only the server has the watched folders and the bytes; every other device has the files' objects, versions and placements by sync.
 

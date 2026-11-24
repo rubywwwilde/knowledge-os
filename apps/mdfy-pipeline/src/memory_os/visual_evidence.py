@@ -1,0 +1,161 @@
+"""Validate evidence from a page model and locate it within its rendered answer."""
+
+from unicodedata import category
+
+from .provenance import NativePage, assemble_body
+from .section_evidence import credit_role_supported
+
+
+MAX_PAGE_ANSWER = 32_000
+MAX_CLAIMS = 16
+MAX_CREDITS = 8
+CLAIM_LIMITS = {"subject": 160, "relation": 120, "object": 240, "attribution": 160, "quote": 400}
+CREDIT_LIMITS = {"role": 10, "value": 240, "quote": 400}
+CREDIT_ROLES = ("title", "author", "date")
+
+
+def _record_schema(fields: dict[str, int], *, enums: dict | None = None) -> dict:
+    properties = {field: {"type": "string", "minLength": 1, "maxLength": limit}
+                  for field, limit in fields.items()}
+    for field, values in (enums or {}).items():
+        properties[field]["enum"] = list(values)
+    return {"type": "object", "properties": properties, "required": list(fields),
+            "additionalProperties": False}
+
+
+PAGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "text": {"type": "string", "maxLength": MAX_PAGE_ANSWER},
+        "claims": {"type": "array", "maxItems": MAX_CLAIMS, "items": _record_schema(CLAIM_LIMITS)},
+        "credits": {"type": "array", "maxItems": MAX_CREDITS,
+                    "items": _record_schema(CREDIT_LIMITS, enums={"role": CREDIT_ROLES})},
+    },
+    "required": ["text", "claims", "credits"],
+    "additionalProperties": False,
+}
+
+
+def _normalize_lines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _valid_text(value, limit: int, *, multiline: bool = False) -> bool:
+    return type(value) is str and len(value) <= limit and not any(
+        category(char) in {"Cc", "Cs", "Zl", "Zp"} and (not multiline or char not in "\n\r\t")
+        for char in value
+    )
+
+
+def _validate_records(records, fields: dict[str, int], limit: int) -> None:
+    if type(records) is not list or len(records) > limit:
+        raise ValueError("invalid_visual_evidence")
+    for record in records:
+        if type(record) is not dict or record.keys() != fields.keys():
+            raise ValueError("invalid_visual_evidence")
+        for field, value in record.items():
+            if (not _valid_text(value, fields[field], multiline=field == "quote")
+                    or not value or value != value.strip()):
+                raise ValueError("invalid_visual_evidence")
+        if "role" in record and record["role"] not in CREDIT_ROLES:
+            raise ValueError("invalid_visual_evidence")
+
+
+def validate_visual_shape(answer) -> None:
+    """Check the closed response schema before grounding at the PDF boundary."""
+    if (type(answer) is not dict or answer.keys() != PAGE_SCHEMA["properties"].keys()
+            or not _valid_text(answer["text"], MAX_PAGE_ANSWER, multiline=True)):
+        raise ValueError("invalid_visual_evidence")
+    _validate_records(answer["claims"], CLAIM_LIMITS, MAX_CLAIMS)
+    _validate_records(answer["credits"], CREDIT_LIMITS, MAX_CREDITS)
+
+
+def _supported_credit(record: dict, text: str, index: int, *, mixed: bool) -> bool:
+    role, value, quote = record["role"], record["value"], record["quote"]
+    quote_end = index + len(quote)
+    line_start = text.rfind("\n", 0, index) + 1
+    line_end = text.find("\n", quote_end)
+    if line_end < 0:
+        line_end = len(text)
+    if (value not in quote or "\n" in quote or text[line_start:index].strip()
+            or text[quote_end:line_end].strip()):
+        return False
+    preceding = text[:index]
+    opening = not mixed and index <= 1_200 and sum(bool(line.strip()) for line in preceding.splitlines()) <= 6
+    return credit_role_supported(role, value, quote, opening=opening, allow_layout_fallback=False)
+
+
+def _ground_records(records: list[dict], text: str, *, mixed: bool, allow_ungrounded: bool) -> list[dict]:
+    accepted = []
+    for record in records:
+        record = {**record, "quote": _normalize_lines(record["quote"])}
+        quote = record["quote"]
+        index = text.find(quote)
+        if (index < 0 or text.find(quote, index + 1) >= 0 or record in accepted
+                or ("role" in record and not _supported_credit(record, text, index, mixed=mixed))):
+            if allow_ungrounded:
+                continue
+            raise ValueError("invalid_visual_evidence")
+        accepted.append(record)
+    return accepted
+
+
+def validate_visual_answer(answer, *, mixed: bool = False, allow_ungrounded: bool = False) -> dict:
+    """Require an exact anchor in the page model's accepted answer for every record."""
+    validate_visual_shape(answer)
+    body = _normalize_lines(answer["text"]).strip()
+    return {"text": body, **{
+        kind: _ground_records(answer[kind], body, mixed=mixed, allow_ungrounded=allow_ungrounded)
+        for kind in ("claims", "credits")
+    }}
+
+
+def visual_records(pages: tuple[NativePage, ...], visual_answers: dict[int, str],
+                   evidence: dict[int | str, dict]) -> tuple[list[dict], list[dict]]:
+    """Reground persisted records against the precise visual placement in the base body."""
+    if type(evidence) is not dict:
+        raise ValueError("invalid_visual_evidence")
+    ranges = {}
+    assemble_body(pages, visual_answers, visual_ranges=ranges)
+    grounded: dict[str, list[dict]] = {"claims": [], "credits": []}
+    normalized_keys = {}
+    for key, entry in evidence.items():
+        if type(key) not in {int, str}:
+            raise ValueError("invalid_visual_evidence")
+        page = int(key)
+        if str(page) != str(key) or page not in ranges or page in normalized_keys:
+            raise ValueError("invalid_visual_evidence")
+        if type(entry) is not dict or entry.keys() != grounded.keys():
+            raise ValueError("invalid_visual_evidence")
+        normalized_keys[page] = entry
+    for page in sorted(normalized_keys):
+        text = visual_answers[page]
+        answer = validate_visual_answer({**normalized_keys[page], "text": text},
+                                        mixed=pages[page - 1].route == "mixed")
+        if answer["text"] != text:
+            raise ValueError("invalid_visual_evidence")
+        start, end = ranges[page]
+        for kind, records in grounded.items():
+            for record in answer[kind]:
+                quote = record["quote"]
+                offset = start + len(text[:text.index(quote)].encode("utf-8"))
+                stop = offset + len(quote.encode("utf-8"))
+                if stop > end:
+                    raise ValueError("invalid_visual_evidence")
+                fields = {key: value for key, value in record.items() if key != "quote"}
+                records.append({**fields, "evidence": {"quote": quote, "source": "page_model",
+                                                       "page": page, "start_byte": offset, "end_byte": stop}})
+    return grounded["claims"], grounded["credits"]
+
+
+def attach_visual_evidence(toc: dict, claims: list[dict], credits: list[dict]) -> None:
+    """Attach each observation to the section covering its exact quote bytes."""
+    for field, records in (("claims", claims), ("credits", credits)):
+        for record in records:
+            evidence = record["evidence"]
+            for section in toc.values():
+                if section["start_byte"] <= evidence["start_byte"] < evidence["end_byte"] <= section["end_byte"]:
+                    section.setdefault(field, []).append(record)
+                    break
+            else:
+                raise ValueError("invalid_visual_evidence")

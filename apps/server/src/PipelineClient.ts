@@ -1,0 +1,473 @@
+import { setTimeout as delay } from "node:timers/promises"
+import { isDeepStrictEqual } from "node:util"
+import { Schema } from "effect"
+import {
+  checkedSnapshot, Feed, ItemHistory, Operation, PipelineFailure, serviceReason, Snapshot, verifyNote, type Receipt,
+  type VerifiedNote
+} from "./PipelineResult.ts"
+
+type TraceFields = Record<string, string | number | boolean | null | undefined>
+type Trace = (fn: string, block: string, fields: TraceFields, importance?: number) => void
+
+export type PipelineClientContext = {
+  readonly digest: string
+  readonly operationId: string
+  readonly deadline: number
+  readonly signal: AbortSignal
+  readonly markBaseline: (baseline: number) => void
+  readonly markKind?: (kind: Snapshot["kind"]) => void
+  readonly clock?: () => number
+  /** Whether the observation limit has started (the service began the first unit of the version's epoch). */
+  readonly workStarted?: () => boolean
+  /** The observer saw, in the item's feed, the start of the target epoch's first unit: the limit starts now. */
+  readonly markWorkStarted?: () => void
+}
+
+export type ClientResult =
+  | ({
+      readonly ok: true
+      readonly digest: string
+      readonly itemId: string
+      readonly epoch: number
+      readonly unit: string
+      readonly describeUnit?: string
+      readonly describe: Snapshot["stages"]["describe"]
+      readonly convert: Snapshot["stages"]["convert"]
+      readonly baseline?: number | undefined
+    } & VerifiedNote)
+  | {readonly ok: false; readonly digest: string; readonly reason: string; readonly baseline?: number | undefined; readonly retryable?: boolean}
+
+type Observation = () => Promise<ClientResult>
+/** What a submission gives back: the observation, or, for a refused submission, the refusal that ended it. */
+export type Prepared = Observation & {readonly refused?: Extract<ClientResult, {ok: false}>}
+type ClientOptions = {readonly origin: string; readonly token: string; readonly trace: Trace}
+type Begin = (ctx: PipelineClientContext) => Promise<Observation>
+type RequestData = {readonly path?: string; readonly wait_seconds: number} & (
+  {readonly format: "text" | "media"; readonly expected_sha256: string} | {readonly format?: never; readonly expected_sha256?: never}
+)
+
+const MAX_REQUEST_MS = 10_000
+const FEED_LIMIT = 200
+const recoverableReasons = new Set(["transport_failed", "request_timeout", "deadline", "door_busy", "queue_full", "stopping"])
+
+const responseEnvelope = Schema.decodeUnknownSync(Schema.Struct({operation: Operation}))
+const errorEnvelope = Schema.decodeUnknownSync(Schema.Struct({
+  result: Schema.Null,
+  errors: Schema.Array(Schema.Struct({code: Schema.String}))
+}))
+const decodeSnapshot = Schema.decodeUnknownSync(Snapshot)
+const decodeFeed = Schema.decodeUnknownSync(Feed)
+
+function reasonOf(error: unknown) {
+  return error instanceof PipelineFailure ? error.reason : "unexpected"
+}
+
+/** The class of an error that is none of ours, never its message; undefined for a failure with a code. */
+export function errorClassOf(error: unknown) {
+  if (error instanceof PipelineFailure) return undefined
+  const name = error instanceof Error ? error.constructor.name : typeof error
+  return /^[A-Za-z][A-Za-z0-9_]{0,29}$/.test(name) ? name : "Error"
+}
+
+function remaining(ctx: PipelineClientContext) {
+  if (ctx.signal.aborted) throw PipelineFailure.withReason("cancelled")
+  const ms = Math.floor(ctx.deadline - (ctx.clock ?? Date.now)())
+  if (ms <= 0) throw PipelineFailure.withReason("deadline")
+  return ms
+}
+
+/** Connect to the validated origin of the host-owned process. */
+export function makePipelineClient({origin, token, trace}: ClientOptions) {
+  const issuer = new URL(origin)
+  if (issuer.protocol !== "http:" || issuer.hostname !== "127.0.0.1" || !issuer.port ||
+      issuer.origin !== origin) {
+    throw PipelineFailure.withReason("invalid_origin")
+  }
+
+  function log(ctx: PipelineClientContext, fn: string, block: string, fields: TraceFields = {}, importance = 8) {
+    trace(fn, block, {operation_id: ctx.operationId, digest: ctx.digest, ...fields}, importance)
+  }
+
+  async function request(ctx: PipelineClientContext, url: string, route: string, body?: RequestData): Promise<unknown> {
+    const requestTimeout = AbortSignal.timeout(Math.min(MAX_REQUEST_MS, remaining(ctx)))
+    const signal = AbortSignal.any([ctx.signal, requestTimeout])
+    log(ctx, "pipelineRequest", "REQUEST_SENT", {route, waitSeconds: body?.wait_seconds ?? Number(new URL(url, issuer).searchParams.get("wait_seconds") ?? 0)})
+    let result: Response
+    let value: unknown
+    try {
+      result = await fetch(new URL(url, issuer), {
+        method: body ? "POST" : "GET",
+        headers: {
+          Authorization: "Bearer " + token,
+          ...(body ? {"Content-Type": "application/json; charset=utf-8"} : {})
+        },
+        ...(body ? {body: JSON.stringify(body)} : {}),
+        redirect: "error",
+        signal
+      })
+      const bytes = await result.arrayBuffer()
+      try {
+        value = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes))
+      } catch {
+        throw PipelineFailure.withReason("invalid_response")
+      }
+    } catch (error) {
+      remaining(ctx)
+      if (requestTimeout.aborted) throw PipelineFailure.withReason("request_timeout")
+      if (error instanceof PipelineFailure) throw error
+      log(ctx, "pipelineRequest", "TRANSPORT_FAILED", {route, errorClass: error instanceof TypeError ? "TypeError" : "Error"}, 10)
+      throw PipelineFailure.withReason("transport_failed")
+    }
+    remaining(ctx)
+
+    try {
+      const {operation} = responseEnvelope(value)
+      if (result.headers.get("X-Operation-Id") !== operation) throw PipelineFailure.withReason("invalid_response")
+      log(ctx, "pipelineRequest", "RESPONSE_READ", {route, status: result.status, responseOperation: operation})
+      if (result.status === 200) return value
+
+      const {errors} = errorEnvelope(value)
+      if (errors.length !== 1) throw PipelineFailure.withReason("invalid_response")
+      throw PipelineFailure.withReason(serviceReason(errors[0]?.code), result.status)
+    } catch (error) {
+      if (error instanceof PipelineFailure) throw error
+      throw PipelineFailure.withReason("invalid_response")
+    }
+  }
+
+  function validateSnapshot(value: unknown, ctx: PipelineClientContext, itemId?: string) {
+    try {
+      return checkedSnapshot(decodeSnapshot(value), ctx.digest, itemId)
+    } catch (error) {
+      if (error instanceof PipelineFailure) throw error
+      throw PipelineFailure.withReason("invalid_response")
+    }
+  }
+
+  async function read(ctx: PipelineClientContext, wait: boolean, itemId?: string, submissionId?: string) {
+    const waitSeconds = wait && remaining(ctx) >= 2_000 ? 1 : 0
+    const reply = validateSnapshot(
+      await request(ctx, "/v1/notes/" + ctx.digest + "?wait_seconds=" + waitSeconds +
+        (submissionId === undefined ? "" : "&submission_id=" + submissionId), submissionId === undefined ? "read" : "receipt"),
+      ctx, itemId
+    )
+    log(ctx, "pipelineObserve", "ITEM_READ", {itemId: reply.item_id, epoch: reply.epoch, final: reply.final, submissionId})
+    return reply
+  }
+
+  async function updateHistory(ctx: PipelineClientContext, history: ItemHistory) {
+    while (true) {
+      const value = await request(
+        ctx, "/v1/changes?item=" + history.itemId + "&after_event=" + history.cursor + "&limit=" + FEED_LIMIT, "changes"
+      )
+      let page
+      try {
+        page = decodeFeed(value)
+      } catch {
+        throw PipelineFailure.withReason("invalid_feed")
+      }
+      history.append(page)
+      log(ctx, "pipelineObserve", "FEED_READ", {
+        itemId: history.itemId, cursor: history.cursor, count: page.items.length, more: page.more_items, epoch: history.epoch
+      })
+      if (!page.more_items) return
+    }
+  }
+
+  async function waitToPoll(ctx: PipelineClientContext) {
+    try {
+      await delay(Math.min(100, remaining(ctx)), undefined, {signal: ctx.signal})
+    } catch {
+      remaining(ctx)
+      throw PipelineFailure.withReason("cancelled")
+    }
+  }
+
+  async function observe(ctx: PipelineClientContext, initial: Snapshot, baseline?: number, announcedEpoch?: number,
+    mayPromote = false, receipt?: Receipt): Promise<ClientResult> {
+    let expectedEpoch = baseline === undefined ? receipt?.epoch ?? initial.epoch : undefined
+    let snapshot = initial
+    let itemId = initial.item_id ?? undefined
+    let history = itemId ? new ItemHistory(itemId, baseline, receipt) : undefined
+    if (receipt && history) {
+      await updateHistory(ctx, history)
+      history.verifyReceipt()
+    }
+
+    while (true) {
+      if (mayPromote && snapshot.kind === "text" && snapshot.epoch > initial.epoch) {
+        history = new ItemHistory(itemId!, initial.epoch)
+        await updateHistory(ctx, history)
+        expectedEpoch = history.firstRestart
+        if (expectedEpoch === undefined) throw PipelineFailure.withReason("event_result_mismatch")
+        mayPromote = false
+        log(ctx, "pipelineObserve", "PROMOTION_MATCHED", {baseline: initial.epoch, epoch: snapshot.epoch, itemId}, 9)
+      }
+      let target = expectedEpoch
+      if (baseline !== undefined) {
+        if (snapshot.epoch < baseline) throw PipelineFailure.withReason("event_result_mismatch")
+        if (snapshot.epoch > baseline) {
+          await updateHistory(ctx, history!)
+          target = history!.firstRestart
+          if (target === undefined || (announcedEpoch !== undefined && announcedEpoch !== target)) {
+            throw PipelineFailure.withReason("event_result_mismatch")
+          }
+          log(ctx, "pipelineObserve", "RESTART_MATCHED", {baseline, epoch: target, itemId}, 9)
+        }
+      }
+
+      if (target !== undefined && (snapshot.epoch > target || (history && history.epoch > target))) {
+        throw PipelineFailure.withReason("superseded")
+      }
+      if (target !== undefined && snapshot.final) {
+        if (snapshot.epoch !== target || !history || !itemId) throw PipelineFailure.withReason("event_result_mismatch")
+        const {convert} = snapshot.stages
+        if (convert.state !== "done") throw PipelineFailure.withReason(serviceReason(convert.reason))
+
+        if (snapshot.kind !== "text" && snapshot.kind !== "pdf" && snapshot.kind !== "media") {
+          throw PipelineFailure.withReason("event_result_mismatch")
+        }
+        // Whether the epoch was opened describe-only decides whether an enriched note may carry a failed or skipped
+        // description. A refusal of that kind of result, and an acceptance that relied on the flag being true, are
+        // judged again once the epoch's feed has been read, by the flag of the epoch the history confirms as the target.
+        const {kind, note, stages} = snapshot
+        const undecided = kind === "media" && stages.describe.state !== "done"
+        const check = () => verifyNote(note!, ctx.digest, kind, stages.describe, history!.describeOnly)
+        const confirmed = async () => {
+          await updateHistory(ctx, history!)
+          history!.verify(snapshot, target!)
+          return check()
+        }
+        let fed = baseline !== undefined
+        let verified: ReturnType<typeof check>
+        try {
+          verified = check()
+        } catch (error) {
+          if (fed || !undecided || !(error instanceof PipelineFailure) ||
+              (error.reason !== "invalid_note_header" && error.reason !== "invalid_response")) throw error
+          fed = true
+          verified = await confirmed()
+        }
+        if (!fed && undecided && history.describeOnly) {
+          fed = true
+          verified = await confirmed()
+        }
+        if (!fed) await updateHistory(ctx, history)
+        const units = history.verify(snapshot, target)
+
+        // Catch a restart recorded between the result snapshot and feed verification.
+        const current = await read(ctx, false, itemId)
+        if (current.epoch > target) throw PipelineFailure.withReason("superseded")
+        if (current.epoch !== target || current.note?.sha256 !== verified.markdownSha256 ||
+            current.note?.markdown !== verified.markdown || current.kind !== snapshot.kind || current.source !== snapshot.source ||
+            current.stage !== snapshot.stage || current.state !== snapshot.state || current.reason !== snapshot.reason ||
+            !isDeepStrictEqual(current.stages, snapshot.stages)) {
+          throw PipelineFailure.withReason("event_result_mismatch")
+        }
+        if (!current.final) {
+          // A repeat submission may make a completed item temporarily non-final.
+          snapshot = current
+          continue
+        }
+        log(ctx, "pipelineObserve", snapshot.kind === "media" ? "RESULT_ACCEPTED" : "RESULT_VERIFIED", {
+          itemId, baseline, epoch: target, ...units, markdownSha256: verified.markdownSha256, bodySha256: verified.bodySha256,
+          describeState: snapshot.stages.describe.state, describeReason: snapshot.stages.describe.reason,
+          describeModel: snapshot.stages.describe.model
+        }, 9)
+        return {ok: true, digest: ctx.digest, itemId, epoch: target, ...units, ...snapshot.stages, ...verified, ...(baseline !== undefined ? {baseline} : {})}
+      }
+
+      const past = snapshot
+      try {
+        snapshot = await read(ctx, true, itemId)
+      } catch (error) {
+        if (error instanceof PipelineFailure && error.status === 404) {
+          throw PipelineFailure.withReason("acknowledged_item_missing")
+        }
+        throw error
+      }
+      if (itemId === undefined && snapshot.item_id !== null) {
+        itemId = snapshot.item_id
+        history = new ItemHistory(itemId, baseline)
+      }
+      // The limit on the observation starts when the service starts the epoch's first unit, not before:
+      // until then the feed is read on each poll (about once a second) to see it.
+      if (ctx.markWorkStarted && !ctx.workStarted?.() && !snapshot.final && history && itemId) {
+        const watched = target ?? expectedEpoch ?? snapshot.epoch
+        await updateHistory(ctx, history)
+        if (history.hasStarted(watched)) ctx.markWorkStarted()
+      }
+      if (snapshot.epoch === past.epoch && snapshot.final === past.final) await waitToPoll(ctx)
+    }
+  }
+
+  async function mediaSubmission(path: string, ctx: PipelineClientContext) {
+    const reply = validateSnapshot(await request(ctx, "/v1/notes", "submit", {
+      path, wait_seconds: 0, format: "media", expected_sha256: ctx.digest
+    }), ctx)
+    const submission = reply.submission
+    if (!submission?.id || submission.sha256 !== ctx.digest || submission.outcome !== "queued" ||
+        submission.receipt !== undefined || reply.item_id !== null) {
+      throw PipelineFailure.withReason("invalid_response")
+    }
+    log(ctx, "pipelineSubmit", "SUBMISSION_ACKNOWLEDGED", {submissionId: submission.id, outcome: "queued"}, 9)
+    return submission.id
+  }
+
+  async function observeMedia(path: string, ctx: PipelineClientContext, submissionId: string): Promise<ClientResult> {
+    while (true) {
+      let reply: Snapshot
+      try {
+        reply = await read(ctx, true, undefined, submissionId)
+      } catch (error) {
+        if (!(error instanceof PipelineFailure) || error.status !== 404 || error.reason !== "submission_not_found") throw error
+        log(ctx, "pipelineRecover", "RECEIPT_LOST", {submissionId}, 9)
+        await waitToPoll(ctx)
+        submissionId = await mediaSubmission(path, ctx)
+        continue
+      }
+      const submission = reply.submission
+      if (submission?.id !== submissionId || submission.sha256 !== ctx.digest) {
+        throw PipelineFailure.withReason("invalid_response")
+      }
+      if (submission.outcome === "queued") {
+        if (submission.receipt || reply.item_id !== null) throw PipelineFailure.withReason("invalid_response")
+        await waitToPoll(ctx)
+        continue
+      }
+      const receipt = submission.receipt
+      if (!receipt || receipt.item_id !== reply.item_id || receipt.kind !== reply.kind ||
+          (receipt.kind === "media" && reply.source !== path) ||
+          (submission.outcome === "accepted" && receipt.epoch !== 0) ||
+          (receipt.epoch > 0 && receipt.event <= receipt.epoch) || reply.epoch < receipt.epoch) {
+        throw PipelineFailure.withReason("invalid_response")
+      }
+      log(ctx, "pipelineSubmit", "RECEIPT_VERIFIED", {submissionId, itemId: receipt.item_id,
+        epoch: receipt.epoch, event: receipt.event, kind: receipt.kind, outcome: submission.outcome}, 9)
+      return observe(ctx, reply, undefined, undefined, false, receipt)
+    }
+  }
+
+  async function submit(path: string, ctx: PipelineClientContext, textCandidate = false, mediaCandidate = false): Promise<Observation> {
+    if (mediaCandidate) {
+      const submissionId = await mediaSubmission(path, ctx)
+      return () => observeMedia(path, ctx, submissionId)
+    }
+    const reply = validateSnapshot(
+      await request(ctx, "/v1/notes", "submit", {
+        path, wait_seconds: 0, ...(textCandidate ? {format: "text" as const, expected_sha256: ctx.digest} : {})
+      }), ctx
+    )
+    if (!reply.submission) throw PipelineFailure.withReason("invalid_response")
+    if (reply.submission.sha256 !== ctx.digest) throw PipelineFailure.withReason("source_digest_mismatch")
+    const {outcome} = reply.submission
+    if ((outcome !== "queued" && reply.item_id === null) || (outcome === "queued" && reply.final)) {
+      throw PipelineFailure.withReason("invalid_response")
+    }
+    log(ctx, "pipelineSubmit", "SUBMISSION_ACKNOWLEDGED", {itemId: reply.item_id, epoch: reply.epoch, outcome}, 9)
+    return () => observe(ctx, reply, undefined, undefined, textCandidate && outcome === "queued" && (reply.kind === null || reply.kind === "unknown"))
+  }
+
+  async function restart(ctx: PipelineClientContext, known: Snapshot): Promise<Observation> {
+    if (!known.item_id) throw PipelineFailure.withReason("item_not_found")
+    ctx.markKind?.(known.kind)
+    ctx.markBaseline(known.epoch)
+    log(ctx, "pipelineAgain", "BASELINE_CAPTURED", {baseline: known.epoch, itemId: known.item_id})
+    const reply = validateSnapshot(
+      await request(ctx, "/v1/notes/" + ctx.digest + "/again", "again", {wait_seconds: 0}), ctx, known.item_id
+    )
+    const again = reply.again
+    if (!again || again.from < known.epoch ||
+        (again.outcome === "queued" && (again.event !== undefined || reply.epoch !== again.from || reply.final)) ||
+        (again.outcome === "restarted" && (again.event === undefined || again.event <= again.from || reply.epoch < again.event))) {
+      throw PipelineFailure.withReason("invalid_response")
+    }
+    ctx.markBaseline(again.from)
+    log(ctx, "pipelineAgain", "RESTART_ACKNOWLEDGED", {baseline: again.from, epoch: again.event, itemId: reply.item_id, outcome: again.outcome}, 9)
+    return () => observe(ctx, reply, again.from, again.event)
+  }
+
+  /** The item's state now, or undefined when the service has no item for the digest. */
+  async function lookup(ctx: PipelineClientContext): Promise<Snapshot | undefined> {
+    return await read(ctx, false).catch((error: unknown) => {
+      if (error instanceof PipelineFailure && error.status === 404 && error.reason === "item_not_found") return undefined
+      throw error
+    })
+  }
+
+  async function recover(path: string, ctx: PipelineClientContext, baseline?: number, textCandidate = false,
+    mediaCandidate = false): Promise<Observation> {
+    if (baseline === undefined && mediaCandidate) {
+      log(ctx, "pipelineRecover", "RETRY_SUBMIT", {mediaCandidate}, 9)
+      return submit(path, ctx, false, true)
+    }
+    const lookup = await read(ctx, false).catch((error: unknown) => {
+      if (error instanceof PipelineFailure && error.status === 404 && error.reason === "item_not_found") return undefined
+      throw error
+    })
+    log(ctx, "pipelineRecover", "LOOKUP_RESOLVED", {baseline, found: lookup !== undefined, itemId: lookup?.item_id, epoch: lookup?.epoch}, 9)
+    if (lookup) ctx.markKind?.(lookup.kind)
+    if (baseline === undefined) {
+      if (!lookup || textCandidate && (lookup.kind === "unknown" || lookup.item_id === null)) {
+        log(ctx, "pipelineRecover", "RETRY_SUBMIT", {textCandidate}, 9)
+        return submit(path, ctx, textCandidate)
+      }
+      return () => observe(ctx, lookup)
+    }
+    if (lookup?.item_id && lookup.epoch > baseline) return () => observe(ctx, lookup, baseline)
+    if (lookup?.item_id && lookup.epoch === baseline && lookup.final && lookup.kind !== "media") {
+      log(ctx, "pipelineRecover", "RETRY_RESTART", {baseline}, 9)
+      return restart(ctx, lookup)
+    }
+    throw PipelineFailure.withReason(lookup?.item_id ? "restart_unresolved" : "item_not_found")
+  }
+
+  async function prepare(ctx: PipelineClientContext, begin: Begin, initialBaseline?: number): Promise<Prepared> {
+    let baseline = initialBaseline
+    // Not a spread: the caller's `deadline` may be a getter, which a copy would freeze.
+    const tracked: PipelineClientContext = Object.create(ctx, {
+      markBaseline: {value: (epoch: number) => {
+        baseline = epoch
+        ctx.markBaseline(epoch)
+      }}
+    })
+    const failed = (error: unknown): Extract<ClientResult, {ok: false}> => {
+      const reason = reasonOf(error)
+      const retryable = recoverableReasons.has(reason)
+      log(ctx, "pipelineObserve", reason === "deadline" ? "OBSERVATION_EXPIRED" : "FAILED",
+        {reason, baseline, retryable, error_class: errorClassOf(error)}, reason === "deadline" ? 8 : 10)
+      return {
+        ok: false, digest: ctx.digest, reason,
+        ...(baseline !== undefined ? {baseline} : {}),
+        ...(retryable ? {retryable: true} : {})
+      }
+    }
+    let observation: Observation
+    try {
+      observation = await begin(tracked)
+    } catch (error) {
+      const failure = failed(error)
+      return Object.assign(async () => failure, {refused: failure})
+    }
+    return () => observation().catch(failed)
+  }
+
+  return {
+    submit: (path: string, ctx: PipelineClientContext, textCandidate = false, mediaCandidate = false) =>
+      prepare(ctx, (tracked) => submit(path, tracked, textCandidate, mediaCandidate)),
+    again: (ctx: PipelineClientContext) => prepare(ctx, async (tracked) => restart(tracked, await read(tracked, false))),
+    /** Look the digest up: its snapshot, or undefined for a digest the service has no item for. Throws a failure with a code. */
+    lookup: async (ctx: PipelineClientContext): Promise<Snapshot | undefined> => {
+      try {
+        return await lookup(ctx)
+      } catch (error) {
+        throw error instanceof PipelineFailure ? error : PipelineFailure.withReason("unexpected")
+      }
+    },
+    /** Observe an item from a snapshot a lookup returned, with its epoch as the target and no submission. */
+    observeFrom: (ctx: PipelineClientContext, snapshot: Snapshot) =>
+      prepare(ctx, async (tracked) => () => observe(tracked, snapshot)),
+    recover: (path: string, ctx: PipelineClientContext, baseline?: number, textCandidate = false, mediaCandidate = false) =>
+      prepare(ctx, (tracked) => recover(path, tracked, baseline, textCandidate, mediaCandidate), baseline)
+  }
+}

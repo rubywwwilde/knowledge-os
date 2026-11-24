@@ -1,0 +1,334 @@
+"""Run the two durable steps and report their outcomes to the Door worker."""
+
+import hashlib
+import json
+import os
+import stat
+from time import monotonic
+from dataclasses import dataclass
+from sqlite3 import Row
+
+import yaml
+
+from .model_roles import ModelError, ModelRoles
+from .notes import MAX_MARKDOWN_BYTES, enrich_note, split_note
+from .provenance import assemble_body
+from .reader import _identity, SourceError, check_source_identity
+from .routes import convert_source, read_source_text
+from .facts import finish_pdf
+from .section_evidence import withheld_roles
+from .section_map import SectionMapError, build_section_map, document_credits
+from .section_render import contents_text, render_sections, section_prefix
+from .section_models import SectionModels
+from .text_fragments import build_fragments
+from .text_guide import publish_text
+from .text_synthesis import synthesize_text
+from .visual_evidence import attach_visual_evidence, visual_records
+
+
+DESCRIBE_SECONDS = 1_200
+
+
+@dataclass(frozen=True)
+class StepResult:
+    outcome: str
+    reason: str | None = None
+    note: dict | None = None
+    route: str | None = None
+    pages: dict | None = None
+    model: str | None = None
+    provenance: dict | None = None
+    source_identity: tuple | None = None
+
+
+def _note(markdown: str) -> dict:
+    header, _ = split_note(markdown)
+    return {
+        "markdown": markdown,
+        "header": header,
+        "sha256": hashlib.sha256(markdown.encode("utf-8")).hexdigest(),
+    }
+
+
+def _source_reason(reason: str | None) -> str | None:
+    return "source_changed" if reason == "unsupported_source" else reason
+
+
+def _page_header(claims: list[dict], credits: list[dict]) -> dict:
+    if not claims and not credits:
+        return {}
+    by_page = {}
+    for record in claims:
+        by_page.setdefault(record["evidence"]["page"], []).append(record)
+    return {
+        "evidence_version": 1,
+        "document_credits": document_credits({None: {"credits": credits}}),
+        "page_evidence": [{"page": page, "claims": rows} for page, rows in by_page.items()],
+    }
+
+
+def _media_identity(path):
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError as error:
+        raise SourceError("source_missing") from error
+    except OSError as error:
+        raise SourceError("source_unreadable") from error
+    if not stat.S_ISREG(info.st_mode):
+        raise SourceError("source_changed")
+    return _identity(info)
+
+
+def _speech_convert(item, trace, checkpoints, deadline, cancelled):
+    from .speech.runtime import transcribe
+    from .speech.probe_decode import MediaFailure
+    from .speech.timeline import SpeechWireError, build_base
+
+    try:
+        identity = _media_identity(item["source"])
+        info, segments = transcribe(item["source"], item["sha256"], checkpoints, trace,
+                                    deadline=deadline, cancelled=cancelled)
+        metadata = {name: getattr(info, name) for name in
+                    ("media_kind", "container", "audio_stream", "duration_ms")}
+        note = _note(build_base(item["sha256"], identity[2], metadata,
+                                [(s.start_ms, s.end_ms, s.text) for s in segments]))
+        check_source_identity(item["source"], identity)
+        header = note["header"]
+        trace(9, "SPEECH_TIMELINE_VALIDATED", segments=len(segments), note_sha256=note["sha256"])
+        return StepResult("done", note=note, route="whisper", source_identity=identity,
+                          provenance={"epoch": item["epoch"], "note_sha256": note["sha256"],
+                                      "transcript_sha256": header["transcript_sha256"],
+                                      "timeline_sha256": header["timeline_sha256"]})
+    except (MediaFailure, SourceError, SpeechWireError) as error:
+        trace(10, "MEDIA_BOUNDARY_FAILED", stage=getattr(error, "stage", "assembly"),
+              reason=str(error), error_class=getattr(error, "diagnostic", type(error).__name__))
+        return StepResult("failed", str(error), route="whisper")
+
+
+def convert(item: Row, roles: ModelRoles, trace, *, checkpoints=None, deadline=None,
+            cancelled=None) -> StepResult:
+    """Read the verified source and prepare the base result of this unit."""
+    digest = item["sha256"]
+    if item["kind"] == "media":
+        return _speech_convert(item, trace, checkpoints, deadline, cancelled)
+    result, model = convert_source(item["kind"], item["source"], digest, roles)
+    reason = _source_reason(result.reason)
+    note = provenance = None
+    if result.markdown is not None:
+        outcome = "done"
+        page_claims, page_credits = visual_records(
+            result.native_pages, result.visual_answers or {}, result.visual_evidence or {},
+        ) if result.visual_evidence else ([], [])
+        additions = _page_header(page_claims, page_credits)
+        note = _note(enrich_note(result.markdown, additions) if additions else result.markdown)
+        if additions:
+            trace(8, "PAGE_EVIDENCE_PACKAGED", claims=len(page_claims), credits=len(page_credits))
+        if item["kind"] == "text":
+            provenance = {"epoch": item["epoch"], "note_sha256": note["sha256"]}
+        elif result.spans is not None:
+            provenance = {
+                "epoch": item["epoch"], "note_sha256": note["sha256"],
+                "spans": result.spans, "visual_answers": result.visual_answers,
+                "visual_evidence": result.visual_evidence or {},
+            }
+    elif reason in {"unsupported_format", "empty_source"}:
+        outcome = "unsupported"
+    else:
+        outcome = "failed"
+    trace(8, "READER_RETURNED", reader_operation=result.operation_id, outcome=outcome,
+          reason=reason or "-", route=result.reader or "-", **(result.pages or {}))
+    return StepResult(outcome, reason, note, result.reader, result.pages, model, provenance)
+
+
+def _verified_body(item: Row, source, base: dict) -> tuple[str, list[dict], list[dict], list[dict]]:
+    """Reproduce precisely the spans and the body with the freshly verified native layer."""
+    saved = json.loads(item["provenance"])
+    header, body = split_note(base["markdown"])
+    original_keys = {"epoch", "note_sha256", "spans", "visual_answers"}
+    if (base != _note(base["markdown"])
+            or header["sha256"] != item["sha256"]
+            or header["size_bytes"] != source.identity[2]
+            or header["converter"] != source.reader
+            or saved.keys() not in (original_keys, original_keys | {"visual_evidence"})
+            or type(saved["epoch"]) is not int
+            or saved["epoch"] != item["epoch"]
+            or saved["note_sha256"] != base["sha256"]):
+        raise ValueError("section_map_invalid")
+
+    answers = {}
+    for key, value in saved["visual_answers"].items():
+        page = int(key)
+        if (str(page) != key or not 1 <= page <= len(source.native_pages)
+                or not isinstance(value, str) or not value or value.strip() != value or "\r" in value):
+            raise ValueError("section_map_invalid")
+        answers[page] = value
+    reconstructed, spans = assemble_body(source.native_pages, answers)
+    if reconstructed != body or json.dumps(spans, sort_keys=True) != json.dumps(saved["spans"], sort_keys=True):
+        raise ValueError("section_map_invalid")
+    raw = saved.get("visual_evidence", {})
+    claims, credits = visual_records(source.native_pages, answers, raw) if raw != {} else ([], [])
+    header_fields = {k: header[k] for k in ("evidence_version", "document_credits", "page_evidence") if k in header}
+    if header_fields != _page_header(claims, credits):
+        raise ValueError("section_map_invalid")
+    return body, spans, claims, credits
+
+
+def _verified_text_body(item: Row, source, base: dict) -> str:
+    """Bind a fresh local conversion, including its source metadata, to this epoch."""
+    saved = json.loads(item["provenance"])
+    if (type(saved) is not dict or type(saved.get("epoch")) is not int
+            or base != _note(source.markdown)
+            or saved != {"epoch": item["epoch"], "note_sha256": base["sha256"]}):
+        raise ValueError("section_map_invalid")
+    return split_note(source.markdown)[1]
+
+
+def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult:
+    """Reverify the source, ground its map and reduce it before returning one publishable note."""
+    if item["kind"] == "media":
+        from .speech.guide import describe as describe_speech
+
+        try:
+            path = item["source"]
+            identity = _media_identity(path)
+            if identity[2] > 2 * 1024**3:
+                raise SourceError("source_changed")
+            # Bind this fresh describe unit to the verified blob before any text can leave.
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                if _identity(os.fstat(stream.fileno())) != identity:
+                    raise SourceError("source_changed")
+                digest = hashlib.sha256()
+                remaining = identity[2]
+                while remaining:
+                    block = stream.read(min(1024 * 1024, remaining))
+                    if not block:
+                        raise SourceError("source_changed")
+                    remaining -= len(block)
+                    if monotonic() >= deadline:
+                        raise SourceError("model_budget")
+                    digest.update(block)
+                if stream.read(1):
+                    raise SourceError("source_changed")
+            check_source_identity(path, identity)
+            if digest.hexdigest() != item["sha256"]:
+                raise SourceError("source_changed")
+            outcome, reason, md, model = describe_speech(
+                item, roles, lambda: check_source_identity(path, identity), trace, deadline)
+            return StepResult(outcome, reason, _note(md) if md else None, model=model,
+                              source_identity=identity)
+        except (SourceError, OSError) as error:
+            reason = str(error) if isinstance(error, SourceError) else "source_unreadable"
+            trace(10, "MEDIA_BOUNDARY_FAILED", reason=reason, stage="describe_source",
+                  error_class=type(error).__name__)
+            return StepResult("failed", reason)
+    if not roles.text:
+        trace(9, "DESCRIPTION_SKIPPED", reason="model_not_configured")
+        return StepResult("skipped", "model_not_configured")
+    pdf = item["kind"] == "pdf"
+    text = item["kind"] == "text"
+    if pdf and item["provenance"] is None and item["legacy_description"]:
+        trace(9, "DESCRIPTION_SKIPPED", reason="section_map_unavailable")
+        return StepResult("skipped", "section_map_unavailable")
+
+    digest = item["sha256"]
+    source = read_source_text(item["kind"], item["source"], digest)
+    reason = _source_reason(source.reason)
+    trace(8, "READER_RETURNED", reader_operation=source.operation_id,
+          outcome="failed" if reason else "verified", reason=reason or "-")
+    if reason:
+        return StepResult("failed", reason)
+
+    def check_source() -> None:
+        try:
+            check_source_identity(item["source"], source.identity)
+        except SourceError as error:
+            raise ModelError(str(error)) from error
+
+    phase = "provenance"
+    try:
+        base = json.loads(item["note"])
+        if pdf:
+            body, spans, page_claims, page_credits = _verified_body(item, source, base)
+        elif text:
+            body = _verified_text_body(item, source, base)
+            spans = source.spans
+        else:
+            if not source.eligible_text.strip():
+                trace(9, "DESCRIPTION_SKIPPED", reason="no_eligible_text")
+                return StepResult("skipped", "no_eligible_text")
+            phase = "legacy_description"
+            fields = roles.describe(digest, source.eligible_text)
+            return StepResult("done", "described", _note(enrich_note(base["markdown"], fields)), model=roles.text)
+
+        encoded = body.encode("utf-8")
+        eligible = [encoded[span["start_byte"]:span["end_byte"]].decode("utf-8")
+                    for span in spans if span["eligible"]]
+        trace(8, "PROVENANCE_VERIFIED", spans=len(spans),
+              eligible_bytes=sum(len(value.encode("utf-8")) for value in eligible),
+              eligible_characters=sum(map(len, eligible)), body_bytes=len(encoded),
+              base_note_sha256=base["sha256"],
+              **({"pages": len(source.native_pages)} if pdf
+                 else {"body_sha256": hashlib.sha256(encoded).hexdigest()}))
+        if source.frontmatter_unclosed:
+            raise SectionMapError("source_frontmatter_unclosed")
+        if not any(value.strip() for value in eligible):
+            trace(9, "DESCRIPTION_SKIPPED", reason="no_eligible_text")
+            return StepResult("skipped", "no_eligible_text")
+
+        models = SectionModels(roles, digest, trace, deadline, check_source=check_source,
+                               kind=item["kind"])
+        phase = "discovery"
+        if text:
+            fragments, credits = build_fragments(body, spans, models, trace)
+            models.check_deadline()
+            phase = "synthesis"
+            fields = synthesize_text(fragments, models, trace, body=body, spans=spans)
+            phase = "packaging"
+            fields, marked_body = publish_text(body, spans, fragments, credits, fields, trace,
+                                               counts=models.fact_counts)
+        else:
+            toc, marked_body = build_section_map(body, spans, models.discover, trace, recover=True, models=models)
+            phase = "reduction"
+            fields = models.synthesize(toc)
+            attach_visual_evidence(toc, page_claims, page_credits)
+            credits = document_credits(toc)
+            withheld = withheld_roles(toc)
+            for section in toc.values():
+                section.pop("credits")
+            identity = finish_pdf(toc, credits, withheld, models.fact_counts, trace)
+            marked_body = render_sections(body.encode("utf-8"), section_prefix(body), toc,
+                                          navigation=contents_text(section_prefix(body), toc, identity))
+            trace(9, "DOCUMENT_EVIDENCE_PACKAGED", sections=len(toc),
+                  claims=sum(len(entry["claims"]) for entry in toc.values()),
+                  credits=len(credits.get("authors", [])) + int("title" in credits) + int("date" in credits))
+            fields.update(evidence_version=1, document_credits=credits, section_map_version=1, fact_version=1,
+                          section_toc=toc)
+        phase = "packaging"
+        markdown = enrich_note(base["markdown"], fields, marked_body=marked_body)
+        markdown_bytes = len(markdown.encode("utf-8"))
+        if markdown_bytes > MAX_MARKDOWN_BYTES:
+            raise SectionMapError("section_map_limit")
+        note = _note(markdown)
+        if text:
+            guide_heading_line = markdown.count("\n", 0, len(markdown) - len(marked_body)) + 3
+            if guide_heading_line > 20:
+                raise SectionMapError("section_map_limit")
+            trace(9, "TEXT_NOTE_PACKAGED", note_sha256=note["sha256"], markdown_bytes=markdown_bytes,
+                  markdown_lines=markdown.count("\n") + int(not markdown.endswith("\n")),
+                  guide_heading_line=guide_heading_line)
+        models.check_deadline()
+        # The source's identity is confirmed once more after packaging and before publication.
+        phase = "final_identity"
+        check_source()
+        trace(9, "SOURCE_CONFIRMED", phase=phase, note_sha256=note["sha256"],
+              body_sha256=hashlib.sha256(marked_body.encode("utf-8")).hexdigest())
+    except (ModelError, SectionMapError) as error:
+        trace(10, "DESCRIPTION_FAILED", reason=str(error), phase=phase,
+              error_class=type(error).__name__, model=roles.text)
+        return StepResult("failed", str(error), model=None if text else roles.text)
+    except (ValueError, TypeError, AttributeError, IndexError, KeyError, yaml.YAMLError) as error:
+        trace(10, "DESCRIPTION_FAILED", reason="section_map_invalid", phase=phase,
+              error_class=type(error).__name__, model=roles.text)
+        return StepResult("failed", "section_map_invalid", model=None if text else roles.text)
+    return StepResult("done", "described", note, model=roles.text)

@@ -6,7 +6,7 @@ How to run Knowledge OS on your machine. You need Node 24 or later and pnpm (the
 
 ```sh
 pnpm dev     # the server on http://127.0.0.1:8100 and the web app on http://localhost:5173
-pnpm start   # only the server, without file watching
+pnpm start   # only the server, which does not restart when a source file changes
 ```
 
 `pnpm dev` restarts the server when a server file changes. To restart it by hand, stop it with Ctrl+C and run the command again.
@@ -25,6 +25,16 @@ Open the web app at http://localhost:5173 with `pnpm dev`, or at http://127.0.0.
 The server listens on `127.0.0.1` only, because there is no authentication yet. `PORT` changes the port.
 
 A web page open in your browser can still send requests to `127.0.0.1`, so the server also refuses (HTTP 403) every request addressed to a host name other than `localhost`, `127.0.0.1` or `[::1]`, and every request from a web page on another host. This blocks other sites and DNS rebinding (a site pointing its own domain at `127.0.0.1`). The rule is in `apps/server/src/LocalOnly.ts`.
+
+## The pipeline
+
+The server starts the Python pipeline in `apps/mdfy-pipeline` with itself, under `pnpm dev` and `pnpm start`, and hands it every file a watched folder gets. What it needs on the machine:
+
+- `uv` on the server's `PATH`. The server runs `uv sync --locked` in the module before every start of the pipeline, so the first start installs the module's environment, which takes minutes, and a later one only checks it. `uv` installs Python 3.14 when the machine has none.
+- For audio and video, `ffmpeg` and `ffprobe` on the `PATH`, and the Whisper large-v3-turbo weights, named by `MEMORY_OS_WHISPER_MODEL` with an absolute path.
+- Optionally a text model, and a model that reads pictures of pages: `MEMORY_OS_TEXT_MODEL` and `MEMORY_OS_TEXT_ENDPOINT`, `MEMORY_OS_PAGE_MODEL` and `MEMORY_OS_PAGE_ENDPOINT`, and `OPENAI_API_KEY` for an `https` endpoint. The module's [AGENTS.md](../apps/mdfy-pipeline/AGENTS.md) says what each one does. With none set, everything stays on the machine and the notes carry no description.
+
+Without one of these the server still starts, and folders still register: a file appears in the web app at once, because the folder watch never waits for the pipeline. Conversion waits. The server starts the pipeline again after 1 second, then 2, 4 and so on up to a minute, and its log says why each start failed (`STARTUP_FAILED`, with a reason such as `environment_sync_failed` or `startup_timeout`). Once the pipeline runs, the server finds every current version in the watched folders, asks the pipeline about each one, and gives it what it lacks (`RECONCILED` in the log). A restart of the server does the same. So the first start after an upgrade to this version converts every current file of every watched folder that the pipeline has not converted yet, and with a text model configured (`MEMORY_OS_TEXT_MODEL`) the text of those files goes to that model. A `STARTUP_FAILED` for a failed sync also carries `detail`, the last line of what `uv sync` said, with paths and long tokens removed.
 
 ## Other devices
 
@@ -153,6 +163,8 @@ cd apps/web && PORT=8120 pnpm exec vite --port 5180 --strictPort
 ```
 
 This is `pnpm dev` on the copy, except that the server doesn't restart when a file changes. To check the built app as an installed copy runs it, build it and start the server with `WEB_DIR` instead (Start and restart, above).
+
+**A check of the pipeline uses a new data directory, not a copy.** The server converts every file of the watched folders it finds, so the server of a copy would read and convert every file of the folders in the person's list. Start it with a new, empty `DATA_DIR` and `BLOB_DIR`, drop invented files into a new folder outside both, and add that folder in the web app. Start it without `OPENAI_API_KEY` and without any `MEMORY_OS_*` variable of your own, and set only the ones the check names.
 
 **In a real browser.** Drive the installed Chrome with the web app's Playwright, loaded from `apps/web` (`createRequire("<repository>/apps/web/package.json")("@playwright/test")`, `channel: "chrome"`), with a persistent profile in a temporary directory.
 

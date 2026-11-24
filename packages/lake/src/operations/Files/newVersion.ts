@@ -19,7 +19,7 @@ export interface NewVersionInput {
   readonly version: VersionInput
 }
 
-export const newVersion = operation(
+export const newVersionWithOutcome = operation(
   "Files.newVersion",
   Effect.fnUntraced(function*(lake: LakeService, input: NewVersionInput) {
     const read = lake.read
@@ -31,8 +31,11 @@ export const newVersion = operation(
       })
     }
     const version = yield* decodeVersion(input.version)
-    if (file.version?.contentId === version.contentId) return object
+    if (file.version?.contentId === version.contentId) return { object, versionStarted: false }
     yield* lake.commit(draft("v1.FileVersionStarted", { id: file.id, ...version }))
-    return yield* require(read, file.id).pipe(Effect.orDie)
+    return { object: yield* require(read, file.id).pipe(Effect.orDie), versionStarted: true }
   })
 )
+
+export const newVersion = (input: NewVersionInput) =>
+  newVersionWithOutcome(input).pipe(Effect.map((result) => result.object))

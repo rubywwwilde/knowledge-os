@@ -15,17 +15,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { outDir, vite } from "./build.ts"
+import { childEnv } from "./childEnv.ts"
 
 const webDir = fileURLToPath(new URL("..", import.meta.url))
 const serverDir = fileURLToPath(new URL("../../server", import.meta.url))
-
-// The environment for the servers the tests start: the tests' own, without the options
-// Playwright gives its workers (its TypeScript loader in NODE_OPTIONS), which the server's Node
-// would load too.
-const childEnv = (extra: Record<string, string>) => {
-  const { NODE_OPTIONS: _, ...env } = process.env
-  return { ...env, ...extra }
-}
 
 const freePort = async (): Promise<number> => {
   const server = createServer()

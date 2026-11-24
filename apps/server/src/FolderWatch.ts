@@ -23,16 +23,13 @@
 import { Caller, owner } from "@knowledge-os/lake/Caller"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import {
-  type ChangeRefused,
   Files,
-  type InvalidName,
-  type InvalidValue,
-  type Lake,
-  type ObjectNotFound
+  type Lake
 } from "@knowledge-os/lake/operations"
 import * as Queries from "@knowledge-os/lake/queries"
 import {
   Clock,
+  Context,
   Crypto,
   Duration,
   Effect,
@@ -51,9 +48,18 @@ import * as FolderListing from "./FolderListing.ts"
 import { isInside } from "./Inside.ts"
 import * as Look from "./Look.ts"
 import * as Reconcile from "./Reconcile.ts"
+import type { Registration } from "./PipelineQueue.ts"
 import type { Unreadable } from "./Unreadable.ts"
 import { type Found, type Reason, toRemember, WatchedFiles, whyRead } from "./WatchedFiles.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
+
+export const mediaSuffix = /\.(?:ogg|oga|opus|wav|mp3|m4a|aac|flac|mp4|m4v|mov|mkv|webm)$/
+
+// The normal server installs a pipeline sink. Isolated watches can run without a worker.
+export const PipelineHandoff = Context.Reference<(registration: Registration) => Effect.Effect<void>>(
+  "knowledge-os/server/PipelineHandoff",
+  { defaultValue: () => () => Effect.void }
+)
 
 // What one pass found and did.
 export interface PassResult {
@@ -82,21 +88,21 @@ export interface NotSettled {
 const readsAtOnce = 4
 
 // Makes one change to the files of the folder `folderId`.
-const change = (
-  folderId: string,
-  change: Reconcile.Change
-): Effect.Effect<unknown, ObjectNotFound | ChangeRefused | InvalidName | InvalidValue, Lake | Caller> => {
-  switch (change._tag) {
-    case "Record":
-      return Files.record({ placement: { folderId, path: change.path }, version: change.version })
-    case "NewPlacement":
-      return Files.newPlacement({ id: change.id, placement: { folderId, path: change.path } })
-    case "NewVersion":
-      return Files.newVersion({ id: change.id, version: change.version })
-    case "MarkGone":
-      return Files.markGone({ id: change.id })
-  }
-}
+const change = (folderId: string, next: Reconcile.Change) =>
+  Effect.gen(function*() {
+    switch (next._tag) {
+      case "Record":
+        return yield* Files.recordWithOutcome({ placement: { folderId, path: next.path }, version: next.version })
+      case "NewPlacement":
+        yield* Files.newPlacement({ id: next.id, placement: { folderId, path: next.path } })
+        return undefined
+      case "NewVersion":
+        return yield* Files.newVersionWithOutcome({ id: next.id, version: next.version })
+      case "MarkGone":
+        yield* Files.markGone({ id: next.id })
+        return undefined
+    }
+  })
 
 // Why a pass read a file's bytes, in words for the log, each after the number of such files:
 // the three reasons of WatchedFiles.ts, and bytes that the blob store no longer has.
@@ -129,6 +135,7 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
   BlobStore | WatchedFolders | WatchedFiles | Lake | LakeStore | Crypto.Crypto
 > {
   const blobs = yield* BlobStore
+  const handoff = yield* PipelineHandoff
   const folders = yield* WatchedFolders
   const watched = yield* WatchedFiles
   const store = yield* LakeStore
@@ -211,15 +218,25 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
   for (const next of changes) {
     yield* change(folderId, next).pipe(
       Effect.provideService(Caller, caller),
-      Effect.match({
-        onSuccess: () => {
+      Effect.matchEffect({
+        onSuccess: (outcome) => {
           done[next._tag] += 1
+          if (next._tag === "NewPlacement") pathOf.set(next.id, next.path)
+          if (!outcome?.versionStarted || !("version" in next)) return Effect.void
+          const path = (next._tag === "Record" ? next.path : pathOf.get(next.id))?.toLowerCase() ?? ""
+          return handoff({
+            fileId: outcome.object.id,
+            run: caller.run,
+            contentId: next.version.contentId,
+            textCandidate: path.endsWith(".txt") || path.endsWith(".md"),
+            mediaCandidate: mediaSuffix.test(path)
+          })
         },
         // An operation refused, for example a name it doesn't take. The file is listed, not skipped.
-        onFailure: (refusal) => {
+        onFailure: (refusal) => Effect.sync(() => {
           const path = "path" in next ? next.path : pathOf.get(next.id) ?? next.id
           notRead.push({ path, reason: refusal.message, directory: false })
-        }
+        })
       })
     )
   }

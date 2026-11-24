@@ -1,0 +1,159 @@
+"""Start the standalone loopback door."""
+
+import argparse
+import errno
+import fcntl
+import json
+import logging
+import os
+import signal
+from pathlib import Path
+from uuid import uuid7
+
+from .door import CONTRACT, Door, DoorHooks, parse_fault
+from .door_http import DoorServer
+from .door_store import DATABASE_NAME
+from .model_roles import ModelError, ModelRoles
+
+logger = logging.getLogger(__name__)
+
+
+ABORTED_STATUS = 4
+
+
+class StartupRefused(Exception):
+    def __init__(self, status: int, code: str):
+        self.status = status
+        self.code = code
+
+
+class ArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse's default errors may echo arbitrary request arguments.
+        raise StartupRefused(2, "usage")
+
+
+def _port(value: str) -> int:
+    if value.isascii() and value.isdecimal() and len(value.lstrip("0")) <= 5:
+        port = int(value.lstrip("0") or "0")
+        if port <= 65535:
+            return port
+    raise argparse.ArgumentTypeError("invalid port")
+
+
+def _token() -> str:
+    token = os.environ.get("MEMORY_OS_DOOR_TOKEN", "")
+    if not 32 <= len(token) <= 256 or not all("!" <= char <= "~" for char in token):
+        raise StartupRefused(2, "invalid_token")
+    return token
+
+
+def _instance_lock(instance: Path) -> int:
+    try:
+        descriptor = os.open(instance, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        raise StartupRefused(2, "invalid_instance") from None
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        os.close(descriptor)
+        occupied = error.errno in (errno.EACCES, errno.EAGAIN)
+        raise StartupRefused(3 if occupied else 1, "instance_in_use" if occupied else "lock_failed") from None
+    return descriptor
+
+
+def serve(instance: Path, port: int, operation: str, *, hooks: DoorHooks | None = None) -> int:
+    """Serve until a signal or an abort of the worker; the return value is the process status.
+
+    0 after a requested stop, 4 after the worker aborted (`WORK_ABORTED`), a status no refusal uses.
+    """
+    token = _token()
+    try:
+        roles = ModelRoles.from_env()
+    except ModelError as error:
+        raise StartupRefused(2, str(error)) from None
+    try:
+        fault = parse_fault()
+    except ValueError:
+        raise StartupRefused(2, "invalid_fault_config") from None
+    logging.getLogger("memory_os.reader").setLevel(logging.DEBUG)
+    instance = instance.resolve()
+    lock = _instance_lock(instance)
+    stop_requested = False
+    logger.info("[IMP:9][serve][INSTANCE_LOCKED] operation=%s", operation)
+    previous_signals = {}
+
+    def request_stop(_signal, _frame):
+        # A signal can interrupt the main thread at any time, including while it owns a lock.
+        nonlocal stop_requested
+        stop_requested = True
+
+    def stopping() -> bool:
+        return stop_requested
+
+    try:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            previous_signals[signum] = signal.signal(signum, request_stop)
+        if not (instance / DATABASE_NAME).is_file() and any(instance.iterdir()):
+            raise StartupRefused(2, "invalid_instance")
+        door = Door(instance, hooks, roles=roles, fault=fault)
+        logger.info("[IMP:8][serve][WORKER_CREATED] operation=%s worker_operation=%s",
+                    operation, door.service_operation)
+        try:
+            server = DoorServer(port, token, door, stopping)
+        except OSError:
+            raise StartupRefused(1, "bind_failed") from None
+        with server:
+            door.start()
+            try:
+                logger.info("[IMP:9][serve][LISTENING] operation=%s address=loopback port=%s",
+                            operation, server.server_port)
+                print(json.dumps({"ready": True, "url": f"http://127.0.0.1:{server.server_port}",
+                                  "pid": os.getpid(), "contract": CONTRACT}), flush=True)
+                while not stopping() and not door.aborted:
+                    server.handle_request()
+                if not door.aborted:
+                    # Recorded before the drain, so that a kill after the grace cannot turn it into an attempt.
+                    door.request_stop()
+            finally:
+                stop_requested = True
+                logger.info("[IMP:8][serve][STOPPING] operation=%s", operation)
+                door.stop()
+                server.drain()
+                door.close()
+    finally:
+        for signum, handler in previous_signals.items():
+            signal.signal(signum, handler)
+        os.close(lock)
+    return ABORTED_STATUS if door.aborted else 0
+
+
+def main(argv: list[str] | None = None, *, hooks: DoorHooks | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    operation = str(uuid7())
+    logger.info("[IMP:8][main][STARTED] operation=%s", operation)
+    parser = ArgumentParser(prog="memory-os")
+    commands = parser.add_subparsers(dest="command", required=True)
+    command = commands.add_parser("serve", help="Serve a local pipeline instance")
+    command.add_argument("--instance", required=True, type=Path)
+    command.add_argument("--port", type=_port, default=0)
+    try:
+        arguments = parser.parse_args(argv)
+        status = serve(arguments.instance, arguments.port, operation, hooks=hooks)
+    except StartupRefused as refusal:
+        logger.error("[IMP:10][main][START_REFUSED] operation=%s reason=%s error_class=%s status=%s",
+                     operation, refusal.code, type(refusal).__name__, refusal.status)
+        return refusal.status
+    except Exception as error:
+        logger.error("[IMP:10][main][SERVICE_FAILED] operation=%s reason=unexpected error_class=%s",
+                     operation, type(error).__name__)
+        return 1
+    if status != 0:
+        logger.error("[IMP:10][main][STOPPED] operation=%s status=%s reason=work_aborted", operation, status)
+        return status
+    logger.info("[IMP:9][main][STOPPED] operation=%s status=0", operation)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

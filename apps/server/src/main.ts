@@ -7,6 +7,7 @@ import { ContentRoutes } from "./Content.ts"
 import { FolderRoutes } from "./FolderRoutes.ts"
 import { FolderWatches } from "./FolderWatches.ts"
 import { McpRoutes } from "./Mcp.ts"
+import * as Pipeline from "./Pipeline.ts"
 import * as ServerLake from "./ServerLake.ts"
 import { SyncHistory } from "./SyncHistory.ts"
 import { SyncRoutes } from "./SyncServer.ts"
@@ -59,6 +60,8 @@ const UploadsLive = Uploads.layerConfig.pipe(Layer.provide(NodeServices.layer))
 
 const ServerLive = HttpLive.pipe(
   Layer.provide(WatchLive),
+  // The pipeline reads the list of the watched folders for its reconciliation (Pipeline.ts).
+  Layer.provide(Pipeline.layer.pipe(Layer.provide(WatchedFolders.layerConfig), Layer.provide(NodeServices.layer))),
   Layer.provide([BlobsLive, UploadsLive]),
   Layer.provide(LakeLive)
 )

@@ -17,7 +17,8 @@
     "@livestore/common": "catalog:",
     "@livestore/sync-cf": "catalog:",
     "@reflink/reflink": "catalog:",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "yaml": "catalog:"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",

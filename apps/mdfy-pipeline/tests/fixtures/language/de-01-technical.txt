@@ -1,0 +1,3 @@
+Nächtliche Sicherung des Arbeitsordners
+
+Das Skript startet jede Nacht um zwei Uhr. Zuerst prüft es, ob die externe Festplatte angeschlossen ist und mindestens zwanzig Gigabyte freien Speicherplatz hat. Danach kopiert es nur die Dateien, die sich seit dem letzten Lauf geändert haben, und vergleicht dabei ihre Größe und den Zeitpunkt der letzten Änderung. Wird die Festplatte nicht gefunden, bricht der Auftrag mit einem Fehler ab und schreibt eine kurze Meldung ohne Pfade und Dateinamen ins Protokoll. Die Wiederherstellung erfolgt von Hand: Man wählt das Datum der Kopie und den Ordner, in den die Daten zurückkehren sollen.

@@ -23,7 +23,7 @@ export interface RecordInput {
   readonly version: VersionInput
 }
 
-export const record = operation("Files.record", Effect.fnUntraced(function*(lake: LakeService, input: RecordInput) {
+export const recordWithOutcome = operation("Files.record", Effect.fnUntraced(function*(lake: LakeService, input: RecordInput) {
   const read = lake.read
   const version = yield* decodeVersion(input.version)
   const placement = input.placement === undefined ? undefined : yield* decodePlacement(read, input.placement)
@@ -31,7 +31,7 @@ export const record = operation("Files.record", Effect.fnUntraced(function*(lake
   const existing = placement === undefined ? undefined : read.filesAt(placement.folderId, placement.path)[0]
   if (existing !== undefined) {
     const object = yield* require(read, existing.id).pipe(Effect.orDie)
-    if (existing.version?.contentId === version.contentId) return object
+    if (existing.version?.contentId === version.contentId) return { object, versionStarted: false }
     return yield* new ChangeRefused({
       id: existing.id,
       message: `The folder already has a file at this path with other content, ${label(read, object)}. Give it a new version instead.`
@@ -43,5 +43,8 @@ export const record = operation("Files.record", Effect.fnUntraced(function*(lake
     draft("v1.FileVersionStarted", { id, ...version }),
     ...(placement === undefined ? [] : [draft("v1.FilePlacementStarted", { id, ...placement })])
   )
-  return yield* require(read, id).pipe(Effect.orDie)
+  return { object: yield* require(read, id).pipe(Effect.orDie), versionStarted: true }
 }))
+
+export const record = (input: RecordInput) =>
+  recordWithOutcome(input).pipe(Effect.map((result) => result.object))

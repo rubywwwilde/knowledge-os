@@ -1,0 +1,337 @@
+"""Golden version-3 notes (and the controlled editorial pass, below): the writer reproduces these exact bytes and the reader accepts them.
+
+The files in `tests/fixtures/speech_v3/` are meant for the host's tests too, so both languages are
+pinned to one set of bytes; the version-2 files of `tests/fixtures/speech_v2/` are the earlier writer's bytes and every reader still reads them. The timecodes below are written by hand from the recordings' times in
+`speech_golden_cases.py` (a segment N starts at the given second and lasts 4 s; a label is the
+floor of its first segment's start and the ceil of its last segment's end) and are not computed by
+the code under test.
+"""
+
+import hashlib
+import json
+import re
+from pathlib import Path
+from time import monotonic
+
+import pytest
+
+from memory_os import door_steps, text_synthesis
+from memory_os.speech import guide
+from memory_os.speech.brief import caps
+from memory_os.speech.guide_wire import read_note
+from memory_os.speech.timeline import build_base, read_base
+from memory_os.text_fragments import FRAGMENT_SCHEMA
+from speech_golden_cases import CASES, FIXTURES, V2, build
+from speech_guide_harness import CATALOG, chapter, outcome, refs_for, roles
+
+D = "–"
+
+# case -> row -> the visible timecodes, hand-written
+EXPECTED = {
+    # b1: two passages (a tie: the earlier, then the latest). t1: three single passages, the earlier
+    # and the latest of a tie.
+    "brief_untyped": {
+        "b1": f"[0:00:00{D}0:00:04](#speech-s1) [0:03:00{D}0:03:04](#speech-s4)",
+        "b2": f"[0:02:00{D}0:02:04](#speech-s3)",
+        "t1": f"[0:00:00{D}0:00:04](#speech-s1) [0:04:00{D}0:04:04](#speech-s5)",
+    },
+    # b1 is typed (matches o1); b2's proposal has no outcome, so its kind is dropped.
+    "brief_typed": {
+        "b1": f"[0:01:00{D}0:01:04](#speech-s2)",
+        "b2": f"[0:03:00{D}0:03:04](#speech-s4)",
+        "t1": f"[0:00:00{D}0:00:04](#speech-s1) [0:04:00{D}0:04:04](#speech-s5)",
+        "o1": f"[0:01:00{D}0:01:04](#speech-s2)",
+    },
+    # t1: s1; s2 and s3 together (ten seconds apart); s4 much later. The heaviest, the latest and the
+    # earliest are shown: all three.
+    "contents_later_return": {
+        "b1": f"[0:00:00{D}0:00:04](#speech-s1)",
+        "t1": f"[0:00:00{D}0:00:04](#speech-s1) [0:10:00{D}0:10:14](#speech-s2) [0:30:00{D}0:30:04](#speech-s4)",
+    },
+    # o1: the statement in s1, the actor in s2, the due phrase in s3: three passages.
+    "outcome_qualifiers": {
+        "b1": f"[0:00:00{D}0:00:04](#speech-s1)",
+        "t1": f"[0:00:00{D}0:00:04](#speech-s1) [0:05:00{D}0:05:04](#speech-s4)",
+        "o1": f"[0:00:00{D}0:00:04](#speech-s1) [0:01:40{D}0:01:44](#speech-s2) [0:03:20{D}0:03:24](#speech-s3)",
+    },
+    # One topic at s1, at s2 to s4 (the heaviest) and at s5: three timecodes in a Brief, a Contents
+    # and an Outcome row; o1 cites s2 and s3 only.
+    "three_timecodes": {
+        "b1": f"[0:00:00{D}0:00:04](#speech-s1) [0:05:00{D}0:05:14](#speech-s2) [0:25:00{D}0:25:04](#speech-s5)",
+        "t1": f"[0:00:00{D}0:00:04](#speech-s1) [0:05:00{D}0:05:14](#speech-s2) [0:25:00{D}0:25:04](#speech-s5)",
+        "o1": f"[0:05:00{D}0:05:09](#speech-s2)",
+    },
+    # b1 reaches s89 to s600 every ten seconds: passages of twelve segments (the first s89 to s100, the
+    # last s593 to s600 with eight), all but the last equally heavy, so the earliest and the latest.
+    # t1 reaches s1 to s88 the same way: first s1 to s12, last s85 to s88.
+    "guide_more": {
+        "b1": f"[0:14:40{D}0:16:34](#speech-s89) [1:38:40{D}1:39:54](#speech-s593)",
+        "t1": f"[0:00:00{D}0:01:54](#speech-s1) [0:14:00{D}0:14:34](#speech-s85)",
+    },
+}
+# Version 3, with fact rows: s2 and s3 are one passage (the value "45 seconds" lies in both).
+FACTS_ALL = {
+    "b1": f"[0:00:00{D}0:00:04](#speech-s1)",
+    "k1": f"[0:00:00{D}0:00:04](#speech-s1)",
+    "t1": f"[0:00:00{D}0:00:04](#speech-s1) [0:03:00{D}0:03:04](#speech-s5)",
+    "k2": f"[0:00:00{D}0:00:04](#speech-s1)",
+    "k3": f"[0:01:00{D}0:01:08](#speech-s2)",
+    "k4": f"[0:02:00{D}0:02:04](#speech-s4)",
+    "k5": f"[0:02:00{D}0:02:04](#speech-s4)",
+    "k6": f"[0:03:00{D}0:03:04](#speech-s5)",
+    "k7": f"[0:03:00{D}0:03:04](#speech-s5)",
+}
+EXPECTED["facts_all"] = FACTS_ALL
+
+
+def shown(text):
+    rows = {}
+    for line in text.splitlines():
+        match = re.fullmatch(r" *- .*?((?:\[[^\]]*\]\(#speech-s[0-9]+\) ?)+) <!--mdfy-speech-([btok][0-9]+)-->", line)
+        if match:
+            rows[match[2]] = match[1]
+    return rows
+
+
+def test_there_is_a_golden_note_for_every_case_and_no_other():
+    assert sorted(CASES) == sorted(EXPECTED) == sorted(path.stem for path in FIXTURES.glob("*.md") if path.stem != "meeting_editorial")
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_the_writer_still_produces_the_golden_bytes(monkeypatch, name):
+    assert build(name, monkeypatch) == (FIXTURES / f"{name}.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_the_reader_accepts_the_golden_note_and_it_shows_the_hand_written_timecodes(name):
+    markdown = (FIXTURES / f"{name}.md").read_text(encoding="utf-8")
+    note = read_note(markdown, expected_digest="b" * 64)
+    assert note.version == 3
+    assert shown(markdown) == EXPECTED[name]
+    assert {row.row_id: row.links for row in note.rows} == EXPECTED[name]
+
+
+@pytest.mark.parametrize("name", sorted(path.stem for path in V2.glob("*.md")))
+def test_the_reader_still_reads_the_version_2_notes_of_the_earlier_writer(name):
+    markdown = (V2 / f"{name}.md").read_text(encoding="utf-8")
+    note = read_note(markdown, expected_digest="b" * 64)
+    assert note.version == 2 and "speech_guide_version: 2" in markdown
+    assert {row.row_id: row.links for row in note.rows} == EXPECTED[name]
+
+
+def test_the_facts_golden_note_shows_identity_first_and_nests_the_other_facts():
+    note = read_note((FIXTURES / "facts_all.md").read_text(encoding="utf-8"))
+    assert [(row.row_id, row.kind) for row in note.rows] == [
+        ("b1", None), ("k1", "identity"), ("t1", None), ("k2", "event"), ("k3", "quantity"), ("k4", "quantity"),
+        ("k5", "requirement"), ("k6", "target"), ("k7", "target")]
+    assert note.rows[1].values == {"party": "Ilse Brandt", "role": "Harbor Office"}
+    assert note.rows[4].values == {"statement": "The lead time is 45 seconds", "amount": "45 seconds"}
+    assert note.rows[6].values["force"] == "must not" and note.rows[6].values["date"] == "before 18:00"
+    # The value "45 seconds" is one quote in two segments: its spans are one per segment.
+    assert [note.spans[i][0] for i in note.rows[4].bindings["amount"]] == [2, 3]
+
+
+def test_the_golden_note_with_a_long_row_has_continuation_lines_and_every_span():
+    markdown = (FIXTURES / "guide_more.md").read_text(encoding="utf-8")
+    assert markdown.count('["guide\\u002dmore","b1","statement",null,[') == 2
+    note = read_note(markdown)
+    assert note.rows[0].bindings["statement"] == list(range(89, 601))
+    assert len(note.spans) == 600
+
+
+def test_the_typed_golden_note_keeps_one_kind_and_drops_the_other():
+    note = read_note((FIXTURES / "brief_typed.md").read_text(encoding="utf-8"))
+    assert [(row.row_id, row.kind) for row in note.rows] == [
+        ("b1", "action"), ("b2", None), ("t1", None), ("o1", "action")]
+
+
+# --- Controlled editorial pass (SPEC-011, AC-2) ---------------------------------------------------------
+# Controlled editorial pass (SPEC-011, AC-2): the speech route's editorial request, end to end.
+# 
+# A stored base of the invented meeting goes through the shipped media description entry
+# (`door_steps.describe`) with a scripted model role. Only the grouping `text_synthesis` imports as
+# `_groups` is replaced, by a stand-in that does nothing but split the ordered records into two groups,
+# so the synthesis reaches level 2 and sends the editorial request. Nothing later is replaced: not the
+# intermediate reduction, `_editorial`, `restore_choices`, source review, the guide builder or the writer
+# and its read-back. The service reads no setting for this, and no product file changes.
+# 
+# The published note equals `tests/fixtures/speech_v3/meeting_editorial.md` byte for byte (the host's own
+# `speech-meeting-editorial.md` is the version-2 note of the earlier writer). To rewrite the fixture after an intended change run
+# `python -B tests/test_speech_editorial_pass.py` from the module directory.
+
+APPS = Path(__file__).resolve().parents[2]
+MEETING = APPS / "server" / "src" / "fixtures" / "speech-meeting-base.md"
+FIXTURE = FIXTURES / "meeting_editorial.md"
+BLOB = b"fictional media bytes"
+DIGEST = hashlib.sha256(BLOB).hexdigest()
+EMPTY_REVIEW = {"chapters": [], "overview": [], "outcomes": [], "concepts": [], "catalog": None}
+
+# 0-based segment indexes of the meeting (s1 is 0): fragments start at FIRST and quote the listed segments
+PLAN = [(0, [0, 1, 2]), (8, [9, 10, 12]), (15, [20, 21]), (22, [22, 23]), (26, [])]
+PROPOSAL, ACTION, QUESTION, OPENING = 20, 22, 23, 0
+
+
+def meeting_segments():
+    """The invented meeting's transcript, from the host's stored base."""
+    _, _, segments = read_base(MEETING.read_text(encoding="utf-8"))
+    return segments
+
+
+def stored_item(tmp_path):
+    blob = tmp_path / "blob"
+    blob.write_bytes(BLOB)
+    segments = meeting_segments()
+    header, _, _ = read_base(MEETING.read_text(encoding="utf-8"))
+    meta = {**header, "duration_ms": header["duration_ms"]}
+    wire = build_base(DIGEST, len(BLOB), meta, [(s.start_ms, s.end_ms, s.text) for s in segments])
+    base_header = read_base(wire)[0]
+    sha = hashlib.sha256(wire.encode()).hexdigest()
+    return {
+        "kind": "media", "source": str(blob), "sha256": DIGEST, "epoch": 3,
+        "note": json.dumps({"markdown": wire, "header": base_header, "sha256": sha}),
+        "provenance": json.dumps({"epoch": 3, "note_sha256": sha, "transcript_sha256": base_header["transcript_sha256"],
+                                  "timeline_sha256": base_header["timeline_sha256"]}),
+    }, segments
+
+
+class Script:
+    """The scripted model role: one answer per kind of request, kept for the assertions."""
+
+    def __init__(self, texts):
+        self.texts = texts
+        self.requests = []
+
+    def rows(self, user):
+        return [json.loads(line) for line in user.splitlines()]
+
+    def ask(self, system, user, schema, timeout):
+        props = schema["properties"]
+        if schema == FRAGMENT_SCHEMA:
+            kind = "discovery"
+        elif "catalog" in props:
+            kind = "review"
+        elif "doc_type" in props:
+            kind = "editorial" if "candidates" in props["chapters"]["items"]["properties"] else "final"
+        else:
+            kind = "intermediate"
+        self.requests.append(kind)
+        return getattr(self, kind)(user, schema)
+
+    def discovery(self, user, schema):
+        rows = self.rows(user)
+        assert len(rows) == len(self.texts)  # the whole meeting is one discovery window
+        window = list(range(len(rows)))
+        fragments = []
+        for first, quoted in PLAN:
+            if first in window:
+                fragments.append({
+                    "start": window.index(first) + 1, "title": f"Part {first}", "summary": "A fictional survey.",
+                    "credits": [], "claims": [], "mentions": [], "time_cues": [], "signals": [], "passages": [],
+                    "concepts": [{"label": f"P{n}", "quote": self.texts[n]} for n in quoted if n in window]})
+        return {"fragments": fragments}
+
+    def intermediate(self, user, schema):
+        # Smaller than its input: four records become one, and the answer is a few short rows.
+        rows = self.rows(user)
+        chapters = [chapter(rows, self.texts, [0, 1, 2], "Opening"), chapter(rows, self.texts, [9, 10, 12, 20, 21, 22, 23], "Plans")]
+        overview = [{"statement": "A tide survey opens", "evidence": refs_for(rows, self.texts, [OPENING])},
+                    {"statement": "Plans for the survey", "evidence": refs_for(rows, self.texts, [9, 10])}]
+        outcomes = [
+            {**outcome(rows, self.texts, "proposal", "Use a second boat if the wind drops", [PROPOSAL]),
+             "modality": "conditional", "certainty": "tentative"},
+            outcome(rows, self.texts, "action", "Send the revised tide table", [ACTION],
+                    due=("Tuesday", [ACTION])),
+            outcome(rows, self.texts, "open_question", "Who returns the spare radio", [QUESTION]),
+        ]
+        return {"chapters": chapters, "synthesis": {"overview": overview, "outcomes": outcomes}}
+
+    def editorial(self, user, schema):
+        rows = self.rows(user)
+        assert len(rows) == 1  # level 2 sees the one reduced record
+        assert [c["title"] for c in rows[0]["chapters"]] == ["Opening", "Plans"]
+        assert [o["kind"] for o in rows[0]["outcomes"]] == ["proposal", "action", "open_question"]
+        return {
+            **CATALOG,
+            "chapters": [
+                {"title": "Opening", "summary": "The survey begins.", "candidates": ["c1"], "concepts": [],
+                 "grounded_concepts": []},
+                {"title": "Plans", "summary": "Boats, a table and a radio.", "candidates": ["c2"], "concepts": [],
+                 "grounded_concepts": []}],
+            "synthesis": {
+                "overview": [
+                    {"statement": "A second boat may be used if the wind drops", "candidates": ["o1"], "kind": "proposal"},
+                    {"statement": "The revised tide table is sent on Tuesday", "candidates": ["o2"], "kind": "action"},
+                    # The next two become identical once the kind check drops the first one's kind.
+                    {"statement": "A tide survey opens", "candidates": ["s1"], "kind": "action"},
+                    {"statement": "A tide survey opens", "candidates": ["s1"], "kind": None}],
+                "outcomes": ["o1", "o2", "o3"]},
+        }
+
+    def review(self, user, schema):
+        rows = [json.loads(line) for line in user.splitlines()]
+        quote = self.texts[QUESTION]
+        row = next(r["id"] for r in rows if "text" in r and r["text"].count(quote) == 1)
+        edit = {"statement": "Who returns the spare radio is still open",
+                "evidence": [{"row": row, "quote": quote}], "kind": "open_question"}
+        return {**EMPTY_REVIEW, "overview": [{"id": "new", "edit": "add", "row": edit}]}
+
+
+def describe_entry(tmp_path, monkeypatch, *, two_groups=True):
+    item, segments = stored_item(tmp_path)
+    script = Script([s.text for s in segments])
+    monkeypatch.setattr(guide._Dispatch, "ask", lambda self, system, user, schema, timeout:
+                        script.ask(system, user, schema, timeout))
+    if two_groups:
+        # The one stand-in: split the ordered records into two groups, nothing else.
+        monkeypatch.setattr(text_synthesis, "_groups", lambda records: [records[:2], records[2:]])
+    events = []
+    result = door_steps.describe(item, roles(DIGEST), lambda imp, block, **facts: events.append((block, facts)),
+                                 monotonic() + 60)
+    return result, events, script, segments
+
+
+def test_the_editorial_request_runs_end_to_end_and_publishes_the_fixture(tmp_path, monkeypatch):
+    result, events, script, segments = describe_entry(tmp_path, monkeypatch)
+    assert (result.outcome, result.reason) == ("done", "described"), result
+    assert script.requests == ["discovery", "intermediate", "editorial", "review"]
+
+    selected = next(facts for block, facts in events if block == "SPEECH_REFERENCES_SELECTED")
+    assert selected["editorial"] == 1
+    assert selected["duplicate_rows_dropped"] == 1 and selected["brief_kind_unmatched"] == 1
+    assert selected["typed_brief"] == 3  # proposal, action, and the open question added by review
+
+    markdown = result.note["markdown"]
+    note = read_note(markdown, expected_digest=DIGEST)  # the module's read-back accepts the note
+    briefs = [row for row in note.rows if row.row_id[0] == "b"]
+    contents = [row for row in note.rows if row.row_id[0] == "t"]
+    brief_cap, contents_cap = caps(len("\n".join(s.text for s in segments).encode("utf-8")))
+    assert [(row.row_id, row.kind) for row in briefs] == [
+        ("b1", "proposal"), ("b2", "action"), ("b3", None), ("b4", "open_question")]
+    assert len(briefs) <= brief_cap and len(contents) <= contents_cap
+    assert [row.kind for row in note.rows if row.row_id[0] == "o"] == ["proposal", "action", "open_question"]
+    assert len({row.values["statement"] for row in briefs}) == len(briefs)  # the duplicate is gone
+
+    assert markdown == FIXTURE.read_text(encoding="utf-8")
+
+
+def test_the_pass_bites_without_the_editorial_request(tmp_path, monkeypatch):
+    # With `_editorial` stubbed out the controlled pass can no longer succeed: the editorial answer is never asked for.
+    monkeypatch.setattr(text_synthesis, "_editorial", lambda *args, **kwargs: None)
+    result, events, script, _ = describe_entry(tmp_path, monkeypatch)
+    assert result.outcome != "done" and "editorial" not in script.requests
+
+
+def test_the_pass_bites_without_the_two_group_stand_in(tmp_path, monkeypatch):
+    # Without the stand-in the records fit one request: the final request runs and the editorial one never does.
+    result, events, script, _ = describe_entry(tmp_path, monkeypatch, two_groups=False)
+    assert result.outcome != "done" and script.requests == ["discovery", "final"]
+
+
+if __name__ == "__main__":
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as patch:
+        outcome_, *_ = describe_entry(Path(directory), patch)
+        assert outcome_.outcome == "done", outcome_
+        FIXTURE.write_text(outcome_.note["markdown"], encoding="utf-8")
+        print("wrote", FIXTURE.name)

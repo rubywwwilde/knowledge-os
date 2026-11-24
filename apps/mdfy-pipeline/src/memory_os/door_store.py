@@ -1,0 +1,386 @@
+"""SQLite persistence for the local Door. Calls are serialized by the Door condition."""
+
+import json
+import sqlite3
+from time import monotonic
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid7
+
+
+from .door_checkpoints import Checkpoints
+
+SCHEMA_VERSION = 5
+MAX_ATTEMPTS = 3
+DATABASE_NAME = "door.sqlite3"
+DUE = "(convert = 'waiting' OR describe = 'waiting')"
+
+
+def pending(item: sqlite3.Row) -> bool:
+    return item["convert"] == "waiting" or item["describe"] == "waiting"
+
+
+def timestamp() -> str:
+    """Return the UTC timestamp used for receipts, stage changes and events."""
+    return datetime.now(UTC).isoformat(timespec="microseconds")
+
+
+class DoorStore:
+    """Keep receipts and unit history with the current result in one database."""
+
+    def __init__(self, instance: Path):
+        self.db = sqlite3.connect(instance / DATABASE_NAME, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        try:
+            self.db.execute("PRAGMA foreign_keys = ON")
+            version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                self.db.executescript("""
+                    BEGIN;
+                    CREATE TABLE items (
+                        item_id TEXT PRIMARY KEY,
+                        sha256 TEXT NOT NULL UNIQUE,
+                        source TEXT NOT NULL,
+                        received_at TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        receipt INTEGER NOT NULL,
+                        epoch INTEGER NOT NULL DEFAULT 0,
+                        convert TEXT NOT NULL DEFAULT 'waiting',
+                        reason TEXT,
+                        stage_at TEXT NOT NULL,
+                        note TEXT,
+                        convert_pages TEXT,
+                        convert_model TEXT,
+                        describe TEXT,
+                        describe_reason TEXT,
+                        describe_at TEXT,
+                        describe_model TEXT,
+                        provenance TEXT,
+                        legacy_description INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE INDEX due_items ON items(convert, receipt);
+                    CREATE TABLE events (
+                        seq INTEGER PRIMARY KEY,
+                        at TEXT NOT NULL,
+                        item_id TEXT NOT NULL REFERENCES items(item_id),
+                        change TEXT NOT NULL,
+                        fields TEXT NOT NULL
+                    );
+                    CREATE INDEX item_events ON events(item_id, seq);
+                    PRAGMA user_version = 3;
+                    COMMIT;
+                """)
+            if version == 1:
+                self.db.executescript("""
+                    BEGIN;
+                    ALTER TABLE items ADD COLUMN convert_pages TEXT;
+                    ALTER TABLE items ADD COLUMN convert_model TEXT;
+                    ALTER TABLE items ADD COLUMN describe TEXT;
+                    ALTER TABLE items ADD COLUMN describe_reason TEXT;
+                    ALTER TABLE items ADD COLUMN describe_at TEXT;
+                    ALTER TABLE items ADD COLUMN describe_model TEXT;
+                    PRAGMA user_version = 2;
+                    COMMIT;
+                """)
+            if version in {1, 2}:
+                self.db.executescript("""
+                    BEGIN;
+                    ALTER TABLE items ADD COLUMN provenance TEXT;
+                    ALTER TABLE items ADD COLUMN legacy_description INTEGER NOT NULL DEFAULT 0;
+                    UPDATE items SET legacy_description = 1 WHERE describe = 'waiting';
+                    PRAGMA user_version = 3;
+                    COMMIT;
+                """)
+            elif version not in {0, 3, 4, SCHEMA_VERSION}:
+                raise ValueError("unsupported schema version")
+            if version < 4:
+                self.db.executescript("""
+                    BEGIN;
+                    CREATE TABLE IF NOT EXISTS speech_checkpoints (
+                        item_id TEXT NOT NULL REFERENCES items(item_id),
+                        epoch INTEGER NOT NULL, core INTEGER NOT NULL CHECK(core BETWEEN 0 AND 4095),
+                        payload TEXT NOT NULL, PRIMARY KEY(item_id,epoch,core)
+                    );
+                    PRAGMA user_version = 4;
+                    COMMIT;
+                """)
+            if version < 5:
+                # `previous_note` keeps the last good note of an item while a full reprocess has none
+                # (with the epoch that wrote it). `attempts` counts the starts of each unit outside the
+                # event feed; a start released by a requested stop is not counted.
+                columns = {row[1] for row in self.db.execute("PRAGMA table_info(items)")}
+                added = "".join(f"ALTER TABLE items ADD COLUMN {name} {kind};\n"
+                                for name, kind in (("previous_note", "TEXT"), ("previous_epoch", "INTEGER"))
+                                if name not in columns)
+                self.db.executescript(f"""
+                    BEGIN;
+                    {added}
+                    CREATE TABLE IF NOT EXISTS attempts (
+                        unit TEXT PRIMARY KEY,
+                        item_id TEXT NOT NULL REFERENCES items(item_id),
+                        epoch INTEGER NOT NULL,
+                        step TEXT NOT NULL,
+                        released INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE INDEX IF NOT EXISTS item_attempts ON attempts(item_id, epoch, step);
+                    PRAGMA user_version = 5;
+                    COMMIT;
+                """)
+        except BaseException:
+            self.db.close()
+            raise
+
+    def close(self) -> None:
+        self.db.close()
+
+    def item(self, ref: str) -> sqlite3.Row | None:
+        return self.db.execute(
+            "SELECT * FROM items WHERE sha256 = ? OR item_id = ?", (ref, ref),
+        ).fetchone()
+
+    def due(self) -> sqlite3.Row | None:
+        return self.db.execute(
+            f"SELECT * FROM items WHERE {DUE} ORDER BY receipt LIMIT 1",
+        ).fetchone()
+
+    def due_count(self) -> int:
+        return self.db.execute(f"SELECT COUNT(*) FROM items WHERE {DUE}").fetchone()[0]
+
+    def _event(self, item_id: str, change: str, at: str, **fields: int | str) -> int:
+        return self.db.execute(
+            "INSERT INTO events(at, item_id, change, fields) VALUES (?, ?, ?, ?)",
+            (at, item_id, change, json.dumps(fields)),
+        ).lastrowid
+
+    def receive(self, path: str, digest: str, kind: str) -> tuple[str, str, int, int]:
+        at = timestamp()
+        with self.db:
+            existing = self.item(digest)
+            if existing is not None:
+                epoch = existing["epoch"]
+                if existing["kind"] == "unknown" and kind in {"text", "pdf", "media"}:
+                    epoch = self._restart(existing["item_id"], at)
+                    self.db.execute(
+                        "UPDATE items SET kind = ?, source = ? WHERE item_id = ?",
+                        (kind, path, existing["item_id"]),
+                    )
+                event = self._event(existing["item_id"], "submitted_again", at)
+                return "seen_again", existing["item_id"], epoch, event
+            item_id = str(uuid7())
+            self.db.execute(
+                """INSERT INTO items(item_id, sha256, source, received_at, kind, receipt, stage_at)
+                   VALUES (?, ?, ?, ?, ?, 0, ?)""",
+                (item_id, digest, path, at, kind, at),
+            )
+            receipt = self._event(item_id, "received", at)
+            self.db.execute("UPDATE items SET receipt = ? WHERE item_id = ?", (receipt, item_id))
+        return "accepted", item_id, 0, receipt
+
+    def restart(self, item_id: str) -> int:
+        with self.db:
+            return self._restart(item_id, timestamp())
+
+    def _restart(self, item_id: str, at: str) -> int:
+        epoch = self._event(item_id, "restarted", at)
+        self.db.execute(
+            """UPDATE items SET epoch = ?, convert = 'waiting', reason = NULL,
+               previous_epoch = CASE WHEN note IS NOT NULL THEN epoch ELSE previous_epoch END,
+               previous_note = COALESCE(note, previous_note),
+               stage_at = ?, note = NULL, convert_pages = NULL, convert_model = NULL,
+               describe = NULL, describe_reason = NULL, describe_at = NULL, describe_model = NULL,
+               provenance = NULL, legacy_description = 0
+               WHERE item_id = ?""",
+            (epoch, at, item_id),
+        )
+        self.db.execute("DELETE FROM speech_checkpoints WHERE item_id=?", (item_id,))
+        return epoch
+
+    def reopen_for_description(self, item_id: str) -> dict | None:
+        """Open a describe-only epoch that keeps the stored transcript, in one transaction.
+
+        The current note stays; provenance moves to the new epoch with the same hashes; the
+        description is left waiting; the feed shows a restart marked `step: describe` and a
+        convert unit of its own that ends done with route `reused`. Nothing is decoded,
+        recognized or hashed. Returns the new epoch, the unit and the reused base digest, or
+        None when the item no longer has a stored base to reuse.
+        """
+        started = monotonic()
+        with self.db:
+            item = self.item(item_id)
+            if item is None:
+                return None
+            provenance = json.loads(item["provenance"]) if item["provenance"] else {}
+            if (item["kind"] != "media" or item["convert"] != "done" or not item["note"]
+                    or not provenance.get("note_sha256")):
+                return None
+            at = timestamp()
+            note = json.loads(item["note"])
+            epoch = self._event(item_id, "restarted", at, step="describe")
+            unit = str(uuid7())
+            self.db.execute(
+                """UPDATE items SET epoch = ?, stage_at = ?, describe = 'waiting', describe_reason = NULL,
+                   describe_at = ?, describe_model = NULL, provenance = ?, legacy_description = 0
+                   WHERE item_id = ?""",
+                (epoch, at, at, json.dumps({**provenance, "epoch": epoch}, ensure_ascii=False), item_id),
+            )
+            self.db.execute("DELETE FROM speech_checkpoints WHERE item_id=?", (item_id,))
+            self._event(item_id, "step_started", at, epoch=epoch, unit=unit, step="convert")
+            self._finished_events({"item_id": item_id, "epoch": epoch}, unit, "convert", "converted", "done",
+                                  None, "reused", note, int((monotonic() - started) * 1000), at)
+        return {"epoch": epoch, "unit": unit, "base_sha256": provenance["note_sha256"],
+                "note_sha256": note["sha256"]}
+
+    def describe_only(self, item: sqlite3.Row) -> bool:
+        """Whether the item's current epoch was opened by a describe-only request."""
+        row = self.db.execute("SELECT fields FROM events WHERE seq = ? AND change = 'restarted'",
+                              (item["epoch"],)).fetchone()
+        return row is not None and json.loads(row["fields"]).get("step") == "describe"
+
+    def started(self, item: sqlite3.Row, unit: str, step: str = "convert") -> tuple[int, bool, int]:
+        """Commit the start of a unit; the third value is how many starts of this epoch's step
+        already counted before it. A start with `MAX_ATTEMPTS` before it is not counted: the
+        worker ends that unit `attempts_exhausted` instead of running it."""
+        with self.db:
+            previous = self.db.execute(
+                """SELECT fields FROM events WHERE item_id = ? AND change = 'step_started'
+                   ORDER BY seq DESC LIMIT 1""",
+                (item["item_id"],),
+            ).fetchone()
+            prior = json.loads(previous["fields"]) if previous else {}
+            recovering = prior.get("epoch") == item["epoch"] and prior.get("step") == step
+            counted = self.attempts(item, step)
+            seq = self._event(
+                item["item_id"], "step_started", timestamp(), epoch=item["epoch"], unit=unit, step=step,
+            )
+            if counted < MAX_ATTEMPTS:
+                self.db.execute(
+                    "INSERT INTO attempts(unit, item_id, epoch, step) VALUES (?, ?, ?, ?)",
+                    (unit, item["item_id"], item["epoch"], step),
+                )
+        return seq, recovering, counted
+
+    def attempts(self, item: sqlite3.Row, step: str) -> int:
+        """The counted starts of the item's current epoch and step that did not finish it."""
+        return self.db.execute(
+            "SELECT COUNT(*) FROM attempts WHERE item_id = ? AND epoch = ? AND step = ? AND released = 0",
+            (item["item_id"], item["epoch"], step),
+        ).fetchone()[0]
+
+    def release_attempt(self, unit: str) -> bool:
+        """Record that the service was asked to stop while the unit ran: its start is not counted."""
+        with self.db:
+            return self.db.execute(
+                "UPDATE attempts SET released = 1 WHERE unit = ? AND released = 0", (unit,),
+            ).rowcount == 1
+
+    def require_unit(self, item, unit, step):
+        current = self.item(item["item_id"])
+        row = self.db.execute(
+            """SELECT fields FROM events WHERE item_id=? AND change='step_started'
+               ORDER BY seq DESC LIMIT 1""", (item["item_id"],),
+        ).fetchone()
+        last = json.loads(row["fields"]) if row else {}
+        if (current is None or current["epoch"] != item["epoch"] or current[step] != "waiting"
+                or last != {"epoch": item["epoch"], "unit": unit, "step": step}):
+            raise RuntimeError("obsolete media unit")
+
+    def checkpoint_count(self, item):
+        return self.db.execute(
+            "SELECT COUNT(*) FROM speech_checkpoints WHERE item_id=? AND epoch=?",
+            (item["item_id"], item["epoch"]),
+        ).fetchone()[0]
+
+    def fenced_checkpoints(self, item, unit, lock):
+        return Checkpoints(self, item, unit, lock)
+
+    def finish(self, item: sqlite3.Row, unit: str, outcome: str, reason: str | None,
+               route: str | None, note: dict | None, duration: int, *,
+               pages: dict | None = None, model: str | None = None,
+               describe_due: bool = False, provenance: dict | None = None) -> int:
+        at = timestamp()
+        with self.db:
+            if item["kind"] == "media":
+                self.db.execute("BEGIN IMMEDIATE")
+                self.require_unit(item, unit, "convert")
+                self.db.execute("DELETE FROM speech_checkpoints WHERE item_id=? AND epoch=?",
+                                (item["item_id"], item["epoch"]))
+            changed = self.db.execute(
+                """UPDATE items SET convert = ?, reason = ?, stage_at = ?, note = ?,
+                   convert_pages = ?, convert_model = ?, describe = ?, describe_at = ?, provenance = ?,
+                   previous_note = CASE WHEN ? THEN NULL ELSE previous_note END,
+                   previous_epoch = CASE WHEN ? THEN NULL ELSE previous_epoch END
+                   WHERE item_id = ? AND epoch = ? AND convert = 'waiting'""",
+                (outcome, reason, at, json.dumps(note, ensure_ascii=False) if note else None,
+                 json.dumps(pages) if pages is not None else None, model,
+                 "waiting" if describe_due else None, at if describe_due else None,
+                 json.dumps(provenance, ensure_ascii=False) if provenance is not None else None,
+                 note is not None, note is not None,
+                 item["item_id"], item["epoch"]),
+            )
+            if changed.rowcount != 1:
+                raise RuntimeError("conversion epoch is no longer due")
+            return self._finished_events(
+                item, unit, "convert", "converted" if outcome == "done" else outcome,
+                outcome, reason, route, note, duration, at,
+            )
+
+    def finish_description(self, item: sqlite3.Row, unit: str, outcome: str, reason: str,
+                           model: str | None, note: dict | None, duration: int) -> int:
+        at = timestamp()
+        with self.db:
+            if item["kind"] == "media":
+                self.db.execute("BEGIN IMMEDIATE")
+                self.require_unit(item, unit, "describe")
+            changed = self.db.execute(
+                """UPDATE items SET describe = ?, describe_reason = ?, describe_at = ?,
+                   describe_model = ?, note = COALESCE(?, note)
+                   WHERE item_id = ? AND epoch = ? AND describe = 'waiting'""",
+                (outcome, reason, at, model, json.dumps(note, ensure_ascii=False) if note else None,
+                 item["item_id"], item["epoch"]),
+            )
+            if changed.rowcount != 1:
+                raise RuntimeError("description epoch is no longer due")
+            transition = {"done": "described", "skipped": "description_skipped",
+                          "failed": "description_failed"}[outcome]
+            return self._finished_events(item, unit, "describe", transition, outcome,
+                                         reason, None, note, duration, at)
+
+    def _finished_events(self, item, unit, step, transition, outcome, reason, route,
+                         note, duration, at):
+        item_id, epoch = item["item_id"], item["epoch"]
+        fields = {"step": step} if step == "describe" else {}
+        if reason:
+            fields["reason"] = reason
+        self._event(item_id, transition, at, epoch=epoch, **fields)
+        if note:
+            note_fields = {"step": step} if step == "describe" else {}
+            self._event(item_id, "note_written", at, epoch=epoch, note_sha256=note["sha256"], **note_fields)
+        fields["step"] = step
+        if route:
+            fields["route"] = route
+        return self._event(
+            item_id, "step_finished", at, epoch=epoch, unit=unit, outcome=outcome, ms=duration, **fields,
+        )
+
+    def head(self) -> int:
+        return self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+
+    def changes(self, after: int, limit: int, item_id: str | None) -> dict:
+        query = "SELECT * FROM events WHERE seq > ?"
+        params = [after]
+        if item_id:
+            query += " AND item_id = ?"
+            params.append(item_id)
+        rows = self.db.execute(query + " ORDER BY seq LIMIT ?", (*params, limit + 1)).fetchall()
+        more = len(rows) > limit
+        items = [
+            {
+                "seq": row["seq"], "at": row["at"], "item_id": row["item_id"],
+                "change": "started_again" if row["change"] == "restarted" else row["change"],
+                **json.loads(row["fields"]),
+            }
+            for row in rows[:limit]
+        ]
+        # Once matching rows are exhausted, all remaining global sequences have been examined.
+        next_event = items[-1]["seq"] if more else self.head()
+        return {"items": items, "next_event": next_event, "more_items": more}

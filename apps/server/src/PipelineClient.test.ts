@@ -1,0 +1,528 @@
+import { createHash } from "node:crypto"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { makePipelineClient, type PipelineClientContext } from "./PipelineClient.ts"
+
+const sha256 = (value: string) => createHash("sha256").update(value).digest("hex")
+const digest = sha256("fictional PDF bytes")
+const item = "00000000-0000-7000-8000-000000000001"
+const oldUnit = "00000000-0000-7000-8000-000000000002"
+const newUnit = "00000000-0000-7000-8000-000000000003"
+const interrupted = "00000000-0000-7000-8000-000000000004"
+const operation = "00000000-0000-7000-8000-000000000005"
+const body = "Fictional first line\n\n---\nLast line.\n"
+const markdown = "---\nkind: 'pdf'\nsha256: \"" + digest + "\"\n---\n\n" + body
+const note = {markdown, sha256: sha256(markdown)}
+const ok = {
+  sha256: digest,
+  item_id: item,
+  kind: "pdf",
+  epoch: 0,
+  final: true,
+  state: "waiting",
+  stage: "describe",
+  reason: "not_described",
+  stages: {
+    convert: {state: "done"},
+    describe: {state: "waiting", reason: "not_described"}
+  },
+  note
+}
+const pending = {
+  ...ok,
+  item_id: null,
+  kind: null,
+  final: false,
+  stage: "convert",
+  reason: "queued",
+  stages: {
+    convert: {state: "waiting", reason: "queued"},
+    describe: {state: "skipped", reason: "not_converted"}
+  },
+  note: null
+}
+const receipt = {seq: 1, change: "received", item_id: item}
+const completed = (epoch: number, seq: number, unit: string) => [
+  {seq, change: "step_started", item_id: item, epoch, unit, step: "convert"},
+  {seq: seq + 1, change: "converted", item_id: item, epoch},
+  {seq: seq + 2, change: "note_written", item_id: item, epoch, note_sha256: note.sha256},
+  {seq: seq + 3, change: "step_finished", item_id: item, epoch, unit, step: "convert", outcome: "done"}
+]
+const first = completed(0, 2, oldUnit)
+const token = "a".repeat(32)
+const source = "/fictional-archive"
+const setup = () => {
+  const markBaseline = vi.fn()
+  const trace = vi.fn()
+  const abort = new AbortController()
+  const ctx: PipelineClientContext = {
+    digest, operationId: operation, markBaseline, deadline: Date.now() + 3_000, signal: abort.signal
+  }
+  const fetch = vi.fn<typeof globalThis.fetch>()
+  vi.stubGlobal("fetch", fetch)
+  const client = makePipelineClient({origin: "http://127.0.0.1:12345", token, trace})
+  return {client, ctx, fetch, markBaseline, abort, trace}
+}
+
+const response = (value: unknown, status = 200) => new Response(JSON.stringify({operation, ...Object(value)}), {
+  status,
+  headers: {"X-Operation-Id": operation}
+})
+
+const page = (items: readonly unknown[], next_event: number, more_items = false) =>
+  response({items, next_event, more_items})
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe("PipelineClient", () => {
+  it("uses zero-wait submission and verifies exact Markdown, body and a paged recovery unit", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({...pending, submission: {sha256: digest, outcome: "queued"}}))
+    fetch.mockResolvedValueOnce(response(ok))
+    fetch.mockResolvedValueOnce(page([receipt, {seq: 2, change: "step_started", item_id: item, epoch: 0, step: "convert", unit: interrupted}], 2, true))
+    fetch.mockResolvedValueOnce(page(completed(0, 3, newUnit), 6))
+    fetch.mockResolvedValueOnce(response(ok))
+
+    const observe = await client.submit(source, ctx)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch.mock.calls[0]?.[1]).toMatchObject({
+      method: "POST", redirect: "error",
+      headers: {Authorization: "Bearer " + token},
+      body: JSON.stringify({path: source, wait_seconds: 0})
+    })
+    expect(await observe()).toEqual({
+      ok: true, digest, itemId: item, epoch: 0, unit: newUnit, markdown,
+      markdownSha256: note.sha256, bodySha256: sha256(body), ...ok.stages
+    })
+    expect(String(fetch.mock.calls[3]?.[0])).toContain("&after_event=2")
+  })
+
+  it("rejects a replacement digest before requesting the item feed", async () => {
+    const {client, ctx, fetch, trace} = setup()
+    fetch.mockResolvedValueOnce(response({...pending, submission: {sha256: "a".repeat(64), outcome: "queued"}}))
+    expect(await (await client.submit(source, ctx))()).toMatchObject({ok: false, reason: "source_digest_mismatch"})
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(trace.mock.calls)).not.toContain(source)
+    expect(JSON.stringify(trace.mock.calls)).not.toContain(token)
+  })
+
+  it("uses the first restart after the acknowledged baseline and never the old same-digest unit", async () => {
+    const {client, ctx, fetch, markBaseline} = setup()
+    const restart = {seq: 6, change: "started_again", item_id: item}
+    fetch.mockResolvedValueOnce(response(ok))
+    fetch.mockResolvedValueOnce(response({...ok, final: false, again: {from: 0, outcome: "queued"}}))
+    fetch.mockResolvedValueOnce(response({...ok, epoch: 6}))
+    fetch.mockResolvedValueOnce(page([receipt, ...first, restart, ...completed(6, 7, newUnit)], 10))
+    fetch.mockResolvedValueOnce(response({...ok, epoch: 6}))
+
+    expect(await (await client.again(ctx))()).toMatchObject({ok: true, baseline: 0, epoch: 6, unit: newUnit})
+    expect(markBaseline).toHaveBeenLastCalledWith(0)
+  })
+
+  it("reports supersession if another restart was recorded before verification", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({...ok, submission: {sha256: digest, outcome: "seen_again"}}))
+    fetch.mockResolvedValueOnce(page([receipt, ...first, {seq: 6, change: "started_again", item_id: item}], 6))
+    expect(await (await client.submit(source, ctx))()).toMatchObject({ok: false, reason: "superseded"})
+  })
+
+  it("retries a missing submission and propagates its terminal failure without a note", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({result: null, errors: [{code: "item_not_found"}]}, 404))
+    fetch.mockResolvedValueOnce(response({...pending, submission: {sha256: digest, outcome: "queued"}}))
+    fetch.mockResolvedValueOnce(response({
+      ...ok, state: "failed", stage: "convert", reason: "malformed_pdf", note: null,
+      stages: {
+        convert: {state: "failed", reason: "malformed_pdf"},
+        describe: {state: "skipped", reason: "not_converted"}
+      }
+    }))
+    const observe = await client.recover(source, ctx)
+    expect(fetch.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({path: source, wait_seconds: 0}))
+    expect(await observe()).toEqual({ok: false, digest, reason: "malformed_pdf"})
+  })
+
+  it("does not retry a restart while its baseline is still unresolved", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({...ok, final: false}))
+    expect(await (await client.recover(source, ctx, 0))()).toEqual({
+      ok: false, digest, reason: "restart_unresolved", baseline: 0
+    })
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it("rejects a parsed YAML header for different PDF bytes even when the Markdown hash matches", async () => {
+    const {client, ctx, fetch} = setup()
+    const changed = markdown.replace(digest, "0".repeat(64))
+    fetch.mockResolvedValueOnce(response({
+      ...ok, note: {markdown: changed, sha256: sha256(changed)}, submission: {sha256: digest, outcome: "accepted"}
+    }))
+    expect(await (await client.submit(source, ctx))()).toMatchObject({ok: false, reason: "source_digest_mismatch"})
+  })
+
+  it("retains retryable transport failure and the baseline when the connection drops before an exit notice", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response(ok))
+    fetch.mockResolvedValueOnce(response({...ok, final: false, again: {from: 0, outcome: "queued"}}))
+    fetch.mockRejectedValueOnce(new TypeError("socket closed"))
+
+    expect(await (await client.again(ctx))()).toEqual({
+      ok: false, digest, baseline: 0, reason: "transport_failed", retryable: true
+    })
+  })
+
+  it("aborts polling at shutdown", async () => {
+    const {client, ctx, fetch, abort} = setup()
+    fetch.mockResolvedValueOnce(response({...pending, submission: {sha256: digest, outcome: "queued"}}))
+    fetch.mockImplementationOnce(async (_url, init) => {
+      abort.abort()
+      init!.signal!.throwIfAborted()
+      throw new Error("unreachable")
+    })
+    expect(await (await client.submit(source, ctx))()).toEqual({ok: false, digest, reason: "cancelled"})
+  })
+})
+
+describe("PipelineClient description", () => {
+  const enrichedMarkdown = markdown.replace("\n---\n\n", "\nenriched_by: synthetic-text\n---\n\n")
+  const enrichedNote = {markdown: enrichedMarkdown, sha256: sha256(enrichedMarkdown)}
+  const convert = {
+    state: "done", model: "synthetic-page",
+    pages: {text: 1, mixed: 1, scan: 0, blank: 0, unread: 0, model_read: 1, visual_unread: 0}
+  }
+  const snapshot = (state: "done" | "failed" | "skipped", reason: string) => ({
+    ...ok, state: state === "failed" ? "failed" : "done", reason,
+    stages: {convert, describe: {state, reason, ...(state !== "skipped" ? {model: "synthetic-text"} : {})}},
+    note: state === "done" ? enrichedNote : note
+  })
+  const describeFeed = (
+    change: "described" | "description_failed" | "description_skipped",
+    outcome: "done" | "failed" | "skipped", reason: string
+  ) => [
+    {seq: 6, change: "step_started", item_id: item, unit: interrupted, epoch: 0, step: "describe"},
+    {seq: 7, change: "step_started", item_id: item, unit: newUnit, epoch: 0, step: "describe"},
+    {seq: 8, change, item_id: item, epoch: 0, step: "describe", reason},
+    ...(outcome === "done" ? [{seq: 9, change: "note_written", item_id: item, epoch: 0, step: "describe",
+      note_sha256: enrichedNote.sha256}] : []),
+    {seq: 10, change: "step_finished", item_id: item, unit: newUnit, epoch: 0, step: "describe", outcome, reason}
+  ]
+  const begin = (reply: unknown) => response({
+    ...Object(reply), submission: {sha256: digest, outcome: "seen_again"}
+  })
+
+  it("validates both units and the enriched note after an interrupted describe start", async () => {
+    const {client, ctx, fetch} = setup()
+    const final = snapshot("done", "described")
+    fetch.mockResolvedValueOnce(begin(final))
+    fetch.mockResolvedValueOnce(page([receipt, ...first, ...describeFeed("described", "done", "described")], 10))
+    fetch.mockResolvedValueOnce(response(final))
+    expect(await (await client.submit(source, ctx))()).toMatchObject({
+      ok: true, unit: oldUnit, describeUnit: newUnit, markdownSha256: enrichedNote.sha256,
+      bodySha256: sha256(body), ...final.stages
+    })
+  })
+
+  it.each([
+    ["failed", "description_failed", "model_timeout"],
+    ["failed", "description_failed", "section_map_invalid"],
+    ["failed", "description_failed", "section_map_limit"],
+    ["failed", "description_failed", "model_answer_truncated"],
+    ["skipped", "description_skipped", "section_map_unavailable"],
+    ["skipped", "description_skipped", "model_not_configured"],
+    ["skipped", "description_skipped", "no_eligible_text"]
+  ] as const)("keeps the base note after a %s description (%s)", async (outcome, change, reason) => {
+    const {client, ctx, fetch} = setup()
+    const final = snapshot(outcome, reason)
+    fetch.mockResolvedValueOnce(begin(final))
+    fetch.mockResolvedValueOnce(page([receipt, ...first, ...describeFeed(change, outcome, reason)], 10))
+    fetch.mockResolvedValueOnce(response(final))
+    expect(await (await client.submit(source, ctx))()).toMatchObject({
+      ok: true, unit: oldUnit, describeUnit: newUnit, markdownSha256: note.sha256, ...final.stages
+    })
+  })
+
+  it("returns a page read that ended with model_answer_truncated with its reason", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({...pending, submission: {sha256: digest, outcome: "queued"}}))
+    fetch.mockResolvedValueOnce(response({
+      ...ok, state: "failed", stage: "convert", reason: "model_answer_truncated", note: null,
+      stages: {
+        convert: {state: "failed", reason: "model_answer_truncated"},
+        describe: {state: "skipped", reason: "not_converted"}
+      }
+    }))
+    expect(await (await client.recover(source, ctx))()).toEqual({ok: false, digest, reason: "model_answer_truncated"})
+  })
+
+  it("rejects an enriched note supported only by a stale description unit", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(begin(snapshot("done", "described")))
+    const events = describeFeed("described", "done", "described").map((event) =>
+      event.change === "step_finished" ? {...event, unit: interrupted} : event
+    )
+    fetch.mockResolvedValueOnce(page([receipt, ...first, ...events], 10))
+    expect(await (await client.submit(source, ctx))()).toMatchObject({ok: false, reason: "invalid_feed"})
+  })
+
+  it("rejects a terminal stage change on the final reread even with the same note hash", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(begin(snapshot("failed", "model_timeout")))
+    fetch.mockResolvedValueOnce(page([receipt, ...first, ...describeFeed("description_failed", "failed", "model_timeout")], 10))
+    fetch.mockResolvedValueOnce(response(snapshot("failed", "model_refused")))
+    expect(await (await client.submit(source, ctx))()).toMatchObject({ok: false, reason: "event_result_mismatch"})
+  })
+})
+
+describe("PipelineClient text candidates", () => {
+  const textMarkdown = `---
+kind: 'text'
+media_type: 'text/plain'
+sha256: "${digest}"
+size_bytes: 80
+converter: utf8
+---
+
+${body}`
+  const textNote = {markdown: textMarkdown, sha256: sha256(textMarkdown)}
+  const text = {...ok, kind: "text", note: textNote}
+  const unknown = {
+    ...ok, kind: "unknown", final: false, state: "failed", stage: "convert",
+    reason: "unsupported_format", note: null,
+    stages: {
+      convert: {state: "unsupported", reason: "unsupported_format"},
+      describe: {state: "skipped", reason: "not_converted"}
+    }
+  }
+  const queued = {sha256: digest, outcome: "queued"}
+  const request = {path: source, wait_seconds: 0, format: "text", expected_sha256: digest}
+
+  it("follows a queued text promotion into its first new epoch", async () => {
+    const {client, ctx, fetch} = setup()
+    const promoted = {...text, epoch: 6}
+    fetch.mockResolvedValueOnce(response({...unknown, submission: queued}))
+    fetch.mockResolvedValueOnce(response(promoted))
+    const oldUnsupported = [
+      {seq: 2, change: "step_started", item_id: item, epoch: 0, unit: oldUnit, step: "convert"},
+      {seq: 3, change: "unsupported", item_id: item, epoch: 0, reason: "unsupported_format"},
+      {seq: 4, change: "step_finished", item_id: item, epoch: 0, unit: oldUnit, step: "convert",
+        outcome: "unsupported", reason: "unsupported_format"}
+    ]
+    const events = [
+      receipt, ...oldUnsupported, {seq: 6, change: "started_again", item_id: item},
+      {seq: 7, change: "submitted_again", item_id: item},
+      ...completed(6, 8, newUnit).map((entry) => entry.change === "note_written" ? {...entry, note_sha256: textNote.sha256} : entry)
+    ]
+    fetch.mockImplementation(async (target) => new URL(String(target)).pathname === "/v1/changes"
+      ? page(new URL(String(target)).searchParams.get("after_event") === "0" ? events : [], 11)
+      : response(promoted))
+
+    const observe = await client.submit(source, ctx, true)
+    expect(fetch.mock.calls[0]?.[1]?.body).toBe(JSON.stringify(request))
+    expect(await observe()).toMatchObject({
+      ok: true, epoch: 6, unit: newUnit, markdown: textMarkdown, bodySha256: sha256(body)
+    })
+  })
+
+  it("keeps the exact hint and expected digest when recovering a lost typed submission", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({result: null, errors: [{code: "item_not_found"}]}, 404))
+    fetch.mockResolvedValueOnce(response({result: null, errors: [{code: "changed_since_submitted"}]}, 409))
+    expect(await (await client.recover(source, ctx, undefined, true))()).toMatchObject({ok: false, reason: "changed_since_submitted"})
+    expect(fetch.mock.calls[1]?.[1]?.body).toBe(JSON.stringify(request))
+  })
+
+  it("returns a take-in refusal while polling the original digest", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({...pending, submission: queued}))
+    fetch.mockResolvedValueOnce(response({result: null, errors: [{code: "changed_since_submitted"}]}, 409))
+    expect(await (await client.submit(source, ctx, true))()).toMatchObject({ok: false, reason: "changed_since_submitted"})
+  })
+
+  it("rejects page fields attached to a text conversion", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({
+      ...text, submission: {sha256: digest, outcome: "seen_again"},
+      stages: {...text.stages, convert: {
+        state: "done", pages: {text: 1, mixed: 0, scan: 0, blank: 0, unread: 0, model_read: 0, visual_unread: 0}
+      }}
+    }))
+    expect(await (await client.submit(source, ctx, true))()).toMatchObject({ok: false, reason: "invalid_response"})
+  })
+})
+
+describe("PipelineClient media receipts", () => {
+  const ticket = "00000000-0000-7000-8000-000000000006"
+  const renewed = "00000000-0000-7000-8000-000000000007"
+  const provisional = (id: string) => ({...pending, source: null, submission: {id, sha256: digest, outcome: "queued"}})
+  const confirmed = (id: string, event: number, outcome = "seen_again") => ({
+    ...ok,
+    source,
+    submission: {id, sha256: digest, outcome, receipt: {item_id: item, epoch: 0, kind: "pdf", event}}
+  })
+
+  it("reposts the same immutable blob when a provisional receipt has been lost", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response(provisional(ticket)))
+    fetch.mockResolvedValueOnce(response({result: null, errors: [{code: "submission_not_found"}]}, 404))
+    fetch.mockResolvedValueOnce(response(provisional(renewed)))
+    fetch.mockResolvedValueOnce(response(confirmed(renewed, 6)))
+    fetch.mockResolvedValueOnce(page([receipt, ...first, {seq: 6, item_id: item, change: "submitted_again"}], 6))
+    fetch.mockResolvedValueOnce(page([], 6))
+    fetch.mockResolvedValueOnce(response({...ok, source}))
+
+    expect(await (await client.submit(source, ctx, false, true))()).toMatchObject({
+      ok: true, epoch: 0, itemId: item, unit: oldUnit, markdownSha256: note.sha256
+    })
+    const posts = fetch.mock.calls.filter(([, config]) => config?.method === "POST")
+    expect(posts.map(([, config]) => JSON.parse(String(config?.body)))).toEqual(
+      Array(2).fill({path: source, wait_seconds: 0, format: "media", expected_sha256: digest})
+    )
+    expect(String(fetch.mock.calls[1]?.[0])).toContain("submission_id=" + ticket)
+    expect(String(fetch.mock.calls[3]?.[0])).toContain("submission_id=" + renewed)
+  })
+
+  it("rejects a full snapshot on POST and an unrecorded receipt event", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({...ok, submission: {id: ticket, sha256: digest, outcome: "queued"}}))
+    expect(await (await client.submit(source, ctx, false, true))()).toMatchObject({ok: false, reason: "invalid_response"})
+    fetch.mockResolvedValueOnce(response(provisional(ticket)))
+    fetch.mockResolvedValueOnce(response(confirmed(ticket, 99)))
+    fetch.mockResolvedValueOnce(page([receipt, ...first], 5))
+    expect(await (await client.submit(source, ctx, false, true))()).toMatchObject({ok: false, reason: "event_result_mismatch"})
+  })
+})
+
+describe("PipelineClient, SPEC-021", () => {
+  const failedSnapshot = (reason: string) => ({
+    ...ok, state: "failed", stage: "convert", reason, note: null,
+    stages: {convert: {state: "failed", reason}, describe: {state: "skipped", reason: "not_converted"}}
+  })
+
+  it.each([
+    "invalid_model_config", "invalid_language", "unexpected", "attempts_exhausted", "model_request_invalid",
+    "step_not_supported", "epoch_not_final", "base_unavailable"
+  ])("keeps the module's failure reason %s in the host's result", async (reason) => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({...failedSnapshot(reason), submission: {sha256: digest, outcome: "accepted"}}))
+    expect(await (await client.submit(source, ctx))()).toMatchObject({ok: false, reason})
+  })
+
+  it("turns a reason the host does not know into invalid_response", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({...failedSnapshot("a_reason_nobody_listed"), submission: {sha256: digest, outcome: "accepted"}}))
+    expect(await (await client.submit(source, ctx))()).toMatchObject({ok: false, reason: "invalid_response"})
+  })
+
+  it("decodes a reply that carries previous_note and does not pass it on", async () => {
+    const {client, ctx, fetch} = setup()
+    const earlier = {epoch: 0, note: {markdown: "---\nkind: pdf\n---\n\nEarlier.\n", sha256: "c".repeat(64), header: {}}}
+    fetch.mockResolvedValueOnce(response({...failedSnapshot("source_changed"), previous_note: earlier, submission: {sha256: digest, outcome: "seen_again"}}))
+    const result = await (await client.submit(source, ctx))()
+    expect(result).toMatchObject({ok: false, reason: "source_changed"})
+    expect(JSON.stringify(result)).not.toContain("Earlier")
+  })
+
+  it("sends nothing for a version whose limit has passed", async () => {
+    const {client, ctx, fetch} = setup()
+    const expired = {...ctx, deadline: Date.now() - 1}
+    const observation = await client.submit(source, expired)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await observation()).toMatchObject({ok: false, reason: "deadline", retryable: true})
+  })
+
+  it("marks a submission it could not make, so that the dispatcher can send it again", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockRejectedValueOnce(new TypeError("fetch failed"))
+    const prepared = await client.submit(source, ctx)
+    expect(prepared.refused).toMatchObject({ok: false, reason: "transport_failed", retryable: true})
+    fetch.mockResolvedValueOnce(response({...ok, submission: {sha256: digest, outcome: "seen_again"}}))
+    expect((await client.submit(source, ctx)).refused).toBeUndefined()
+  })
+
+  it("logs the class of a foreign error and never its message", async () => {
+    const {client, ctx, fetch, trace} = setup()
+    fetch.mockResolvedValueOnce(response({...ok, submission: {sha256: digest, outcome: "seen_again"}}))
+    fetch.mockRejectedValueOnce(Object.assign(new RangeError("the secret message"), {}))
+    // The feed read throws something that is not a pipeline failure.
+    const observation = await client.submit(source, ctx)
+    const result = await observation()
+    expect(result).toMatchObject({ok: false, reason: "transport_failed"})
+    const failed = trace.mock.calls.filter((call) => call[1] === "TRANSPORT_FAILED" || call[1] === "FAILED")
+    expect(failed.length).toBeGreaterThan(0)
+    expect(JSON.stringify(trace.mock.calls)).not.toContain("secret message")
+  })
+
+  it("looks a digest up: its snapshot, or nothing for a digest the service has no item for", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response(ok))
+    expect(await client.lookup(ctx)).toMatchObject({item_id: item, final: true})
+    fetch.mockResolvedValueOnce(response({result: null, errors: [{code: "item_not_found"}]}, 404))
+    expect(await client.lookup(ctx)).toBeUndefined()
+    fetch.mockResolvedValueOnce(response({result: null, errors: [{code: "stopping"}]}, 503))
+    await expect(client.lookup(ctx)).rejects.toMatchObject({reason: "stopping"})
+  })
+
+  it("observes an item from a lookup's snapshot, with its epoch as the target and no submission", async () => {
+    const {client, ctx, fetch} = setup()
+    const waiting = {...ok, final: false, stage: "convert", state: "waiting", reason: "intake_unfinished", note: null,
+      stages: {convert: {state: "waiting", reason: "intake_unfinished"}, describe: {state: "skipped", reason: "not_converted"}}}
+    fetch.mockResolvedValueOnce(response(waiting))
+    fetch.mockResolvedValueOnce(page([receipt, ...first], 5))
+    fetch.mockResolvedValueOnce(response(ok))
+    fetch.mockResolvedValueOnce(page([], 5))
+    fetch.mockResolvedValueOnce(response(ok))
+    const started = vi.fn()
+    const result = await (await client.observeFrom({...ctx, markWorkStarted: started, workStarted: () => started.mock.calls.length > 0}, waiting as never))()
+    expect(result).toMatchObject({ok: true, epoch: 0})
+    expect(started).toHaveBeenCalledOnce()
+    expect(fetch.mock.calls.every((call) => (call[1] as RequestInit | undefined)?.method !== "POST")).toBe(true)
+  })
+
+  it("starts the limit only when the feed shows the target epoch's first unit", async () => {
+    const {client, ctx, fetch} = setup()
+    const waiting = {...ok, final: false, stage: "convert", state: "waiting", reason: "intake_unfinished", note: null,
+      stages: {convert: {state: "waiting", reason: "intake_unfinished"}, describe: {state: "skipped", reason: "not_converted"}}}
+    let begun = false
+    const started = vi.fn(() => { begun = true })
+    fetch.mockResolvedValueOnce(response({...waiting, submission: {sha256: digest, outcome: "accepted"}}))
+    // Two polls with only the receipt in the feed: the service has not begun.
+    fetch.mockResolvedValueOnce(response(waiting))
+    fetch.mockResolvedValueOnce(page([receipt], 1))
+    fetch.mockResolvedValueOnce(response(waiting))
+    fetch.mockResolvedValueOnce(page([{seq: 2, change: "step_started", item_id: item, epoch: 0, step: "convert", unit: oldUnit}], 2))
+    fetch.mockResolvedValueOnce(response(ok))
+    fetch.mockResolvedValueOnce(page(first.slice(1), 5))
+    fetch.mockResolvedValueOnce(response(ok))
+    const result = await (await client.submit(source, {...ctx, markWorkStarted: started, workStarted: () => begun}))()
+    expect(result).toMatchObject({ok: true})
+    expect(started).toHaveBeenCalledTimes(1)
+    // It started after the second feed read, not the first.
+    const feedReads = fetch.mock.calls.filter((call) => String(call[0]).includes("/v1/changes")).length
+    expect(feedReads).toBeGreaterThanOrEqual(3)
+  })
+
+  it("keeps a getter deadline live for the whole observation", async () => {
+    const {client, fetch} = setup()
+    let limit = Infinity
+    const live: PipelineClientContext = {
+      digest, operationId: operation, markBaseline: vi.fn(), signal: new AbortController().signal,
+      get deadline() { return limit }
+    }
+    fetch.mockResolvedValueOnce(response({...pending, submission: {sha256: digest, outcome: "queued"}}))
+    const observation = await client.submit(source, live)
+    limit = Date.now() - 1
+    expect(await observation()).toMatchObject({ok: false, reason: "deadline"})
+  })
+
+  it("keeps the time each stage ended, which a reconciliation compares with the worker's start", async () => {
+    const {client, ctx, fetch} = setup()
+    const at = "2026-11-24T10:00:20.000000+00:00"
+    const settled = {...ok, stages: {convert: {state: "done", at}, describe: {state: "waiting", reason: "not_described"}}}
+    fetch.mockResolvedValueOnce(response(settled))
+    const snapshot = await client.lookup(ctx)
+    expect(snapshot?.stages.convert.at).toBe(at)
+    // Two reads of a final epoch carry the same time, so the comparison of the snapshots still holds.
+    fetch.mockResolvedValueOnce(page([receipt, ...first], 5))
+    fetch.mockResolvedValueOnce(response(settled))
+    expect(await (await client.observeFrom(ctx, snapshot!))()).toMatchObject({ok: true, convert: {at}})
+  })
+})

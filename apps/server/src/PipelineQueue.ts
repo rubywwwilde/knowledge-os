@@ -1,0 +1,699 @@
+// The hand-off from the folder watch to the pipeline (SPEC-021, DEC-024).
+//
+// The watch puts a version into the intake with a synchronous, in-memory call and goes on: nothing here
+// can delay a commit or fail the pass. The dispatcher submits each intake entry as soon as the worker is
+// ready, at most `submissionLimit` at a time, and keeps a refused entry in the intake to submit it again
+// after a wait that doubles. Submitted versions are observed by at most `observerLimit` observers; a
+// submission never waits for an observation. The limit on an observation starts when the service starts the
+// version's first unit (the client tells), and it only ends the host's observation: the service keeps the
+// version and converts it.
+//
+// Nothing here is the record of what is to be converted. The Lake knows the current versions, the service
+// knows what it received and where each stands. At every worker start `reconcile` reads the first and asks
+// the second, so what a restart or a crash dropped from memory is found again.
+import { contentHash } from "@knowledge-os/lake/File"
+import { randomUUID } from "node:crypto"
+import { channel } from "node:diagnostics_channel"
+import { constants } from "node:fs"
+import { open } from "node:fs/promises"
+import { errorClassOf, makePipelineClient, type ClientResult, type PipelineClientContext, type Prepared } from "./PipelineClient.ts"
+import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
+import type { Snapshot } from "./PipelineResult.ts"
+
+/** How many versions the intake keeps. Past it a version is not kept and a reconciliation follows the next drain. */
+export const intakeLimit = 100_000
+const submissionLimit = 4
+const observerLimit = 4
+const lookupsAtOnce = 8
+const firstRetryMs = 1_000
+const longestRetryMs = 30_000
+/** Observation limits, one per lane (SPEC-013), counted from the start of the service's work. */
+export const limits = { media: 55 * 60_000, model: 42 * 60_000, plain: 120_000 }
+const otherFailureTries = 3
+const retryable = new Set(["transport_failed", "request_timeout", "door_busy", "queue_full", "stopping"])
+
+export interface Registration {
+  readonly fileId: string
+  readonly run: string
+  readonly contentId: string
+  readonly textCandidate: boolean
+  readonly mediaCandidate?: boolean
+}
+
+type Request =
+  | { readonly kind: "watch"; readonly registration: Registration; readonly lookup?: Snapshot }
+  | { readonly kind: "again" }
+  | { readonly kind: "recover"; readonly baseline?: number; readonly registration?: Registration }
+
+/** What the queue asks of the pipeline client. The tests give it a fake. */
+export interface PipelineClientLike {
+  readonly submit: (path: string, ctx: PipelineClientContext, textCandidate?: boolean, mediaCandidate?: boolean) => Promise<Prepared>
+  readonly again: (ctx: PipelineClientContext) => Promise<Prepared>
+  readonly recover: (path: string, ctx: PipelineClientContext, baseline?: number, textCandidate?: boolean,
+    mediaCandidate?: boolean) => Promise<Prepared>
+  readonly lookup: (ctx: PipelineClientContext) => Promise<Snapshot | undefined>
+  readonly observeFrom: (ctx: PipelineClientContext, snapshot: Snapshot) => Promise<Prepared>
+}
+
+export interface QueueDeps {
+  readonly clock?: () => number
+  /** Runs `run` after `ms`; the returned function cancels it. */
+  readonly timer?: (run: () => void, ms: number) => () => void
+  readonly makeClient?: (connection: { readonly origin: string; readonly token: string }, quiet: boolean) => PipelineClientLike
+  /** Called when an intake that overflowed has drained: the versions it did not keep are found by a reconciliation. */
+  readonly reconcile?: () => void
+}
+
+interface Entry {
+  readonly request: Request
+  readonly operationId: string
+  readonly finish: (result: ClientResult) => void
+}
+
+interface Job {
+  readonly key: string
+  readonly digest: string
+  readonly path: string
+  /** The first entry is the one whose request is submitted; the others share its outcome. */
+  readonly entries: Array<Entry>
+  readonly controller: AbortController
+  readonly limitMs: number
+  documentLimit: boolean
+  state: "intake" | "delayed" | "submitting" | "submitted" | "observing" | "ended"
+  attempt: number
+  generation: number
+  prepared?: Prepared
+  baseline?: number | undefined
+  workStartedAt?: number
+  cancelRetry?: (() => void) | undefined
+}
+
+const beforeSubmit = channel("knowledge-os.pipeline.before-submit")
+const outcomes = channel("knowledge-os.pipeline.result")
+const quiet = (fn: string, block: string, fields: TraceFields, importance = 8) => {
+  // A lookup is made for every current version at each worker start: only its failures are logged.
+  if (importance >= 10) pipelineTrace(fn, block, fields, importance)
+}
+
+function abortable<A>(task: Promise<A>, signal: AbortSignal): Promise<A> {
+  return new Promise<A>((resolve, reject) => {
+    const cancel = () => reject(signal.reason)
+    signal.addEventListener("abort", cancel, { once: true })
+    task.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel))
+    if (signal.aborted) cancel()
+  })
+}
+
+async function hasPdfPrefix(path: string) {
+  // Avoid blocking on a FIFO if an archived file is replaced by something other than a file.
+  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
+  try {
+    if (!(await handle.stat()).isFile()) throw new Error("invalid_blob")
+    const prefix = Buffer.alloc(5)
+    const { bytesRead } = await handle.read(prefix, 0, prefix.length, 0)
+    return bytesRead === prefix.length && prefix.equals(Buffer.from("%PDF-"))
+  } finally {
+    await handle.close()
+  }
+}
+
+/** A first-in first-out list that does not move its entries when one leaves. */
+class Fifo<A> {
+  #items: Array<A | undefined> = []
+  #head = 0
+  get length() {
+    return this.#items.length - this.#head
+  }
+  push(item: A) {
+    this.#items.push(item)
+  }
+  shift(): A | undefined {
+    if (this.#head >= this.#items.length) return undefined
+    const item = this.#items[this.#head]
+    this.#items[this.#head++] = undefined
+    if (this.#head > 1024 && this.#head * 2 > this.#items.length) {
+      this.#items = this.#items.slice(this.#head)
+      this.#head = 0
+    }
+    return item
+  }
+  clear() {
+    this.#items = []
+    this.#head = 0
+  }
+}
+
+export interface ReconcileSummary {
+  readonly versions: number
+  readonly final: number
+  readonly observed: number
+  readonly submitted: number
+  readonly lookup_failed: number
+  readonly skipped: number
+}
+
+export function makePipelineQueue(pathOf: (contentId: string) => string | undefined, modelsConfigured = false,
+  deps: QueueDeps = {}) {
+  const clock = deps.clock ?? (() => performance.now())
+  const timer = deps.timer ?? ((run: () => void, ms: number) => {
+    const handle = setTimeout(run, ms)
+    handle.unref()
+    return () => clearTimeout(handle)
+  })
+  const makeClient = deps.makeClient ?? ((connection, isQuiet) => makePipelineClient({
+    origin: connection.origin, token: connection.token, trace: isQuiet ? quiet : pipelineTrace
+  }))
+  const documentLimit = modelsConfigured ? limits.model : limits.plain
+
+  let client: PipelineClientLike | undefined
+  let lookupClient: PipelineClientLike | undefined
+  let closed: string | undefined
+  // Counts the workers this queue has seen ready; a submission started under an earlier one is stale.
+  let generation = 0
+  let generationEnded = new AbortController()
+  let overflowed = false
+  let submitting = 0
+  // What this server process has handled (enqueued, submitted, observed) by digest, and what it has reported by
+  // digest and epoch (`?` when the failure named no epoch). Nothing is kept on disk: see DEC-024.
+  const handled = new Set<string>()
+  const reported = new Set<string>()
+  let workerStartedAt: string | undefined
+  const jobs = new Map<string, Job>()
+  const intake = new Fifo<Job>()
+  const delayed = new Set<Job>()
+  const toObserve = new Fifo<Job>()
+  // Versions the service has settled already: their reports do not wait behind versions still to be converted.
+  const toReport = new Fifo<Job>()
+  const observing = new Set<Job>()
+
+  const identityOf = (job: Pick<Job, "digest" | "baseline">, entry: Entry) => ({
+    operationId: entry.operationId, digest: job.digest, request: entry.request, baseline: job.baseline
+  })
+
+  const trace = (block: string, identity: { operationId: string; digest: string; request: Request; baseline?: number | undefined },
+    fields: TraceFields = {}, importance = 8) =>
+    pipelineTrace("PipelineQueue", block, {
+      operation_id: identity.operationId,
+      digest: identity.digest,
+      mode: identity.request.kind,
+      baseline: identity.baseline,
+      ...(identity.request.kind !== "again" && identity.request.registration !== undefined
+        ? { file_id: identity.request.registration.fileId, pass_run: identity.request.registration.run,
+          text_candidate: identity.request.registration.textCandidate, media_candidate: identity.request.registration.mediaCandidate }
+        : {}),
+      ...fields
+    }, importance)
+
+  const jobTrace = (block: string, job: Job, fields: TraceFields = {}, importance = 8) =>
+    trace(block, identityOf(job, job.entries[0]!), fields, importance)
+
+  const failure = (job: Pick<Job, "digest" | "baseline">, reason: string, retry = false): Extract<ClientResult, { ok: false }> =>
+    ({ ok: false, digest: job.digest, ...(job.baseline === undefined ? {} : { baseline: job.baseline }), reason, retryable: retry })
+
+  const outcomeFields = (result: ClientResult): TraceFields => result.ok
+    ? { ok: true, epoch: result.epoch, unit: result.unit, item_id: result.itemId,
+      markdown_sha256: result.markdownSha256, body_sha256: result.bodySha256,
+      describe_unit: result.describeUnit, describe_state: result.describe.state, describe_reason: result.describe.reason,
+      describe_model: result.describe.model }
+    : { ok: false, reason: result.reason, retryable: "retryable" in result ? result.retryable : undefined }
+
+  function makeEntry(request: Request, digest: string, baseline: number | undefined) {
+    let complete!: (result: ClientResult) => void
+    const outcome = new Promise<ClientResult>((resolve) => { complete = resolve })
+    const operationId = randomUUID()
+    let finished = false
+    const entry: Entry = {
+      request, operationId,
+      finish(result) {
+        if (finished) return
+        finished = true
+        // A failure that is only the host's loss of sight (a transport failure, a passed limit) leaves the version
+        // owed a report: the service goes on with it, and a later reconciliation finds its result.
+        if (result.ok || !result.retryable) reported.add(`${digest}:${result.ok ? result.epoch : "?"}`)
+        trace("OUTCOME", { operationId, digest, request, baseline }, outcomeFields(result))
+        if (outcomes.hasSubscribers) outcomes.publish({
+          operationId, result, ...(request.kind === "watch" ? { registration: request.registration } : {})
+        })
+        complete(result)
+      }
+    }
+    return { entry, outcome }
+  }
+
+  // The state of a job as it is now: it changes while a call is awaited.
+  const stateOf = (job: Job): Job["state"] => job.state
+
+  const waiting = () => intake.length + delayed.size
+
+  function endJob(job: Job, result: ClientResult) {
+    if (job.state === "ended") return
+    job.state = "ended"
+    job.cancelRetry?.()
+    if (jobs.get(job.key) === job) jobs.delete(job.key)
+    delayed.delete(job)
+    observing.delete(job)
+    for (const entry of job.entries) entry.finish(result)
+    pump()
+  }
+
+  /** The service is gone: the observation leaves host memory, and reconciliation finds its version again. */
+  function suspend(job: Job) {
+    if (job.state === "ended") return
+    jobTrace("OBSERVATION_SUSPENDED", job, { reason: "child_exited", observed: job.state === "observing" })
+    job.controller.abort()
+    job.state = "ended"
+    if (jobs.get(job.key) === job) jobs.delete(job.key)
+    observing.delete(job)
+    for (const entry of job.entries) {
+      if (entry.request.kind !== "watch") entry.finish(failure(job, "child_exited", true))
+    }
+  }
+
+  const limitOf = (job: Job) => job.documentLimit ? documentLimit : job.limitMs
+
+  function context(job: Job): PipelineClientContext {
+    const primary = job.entries[0]!
+    return {
+      digest: job.digest,
+      operationId: primary.operationId,
+      signal: job.controller.signal,
+      clock,
+      // The limit runs from the start of the service's work, not before: until then there is none.
+      get deadline() {
+        return job.workStartedAt === undefined ? Infinity : job.workStartedAt + limitOf(job)
+      },
+      markBaseline: (baseline: number) => { job.baseline = baseline },
+      markKind: (kind: string | null) => {
+        if (kind !== null && kind !== "media" && primary.request.kind !== "watch" &&
+            !("registration" in primary.request && primary.request.registration?.mediaCandidate)) {
+          job.documentLimit = true
+        }
+      },
+      workStarted: () => job.workStartedAt !== undefined,
+      markWorkStarted: () => {
+        if (job.workStartedAt !== undefined) return
+        job.workStartedAt = clock()
+        jobTrace("LIMIT_STARTED", job, { limit_ms: limitOf(job) })
+      }
+    }
+  }
+
+  function retryAfter(job: Job, reason: string) {
+    job.attempt += 1
+    const delayMs = Math.min(firstRetryMs * 2 ** (job.attempt - 1), longestRetryMs)
+    job.state = "delayed"
+    delayed.add(job)
+    jobTrace("SUBMIT_RETRY_SCHEDULED", job, { delay_ms: delayMs, attempt: job.attempt, reason })
+    job.cancelRetry = timer(() => {
+      job.cancelRetry = undefined
+      if (job.state !== "delayed") return
+      delayed.delete(job)
+      job.state = "intake"
+      intake.push(job)
+      pump()
+    }, delayMs)
+  }
+
+  function requeue(job: Job) {
+    job.state = "intake"
+    intake.push(job)
+  }
+
+  async function submitJob(job: Job, active: PipelineClientLike) {
+    submitting += 1
+    job.state = "submitting"
+    job.generation = generation
+    const primary = job.entries[0]!
+    const request = primary.request
+    const ctx = context(job)
+    let prepared: Prepared | undefined
+    try {
+      const signal = job.controller.signal
+      if (request.kind === "watch" && request.lookup !== undefined) {
+        prepared = await abortable(active.observeFrom(ctx, request.lookup), signal)
+      } else if (request.kind === "watch") {
+        const { registration } = request
+        if (registration.mediaCandidate) {
+          jobTrace("MEDIA_CANDIDATE_SELECTED", job)
+        } else if (registration.textCandidate) {
+          jobTrace("TEXT_CANDIDATE_SELECTED", job)
+        } else {
+          // An ineligible placement is not offered: the service still decides the format of every
+          // submitted path, so only a blob that starts like a PDF goes on.
+          let pdf: boolean
+          try {
+            pdf = await abortable(hasPdfPrefix(job.path), signal)
+          } catch (error) {
+            if (signal.aborted) throw error
+            jobTrace("PREFIX_UNREADABLE", job, { error_class: errorClassOf(error) }, 10)
+            return endJob(job, failure(job, "unreadable_blob"))
+          }
+          if (!pdf) {
+            jobTrace("PREFIX_SKIPPED", job, { reason: "not_pdf" })
+            return endJob(job, failure(job, "not_pdf"))
+          }
+          jobTrace("PREFIX_SELECTED", job)
+        }
+        const pauses: Array<Promise<unknown>> = []
+        if (beforeSubmit.hasSubscribers) {
+          beforeSubmit.publish({ digest: job.digest, waitUntil: (pause: Promise<unknown>) => pauses.push(pause) })
+        }
+        if (pauses.length > 0) await abortable(Promise.all(pauses), signal)
+        signal.throwIfAborted()
+        prepared = await abortable(active.submit(job.path, ctx, registration.textCandidate, registration.mediaCandidate), signal)
+      } else if (request.kind === "again") {
+        prepared = await abortable(active.again(ctx), signal)
+      } else {
+        prepared = await abortable(active.recover(job.path, ctx, request.baseline, request.registration?.textCandidate,
+          request.registration?.mediaCandidate), signal)
+      }
+    } catch (error) {
+      if (stateOf(job) === "ended" || job.controller.signal.aborted) return
+      jobTrace("DISPATCH_FAILED", job, { error_class: errorClassOf(error) }, 10)
+      return endJob(job, failure(job, "dispatch_failed", true))
+    } finally {
+      submitting -= 1
+    }
+    if (stateOf(job) === "ended") return
+    // A worker that has come and gone since the submission started took it with it.
+    if (job.generation !== generation || client !== active) {
+      requeue(job)
+      return pump()
+    }
+    const refused = prepared.refused
+    if (refused !== undefined) {
+      if (request.kind === "watch" && retryable.has(refused.reason)) {
+        retryAfter(job, refused.reason)
+        return pump()
+      }
+      return endJob(job, refused)
+    }
+    job.prepared = prepared
+    job.state = "submitted"
+    // Only a submission the service acknowledged is a SUBMITTED: a version looked up and observed was not submitted.
+    if (!(request.kind === "watch" && request.lookup !== undefined)) jobTrace("SUBMITTED", job, { attempt: job.attempt + 1 })
+    const settled = request.kind === "watch" && request.lookup?.final === true
+    ;(settled ? toReport : toObserve).push(job)
+    pump()
+  }
+
+  function observe(job: Job) {
+    job.state = "observing"
+    observing.add(job)
+    const via = job.entries[0]!.request.kind === "watch" && job.entries[0]!.request.lookup !== undefined ? "reconcile" : "submit"
+    jobTrace("OBSERVATION_STARTED", job, { observing: observing.size, via })
+    const generationOfJob = job.generation
+    const settle = (result: ClientResult) => {
+      if (job.state === "ended") return
+      // The worker died under the observation: the exit is about to be noticed, and the observation with it.
+      if (!result.ok && result.reason === "transport_failed" && generationOfJob === generation && closed === undefined) {
+        timer(() => {
+          if (job.state === "ended") return
+          if (generationOfJob === generation) endJob(job, result)
+        }, 500)
+        return
+      }
+      endJob(job, result)
+    }
+    job.prepared!().then(settle, () => {
+      if (!job.controller.signal.aborted) settle(failure(job, "observer_failed", true))
+    })
+  }
+
+  function pump() {
+    const active = client
+    if (active === undefined || closed !== undefined) return
+    while (submitting < submissionLimit) {
+      const job = intake.shift()
+      if (job === undefined) break
+      if (job.state !== "intake") continue
+      void submitJob(job, active)
+    }
+    while (observing.size < observerLimit) {
+      const job = toReport.shift() ?? toObserve.shift()
+      if (job === undefined) break
+      if (job.state !== "submitted") continue
+      observe(job)
+    }
+    if (overflowed && waiting() === 0 && submitting === 0) {
+      overflowed = false
+      pipelineTrace("PipelineQueue", "HANDOFF_DRAINED", { reason: "after_overflow" })
+      deps.reconcile?.()
+    }
+  }
+
+  /** Puts a request into the intake. A watch gets no answer; another request gets its outcome. */
+  function admit(contentId: string, request: Request, origin: "handoff" | "reconcile" | "explicit"): Promise<ClientResult> | undefined {
+    const digest = contentHash(contentId)
+    const path = pathOf(contentId)
+    const baseline = request.kind === "recover" ? request.baseline : undefined
+    const { entry, outcome } = makeEntry(request, digest ?? "-", baseline)
+    const identity = { operationId: entry.operationId, digest: digest ?? "-", request, baseline }
+    const rejected = (reason: string, retry: boolean) => {
+      trace("OFFER_REJECTED", identity, { reason, retryable: retry })
+      entry.finish({ ok: false, digest: digest ?? "-", ...(baseline === undefined ? {} : { baseline }), reason, retryable: retry })
+      return request.kind === "watch" ? undefined : outcome
+    }
+    if (closed !== undefined) return rejected(closed, true)
+    if (digest === undefined || path === undefined) return rejected("invalid_content_id", false)
+    const mediaCandidate = "registration" in request && request.registration?.mediaCandidate === true
+    const key = mediaCandidate ? digest + ":media" : digest
+    const other = jobs.get(mediaCandidate ? digest : digest + ":media")
+    const duplicate = jobs.get(key)
+    if (other && (request.kind !== "watch" || other.entries[0]!.request.kind !== "watch")) return rejected("digest_busy", true)
+    if (duplicate !== undefined) {
+      if (request.kind !== "watch" || duplicate.entries[0]!.request.kind !== "watch") return rejected("digest_busy", true)
+      trace("LINKED", identity, { shared_operation_id: duplicate.entries[0]!.operationId, origin })
+      duplicate.entries.push(entry)
+      return undefined
+    }
+    if (request.kind === "watch" && waiting() >= intakeLimit) {
+      // The version is not kept; the next drain of the intake runs a reconciliation, which finds it from the Lake.
+      overflowed = true
+      trace("HANDOFF_OVERFLOW", identity, { intake: waiting(), limit: intakeLimit, origin }, 10)
+      return undefined
+    }
+    const limitMs = mediaCandidate || request.kind !== "watch" ? limits.media : documentLimit
+    const job: Job = {
+      key, digest, path, entries: [entry], controller: new AbortController(), limitMs, documentLimit: false,
+      state: "intake", attempt: 0, generation, baseline
+    }
+    jobs.set(key, job)
+    handled.add(digest)
+    intake.push(job)
+    trace(request.kind === "watch" ? "HANDOFF_ENQUEUED" : "OFFER", identity,
+      { intake: waiting(), limit_ms: limitMs, origin, observe_only: request.kind === "watch" && request.lookup !== undefined })
+    pump()
+    return request.kind === "watch" ? undefined : outcome
+  }
+
+  const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+    const cancel = timer(resolve, ms)
+    const done = () => { cancel(); resolve() }
+    if (signal.aborted) return done()
+    signal.addEventListener("abort", done, { once: true })
+  })
+
+  /** The service's state for the digest, retried with the submission's waits while the worker stays ready. */
+  async function lookupOnce(registration: Registration, signal: AbortSignal): Promise<{ readonly snapshot: Snapshot | undefined } | undefined> {
+    const digest = contentHash(registration.contentId)
+    const active = lookupClient
+    if (digest === undefined || active === undefined) return undefined
+    for (let attempt = 0; !signal.aborted && closed === undefined && lookupClient === active; attempt++) {
+      try {
+        const ctx: PipelineClientContext = {
+          digest, operationId: randomUUID(), deadline: Infinity, signal, clock, markBaseline: () => {}
+        }
+        return { snapshot: await active.lookup(ctx) }
+      } catch (error) {
+        const reason = error instanceof Error && "reason" in error ? String(error.reason) : "unexpected"
+        if (signal.aborted || closed !== undefined || lookupClient !== active) {
+          // The worker went away, or the host is stopping, under the lookup: it is cancelled, not given up.
+          pipelineTrace("PipelineQueue", "LOOKUP_CANCELLED", { digest, attempt: attempt + 1, reason }, 8)
+          return undefined
+        }
+        // A transport failure is retried while the worker is ready. Any other failure, such as a reply the host
+        // cannot decode, is no sign that waiting helps: it gets a few tries, then counts as a lookup that failed.
+        if (!retryable.has(reason) && attempt + 1 >= otherFailureTries) {
+          pipelineTrace("PipelineQueue", "LOOKUP_GAVE_UP", { digest, attempt: attempt + 1, reason }, 10)
+          return undefined
+        }
+        const delayMs = Math.min(firstRetryMs * 2 ** attempt, longestRetryMs)
+        pipelineTrace("PipelineQueue", "LOOKUP_RETRY_SCHEDULED", { digest, delay_ms: delayMs, attempt: attempt + 1, reason }, 9)
+        await sleep(delayMs, signal)
+      }
+    }
+    return undefined
+  }
+
+  /**
+   * Whether the host owes the log a report of a final version the service has settled: this server process
+   * handled the digest and has not reported that epoch, or the epoch became final after the worker started.
+   * A version final before this worker started that this process never handled was reported by an earlier run.
+   */
+  function owesReport(digest: string, snapshot: Snapshot) {
+    if (reported.has(`${digest}:${snapshot.epoch}`) || reported.has(`${digest}:?`)) return false
+    if (handled.has(digest)) return true
+    const ended = [snapshot.stages.convert.at, snapshot.stages.describe.at].filter((at): at is string => at !== undefined).sort().at(-1)
+    return workerStartedAt !== undefined && ended !== undefined && ended >= workerStartedAt
+  }
+
+  /**
+   * Asks the service about every current version of the watched folders, and puts what it lacks into the
+   * intake: no lookup for the same digest and lane twice. A digest the service has no item for is
+   * submitted, an item of an unknown kind under a text placement is submitted with the text hint, an item
+   * that is not final is observed from the lookup, a final one is only counted.
+   */
+  async function reconcile(registrations: ReadonlyArray<Registration>, outer: AbortSignal): Promise<ReconcileSummary> {
+    const started = performance.now()
+    const signal = AbortSignal.any([outer, generationEnded.signal])
+    const lanes = new Map<string, Registration>()
+    let skipped = 0
+    for (const registration of registrations) {
+      const digest = contentHash(registration.contentId)
+      const path = pathOf(registration.contentId)
+      if (digest === undefined || path === undefined) {
+        skipped += 1
+        continue
+      }
+      if (!registration.mediaCandidate && !registration.textCandidate) {
+        const pdf = await abortable(hasPdfPrefix(path), signal).catch(() => false)
+        if (!pdf) {
+          skipped += 1
+          continue
+        }
+      }
+      const key = registration.mediaCandidate ? digest + ":media" : digest
+      if (!lanes.has(key)) lanes.set(key, registration)
+    }
+    const counts = { final: 0, observed: 0, submitted: 0, lookup_failed: 0, reported: 0 }
+    const todo = [...lanes.entries()]
+    let next = 0
+    const one = async () => {
+      while (next < todo.length) {
+        const [key, registration] = todo[next++]!
+        if (jobs.has(key)) {
+          // The host is already handling it: the hand-off, or an earlier reconciliation.
+          counts.observed += 1
+          continue
+        }
+        const found = await lookupOnce(registration, signal)
+        if (found === undefined) {
+          counts.lookup_failed += 1
+          continue
+        }
+        if (jobs.has(key)) {
+          // The hand-off, or another reconciliation, took the digest while it was being looked up: no second report.
+          counts.observed += 1
+          continue
+        }
+        const { snapshot } = found
+        if (snapshot === undefined || (registration.textCandidate && snapshot.item_id !== null && snapshot.kind === "unknown")) {
+          counts.submitted += 1
+          admit(registration.contentId, { kind: "watch", registration }, "reconcile")
+        } else if (snapshot.final) {
+          counts.final += 1
+          const digest = contentHash(registration.contentId)!
+          const owed = owesReport(digest, snapshot)
+          pipelineTrace("PipelineQueue", "RECONCILE_FOUND", { digest, epoch: snapshot.epoch, final: true, owed })
+          if (owed) {
+            counts.reported += 1
+            admit(registration.contentId, { kind: "watch", registration, lookup: snapshot }, "reconcile")
+          }
+        } else if (reported.has(`${contentHash(registration.contentId)}:${snapshot.epoch}`)) {
+          // The hand-off's own observation reported this epoch while the lookup was out: the snapshot is stale.
+          counts.observed += 1
+        } else {
+          counts.observed += 1
+          pipelineTrace("PipelineQueue", "RECONCILE_FOUND", {
+            digest: contentHash(registration.contentId), epoch: snapshot.epoch, final: false, owed: true
+          })
+          admit(registration.contentId, { kind: "watch", registration, lookup: snapshot }, "reconcile")
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(lookupsAtOnce, todo.length) }, one))
+    const summary: ReconcileSummary = { versions: todo.length, ...counts, skipped }
+    pipelineTrace("PipelineQueue", "RECONCILED", {
+      ...summary, aborted: signal.aborted, elapsed_ms: Math.round(performance.now() - started)
+    }, 9)
+    return summary
+  }
+
+  return {
+    /** The hand-off: in memory, at once, with no wait and no way to fail the pass. */
+    enqueue(registration: Registration) {
+      admit(registration.contentId, { kind: "watch", registration }, "handoff")
+    },
+    async again(contentId: string) {
+      return await admit(contentId, { kind: "again" }, "explicit")
+    },
+    async recover(contentId: string, baseline?: number) {
+      return await admit(contentId, { kind: "recover", ...(baseline === undefined ? {} : { baseline }) }, "explicit")
+    },
+    async recoverWatch(registration: Registration) {
+      return await admit(registration.contentId, { kind: "recover", registration }, "explicit")
+    },
+    reconcile,
+    ready(connection: { readonly origin: string; readonly token: string; readonly startedAt?: string | undefined }) {
+      if (closed !== undefined) return
+      workerStartedAt = connection.startedAt
+      generation += 1
+      generationEnded = new AbortController()
+      client = makeClient(connection, false)
+      lookupClient = makeClient(connection, true)
+      // A new worker: refusals so far were its predecessor's, so every wait starts again.
+      for (const job of delayed) {
+        job.cancelRetry?.()
+        job.cancelRetry = undefined
+        job.attempt = 0
+        job.state = "intake"
+        intake.push(job)
+      }
+      delayed.clear()
+      pump()
+    },
+    /** The worker exited or failed to start. Observations leave host memory; the intake stays. */
+    exited(reason: string) {
+      if (closed !== undefined) return
+      const wasReady = client !== undefined
+      client = undefined
+      lookupClient = undefined
+      generation += 1
+      generationEnded.abort()
+      let suspended = 0
+      for (const job of [...jobs.values()]) {
+        if (job.state === "submitted" || job.state === "observing") {
+          suspend(job)
+          suspended += 1
+        }
+      }
+      pipelineTrace("PipelineQueue", "CHILD_UNAVAILABLE", {
+        reason, was_ready: wasReady, suspended, intake: waiting(), submitting
+      }, 9)
+    },
+    close(reason: string) {
+      if (closed !== undefined) return
+      closed = reason
+      pipelineTrace("PipelineQueue", "INTAKE_STOPPED", {
+        reason, intake: waiting(), observing: observing.size, submitting
+      }, 9)
+      generationEnded.abort()
+      for (const job of jobs.values()) {
+        job.cancelRetry?.()
+        job.controller.abort()
+        if (job.state === "observing" || job.state === "submitted") jobTrace("CANCELLED", job, { reason })
+        for (const entry of job.entries) {
+          if (entry.request.kind !== "watch") entry.finish(failure(job, reason, true))
+        }
+        job.state = "ended"
+      }
+      jobs.clear()
+      intake.clear()
+      toObserve.clear()
+      toReport.clear()
+      delayed.clear()
+      observing.clear()
+    }
+  }
+}

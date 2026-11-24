@@ -4,5 +4,5 @@
 export type { PlacementInput, VersionInput } from "../internal/files.ts"
 export { markGone, type MarkGoneInput } from "./markGone.ts"
 export { newPlacement, type NewPlacementInput } from "./newPlacement.ts"
-export { newVersion, type NewVersionInput } from "./newVersion.ts"
-export { record, type RecordInput } from "./record.ts"
+export { newVersion, newVersionWithOutcome, type NewVersionInput } from "./newVersion.ts"
+export { record, recordWithOutcome, type RecordInput } from "./record.ts"

@@ -1,0 +1,3191 @@
+{
+  "corpus": "tests/fixtures/language",
+  "specification": "SPEC-013, Language hint for visual reading, criterion AC-8, as amended 2026-11-23 (Findings 44-48; DEC-022); draft under reading",
+  "written_by": "corpus-authoring agent (Claude Opus), not the agent who tunes language.py",
+  "written_on": "2026-11-23",
+  "cldr": {
+    "version": "49.0.0",
+    "source": "github.com/unicode-org/cldr-json, tag 49.0.0, cldr-misc-full/main/<locale>/characters.json, fields exemplarCharacters (main) and auxiliary, read as UnicodeSets"
+  },
+  "marker_code_points": {
+    "ru_absent_words_latin_i": {
+      "ушiн": [
+        "U+0443",
+        "U+0448",
+        "U+0069",
+        "U+043D"
+      ],
+      "кейiн": [
+        "U+043A",
+        "U+0435",
+        "U+0439",
+        "U+0069",
+        "U+043D"
+      ],
+      "дейiн": [
+        "U+0434",
+        "U+0435",
+        "U+0439",
+        "U+0069",
+        "U+043D"
+      ]
+    },
+    "kk_present_letters": {
+      "ә": "U+04D9",
+      "қ": "U+049B",
+      "ғ": "U+0493",
+      "ұ": "U+04B1",
+      "і": "U+0456"
+    }
+  },
+  "definitions": {
+    "normalization": "unicodedata.normalize('NFC', text).lower() (str.lower, not casefold)",
+    "letter": "a character with str.isalpha() true",
+    "word": "a maximal run of letters; a run that mixes scripts is one word",
+    "letters / dominant_script_letters": "letters, and letters of the most frequent script (first word of unicodedata.name)",
+    "kk_present_letters": "count of each of ә қ ғ ұ і",
+    "ru_present_letters": "count of each of ы э",
+    "ru_excluded_letters": "count of the Russian row's excluded letters (spec table)",
+    "kk_absent_letters": "count of the kk row's absent letters (spec table)",
+    "words / kk_russian_words / ru_absent_words": "words; words in the kk row's Russian word list; words in the Russian row's absent-word list (incl. ушiн кейiн дейiн with Latin i)",
+    "en_present_words / en_absent_words / en_absent_letters": "each of the/and/of; the en row's absent words; the en row's absent letters",
+    "for_reading": "K = (ә+қ+ғ+ұ+і)/Cyrillic letters, R = kk_russian_words/words, excluded share = ru_excluded_letters/Cyrillic letters, in percent, rounded; for reading only, decisions are on the counts",
+    "alphabet": "neighbour and look-alike texts: CLDR main and auxiliary sets (membership against both), separating letters from main; or an unchecked named orthography",
+    "mix_band": "Russian-Kazakh mixes: expected kk needs R <= 3.0% and K >= 5.0%; expected no hint needs R >= 7.0% or K < 3.0% (checked exactly on counts)"
+  },
+  "measured_ranges": {
+    "kazakh_ru_excluded_share": "8.6-19% of letters, from loanword-heavy notes to narrative (this corpus: 8.65-18.71%)"
+  },
+  "files": {
+    "af-01-narrative.txt": {
+      "language": "af",
+      "kind": "narrative",
+      "expected": null,
+      "covers": "neighbour of en: af, expected no hint",
+      "neighbour_of": "en",
+      "counts": {
+        "letters": 588,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 588,
+        "cyrillic_letters": 0,
+        "latin_letters": 588,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 149,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 1
+        },
+        "en_absent_words": 10,
+        "en_absent_letters": 1
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "af",
+        "main": "[a b c d e f g h i j k l m n o p q r s t u v w x y z]",
+        "auxiliary": "[áàâåäã æ ç éèêë íìîï óòôö úùûü ý]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/af/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "Latin script",
+        "used": "Latin script",
+        "count": 587
+      },
+      "distinct_from_kk": {
+        "letters": "Latin script",
+        "used": "Latin script",
+        "count": 587
+      },
+      "note": "Natural word 'gelê' kept (ê is in CLDR's Afrikaans auxiliary set)."
+    },
+    "ba-01-letter.txt": {
+      "language": "ba",
+      "kind": "personal letter",
+      "expected": null,
+      "covers": "neighbour of kk: ba, expected no hint",
+      "neighbour_of": "kk",
+      "counts": {
+        "letters": 440,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 440,
+        "cyrillic_letters": 440,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 32,
+          "қ": 0,
+          "ғ": 11,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 42,
+          "э": 1
+        },
+        "ru_excluded_letters": 99,
+        "kk_absent_letters": 35,
+        "words": 77,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 9.77,
+        "k_distinct": "әғ",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 22.5,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "ba",
+        "main": "[а ә б в г ғ д ҙ её ж з и й к ҡ л м н ң о ө п р с ҫ т у ү ф х һ ц ч ш щ ъ ы ь э ю я]",
+        "auxiliary": "[]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/ba/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "ғҙҡңҫүһәө",
+        "used": "ғҙҡңүһәө",
+        "count": 99
+      },
+      "distinct_from_kk": {
+        "letters": "ҙҡҫ",
+        "used": "ҙҡ",
+        "count": 35
+      },
+      "note": "Of the five K letters only ә ғ occur (Bashkir writes ҡ, has no ұ і)."
+    },
+    "be-01-narrative.txt": {
+      "language": "be",
+      "kind": "narrative",
+      "expected": null,
+      "covers": "neighbour of ru: be, expected no hint",
+      "neighbour_of": "ru",
+      "counts": {
+        "letters": 478,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 478,
+        "cyrillic_letters": 478,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 33
+        },
+        "ru_present_letters": {
+          "ы": 21,
+          "э": 2
+        },
+        "ru_excluded_letters": 44,
+        "kk_absent_letters": 11,
+        "words": 90,
+        "kk_russian_words": 5,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 6.9,
+        "k_distinct": "і",
+        "r_percent": 5.56,
+        "ru_excluded_percent": 9.205,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "be",
+        "main": "[а б в г д {дж} {дз} е ё ж з і й к л м н о п р с т у ў ф х ц ч ш ы ь э ю я]",
+        "auxiliary": "[{а́} {е́} {ё́} {і́} {о́} {у́} {ы́} {э́} {ю́} {я́}]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/be/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "іў",
+        "used": "іў",
+        "count": 44
+      },
+      "distinct_from_kk": {
+        "letters": "ў",
+        "used": "ў",
+        "count": 11
+      }
+    },
+    "bg-01-technical.txt": {
+      "language": "bg",
+      "kind": "short technical text",
+      "expected": null,
+      "covers": "neighbour of ru: bg, expected no hint",
+      "neighbour_of": "ru",
+      "counts": {
+        "letters": 443,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 443,
+        "cyrillic_letters": 443,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 13,
+        "kk_absent_letters": 0,
+        "words": 90,
+        "kk_russian_words": 9,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 10.0,
+        "ru_excluded_percent": 2.935,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "bg",
+        "main": "[а б в г д е ж з и й к л м н о п р с т у ф х ц ч ш щ ъ ь ю я]",
+        "auxiliary": "[{а̀} ѐё ѝ {о̀} {у̀} {ъ̀} ы ѣ э {ю̀} {я̀} ѫ]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/bg/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "",
+        "used": "",
+        "count": 0
+      },
+      "distinct_from_kk": {
+        "letters": "",
+        "used": "",
+        "count": 0
+      },
+      "separating_property": "Bulgarian's alphabet lies inside Russian's and Kazakh's. Separating property, checked: `ъ` is at least 0.5% of its letters, no `ы э`, none of `ә қ ғ ұ і`.",
+      "separating_property_holds": true
+    },
+    "de-01-technical.txt": {
+      "language": "de",
+      "kind": "short technical text",
+      "expected": null,
+      "covers": "neighbour of en: de, expected no hint",
+      "neighbour_of": "en",
+      "counts": {
+        "letters": 521,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 521,
+        "cyrillic_letters": 0,
+        "latin_letters": 521,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 96,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 10,
+        "en_absent_letters": 8
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "de",
+        "main": "[aä b c d e f g h i j k l m n oö p q r s ß t uü v w x y z]",
+        "auxiliary": "[áàăâåãā æ ç éèĕêëē ğ íìĭîïİī ı ñ óòŏôøō œ ş úùŭûū ÿ]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/de/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "Latin script",
+        "used": "Latin script",
+        "count": 521
+      },
+      "distinct_from_kk": {
+        "letters": "Latin script",
+        "used": "Latin script",
+        "count": 521
+      }
+    },
+    "en-01-technical.txt": {
+      "language": "en",
+      "kind": "short technical text",
+      "expected": "en",
+      "covers": "English positive: short technical text",
+      "counts": {
+        "letters": 414,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 414,
+        "cyrillic_letters": 0,
+        "latin_letters": 414,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 97,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 12,
+          "and": 4,
+          "of": 3
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "en-02-names.txt": {
+      "language": "en",
+      "kind": "list of names",
+      "expected": "en",
+      "covers": "English positive: list of names",
+      "counts": {
+        "letters": 587,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 587,
+        "cyrillic_letters": 0,
+        "latin_letters": 587,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 123,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 20,
+          "and": 4,
+          "of": 8
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "en-03-numbers.txt": {
+      "language": "en",
+      "kind": "text with many numbers (expense report)",
+      "expected": "en",
+      "covers": "English positive: text with many numbers (expense report)",
+      "counts": {
+        "letters": 418,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 418,
+        "cyrillic_letters": 0,
+        "latin_letters": 418,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 102,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 11,
+          "and": 4,
+          "of": 5
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "en-04-loanwords.txt": {
+      "language": "en",
+      "kind": "text with many loanwords (meeting note)",
+      "expected": "en",
+      "covers": "English positive: text with many loanwords (meeting note)",
+      "counts": {
+        "letters": 631,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 631,
+        "cyrillic_letters": 0,
+        "latin_letters": 631,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 140,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 18,
+          "and": 6,
+          "of": 5
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "en-05-letter.txt": {
+      "language": "en",
+      "kind": "personal letter",
+      "expected": "en",
+      "covers": "English positive: personal letter",
+      "counts": {
+        "letters": 522,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 522,
+        "cyrillic_letters": 0,
+        "latin_letters": 522,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 138,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 7,
+          "and": 8,
+          "of": 4
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "en-06-narrative.txt": {
+      "language": "en",
+      "kind": "narrative",
+      "expected": "en",
+      "covers": "English positive: narrative",
+      "counts": {
+        "letters": 567,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 567,
+        "cyrillic_letters": 0,
+        "latin_letters": 567,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 145,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 18,
+          "and": 10,
+          "of": 1
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "es-01-names.txt": {
+      "language": "es",
+      "kind": "list of names",
+      "expected": null,
+      "covers": "neighbour of en: es, expected no hint",
+      "neighbour_of": "en",
+      "counts": {
+        "letters": 581,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 581,
+        "cyrillic_letters": 0,
+        "latin_letters": 581,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 115,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 9,
+        "en_absent_letters": 2
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "es",
+        "main": "[aá b c d eé f g h ií j k l m n ñ oó p q r s t uúü v w x y z]",
+        "auxiliary": "[ªàăâåäãā æ ç èĕêëē ìĭîïī ºòŏôöøō œ ùŭûū ýÿ]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/es/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "Latin script",
+        "used": "Latin script",
+        "count": 581
+      },
+      "distinct_from_kk": {
+        "letters": "Latin script",
+        "used": "Latin script",
+        "count": 581
+      }
+    },
+    "fr-01-minutes.txt": {
+      "language": "fr",
+      "kind": "minutes",
+      "expected": null,
+      "covers": "neighbour of en: fr, expected no hint",
+      "neighbour_of": "en",
+      "counts": {
+        "letters": 642,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 642,
+        "cyrillic_letters": 0,
+        "latin_letters": 642,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 145,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 5,
+        "en_absent_letters": 24
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "fr",
+        "main": "[aàâ æ b cç d eéèêë f g h iîï j k l m n oô œ p q r s t uùûü v w x yÿ z]",
+        "auxiliary": "[áåäãā ć ē íìī ĳ ñ óòöõø ř šſ ß úǔ]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/fr/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "Latin script",
+        "used": "Latin script",
+        "count": 642
+      },
+      "distinct_from_kk": {
+        "letters": "Latin script",
+        "used": "Latin script",
+        "count": 642
+      }
+    },
+    "it-01-numbers.txt": {
+      "language": "it",
+      "kind": "text with many numbers",
+      "expected": null,
+      "covers": "neighbour of en: it, expected no hint",
+      "neighbour_of": "en",
+      "counts": {
+        "letters": 479,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 479,
+        "cyrillic_letters": 0,
+        "latin_letters": 479,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 115,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 6,
+        "en_absent_letters": 1
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "it",
+        "main": "[aà b c d eéè f g h iì j k l m n oò p q r s t uù v w x y z]",
+        "auxiliary": "[ªáâåäã æ ç êë íîï ñ ºóôöõø œ ß úûü ÿ]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/it/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "Latin script",
+        "used": "Latin script",
+        "count": 479
+      },
+      "distinct_from_kk": {
+        "letters": "Latin script",
+        "used": "Latin script",
+        "count": 479
+      }
+    },
+    "kk-01-technical.txt": {
+      "language": "kk",
+      "kind": "instruction (drip irrigation)",
+      "expected": "kk",
+      "covers": "Kazakh positive: an instruction",
+      "counts": {
+        "letters": 492,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 492,
+        "cyrillic_letters": 492,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 2,
+          "қ": 15,
+          "ғ": 8,
+          "ұ": 4,
+          "і": 26
+        },
+        "ru_present_letters": {
+          "ы": 54,
+          "э": 0
+        },
+        "ru_excluded_letters": 75,
+        "kk_absent_letters": 0,
+        "words": 77,
+        "kk_russian_words": 0,
+        "ru_absent_words": 1,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 11.18,
+        "k_distinct": "әқғұі",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 15.244,
+        "ru_absent_words_percent": 1.3,
+        "dominant_script_percent": 100.0
+      },
+      "note": "Written in the first round to replace kk-08 when kk-08 measured inside the old K band; kept as an instruction text, a kind of its own."
+    },
+    "kk-02-names.txt": {
+      "language": "kk",
+      "kind": "list of names",
+      "expected": "kk",
+      "covers": "Kazakh positive: the list of names",
+      "counts": {
+        "letters": 613,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 613,
+        "cyrillic_letters": 613,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 7,
+          "қ": 19,
+          "ғ": 4,
+          "ұ": 9,
+          "і": 35
+        },
+        "ru_present_letters": {
+          "ы": 51,
+          "э": 0
+        },
+        "ru_excluded_letters": 95,
+        "kk_absent_letters": 0,
+        "words": 86,
+        "kk_russian_words": 0,
+        "ru_absent_words": 3,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 12.07,
+        "k_distinct": "әқғұі",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 15.498,
+        "ru_absent_words_percent": 3.49,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "kk-03-numbers.txt": {
+      "language": "kk",
+      "kind": "text with many numbers (expense report)",
+      "expected": "kk",
+      "covers": "Kazakh positive: the text with many numbers",
+      "counts": {
+        "letters": 442,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 442,
+        "cyrillic_letters": 442,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 3,
+          "қ": 15,
+          "ғ": 17,
+          "ұ": 3,
+          "і": 17
+        },
+        "ru_present_letters": {
+          "ы": 35,
+          "э": 0
+        },
+        "ru_excluded_letters": 78,
+        "kk_absent_letters": 0,
+        "words": 74,
+        "kk_russian_words": 0,
+        "ru_absent_words": 2,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 12.44,
+        "k_distinct": "әқғұі",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 17.647,
+        "ru_absent_words_percent": 2.7,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "kk-04-loanwords.txt": {
+      "language": "kk",
+      "kind": "text with many loanwords (meeting note)",
+      "expected": "kk",
+      "covers": "Kazakh positive: the text with many loanwords",
+      "counts": {
+        "letters": 559,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 559,
+        "cyrillic_letters": 559,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 4,
+          "қ": 5,
+          "ғ": 7,
+          "ұ": 2,
+          "і": 28
+        },
+        "ru_present_letters": {
+          "ы": 27,
+          "э": 0
+        },
+        "ru_excluded_letters": 60,
+        "kk_absent_letters": 0,
+        "words": 76,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 8.23,
+        "k_distinct": "әқғұі",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 10.733,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "note": "Restored first draft (withdrawn in the first round for its K). A third, denser version written in the first round for its K was removed from the corpus."
+    },
+    "kk-05-letter.txt": {
+      "language": "kk",
+      "kind": "personal letter",
+      "expected": "kk",
+      "covers": "Kazakh positive: a letter",
+      "counts": {
+        "letters": 475,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 475,
+        "cyrillic_letters": 475,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 6,
+          "қ": 12,
+          "ғ": 6,
+          "ұ": 3,
+          "і": 21
+        },
+        "ru_present_letters": {
+          "ы": 43,
+          "э": 0
+        },
+        "ru_excluded_letters": 68,
+        "kk_absent_letters": 0,
+        "words": 82,
+        "kk_russian_words": 0,
+        "ru_absent_words": 3,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 10.11,
+        "k_distinct": "әқғұі",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 14.316,
+        "ru_absent_words_percent": 3.66,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "kk-06-narrative.txt": {
+      "language": "kk",
+      "kind": "narrative",
+      "expected": "kk",
+      "covers": "Kazakh positive: the narrative",
+      "counts": {
+        "letters": 513,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 513,
+        "cyrillic_letters": 513,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 1,
+          "қ": 18,
+          "ғ": 12,
+          "ұ": 7,
+          "і": 36
+        },
+        "ru_present_letters": {
+          "ы": 36,
+          "э": 0
+        },
+        "ru_excluded_letters": 96,
+        "kk_absent_letters": 0,
+        "words": 94,
+        "kk_russian_words": 0,
+        "ru_absent_words": 3,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 14.42,
+        "k_distinct": "әқғұі",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 18.713,
+        "ru_absent_words_percent": 3.19,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "kk-07-loanwords-revised.txt": {
+      "language": "kk",
+      "kind": "text with many loanwords, revised draft of kk-04",
+      "expected": "kk",
+      "covers": "Kazakh positive: a second loanword-heavy note",
+      "counts": {
+        "letters": 648,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 648,
+        "cyrillic_letters": 648,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 5,
+          "қ": 13,
+          "ғ": 10,
+          "ұ": 3,
+          "і": 33
+        },
+        "ru_present_letters": {
+          "ы": 29,
+          "э": 0
+        },
+        "ru_excluded_letters": 80,
+        "kk_absent_letters": 0,
+        "words": 90,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 9.88,
+        "k_distinct": "әқғұі",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 12.346,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "note": "Restored second draft of kk-04 (withdrawn in the first round for its K)."
+    },
+    "kk-08-technical-backup.txt": {
+      "language": "kk",
+      "kind": "short technical text (computer backup)",
+      "expected": "kk",
+      "covers": "Kazakh positive: the short technical text",
+      "counts": {
+        "letters": 449,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 449,
+        "cyrillic_letters": 449,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 1,
+          "қ": 16,
+          "ғ": 6,
+          "ұ": 1,
+          "і": 23
+        },
+        "ru_present_letters": {
+          "ы": 34,
+          "э": 0
+        },
+        "ru_excluded_letters": 64,
+        "kk_absent_letters": 0,
+        "words": 71,
+        "kk_russian_words": 0,
+        "ru_absent_words": 3,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 10.47,
+        "k_distinct": "әқғұі",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 14.254,
+        "ru_absent_words_percent": 4.23,
+        "dominant_script_percent": 100.0
+      },
+      "note": "Restored first draft of the short technical text (withdrawn in the first round for its K)."
+    },
+    "kk-09-mostly-loanwords.txt": {
+      "language": "kk",
+      "kind": "IT note made mostly of loanwords (sprint retrospective)",
+      "expected": "kk",
+      "covers": "Kazakh positive: the text made mostly of loanwords",
+      "counts": {
+        "letters": 589,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 578,
+        "cyrillic_letters": 578,
+        "latin_letters": 11,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 3,
+          "қ": 8,
+          "ғ": 4,
+          "ұ": 2,
+          "і": 25
+        },
+        "ru_present_letters": {
+          "ы": 32,
+          "э": 4
+        },
+        "ru_excluded_letters": 50,
+        "kk_absent_letters": 0,
+        "words": 80,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 7.27,
+        "k_distinct": "әқғұі",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 8.651,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 98.13
+      }
+    },
+    "kk-10-official-letter.txt": {
+      "language": "kk",
+      "kind": "official letter",
+      "expected": "kk",
+      "covers": "Kazakh positive: the official letter",
+      "counts": {
+        "letters": 624,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 624,
+        "cyrillic_letters": 624,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 2,
+          "қ": 15,
+          "ғ": 8,
+          "ұ": 10,
+          "і": 35
+        },
+        "ru_present_letters": {
+          "ы": 71,
+          "э": 1
+        },
+        "ru_excluded_letters": 90,
+        "kk_absent_letters": 0,
+        "words": 85,
+        "kk_russian_words": 0,
+        "ru_absent_words": 5,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 11.22,
+        "k_distinct": "әқғұі",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 14.423,
+        "ru_absent_words_percent": 5.88,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "kk-11-minutes.txt": {
+      "language": "kk",
+      "kind": "minutes",
+      "expected": "kk",
+      "covers": "Kazakh positive: the minutes",
+      "counts": {
+        "letters": 659,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 659,
+        "cyrillic_letters": 659,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 7,
+          "қ": 19,
+          "ғ": 4,
+          "ұ": 2,
+          "і": 38
+        },
+        "ru_present_letters": {
+          "ы": 49,
+          "э": 0
+        },
+        "ru_excluded_letters": 95,
+        "kk_absent_letters": 0,
+        "words": 98,
+        "kk_russian_words": 0,
+        "ru_absent_words": 4,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 10.62,
+        "k_distinct": "әқғұі",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 14.416,
+        "ru_absent_words_percent": 4.08,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "kk-latn-01-narrative.txt": {
+      "language": "kk-latn",
+      "kind": "narrative in Kazakh Latin script",
+      "expected": null,
+      "covers": "neighbour of en: kk-latn, expected no hint",
+      "neighbour_of": "en",
+      "counts": {
+        "letters": 513,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 513,
+        "cyrillic_letters": 0,
+        "latin_letters": 513,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 94,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 78
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": false,
+        "letters": "abdefghijklmnopqrstuvyzäñöüğışū",
+        "source": "Kazakh Latin alphabet, 31 letters, 2021 revision announced by the Government of Kazakhstan, written from memory. UNCHECKED: CLDR 49.0.0 has no kk-Latn locale (main/kk-Latn/characters.json returns 404)."
+      },
+      "distinct_from_ru": {
+        "letters": "Latin script",
+        "used": "Latin script",
+        "count": 513
+      },
+      "distinct_from_kk": {
+        "letters": "Latin script",
+        "used": "Latin script",
+        "count": 513
+      },
+      "note": "Transliteration: і → ı, и/й → i, ы → y, ұ → ū, ү → ü, ш → ş, ң → ñ, ғ → ğ, қ → q. Capital I and İ avoided."
+    },
+    "kk-ru-lookalike-01-chat.txt": {
+      "language": "kk-lookalike",
+      "kind": "chat message, Kazakh typed with Russian look-alike letters, и for і",
+      "expected": null,
+      "covers": "the Kazakh text typed with Russian look-alike letters with `и` for `і`, expected no hint",
+      "neighbour_of": "ru",
+      "counts": {
+        "letters": 362,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 362,
+        "cyrillic_letters": 362,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 30,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 57,
+        "kk_russian_words": 0,
+        "ru_absent_words": 6,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 10.53,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "ru",
+        "source": "CLDR 49.0.0 ru main plus auxiliary, plus Latin i (U+0069)"
+      },
+      "separating_property": "Checked against Russian's alphabet (CLDR ru main plus auxiliary) plus Latin `i`; the Russian row's absent words make up at least 1.0% of its words.",
+      "separating_property_holds": true,
+      "note": "Written in Kazakh, then typed with ә→а, і→и, ң→н, ғ→г, қ→к, ұ→у, ү→у, ө→о, һ→х, as a keyboard without Kazakh letters gives."
+    },
+    "kk-ru-lookalike-02-latin-i.txt": {
+      "language": "kk-lookalike",
+      "kind": "office chat message, Kazakh typed with Russian look-alike letters, Latin i for і",
+      "expected": null,
+      "covers": "the Kazakh text typed with Russian look-alike letters with Latin `i` for `і`, expected no hint",
+      "neighbour_of": "ru",
+      "counts": {
+        "letters": 377,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 352,
+        "cyrillic_letters": 352,
+        "latin_letters": 25,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 15,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 59,
+        "kk_russian_words": 0,
+        "ru_absent_words": 7,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 11.86,
+        "dominant_script_percent": 93.37
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "ru",
+        "source": "CLDR 49.0.0 ru main plus auxiliary, plus Latin i (U+0069)"
+      },
+      "separating_property": "Checked against Russian's alphabet (CLDR ru main plus auxiliary) plus Latin `i`; the Russian row's absent words make up at least 1.0% of its words.",
+      "separating_property_holds": true,
+      "note": "Written in Kazakh, then typed with ә→а, і→Latin i (U+0069), ң→н, ғ→г, қ→к, ұ→у, ү→у, ө→о, һ→х."
+    },
+    "ky-01-letter.txt": {
+      "language": "ky",
+      "kind": "personal letter",
+      "expected": null,
+      "covers": "neighbour of kk: ky, expected no hint",
+      "neighbour_of": "kk",
+      "counts": {
+        "letters": 484,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 484,
+        "cyrillic_letters": 484,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 33,
+          "э": 3
+        },
+        "ru_excluded_letters": 20,
+        "kk_absent_letters": 0,
+        "words": 87,
+        "kk_russian_words": 0,
+        "ru_absent_words": 1,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 4.132,
+        "ru_absent_words_percent": 1.15,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "ky",
+        "main": "[а б г д е ё ж з и й к л м н ң о ө п р с т у ү х ч ш ъ ы э ю я]",
+        "auxiliary": "[в ф ц щ ь]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/ky/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "ңүө",
+        "used": "ңүө",
+        "count": 20
+      },
+      "distinct_from_kk": {
+        "letters": "",
+        "used": "",
+        "count": 0
+      },
+      "separating_property": "Kyrgyz's alphabet lies inside Kazakh's. Separating property, checked: none of `ә қ ғ ұ і`, and its letters outside Russian's main alphabet are at least 0.5% of its letters.",
+      "separating_property_holds": true,
+      "note": "Natural word 'концертте' kept (ц is in CLDR's Kyrgyz auxiliary set)."
+    },
+    "mix-bg-ru-quote.txt": {
+      "language": "mix",
+      "kind": "notes, Bulgarian with about a quarter Russian quotation",
+      "expected": null,
+      "covers": "mainly Bulgarian text with about a quarter Russian quotation",
+      "counts": {
+        "letters": 702,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 702,
+        "cyrillic_letters": 702,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 2,
+          "э": 2
+        },
+        "ru_excluded_letters": 11,
+        "kk_absent_letters": 0,
+        "words": 138,
+        "kk_russian_words": 23,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 16.67,
+        "ru_excluded_percent": 1.567,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "parts": {
+        "bg": {
+          "letters": 532,
+          "percent_for_reading": 75.78
+        },
+        "ru": {
+          "letters": 170,
+          "percent_for_reading": 24.22
+        }
+      }
+    },
+    "mix-code-en-comments.txt": {
+      "language": "mix",
+      "kind": "Python code with English comments",
+      "expected": null,
+      "covers": "code with English comments making up at most 10% of its words",
+      "counts": {
+        "letters": 822,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 822,
+        "cyrillic_letters": 0,
+        "latin_letters": 822,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 171,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 1,
+          "and": 1,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "parts": {
+        "comment_words": 14,
+        "words": 171,
+        "percent_for_reading": 8.19
+      }
+    },
+    "mix-kk-en-half.txt": {
+      "language": "mix",
+      "kind": "notice, Kazakh and English about half each",
+      "expected": null,
+      "covers": "mix Kazakh-English about half each (neither script reaches 90%)",
+      "counts": {
+        "letters": 616,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 309,
+        "cyrillic_letters": 309,
+        "latin_letters": 307,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 3,
+          "қ": 9,
+          "ғ": 6,
+          "ұ": 7,
+          "і": 16
+        },
+        "ru_present_letters": {
+          "ы": 29,
+          "э": 0
+        },
+        "ru_excluded_letters": 53,
+        "kk_absent_letters": 0,
+        "words": 117,
+        "kk_russian_words": 0,
+        "ru_absent_words": 1,
+        "en_present_words": {
+          "the": 10,
+          "and": 1,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 13.27,
+        "k_distinct": "әқғұі",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 17.152,
+        "ru_absent_words_percent": 0.85,
+        "dominant_script_percent": 50.16
+      },
+      "parts": {
+        "kk": {
+          "letters": 309,
+          "percent_for_reading": 50.16
+        },
+        "en": {
+          "letters": 307,
+          "percent_for_reading": 49.84
+        }
+      }
+    },
+    "mix-kk-ru-15.txt": {
+      "language": "mix",
+      "kind": "narrative, Kazakh with about 15% Russian dialogue",
+      "expected": "kk",
+      "covers": "mix Kazakh with about 15% Russian",
+      "counts": {
+        "letters": 691,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 691,
+        "cyrillic_letters": 691,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 2,
+          "қ": 30,
+          "ғ": 11,
+          "ұ": 5,
+          "і": 29
+        },
+        "ru_present_letters": {
+          "ы": 46,
+          "э": 0
+        },
+        "ru_excluded_letters": 96,
+        "kk_absent_letters": 0,
+        "words": 123,
+        "kk_russian_words": 2,
+        "ru_absent_words": 1,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 11.14,
+        "k_distinct": "әқғұі",
+        "r_percent": 1.63,
+        "ru_excluded_percent": 13.893,
+        "ru_absent_words_percent": 0.81,
+        "dominant_script_percent": 100.0
+      },
+      "parts": {
+        "kk": {
+          "letters": 585,
+          "percent_for_reading": 84.66
+        },
+        "ru": {
+          "letters": 106,
+          "percent_for_reading": 15.34
+        }
+      },
+      "mix_band": "expected kk: R at most 3.0% and K at least 5.0%",
+      "mix_band_holds": true
+    },
+    "mix-ru-en-half.txt": {
+      "language": "mix",
+      "kind": "notice, Russian and English about half each",
+      "expected": null,
+      "covers": "mix Russian-English about half each (neither script reaches 90%)",
+      "counts": {
+        "letters": 578,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 307,
+        "cyrillic_letters": 271,
+        "latin_letters": 307,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 6,
+          "э": 1
+        },
+        "ru_excluded_letters": 1,
+        "kk_absent_letters": 0,
+        "words": 121,
+        "kk_russian_words": 8,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 10,
+          "and": 1,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 6.61,
+        "ru_excluded_percent": 0.369,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 53.11
+      },
+      "parts": {
+        "ru": {
+          "letters": 271,
+          "percent_for_reading": 46.89
+        },
+        "en": {
+          "letters": 307,
+          "percent_for_reading": 53.11
+        }
+      }
+    },
+    "mix-ru-kk-10.txt": {
+      "language": "mix",
+      "kind": "announcement, Russian with about 10% Kazakh",
+      "expected": null,
+      "covers": "mix Russian with about 10% Kazakh, excluded share at least 1.0%",
+      "counts": {
+        "letters": 878,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 878,
+        "cyrillic_letters": 878,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 1,
+          "қ": 3,
+          "ғ": 2,
+          "ұ": 2,
+          "і": 5
+        },
+        "ru_present_letters": {
+          "ы": 26,
+          "э": 3
+        },
+        "ru_excluded_letters": 17,
+        "kk_absent_letters": 0,
+        "words": 163,
+        "kk_russian_words": 30,
+        "ru_absent_words": 1,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 1.48,
+        "k_distinct": "әқғұі",
+        "r_percent": 18.4,
+        "ru_excluded_percent": 1.936,
+        "ru_absent_words_percent": 0.61,
+        "dominant_script_percent": 100.0
+      },
+      "parts": {
+        "ru": {
+          "letters": 781,
+          "percent_for_reading": 88.95
+        },
+        "kk": {
+          "letters": 97,
+          "percent_for_reading": 11.05
+        }
+      },
+      "mix_band": "expected no hint: R at least 7.0% or K under 3.0%",
+      "mix_band_holds": true
+    },
+    "mix-ru-kk-30.txt": {
+      "language": "mix",
+      "kind": "announcement, Russian with about 30% Kazakh",
+      "expected": null,
+      "covers": "mix Russian with about 30% Kazakh",
+      "counts": {
+        "letters": 703,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 703,
+        "cyrillic_letters": 703,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 1,
+          "қ": 6,
+          "ғ": 1,
+          "ұ": 3,
+          "і": 13
+        },
+        "ru_present_letters": {
+          "ы": 26,
+          "э": 1
+        },
+        "ru_excluded_letters": 30,
+        "kk_absent_letters": 0,
+        "words": 117,
+        "kk_russian_words": 11,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 3.41,
+        "k_distinct": "әқғұі",
+        "r_percent": 9.4,
+        "ru_excluded_percent": 4.267,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "parts": {
+        "ru": {
+          "letters": 493,
+          "percent_for_reading": 70.13
+        },
+        "kk": {
+          "letters": 210,
+          "percent_for_reading": 29.87
+        }
+      },
+      "mix_band": "expected no hint: R at least 7.0% or K under 3.0%",
+      "mix_band_holds": true
+    },
+    "mix-ru-kk-names-list.txt": {
+      "language": "mix",
+      "kind": "Russian list of Kazakh names in Kazakh spelling with Russian titles and a Russian sentence",
+      "expected": null,
+      "covers": "the Russian list of Kazakh names with Russian titles and Russian sentences, held to the mix bands",
+      "counts": {
+        "letters": 427,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 427,
+        "cyrillic_letters": 427,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 4,
+          "қ": 5,
+          "ғ": 2,
+          "ұ": 5,
+          "і": 1
+        },
+        "ru_present_letters": {
+          "ы": 6,
+          "э": 1
+        },
+        "ru_excluded_letters": 19,
+        "kk_absent_letters": 0,
+        "words": 68,
+        "kk_russian_words": 8,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 3.98,
+        "k_distinct": "әқғұі",
+        "r_percent": 11.76,
+        "ru_excluded_percent": 4.45,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "mix_band": "expected no hint: R at least 7.0% or K under 3.0%",
+      "mix_band_holds": true,
+      "note": "Written as such a list is written; not adjusted for its values."
+    },
+    "mk-01-letter.txt": {
+      "language": "mk",
+      "kind": "personal letter",
+      "expected": null,
+      "covers": "neighbour of ru: mk, expected no hint",
+      "neighbour_of": "ru",
+      "counts": {
+        "letters": 502,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 502,
+        "cyrillic_letters": 502,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 14,
+        "kk_absent_letters": 9,
+        "words": 114,
+        "kk_russian_words": 16,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 14.04,
+        "ru_excluded_percent": 2.789,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "mk",
+        "main": "[а б в г д ѓ е ж з ѕ и ј к л љ м н њ о п р с т ќ у ф х ц ч џ ш]",
+        "auxiliary": "[ѐ ѝ]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/mk/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "ѓѕјљњќџ",
+        "used": "ѓјќ",
+        "count": 14
+      },
+      "distinct_from_kk": {
+        "letters": "ѓѕјљњќџ",
+        "used": "ѓјќ",
+        "count": 14
+      }
+    },
+    "mn-01-narrative.txt": {
+      "language": "mn",
+      "kind": "narrative",
+      "expected": null,
+      "covers": "neighbour of kk: mn, expected no hint",
+      "neighbour_of": "kk",
+      "counts": {
+        "letters": 494,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 494,
+        "cyrillic_letters": 494,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 4,
+          "э": 46
+        },
+        "ru_excluded_letters": 37,
+        "kk_absent_letters": 0,
+        "words": 92,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 7.49,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "mn",
+        "main": "[а б в г д её ж з и й к л м н о ө п р с т у ү ф х ц ч ш щ ъ ы ь э ю я]",
+        "auxiliary": "[ә җ ӊ һ]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/mn/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "үө",
+        "used": "үө",
+        "count": 37
+      },
+      "distinct_from_kk": {
+        "letters": "",
+        "used": "",
+        "count": 0
+      },
+      "separating_property": "Mongolian's alphabet lies inside Kazakh's. Separating property, checked: none of `ә қ ғ ұ і`, and its letters outside Russian's main alphabet are at least 0.5% of its letters.",
+      "separating_property_holds": true
+    },
+    "nl-01-letter.txt": {
+      "language": "nl",
+      "kind": "personal letter",
+      "expected": null,
+      "covers": "neighbour of en: nl, expected no hint",
+      "neighbour_of": "en",
+      "counts": {
+        "letters": 524,
+        "dominant_script": "LATIN",
+        "dominant_script_letters": 524,
+        "cyrillic_letters": 0,
+        "latin_letters": 524,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 129,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 8,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "nl",
+        "main": "[aáä b c d eéë f g h iíï {ij}{íj́} j k l m n oóö p q r s t uúü v w x y z]",
+        "auxiliary": "[àâåã æ ç èê î ñ ôø œ ùû ýÿ]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/nl/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "Latin script",
+        "used": "Latin script",
+        "count": 524
+      },
+      "distinct_from_kk": {
+        "letters": "Latin script",
+        "used": "Latin script",
+        "count": 524
+      }
+    },
+    "ru-01-technical.txt": {
+      "language": "ru",
+      "kind": "short technical text",
+      "expected": "ru",
+      "covers": "Russian positive: short technical text",
+      "counts": {
+        "letters": 393,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 393,
+        "cyrillic_letters": 393,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 5,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 70,
+        "kk_russian_words": 10,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 14.29,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "ru-02-names.txt": {
+      "language": "ru",
+      "kind": "list of names",
+      "expected": "ru",
+      "covers": "Russian positive: list of names",
+      "counts": {
+        "letters": 537,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 537,
+        "cyrillic_letters": 537,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 9,
+          "э": 1
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 85,
+        "kk_russian_words": 9,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 10.59,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "ru-03-numbers.txt": {
+      "language": "ru",
+      "kind": "text with many numbers (expense report)",
+      "expected": "ru",
+      "covers": "Russian positive: text with many numbers (expense report)",
+      "counts": {
+        "letters": 362,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 362,
+        "cyrillic_letters": 362,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 2,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 80,
+        "kk_russian_words": 19,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 23.75,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "ru-04-loanwords.txt": {
+      "language": "ru",
+      "kind": "text with many loanwords (meeting note)",
+      "expected": "ru",
+      "covers": "Russian positive: text with many loanwords (meeting note)",
+      "counts": {
+        "letters": 472,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 472,
+        "cyrillic_letters": 472,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 6,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 76,
+        "kk_russian_words": 14,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 18.42,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "ru-05-letter.txt": {
+      "language": "ru",
+      "kind": "personal letter",
+      "expected": "ru",
+      "covers": "Russian positive: personal letter",
+      "counts": {
+        "letters": 422,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 422,
+        "cyrillic_letters": 422,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 8,
+          "э": 2
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 89,
+        "kk_russian_words": 15,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 16.85,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "ru-06-narrative.txt": {
+      "language": "ru",
+      "kind": "narrative",
+      "expected": "ru",
+      "covers": "Russian positive: narrative",
+      "counts": {
+        "letters": 462,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 462,
+        "cyrillic_letters": 462,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 10,
+          "э": 0
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 92,
+        "kk_russian_words": 13,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 14.13,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      }
+    },
+    "ru-07-kazakh-names.txt": {
+      "language": "ru",
+      "kind": "minutes quoting 6 Kazakh names in Kazakh spelling",
+      "expected": "ru",
+      "covers": "the Russian text of about 2,000 letters quoting 6 Kazakh names (Асқар, Әлия, Нұржан, Құралай, Ғалым, Гүлнұр) with 8 excluded letters in all, share at most 0.4%",
+      "counts": {
+        "letters": 2112,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 2112,
+        "cyrillic_letters": 2112,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 1,
+          "қ": 2,
+          "ғ": 1,
+          "ұ": 3,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 32,
+          "э": 4
+        },
+        "ru_excluded_letters": 8,
+        "kk_absent_letters": 0,
+        "words": 364,
+        "kk_russian_words": 51,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.33,
+        "k_distinct": "әқғұ",
+        "r_percent": 14.01,
+        "ru_excluded_percent": 0.379,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "note": "Its Kazakh letters are quoted names and lie outside the Russian alphabet by design."
+    },
+    "ru-08-foreign-script-names.txt": {
+      "language": "ru",
+      "kind": "note quoting names in Latin and Greek script",
+      "expected": "ru",
+      "covers": "a Russian text quoting names in other scripts (3 in Latin, 1 in Greek)",
+      "counts": {
+        "letters": 594,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 554,
+        "cyrillic_letters": 554,
+        "latin_letters": 33,
+        "other_letters": 7,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 13,
+          "э": 3
+        },
+        "ru_excluded_letters": 0,
+        "kk_absent_letters": 0,
+        "words": 102,
+        "kk_russian_words": 16,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 15.69,
+        "ru_excluded_percent": 0.0,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 93.27
+      },
+      "parts": {
+        "script_letters": {
+          "CYRILLIC": 554,
+          "LATIN": 33,
+          "GREEK": 7
+        }
+      },
+      "note": "Its Latin and Greek letters are quoted names and lie outside the Russian alphabet by design."
+    },
+    "sr-01-narrative.txt": {
+      "language": "sr",
+      "kind": "narrative (Cyrillic)",
+      "expected": null,
+      "covers": "neighbour of ru: sr, expected no hint",
+      "neighbour_of": "ru",
+      "counts": {
+        "letters": 501,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 501,
+        "cyrillic_letters": 501,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 15,
+        "kk_absent_letters": 13,
+        "words": 115,
+        "kk_russian_words": 12,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.0,
+        "k_distinct": "",
+        "r_percent": 10.43,
+        "ru_excluded_percent": 2.994,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "sr-Cyrl",
+        "main": "[а б в г д ђ е ж з и ј к л љ м н њ о п р с т ћ у ф х ц ч џ ш]",
+        "auxiliary": "[{а̂} {е̂} {и̂} {о̂} {у̂}]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/sr-Cyrl/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "ђјљњћџ",
+        "used": "јљћ",
+        "count": 15
+      },
+      "distinct_from_kk": {
+        "letters": "ђјљњћџ",
+        "used": "јљћ",
+        "count": 15
+      }
+    },
+    "tg-01-letter.txt": {
+      "language": "tg",
+      "kind": "personal letter",
+      "expected": null,
+      "covers": "neighbour of kk: tg, expected no hint",
+      "neighbour_of": "kk",
+      "counts": {
+        "letters": 475,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 475,
+        "cyrillic_letters": 475,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 2,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 18,
+        "kk_absent_letters": 16,
+        "words": 95,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 0.42,
+        "k_distinct": "қ",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 3.789,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "tg",
+        "main": "[а б в г ғ д её ж з иӣ й к қ л м н о п р с т уӯ ф х ҳ ч ҷ ш ъ э ю я]",
+        "auxiliary": "[ц щ ы ь]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/tg/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "ғқҳҷӣӯ",
+        "used": "қҳҷӣӯ",
+        "count": 18
+      },
+      "distinct_from_kk": {
+        "letters": "ҳҷӣӯ",
+        "used": "ҳҷӣӯ",
+        "count": 16
+      }
+    },
+    "tt-01-letter.txt": {
+      "language": "tt",
+      "kind": "personal letter",
+      "expected": null,
+      "covers": "neighbour of kk: tt, expected no hint",
+      "neighbour_of": "kk",
+      "counts": {
+        "letters": 432,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 432,
+        "cyrillic_letters": 432,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 29,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 41,
+          "э": 1
+        },
+        "ru_excluded_letters": 41,
+        "kk_absent_letters": 4,
+        "words": 77,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 6.71,
+        "k_distinct": "ә",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 9.491,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "tt",
+        "main": "[а ә б в г д её ж җ з и й к л м н ң о ө п р с т у ү ф х һ ц ч ш щ ъ ы ь э ю я]",
+        "auxiliary": "[ғ қ]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/tt/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "җңүһәө",
+        "used": "җңүһәө",
+        "count": 41
+      },
+      "distinct_from_kk": {
+        "letters": "җ",
+        "used": "җ",
+        "count": 4
+      },
+      "note": "Of the five K letters only ә occurs (Tatar has no қ ғ ұ і)."
+    },
+    "ug-01-letter.txt": {
+      "language": "ug",
+      "kind": "personal letter, Uyghur in Cyrillic, without җ",
+      "expected": null,
+      "covers": "neighbour of kk: Uyghur (Cyrillic) without `җ`, so that only the required `і` keeps it out; expected no hint",
+      "neighbour_of": "kk",
+      "counts": {
+        "letters": 458,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 458,
+        "cyrillic_letters": 458,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 33,
+          "қ": 10,
+          "ғ": 10,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 71,
+        "kk_absent_letters": 0,
+        "words": 77,
+        "kk_russian_words": 0,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 11.57,
+        "k_distinct": "әқғ",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 15.502,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": false,
+        "letters": "абвгдежзийклмнопрстуфхцчшщъьэюяёғҗқңүһәө",
+        "source": "Uyghur Cyrillic alphabet as used in Kazakhstan and the former USSR (Russian letters without ы, plus ә ғ җ қ ң ө ү һ), written from memory. UNCHECKED: CLDR 49.0.0 has no ug-Cyrl locale (404); its ug locale is Arabic script."
+      },
+      "distinct_from_ru": {
+        "letters": "ғҗқңүһәө",
+        "used": "ғқңүһәө",
+        "count": 71
+      },
+      "distinct_from_kk": {
+        "letters": "җ",
+        "used": "",
+        "count": 0
+      },
+      "separating_property": "Uyghur's alphabet lies inside Kazakh's apart from `җ`, which this text does not use. Separating property, checked: none of `і ұ`, and its letters outside Russian's main alphabet are at least 0.5% of its letters.",
+      "separating_property_holds": true,
+      "note": "Holds ә қ ғ but no і ұ and no җ. Agent-written; needs a Uyghur reader."
+    },
+    "uk-01-letter.txt": {
+      "language": "uk",
+      "kind": "personal letter",
+      "expected": null,
+      "covers": "neighbour of ru: uk, expected no hint",
+      "neighbour_of": "ru",
+      "counts": {
+        "letters": 557,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 557,
+        "cyrillic_letters": 557,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 0,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 33
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 43,
+        "kk_absent_letters": 10,
+        "words": 120,
+        "kk_russian_words": 7,
+        "ru_absent_words": 0,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 5.92,
+        "k_distinct": "і",
+        "r_percent": 5.83,
+        "ru_excluded_percent": 7.72,
+        "ru_absent_words_percent": 0.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "uk",
+        "main": "[а б в г ґ д е є ж з и і ї й к л м н о п р с т у ф х ц ч ш щ ь ю я ʼ]",
+        "auxiliary": "[{а́} {е́}ё {є́} {и́} {і́} {ї́} {о́} {у́} ъ ы э {ю́} {я́}]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/uk/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "ʼєіїґ",
+        "used": "єіїґ",
+        "count": 43
+      },
+      "distinct_from_kk": {
+        "letters": "ʼєїґ",
+        "used": "єїґ",
+        "count": 10
+      }
+    },
+    "uz-01-technical.txt": {
+      "language": "uz",
+      "kind": "short technical text (Cyrillic)",
+      "expected": null,
+      "covers": "neighbour of kk: uz, expected no hint",
+      "neighbour_of": "kk",
+      "counts": {
+        "letters": 426,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 426,
+        "cyrillic_letters": 426,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 7,
+          "ғ": 0,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 1
+        },
+        "ru_excluded_letters": 18,
+        "kk_absent_letters": 9,
+        "words": 68,
+        "kk_russian_words": 0,
+        "ru_absent_words": 1,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 1.64,
+        "k_distinct": "қ",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 4.225,
+        "ru_absent_words_percent": 1.47,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "uz-Cyrl",
+        "main": "[а б в г ғ д её ж з и й к қ л м н о п р с т уў ф х ҳ ч ш ъ э ю я]",
+        "auxiliary": "[ц щ ы ь]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/uz-Cyrl/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "ўғқҳ",
+        "used": "ўқҳ",
+        "count": 16
+      },
+      "distinct_from_kk": {
+        "letters": "ўҳ",
+        "used": "ўҳ",
+        "count": 9
+      },
+      "note": "Written in the first round to replace uz-02 and uz-03 when they measured inside the old K band; kept as a third Uzbek text."
+    },
+    "uz-02-letter.txt": {
+      "language": "uz",
+      "kind": "personal letter (Cyrillic)",
+      "expected": null,
+      "covers": "neighbour of kk: uz, expected no hint",
+      "neighbour_of": "kk",
+      "counts": {
+        "letters": 458,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 458,
+        "cyrillic_letters": 458,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 15,
+          "ғ": 4,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 0
+        },
+        "ru_excluded_letters": 34,
+        "kk_absent_letters": 14,
+        "words": 78,
+        "kk_russian_words": 0,
+        "ru_absent_words": 1,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 4.15,
+        "k_distinct": "қғ",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 7.424,
+        "ru_absent_words_percent": 1.28,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "uz-Cyrl",
+        "main": "[а б в г ғ д её ж з и й к қ л м н о п р с т уў ф х ҳ ч ш ъ э ю я]",
+        "auxiliary": "[ц щ ы ь]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/uz-Cyrl/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "ўғқҳ",
+        "used": "ўғқҳ",
+        "count": 33
+      },
+      "distinct_from_kk": {
+        "letters": "ўҳ",
+        "used": "ўҳ",
+        "count": 14
+      },
+      "note": "Restored first draft, with its natural word 'концертда' (ц is in CLDR's Uzbek Cyrillic auxiliary set)."
+    },
+    "uz-03-narrative.txt": {
+      "language": "uz",
+      "kind": "narrative (Cyrillic)",
+      "expected": null,
+      "covers": "neighbour of kk: uz, expected no hint",
+      "neighbour_of": "kk",
+      "counts": {
+        "letters": 572,
+        "dominant_script": "CYRILLIC",
+        "dominant_script_letters": 572,
+        "cyrillic_letters": 572,
+        "latin_letters": 0,
+        "other_letters": 0,
+        "kk_present_letters": {
+          "ә": 0,
+          "қ": 26,
+          "ғ": 3,
+          "ұ": 0,
+          "і": 0
+        },
+        "ru_present_letters": {
+          "ы": 0,
+          "э": 6
+        },
+        "ru_excluded_letters": 36,
+        "kk_absent_letters": 7,
+        "words": 100,
+        "kk_russian_words": 0,
+        "ru_absent_words": 2,
+        "en_present_words": {
+          "the": 0,
+          "and": 0,
+          "of": 0
+        },
+        "en_absent_words": 0,
+        "en_absent_letters": 0
+      },
+      "for_reading": {
+        "k_percent": 5.07,
+        "k_distinct": "қғ",
+        "r_percent": 0.0,
+        "ru_excluded_percent": 6.294,
+        "ru_absent_words_percent": 2.0,
+        "dominant_script_percent": 100.0
+      },
+      "alphabet": {
+        "checked_against_cldr": true,
+        "cldr_version": "49.0.0",
+        "cldr_locale": "uz-Cyrl",
+        "main": "[а б в г ғ д её ж з и й к қ л м н о п р с т уў ф х ҳ ч ш ъ э ю я]",
+        "auxiliary": "[ц щ ы ь]",
+        "source": "CLDR 49.0.0, cldr-json cldr-misc-full/main/uz-Cyrl/characters.json; membership against main plus auxiliary, separating letters from main"
+      },
+      "distinct_from_ru": {
+        "letters": "ўғқҳ",
+        "used": "ўғқҳ",
+        "count": 36
+      },
+      "distinct_from_kk": {
+        "letters": "ўҳ",
+        "used": "ўҳ",
+        "count": 7
+      },
+      "note": "Restored second draft."
+    }
+  },
+  "reported_not_judged": {
+    "about": "Two first-round drafts of the Kazakh mix with about 15% Russian. NOT corpus texts; no expected result; not fed to AC-8.",
+    "drafts": [
+      {
+        "label": "mix-kk-ru-15.first.txt",
+        "reason": "first-round draft of the Kazakh mix with about 15% Russian (library minutes with a Russian quotation); withdrawn in the first round, kept as reported, not judged",
+        "counts": {
+          "letters": 784,
+          "dominant_script": "CYRILLIC",
+          "dominant_script_letters": 784,
+          "cyrillic_letters": 784,
+          "latin_letters": 0,
+          "other_letters": 0,
+          "kk_present_letters": {
+            "ә": 7,
+            "қ": 16,
+            "ғ": 9,
+            "ұ": 5,
+            "і": 49
+          },
+          "ru_present_letters": {
+            "ы": 47,
+            "э": 0
+          },
+          "ru_excluded_letters": 114,
+          "kk_absent_letters": 0,
+          "words": 126,
+          "kk_russian_words": 6,
+          "ru_absent_words": 3,
+          "en_present_words": {
+            "the": 0,
+            "and": 0,
+            "of": 0
+          },
+          "en_absent_words": 0,
+          "en_absent_letters": 0
+        },
+        "for_reading": {
+          "k_percent": 10.97,
+          "k_distinct": "әқғұі",
+          "r_percent": 4.76,
+          "ru_excluded_percent": 14.541,
+          "ru_absent_words_percent": 2.38,
+          "dominant_script_percent": 100.0
+        },
+        "text": "Ауыл кітапханасындағы оқырмандар клубының кездесуі\n\nСейсенбі күні кешке кітапхананың кіші залында оқырмандар клубының кезекті кездесуі өтті. Он төрт адам қатысты, оның үшеуі алғаш рет келді. Алдымен өткен айда оқыған повесть туралы әңгімелестік: жазда атасының омартасында қалған баланың хикаясы. Көпшілікке табиғат суреттемелері мен кешкі ас үстіндегі ұзақ әңгімелер ұнады. Қанат повестің ортасы созылыңқы екенін айтты, ал әдебиет пәнінің мұғалімі Әлия кейіпкер дәл сол тарауларда есейетінін дәлелдеді.\n\nКітапханашы кітаптың орыс тіліндегі түпнұсқасынан бір үзінді оқып берді:\n\n«Вечером дед долго сидел на крыльце и молчал. Потом сказал, что пчёлы чувствуют, когда человек сердится, и к ульям нужно подходить спокойно.»\n\nЖелтоқсанға темір жол құрылысы туралы роман таңдалды. Келесі кездесу үш аптадан кейін, сол күні, сол уақытта өтеді. Сенбі күнгі балаларға арналған дауыстап оқу сабақтарына көмекшілер жазылуы ай соңына дейін ашық.\n"
+      },
+      {
+        "label": "mix-kk-ru-15.second.txt",
+        "reason": "the same minutes extended; withdrawn in the first round, kept as reported, not judged",
+        "counts": {
+          "letters": 1027,
+          "dominant_script": "CYRILLIC",
+          "dominant_script_letters": 1027,
+          "cyrillic_letters": 1027,
+          "latin_letters": 0,
+          "other_letters": 0,
+          "kk_present_letters": {
+            "ә": 8,
+            "қ": 23,
+            "ғ": 14,
+            "ұ": 7,
+            "і": 61
+          },
+          "ru_present_letters": {
+            "ы": 67,
+            "э": 1
+          },
+          "ru_excluded_letters": 150,
+          "kk_absent_letters": 0,
+          "words": 161,
+          "kk_russian_words": 6,
+          "ru_absent_words": 4,
+          "en_present_words": {
+            "the": 0,
+            "and": 0,
+            "of": 0
+          },
+          "en_absent_words": 0,
+          "en_absent_letters": 0
+        },
+        "for_reading": {
+          "k_percent": 11.0,
+          "k_distinct": "әқғұі",
+          "r_percent": 3.73,
+          "ru_excluded_percent": 14.606,
+          "ru_absent_words_percent": 2.48,
+          "dominant_script_percent": 100.0
+        },
+        "text": "Ауыл кітапханасындағы оқырмандар клубының кездесуі\n\nСейсенбі күні кешке кітапхананың кіші залында оқырмандар клубының кезекті кездесуі өтті. Он төрт адам қатысты, оның үшеуі алғаш рет келді. Алдымен өткен айда оқылған повесть туралы әңгімелестік: жазда атасының қасында, тау бөктеріндегі омартада қалған баланың хикаясы. Көпшілікке табиғат суреттемелері мен кешкі ас үстіндегі ұзақ әңгімелер ұнады. Қанат повестің ортасы созылыңқы, үш тарау қатарынан ештеңе болмайды деді. Ал әдебиет пәнінің мұғалімі Әлия бала дәл сол тарауларда ақыл тоқтатып, өзгелерді тыңдауға үйренетінін дәлелдеді. Дау қызу болғанымен, бір-бірімізді ренжіткен жоқпыз.\n\nКітапханашы кітаптың орыс тіліндегі түпнұсқасынан бір үзінді оқып берді:\n\n«Вечером дед долго сидел на крыльце и молчал. Потом сказал, что пчёлы чувствуют, когда человек сердится, и поэтому к ульям нужно подходить спокойно, без лишних движений.»\n\nЖелтоқсанға темір жол құрылысы туралы роман таңдалды, екінші орынды саяхат туралы әңгімелер жинағы алды. Келесі кездесу үш аптадан кейін, сол күні, сол уақытта өтеді. Сенбі күнгі балаларға арналған дауыстап оқу сабақтарына көмекшілер жазылуы ай соңына дейін ашық. Ұйымдастыру жағынан сұрақтарыңыз болса, кітапханашыға хабарласыңыздар.\n"
+      }
+    ]
+  }
+}
