@@ -252,3 +252,50 @@ This checks that hostile model text is placed as inert text: the commit `89ff593
 ### Verdict
 
 AC-21 is accepted.
+
+## Acceptance of the amended criteria and AC-22 to AC-29, 2026-11-24 (independent Verifier)
+
+AC-1, AC-4, AC-6, AC-7, AC-12, AC-14, AC-21 as amended, and AC-22 to AC-29, on the combined code at commit `0d8a6e2`. `SCRATCH` is an empty scratch directory; `STUB` is a loopback Chat Completions server the Verifier wrote (answers per kind from a JSON file, one log line per request); the real page model is `gpt-6.1-terra` at the provider's `https` endpoint, with the key taken from the environment and never printed.
+
+### Replay
+
+```
+uv run --locked python scenarios/image_fixtures.py "$SCRATCH/ifx" --large
+# no page role:
+read_host_image.py "$SCRATCH/ifx/NAME" SHA256
+# stub page role (MEMORY_OS_PAGE_MODEL=stub-page, MEMORY_OS_PAGE_ENDPOINT=http://127.0.0.1:PORT/v1):
+read_host_image.py "$SCRATCH/ifx/NAME" SHA256 --observe obs.json
+read_host_image.py "$SCRATCH/ifx/NAME" SHA256 --reverify result.json
+# restricted mode, real model:
+MEMORY_OS_RESTRICT_MODEL_ACCESS=1 MEMORY_OS_ALLOWED_SHA256=<digest> MEMORY_OS_ALLOWED_PAGES=1 MEMORY_OS_ALLOWED_MODEL=<model> read_host_image.py "$SCRATCH/ifx/scan.tif" SHA256 --observe obs.json
+# SPEC-013 AC-9 driver, real model:
+uv run --locked python -B scenarios/check_describe_request.py "$SCRATCH/work" --font <TTF with Cyrillic> --reference-src <src/ of the T-022 revision>
+uv run --locked pytest -q
+```
+
+### Observed
+
+- **AC-1.** 17 fixtures with no page role, all exit 0. Units: 3 for the 3-page TIFF, 2 for the two-image HEIC, 1 elsewhere; `frames_ignored` 1 for the MPO and 4 for the three animations plus GIF; the rotated JPEG 3024 × 4032; `captured_at` `2026-05-14T10:22:31+05:00` on the JPEG and the HEIC. Every header (units, media type, format, `captured_at`, `frames_ignored`, digest) equals `expectations.json`. Every unit reads `model_not_configured`, `requests` 0, one `PICTURE_READINGS_REFUSED reason=model_not_configured readings=2N units=N first_picture=1`, no `PICTURE_NORMALIZED`, `PICTURE_FINISHED` or `PAGE_MODEL_*`.
+- **AC-4.** 21 units normalized in two processes with identical hashes. All PNG, within 4 MiB, 2,048 px and 4,000,000 px; the 4,032 × 3,024 noise JPEG took 3 steps (1,257 × 943, 2,959,437 bytes); 29,999 × 1 became 2,048 × 1; 16-bit values became 0, 128, 255; transparent pixels of the GIF (569) and the RGBA PNG (5,723) became white. A constructed 2,049 px PNG, a JPEG and a JPEG labelled PNG gave `visual_image_limit` with no request. Truncated JPEG and corrupt LZW TIFF: exit 0, unit `picture_malformed`, 0 requests, stderr trace lines only; `decoder_stderr_bytes` 43 for the corrupt TIFF and 0 for the clean fixtures.
+- **AC-6.** Closed port: both readings `model_unreachable`, `requests` 2 = 2 observed dispatches with errors, the body line names it. Invalid JSON: all four readings of the two pages `model_answer_invalid`. Repetition stub: both `accepted`, the paragraph occurs twice in the body. 17-page TIFF: 16 dispatches, `requests` 16, 16 `PICTURE_NORMALIZED`, pages 1 to 16 scan `accepted`, page 17 scan and all 17 descriptions `model_budget`, one `PICTURE_READINGS_REFUSED reason=model_budget readings=18 units=17 first_picture=1`, no `PAGE_MODEL_REFUSED reason=model_budget`.
+- **AC-7 (real model).** Picture 1 read (2 dispatches), picture 2 `visual_unit_not_authorized` for both readings, one `PICTURE_NORMALIZED`, `PICTURE_READINGS_REFUSED reason=visual_unit_not_authorized readings=2 units=1 first_picture=2`. With another digest: every reading `source_not_authorized`, 0 dispatches, `readings=4 units=2 first_picture=1`.
+- **AC-12.** Largest PNG (10,000 × 7,999 RGBA): normalized in 0.83 s, child peak 767 MB. 2,000-page distinct TIFF and 2,000-page identical TIFF: inspection 184 and 189 ms, 16 `PICTURE_NORMALIZED`, 16 dispatches, nothing reused, one `PICTURE_READINGS_REFUSED reason=model_budget readings=3984 units=2000 first_picture=1`, 91 trace lines.
+- **AC-14.** Roles built in code, a Russian transcription of more than 120 letters: no setting gives `none` then `ru`; `kk` gives `kk` then `ru`; a refused transcription with `ru` gives `ru` then `ru`; the process environment `en` with no setting gives `none` then `ru`; the unknown code `xx` on a 2-page TIFF refuses all 4 readings `invalid_language` with one `PICTURE_READINGS_REFUSED reason=invalid_language readings=4 units=2 first_picture=1` and no `PAGE_MODEL_*` line. (A transcription shorter than the detector's minimum gives no hint; that is the detector's rule.) Real model, twice, on an invented drawing of the letters a to h, S, K and V, with the instance setting `ru`: both runs `accepted` with `language=ru` on both requests and a Russian description. The DOCX-reader half was not run.
+- **AC-21.** Stub answers holding 24 hostile lines (comment opener and closer, tag, fence, heading, quote, list, rule, link, image, wikilink, footnote, formula, comment, highlight, block id, table row, 4-space and tab indentation) in the transcription, prose and summary of a 2-page TIFF: no `html_*`, quote, list, rule, link, image, code or emphasis token; the code-written headings only (4); `--reverify` `verified`. A diagram answer with hostile labels: one `mermaid` fence per picture, every `$` written `#36;` and `%` `#37;`, no raw `$` or `%` in the block, `--reverify` `verified`. Mermaid 11.4.1 parsing and the SVG check were not run.
+- **AC-22.** Scan `Intro\r\nline two` with a claim on `line two`, description prose `first\r\nsecond\rthird`: exit 0, both `accepted`, 0 CR bytes in the note, stored prose `first\nsecond\nthird`, the claim published, `--reverify` `verified`; the copy with CR written back gives `image_reading_invalid`; a CR in `summary` gives `model_answer_invalid`. A prose with CR and CR LF before `# H`, an indented `- x`, `> q`, `1. n`, `%%c%%` and a fence gives escaped lines and no heading, quote, list or fence token.
+- **AC-23.** All ten stated cases give their outputs; `Plan #` stays heading text; 20,000 random texts over a CR-heavy alphabet parse to paragraphs only.
+- **AC-24.** Both transcriptions (`1 Вал\n2 Ось\n  tail note` and `intro note  \n1 Вал\n2 Ось`): exit 0, both readings `accepted`, merged text `tail note` and `intro note`, `legend_lines_merged=2 merge_dropped_claims=0`, `--reverify` `verified`. `merge_legend` on 32,000 characters against 200 rows: 0.031 s, 0.075 s and 0.027 s for the three cases; 0.008 s at 8,000 characters. The block found equals an exhaustive reference written by the Verifier on 3,000 random cases (118 with a block): 0 differences.
+- **AC-25.** Two-page TIFF through the stub: `requests` 4 = 4 dispatches, both pictures `accepted`; the trace holds, per request, one `PAGE_MODEL_STARTED` and one `PAGE_MODEL_ACCEPTED`, all with function `read_picture`, `describe` starts with `transcription=attached`. The three literals occur in `src/memory_os` only in `visual_evidence.py` and PDF's own path; `picture.txt` does not exist; `image.txt` has each block once. SPEC-013 AC-9's driver with the real model and the T-022 reference: verdict `pass`, 28 of 28 checks, six PDF fixtures byte-identical.
+- **AC-26.** 1,330 trace lines of all runs of this section and of the DOCX section pass `check_vocabulary`; the negative tests are in the suite.
+- **AC-27.** (a) `KeyError` on the second provider call: picture 2's scan `unexpected_error`, one `PAGE_MODEL_REFUSED … error_class=KeyError`, no `FAILED`, `requests` 4 and 3 dispatches. (b) `TypeError` in `check_structure` for picture 1's description: that description `unexpected_error` once, its transcription kept, picture 2 read. (c) A child header without `width`: that unit `picture_malformed` with `error_class=ChildFailed`, the conversion succeeds.
+- **AC-28.** (a) to (d) as above, with 16 `PICTURE_FINISHED` on the 17-page run and 91 trace lines on the 2,000-page run. (e) A session with 16 decodes spent admits a decoded ordinal and refuses another with `model_budget`, counted once in `PICTURE_READINGS_REFUSED`.
+- **AC-29 (macOS).** The child's allocation of 2,048 MB under a 512 MB limit: `picture_limit` `limit_kind=memory` in 0.1 s, the caller alive; without the allocation the fixture normalizes; `memory_guard=watchdog` on `NormalizedPicture`, `PICTURE_INSPECTED` and `PICTURE_NORMALIZED`; the largest PNG normalizes at the default limit. Linux (`rlimit`) was not available.
+
+### Verdict
+
+AC-1, AC-4, AC-6, AC-7, AC-12, AC-22 to AC-28 and AC-29 on macOS are met. AC-14 and AC-21 are met in all parts run; Mermaid 11.4.1 (AC-21) and the DOCX-reader half of AC-14 are pending. `uv run --locked pytest -q`: 2,328 passed, 2 skipped.
+
+### Pending parts of AC-21 and AC-14, run 2026-11-24 (independent Verifier)
+
+- **AC-21, Mermaid 11.4.1 (met).** Mermaid 11.4.1 with jsdom (installed outside the repository, `securityLevel: "strict"`, `getBBox` shimmed) parses the emitted hostile-label block (`flowchart-v2`) and renders it to SVG: 0 elements with a `katex` class; the label texts are `` ``` ``, `%%{init: {theme: dark}}%%` (as text, not as a directive) and `"q" #quot; $$x$$ 50%`, so `$$x$$` is plain text and `50%` is intact. `validate_flowchart` accepts the emitted block and rejects a block with a raw `50%` and one with a raw `$$x$$`.
+- **AC-14, the DOCX-reader half (not met).** An invented DOCX of Russian paragraphs (well over 120 letters) with one wordless figure of four boxes and three lines, read with the real page model (two runs, also with the figure between long Russian paragraphs): `PAGE_MODEL_STARTED picture=1 mode=mixed language=none`, and both readings are English. `converters/docx.py` passes no language to `read_visual`, and SPEC-015 states no rule for it, so the criterion's wording ("through the DOCX specification's reader") has no behaviour behind it.

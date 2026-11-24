@@ -360,3 +360,45 @@ files not named in MAP.md "Parts" (MAP.md is not changed in stage A; two of them
 Observation, not blocking: the fixture's "numbered item's continuation paragraph" place is a
 second line of the item after a hard break, not a separate paragraph; mammoth gives no
 continuation paragraph inside a list item.
+
+## Acceptance of the amended criteria, 2026-11-24 (independent Verifier)
+
+AC-12 (amended), AC-13, AC-14 and AC-15 of SPEC-015, on the combined code at commit `0d8a6e2`. The Verifier wrote its own drivers and read nothing from the Implementer's reports before forming its reading of each criterion. `SCRATCH` is an empty scratch directory.
+
+### Replay
+
+```
+uv run --locked python scenarios/docx_fixtures.py "$SCRATCH/fx"
+# every fixture, with time and peak memory:
+/usr/bin/time -l uv run --locked python scenarios/read_host_docx.py "$SCRATCH/fx/NAME.docx" SHA256 > out.json 2> out.err
+# the real page model, on the pictures fixture (key and model name from the environment, never printed):
+MEMORY_OS_PAGE_MODEL=<model> MEMORY_OS_PAGE_ENDPOINT=<https endpoint of the provider> read_host_docx.py "$SCRATCH/fx/pictures.docx" SHA256
+read_host_docx.py "$SCRATCH/fx/pictures.docx" SHA256 --reverify out.json
+uv run --locked pytest -q
+```
+
+The Verifier's own checks: `escaping.docx` against its twin parsed with `MarkdownIt("commonmark", {"inline_definitions": True}).enable("table")`; the hostile-place table written from the shared `escape_block` and `escape_inline` as an oracle, plus independent property checks (Obsidian markers, pipe counts, spans); a renderer driver on mammoth-shaped HTML for AC-15's exact bodies; a counter on `zipfile.ZipExtFile.read` for the picture-part reads; a DOCX of its own (below); a stub page role answering with CR and CR LF, indented and block-marker lines.
+
+### Observed
+
+- **AC-12 (amended) — met.** Both outcomes `done`, `converter: mammoth 1.13.0; mdfy-docx 2`. The token-type sequence of the hostile note equals the twin's (2,810 types each). All 28 strings, in every place of the table in "Escaping" (paragraph, line after a hard break, heading, bullet, nested item, numbered item's second line, three table-cell places, cell list item, footnote, endnote, text box, field result, link text, bold run alone, alt text), render as `escape_block` or `escape_inline` of the string, byte for byte: 0 missing of 308 expected lines. Every line before a generated item (`x\![l](…)`, `x \^[Picture 1]`) and after one (`[Picture 1]\(http://example.invalid)`, `[^29]\: http://example.invalid`) carries its backslash. No unescaped `%%`, `==`, tag or block id anywhere. `1\. x` for the three-run paragraph; `## Plan \#`. Every table row has 3 unescaped pipes in both documents. Spans are contiguous to the last body byte (9,494), on UTF-8 boundaries, and all 36 placements lie inside non-eligible spans. The 36 links (18 hostile and valid targets, in a paragraph and in a cell) each parse to one `link_open` whose destination equals the hand-written encoding, byte for byte; no destination holds `%%`, `==`, `\`, `|` or a backtick; their token types equal the twin's.
+- **AC-13 — met.** `/usr/bin/time -l`, wall time and peak memory: fixture 1 `docx_xml_limit check=table stage=render`, 0.80 s, 95 MB; 2 `done`, 0.28 s, 75 MB, 1,000 columns and 1,000 rows with the text in the first slot; 3 refused, 0.28 s, 61 MB; 4 refused, 0.37 s, 66 MB; 5 `done`, 0.34 s, 76 MB, 1,001 columns and 999 rows, `b` in column 1,001 of each later row; 6 `done`, 2.17 s, 294 MB, one picture with 10,000 placements, and the part was read from the archive exactly once (20,971,604 bytes in one `read`); 7 `docx_xml_limit check=pictures stage=inspect`, 0.27 s, with `CENSUS_COUNTED` before it and no `FIELDS_UNWRAPPED`; 8 `markdown_limit stage=render`, 2.58 s, 191 MB, no `NATIVE_LAYER_RENDERED` before the `FAILED` line; 9 `done`, 2.91 s, 293 MB, no picture and no placement (before the amendment: 32 s). AC-1's body equals `structure.expected.md` (974 bytes). AC-6's fixture 5 (24 MiB worst case): `done`, 12.1 s, 936 MB, within 60 s and 1.5 GB.
+- **AC-14 — met.** Run 1: `PICTURE_FOUND … media_type=image/svg+xml`, outcome `done`, unread `model_not_configured`. Run 3: `image/png`, then `other`, `other`, in the trace and in `pictures[].media_type`. The vocabulary file has the form and sample as stated, `picture_budget` is in `trace_only_reasons` only. Run 2 through the command line ends with picture 65 `model_not_configured` (no page role); the `picture_budget` path is the module test `test_the_sixty_fifth_picture_is_unread_picture_budget…`, which passes. Mutation in a scratch copy: renaming the reason `picture_budget` and adding an unlisted key to `PICTURE_FOUND` makes `test_the_static_scan_finds_only_listed_trace_keys` and `…_reasons` fail, so the extended scan sees DOCX's calls.
+- **AC-15 — met.** Renderer on mammoth-shaped HTML, exact bodies: `[one two](https://e.invalid/) after`; `[a \#tag](…)` (also in a heading and in a cell); footnote collision body `a[^1]`, `[^1]: n1[^2]`, `[^2]: n3`, `[^3]: unref`; worklist order `x[^1]`, `[^1]: n2`, `[^2]: n1[^3]`, `[^3]: n3`; definition with paragraph, two-item list and one-row table, and a definition of a list only; `1. x` / `   - p` / `2. y`; `- p` / `- y`; `- a` / `- b`; `- a` / `  - b`. Field fixtures: `Before` / `After` (last child) and `Before tail` / `After` (middle), both `done`. Footnote fixture through the reader: `a[^1]` and `[^1]: n1[^2]`. The module tests for the single assembly pass.
+- **Real page model (`gpt-6.1-terra`), the pictures fixture, first attempt, 18 s.** 3 requests (PNG, JPEG, SVG fallback), icon `picture_decorative`, EMF `picture_unsupported`, `pictures_remote 2`, `pictures_missing 1`. The chart reading holds the number 4172; `--reverify` gives `done`. The JPEG reading placed `\<!-- x` and `# h` inert.
+- **Hostile model answer (stub page role, no network).** An answer holding CR, CR LF, `# `, `> `, an indented `- `, `1. `, a line `**End of picture 1**`, `<!-- x`, `---`, `%%c%%`, `^id`, `[[w]]`, a fence and `#tag`: the note has no CR byte; every line is escaped; no heading, quote, list, rule, fence or HTML token appears; the blocks after the reading (`Between pictures`) are present; `--reverify` gives `done`.
+- **Own hostile DOCX** (18 link targets, each in a paragraph, a heading and a cell, plus span and merge tables): `done`, 48 of 48 valid `http`/`https`/`mailto` links parse, each once per place; targets with `%zz`, `100%`, `&amp`, `&amp;b&#0;&#x26;`, tab and newline, non-ASCII, `))((]]`, quotes, `%%==`, a 5,000-character path, an IPv6 host and a final `]` are encoded or kept as the four steps say; `javascript:` and a target with a leading space leave the text only. `gridSpan` 0, -3, `+2` and 1,001, a `vMerge` continuation with nothing above, a nested table, an empty table and a 3-wide vertical merge render without error.
+
+### Findings
+
+- **Spec text, not blocking.** A non-integer `w:gridSpan` (`abc`, `1.5`, empty, `1e3`) makes mammoth raise `ValueError`, so the conversion ends `docx_malformed` check `reader`; the rule "a span that is not a whole number counts as 1" is reachable only for numbers out of range. The refusal is stable and bounded.
+- **Spec text, not blocking.** AC-15 says the footnote fixture holds the collision case and gives the three definitions. Through the real reader, mammoth drops the notes the body does not reference, so the body is `a[^1]` and `[^1]: n1[^2]`, and `[^2]` has no definition (the fixture's own constant says so). Real Word cannot put a footnote reference inside a note; the collision is tested on mammoth-shaped HTML, which is a fair test of the renderer. The criterion's wording should say the reader run shows the shorter body.
+- **Observation.** A raw U+2028 or U+FFFC in a link target is written as it is (the four steps list ASCII controls only). markdown-it reads the link; Obsidian was not run.
+
+### Verdict
+
+AC-12 (amended), AC-13, AC-14 and AC-15 are met. `uv run --locked pytest -q`: 2,328 passed, 2 skipped.
+
+### Language of picture readings, checked 2026-11-24 (independent Verifier)
+
+A Russian DOCX (paragraphs of more than 120 letters) with one wordless figure, `read_host_docx.py` with the real page model, two runs and two layouts: `PAGE_MODEL_STARTED picture=1 mode=mixed language=none`, and the readings are in English. `docx.py` passes no language code to the shared picture input, and this specification has no rule for one; SPEC-014 AC-14's DOCX-reader half therefore does not hold. See the finding in SPEC-014's record.
