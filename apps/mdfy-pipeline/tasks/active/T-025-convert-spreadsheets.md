@@ -41,6 +41,7 @@ Added by the pre-integration review (SPEC-019, amended 2026-11-24):
 - [ ] AC-15
 - [ ] AC-16
 - [ ] AC-17
+- [ ] AC-18 (added 2026-11-24: pictures read in the document's language)
 
 ## Evidence
 

@@ -230,7 +230,7 @@ One visual session serves the conversion. Pictures are numbered from 1 in source
 3. `inspect_picture` (headers only, in SPEC-014's child process): its refusals (`picture_unsupported`, `picture_limit`, `picture_malformed`). This covers EMF, WMF and their compressed forms, which no allowed decoder renders; LibreOffice is not used. An SVG is read through the PNG fallback Word stores beside it; an SVG without one is `picture_unsupported`. An embedded picture with several units is read as its first unit.
 4. Both displayed edges at most 48 px: `picture_decorative` (icons, bullets; not decoded, no request).
 5. `normalize_picture` of the first unit, in the child process: its refusals (`picture_limit`, `picture_malformed`, `visual_image_limit`). A picture that breaks while decoding is an unread picture with that reason, never a failed conversion.
-6. One `read_visual("picture", N, picture, native_text, session, trace, mode="mixed")`: its refusals (`model_unreachable`, `model_timeout`, `model_budget`, `model_output_limit`, `model_answer_invalid`, `invalid_page_answer`, `model_abstained`, `native_text_repeated`, and the step-1 reasons, which the request path enforces again).
+6. One `read_visual("picture", N, picture, native_text, session, trace, mode="mixed", language=language)`, with the conversion's one code ("Language of the picture readings" below, amended 2026-11-24): its refusals (`model_unreachable`, `model_timeout`, `model_budget`, `model_output_limit`, `model_answer_invalid`, `invalid_page_answer`, `model_abstained`, `native_text_repeated`, and the step-1 reasons, which the request path enforces again).
 
 The DOCX code never imports the picture decoder; SPEC-014's child process does all decoding. The native text is the rendered Markdown of the top-level block that holds the picture's first placement and of the next top-level block, with placements removed, cut at 2,000 characters; the reading thus describes the picture without repeating the document's prose. A picture of text is therefore described, not transcribed.
 
@@ -255,6 +255,17 @@ Later placements of the same picture get no block.
 **Eligibility.** Not eligible for the text role: each reading block, from the empty line before its first line through the LF after its last line, and each placement `[Picture N]` or `[Picture N: ALT]` (Word writes alt text automatically, so it is not treated as the author's text). Every other body byte is eligible. Spans have only `start_byte`, `end_byte` and `eligible`; they are maximal runs of equal eligibility (adjacent blocks merge, as in PDF's `assemble_body`), contiguous, in order, on UTF-8 boundaries, and they cover the body. `picture_readings` in the header lists each reading block on its own.
 
 A conversion whose body holds no native text beyond placements and white space fails with `visual_unread` if no picture was read, and is unsupported `empty_source` if it has no pictures. A conversion with readings but no eligible text is `done`, and its description is skipped with the existing `no_eligible_text` (`door_steps.py:272`), so no text-model request is made.
+
+**Language of the picture readings (amended 2026-11-24).** This rule is stated in the same words in SPEC-015 (DOCX), SPEC-016 (PPTX) and SPEC-019 (XLSX); only the bullet "Which text" differs. A Verifier found the defect on the real page model: a Russian DOCX with a wordless figure got an English reading, and its trace said `PAGE_MODEL_STARTED … language=none`. The reader passed no `language`, so the request carried nothing of the document's language. PPTX and XLSX passed none either. SPEC-013 ("Language hint for visual reading") asks every format other than PDF to compute the hint from its native layer, and SPEC-014's `read_visual` forwards it.
+- **One code per conversion, computed by code.** The conversion calls `hint = language_hint(text)` (`memory_os/language.py`) once, over the text that "Which text" names, when its first picture reaches `session.reuse` or `read_visual`. It is never a model call. A conversion in which no picture gets that far makes no call. The text itself may be gathered earlier, while the native layer is built; "Which text" says when.
+- **Which text.** DOCX reads the eligible text of the native layer's top-level blocks ("Pictures"), in block order, as rendered before any reading is placed: headings, paragraphs, list items, table cells and footnote and endnote definitions. A link contributes its text, not its target. Note labels (`[^N]`, `[^eN]`) are not read. Placements are not eligible ("Eligibility"), so neither their word `Picture` nor their alt text is read. A part is one top-level block. A table cell's paragraphs, which the native layer joins by `<br>` (`docx_render.py`), are read joined by a space: `<br>` holds the letters `b` and `r`, and a table of 30 two-paragraph cells adds 60 of them, enough to take a Russian page under the 90% share (measured under the criterion). The other markers and escapes the native layer writes (`#`, `-`, `1.`, `**`, `*`, `|`, `---`, `\`, the blank line before an indented definition) hold no letter. The native layer is complete before the first picture is handled, so the whole document is available.
+- **What every format leaves out.** Words that code writes (headings, labels, markers, disclosure lines, picture placements), link targets, alt text and picture readings are never read. A reading is model text. Alt text is often written by the application, in its own interface language. Generated words and link targets add Latin letters to a document in any language, and they can push a Cyrillic text under the 90% share that `language_hint` requires; the criterion below measures such a case.
+- **Joins.** The parts that "Which text" names are joined by a blank line, as PDF joins the text of its pages. A join holds no letter. Markdown markers, escapes and pipes hold none either; a marker that holds letters is read as "Which text" says.
+- **The cut and the minimum.** The text is cut at its first 16,000 characters, PDF's cap on the eligible text it hints from (`pdf_text.MAX_ELIGIBLE_CHARACTERS`). The minimum is `language_hint`'s own: at least 200 letters, at least 90% of them in one script, and exactly one row of its table passing. Below it there is no hint: no hint rather than a wrong hint (SPEC-013).
+- **The code sent.** `language = hint or session.roles.visual_language`. `session.roles` are the roles the conversion's visual session holds: the converter's `roles`, or empty `ModelRoles()` when that argument is none, so the code is then none (SPEC-014). `visual_language` is the instance setting `MEMORY_OS_VISUAL_LANGUAGE` as `ModelRoles.from_env` reads it; the converter never reads the process environment. This is how the shared reading applies the setting when a caller passes no code, and how SPEC-014's image converter passes it. The same `language` goes to every `read_visual(…, language=language)` of the conversion and to every `session.reuse(…, language=language)` the format makes (PPTX and XLSX make them; DOCX keeps one number per distinct picture and makes none). The reuse key holds the code (SPEC-014), so a reuse asked without it would never find a reading stored with it. With neither a hint nor a setting, `language` is none, and each request is byte-identical to the one sent before this amendment.
+- **Trace.** No new event and no new key. The shared emitter writes `PAGE_MODEL_STARTED picture=N mode=mixed language=<code|none> transcription=none` for each request, with the code actually sent, or `none`. `picture=` carries the format's ordinal: the picture number in DOCX, the slide ordinal in PPTX, the sheet ordinal in XLSX.
+- **Egress.** Only the code leaves: `ru`, `kk` or `en`, which the reader checks against its list before the request. No document text is added to any request.
+- **Re-derivation.** The code is not stored, and `--reverify` does not re-check it. Re-derivation places the stored readings again with no model call, so the code cannot change its result. A note made before this amendment, whose readings are in another language, still re-derives as before; its readings change only when the item is converted again. The note, its header, its spans and its provenance gain no field, so the note of a document without pictures is byte-identical to the one made before this amendment.
 
 ### Header
 
@@ -310,7 +321,7 @@ Every block and key is in `tests/fixtures/trace_samples/docx.txt`. Until SPEC-01
 
 ## Acceptance criteria
 
-Stage A1: AC-1, AC-3 (runs 1, 3, 4), AC-5, AC-6, AC-7 (local), AC-12, AC-13, AC-14, AC-15. Stage A2: AC-2, AC-3 (run 2), AC-4, AC-7 (readings). Stage B: AC-8 to AC-11.
+Stage A1: AC-1, AC-3 (runs 1, 3, 4), AC-5, AC-6, AC-7 (local), AC-12, AC-13, AC-14, AC-15. Stage A2: AC-2, AC-3 (run 2), AC-4, AC-7 (readings), AC-16. Stage B: AC-8 to AC-11.
 
 ### AC-1 · A fictional DOCX gives the specified Markdown, the same in two processes
 
@@ -604,6 +615,31 @@ Added 2026-11-24 after the pre-merge review. Stage A1, no model.
   - AC-1's expected body is unchanged.
 - **Trace:** as AC-1; no new event.
 
+### AC-16 · A picture is read in the document's language, from one code computed from its text
+
+- **Verified by:**
+  - `scenarios/docx_fixtures.py NEW_DIR` also writes these invented DOCX files. Each embeds the wordless figure of SPEC-014 AC-14: an invented PNG drawing that holds only the letters `a`–`h`, `S`, `K` and `V`.
+    1. **Russian:** three paragraphs of 367 letters, all Cyrillic (measured: `language_hint` gives `ru`).
+    2. **English:** three paragraphs of 381 letters (measured: `en`).
+    3. **Too little text:** one Russian paragraph of 125 letters (measured: no hint).
+    4. **Left out, links and labels:** fixture 1's paragraphs; then a paragraph of 10 links, each with its number (1 to 10) as its text and the target `https://example.invalid/docs/report-N`; then the paragraph `Смотри`, ending in references to 3 endnotes whose texts are `1`, `2` and `3`. Read as "Which text" states, the text has 373 Cyrillic letters and gives `ru`. Read as the native layer writes it, with the link targets and the labels `[^e1]` to `[^e3]`, it has 373 Cyrillic and 296 Latin letters and gives no hint. The labels alone add 6 Latin `e`, too few to change the hint, so the module test also checks that the text read holds no note label.
+    5. **Left out, table cells:** fixture 1's paragraphs and a one-column table of 30 rows; each cell holds two paragraphs, `Пункт N` and `N.1`. Read as "Which text" states, the text has 517 Cyrillic letters and gives `ru`. With each `<br>` read as written, it has 517 Cyrillic and 60 Latin letters and gives no hint.
+    6. **Two pictures:** fixture 1 with a second, different wordless drawing.
+    7. **No picture:** fixture 1's paragraphs alone.
+
+    The writer computes `language_hint` over the texts it writes, joined as "Which text" reads them, and, for fixtures 4 and 5, over the same texts with the left-out parts as the native layer writes them. It refuses to write a fixture whose results differ from the ones stated here.
+  - A module test runs the reader with a stub page reader that records the `language` of each request, and a spy that counts the calls of `language_hint`. It runs fixtures 1 to 7 with no setting, and fixture 3 again with roles carrying `visual_language="kk"`.
+  - `read_host_docx.py` with the real page model (`gpt-6.1-terra`), twice each on fixtures 1 and 2, then `--reverify` on each saved result.
+  - With no setting, an observer of the transport on fixture 3. Fixture 7 and AC-1's fixtures with no page role. Both are compared with the reference copy: the code before this amendment, whose source-tree digest the task records.
+- **Passes when:**
+  - The stub records `ru` for fixture 1, `en` for 2, none for 3 with no setting and `kk` with the setting, `ru` for 4 and 5, and `ru` for both requests of 6.
+  - `language_hint` is called once per conversion on fixtures 1 to 6, and not at all on fixture 7 or with no page role.
+  - In both real runs of fixture 1, the accepted reading has more Cyrillic than Latin letters, the letters `a`–`h`, `S`, `K` and `V` aside. In both real runs of fixture 2, it has no Cyrillic letter. A run ending `model_unreachable` is not counted and is run again; after 3 such runs the criterion is reported pending.
+  - Each `--reverify` reproduces the saved note, with no request.
+  - Fixture 3's request body with no setting is byte-identical to the reference copy's on the same file.
+  - The notes, spans and provenance of fixture 7 and of AC-1's fixtures with no page role are byte-identical to the reference copy's, and their traces have no `PAGE_MODEL_*` line.
+- **Trace:** `PAGE_MODEL_STARTED picture=1 mode=mixed language=ru transcription=none` for fixture 1, `language=en` for fixture 2, `language=none` for fixture 3 with no setting and `language=kk` with it.
+
 ## Scope of change
 
 **Stage A (new files only):**
@@ -626,8 +662,9 @@ Added 2026-11-24 after the pre-merge review. Stage A1, no model.
   - `tests/test_host_vocabulary.py`: the static scan's name sets. This is shared test code, extended once for every format (AC-14);
   - the test double `docx_picture_stub.py` moves from `src/memory_os/` to `tests/`, because only tests use it;
   - the DOCX tests and the trace sample follow.
+- *Amended 2026-11-24 (language of the picture readings):* `docx.py` computes the conversion's one code and passes it to `read_visual`; `docx_render.py` gives the text the hint reads, if the blocks cannot give it as they stand; `scenarios/docx_fixtures.py` writes AC-16's fixtures; the DOCX tests follow.
 
-DOCX imports, and does not edit, the names listed above from `reader.py`, `notes.MAX_MARKDOWN_BYTES` and SPEC-014's `visual_input.py`.
+DOCX imports, and does not edit, the names listed above from `reader.py`, `notes.MAX_MARKDOWN_BYTES` and SPEC-014's `visual_input.py`, and `language_hint` from `memory_os/language.py`.
 
 **Stage B:**
 - The module record and host entry where SPEC-013 places them, with one line in each list.
@@ -700,3 +737,14 @@ The shared writer, reader, `eligible_runs` and the record fields `unsupported` a
   - **N10:** the registration table states that saved output of earlier stage-A runs fails `--reverify` with `docx_note_invalid` (check `note`).
   - **N11:** AC-13 fixture 8's 1.5 GB bound is marked as an estimate, to be measured at acceptance.
 - Confirmation read 2026-11-24 by the same Verifier (Opus), of the corrected lines only. Both blocking answers hold: step 3 covers `#X`, and `?a=1&#X41;b` encodes to `?a=1%26#X41;b`; a failed open or read is remembered by entry name, and AC-13 fixture 9 tests it. All 11 non-blocking answers hold, and the worklist examples in AC-15 follow the three numbered steps. The pre-merge amendment was corrected by 13 findings (2 blocking). One editorial fix is left for an in-place correction: the "Before the amendment…" sentence under **Labels** appears twice. Status set to `ready`.
+- Amended 2026-11-24 by the Architect (Opus): the new "Language of the picture readings" under "Pictures", the `language=` argument in step 6 of "Pictures", AC-16 in the stage A2 list, and the new AC-16. A Verifier found on the real page model that a Russian DOCX with a wordless figure got an English reading (`PAGE_MODEL_STARTED … language=none`): the DOCX, PPTX and XLSX readers passed no `language`, although SPEC-013 asks every format other than PDF to compute the hint from its native layer. The rule is stated in the same words in SPEC-015, SPEC-016 and SPEC-019; only the text the hint reads differs by format; DOCX makes no `session.reuse` call, so only `read_visual` takes the code. The letter counts and hints in AC-16 were measured in scratch with the module's `language_hint` on the invented texts. Status set to `draft` until one Verifier reading of the new section, the edited call lines and AC-16.
+- The language amendment was read on 2026-11-24 by a Verifier, once. It raised 1 blocking and 5 non-blocking findings, and the Architect (Opus) answered all 6 in the text on the same day, with the Verifier's measurements rerun in scratch on the built renderer.
+  - **B1:** a table cell's paragraphs are joined by `<br>`, whose letters `b` and `r` took a Russian text with a 30-row table under the 90% share (517 Cyrillic, 60 Latin: no hint). "Which text" now reads `<br>` as a space and states that the other markers and escapes hold no letter; AC-16 gains fixture 5, that table.
+  - **N1:** fixture 4 states its endnotes' text and position, drops the alt text (DOCX alt text is never eligible, so it tested nothing), and its counts are remeasured: 373 Cyrillic, and 296 Latin as written.
+  - **N2:** the joins are stated: a blank line between parts, as PDF joins pages (a shared bullet in all three specifications).
+  - **N3:** the code sent is `hint or session.roles.visual_language`, as SPEC-014 reads the setting.
+  - **N4:** the fixture writer asserts each stated hint.
+  - **N5:** "Scope of change" names `language.py` and the files this amendment touches.
+
+  The shared bullets were changed in SPEC-016 and SPEC-019 in the same words. Status stays `draft` until the Verifier reads the corrected lines.
+- Confirmation of the corrected lines of the language amendment, 2026-11-24, by the same Verifier (Opus), once. The blocking finding is answered: "Which text" reads a table cell's `<br>` as a space, and fixture 5 measures it (re-measured on a DOCX read by `native_layer`: 517 Cyrillic and 60 Latin letters as written, no hint; `ru` as read). Fixture 4 re-measured the same way: 373 Cyrillic and 296 Latin as written, no hint; `ru` as read. The 5 non-blocking answers hold, and the shared bullets are the same words in the three specifications. One note for the Implementer, needing no change of the rule: the native layer also writes `<br>` for a hard line break inside a cell's paragraph (`inline(…, "cell")`); it is read as a space too, like every `<br>` of a cell. The amendment was corrected by 6 findings (1 blocking). Status set to `ready`.

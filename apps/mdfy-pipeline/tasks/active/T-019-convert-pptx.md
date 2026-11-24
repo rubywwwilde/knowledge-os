@@ -28,6 +28,7 @@ Stage A, native criteria, now, as new files only:
 - [ ] AC-13 (added 2026-11-24 by the pre-integration review)
 - [ ] AC-14 (added 2026-11-24 by the pre-integration review)
 - [ ] AC-15 (added 2026-11-24 by the pre-integration review)
+- [ ] AC-16 (added 2026-11-24: pictures read in the deck's language)
 
 Stage A, picture criteria, once the images core of T-017 is beside the PPTX code:
 
