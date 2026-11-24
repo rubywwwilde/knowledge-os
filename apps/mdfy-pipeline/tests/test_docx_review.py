@@ -85,7 +85,7 @@ def test_an_svg_part_named_directly_is_traced_with_its_plus_sign_and_unread_with
 
 def decorative_visual():
     class Session(stub.VisualSession):
-        def admit(self, unit, ordinal, mode, trace=None):
+        def admit(self, unit, ordinal, mode, *, decoded=False):
             return None
 
     import types

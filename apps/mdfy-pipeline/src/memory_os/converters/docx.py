@@ -191,11 +191,7 @@ def _read_pictures(layer: NativeLayer, digest: str, event, visual, roles) -> tup
             unread[number] = reason
             event(9, "PICTURE_UNREAD", picture=number, reason=reason)
 
-        def trace(importance, block, _number=number, **facts):
-            facts.pop("picture", None)
-            event(importance, block, picture=_number, **facts)
-
-        refusal = session.admit("picture", number, "mixed", trace)
+        refusal = session.admit("picture", number, "mixed")
         if refusal is not None:
             refuse(refusal.reason)
             continue
@@ -215,13 +211,15 @@ def _read_pictures(layer: NativeLayer, digest: str, event, visual, roles) -> tup
             continue
         normalized = visual.normalize_picture(data, media_type, unit=1, session=session)
         if isinstance(normalized, visual.PictureRefusal):
+            if normalized.reason == "model_budget":
+                session.record("model_budget", number, "mixed")   # the decode budget, as `admit` would have said
             refuse(normalized.reason)
             continue
         event(9, "PICTURE_NORMALIZED", picture=number, width=normalized.width, height=normalized.height,
               bytes_count=len(normalized.data), steps=normalized.steps, mode=normalized.mode)
         index = next(i for i, block in enumerate(rendered.blocks) if number in block.pictures)
         reading = visual.read_visual("picture", number, normalized, native_text_for(rendered.blocks, index),
-                                     session, trace, mode="mixed")
+                                     session, event, mode="mixed")
         if isinstance(reading, visual.VisualRefusal):
             refuse(reading.reason)
             continue
@@ -230,6 +228,7 @@ def _read_pictures(layer: NativeLayer, digest: str, event, visual, roles) -> tup
             refuse("model_answer_invalid")
             continue
         readings[number] = answer
+    session.summarize(event)
     return readings, unread
 
 
@@ -277,7 +276,7 @@ def _provenance(markdown: str, spans: list[dict], readings: dict[int, str]) -> d
 
 
 def _event_factory(function: str, operation_id: str, state: dict):
-    def event(importance: int, block: str, **facts) -> None:
+    def event(importance: int, block: str, *, function: str = function, **facts) -> None:
         details = " ".join(f"{key}={value}" for key, value in facts.items())
         level = logging.DEBUG if importance < 7 else logging.INFO
         if importance == 10:

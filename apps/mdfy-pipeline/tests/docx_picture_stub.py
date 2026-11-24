@@ -52,8 +52,14 @@ class VisualSession:
         self.roles = roles
         self.digest = digest
 
-    def admit(self, unit: str, ordinal: int, mode: str, trace=None) -> VisualRefusal | None:
+    def admit(self, unit: str, ordinal: int, mode: str, *, decoded: bool = False) -> VisualRefusal | None:
         return VisualRefusal("model_not_configured")
+
+    def record(self, reason: str, ordinal: int, mode: str) -> None:
+        pass
+
+    def summarize(self, event) -> None:
+        pass
 
 
 def open_visual_session(roles, digest: str) -> VisualSession:

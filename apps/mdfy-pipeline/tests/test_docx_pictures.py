@@ -19,7 +19,7 @@ def fake_visual(answers=None, seen=None, refuse_admit=()):
     seen = seen if seen is not None else []
 
     class Session(stub.VisualSession):
-        def admit(self, unit, ordinal, mode, trace=None):
+        def admit(self, unit, ordinal, mode, *, decoded=False):
             seen.append(("admit", unit, ordinal, mode))
             return stub.VisualRefusal("visual_unit_not_authorized") if ordinal in refuse_admit else None
 
@@ -35,7 +35,7 @@ def fake_visual(answers=None, seen=None, refuse_admit=()):
 
     def read_visual(unit, ordinal, picture, native_text, session, trace, *, mode):
         seen.append(("read", unit, ordinal, mode, native_text))
-        trace(9, "PAGE_EVIDENCE_VALIDATED")
+        trace(9, "PAGE_EVIDENCE_VALIDATED", picture=ordinal)
         if ordinal in answers:
             return stub.VisualReading(answers[ordinal])
         return stub.VisualRefusal("model_timeout")

@@ -12,11 +12,12 @@
 [IMP:9][read_host_docx][NATIVE_LAYER_RENDERED] operation_id=OP sha256=SHA blocks=26 body_bytes=967 warnings=2 pictures=0 placements=0
 [IMP:8][read_host_docx][PICTURE_FOUND] operation_id=OP sha256=SHA picture=1 media_type=image/png bytes=312 placements=2
 [IMP:9][read_host_docx][PICTURE_NORMALIZED] operation_id=OP sha256=SHA picture=1 width=640 height=400 bytes_count=9000 steps=0 mode=RGB
-[IMP:8][read_host_docx][PAGE_MODEL_STARTED] operation_id=OP sha256=SHA picture=1 mode=mixed language=none
-[IMP:9][read_host_docx][PAGE_MODEL_ACCEPTED] operation_id=OP sha256=SHA picture=1 mode=mixed characters=44 reused=0
-[IMP:8][read_host_docx][PAGE_MODEL_REFUSED] operation_id=OP sha256=SHA picture=1 mode=mixed reason=model_unreachable error_class=ModelError
+[IMP:8][read_picture][PAGE_MODEL_STARTED] operation_id=OP sha256=SHA picture=1 mode=mixed language=none transcription=none
+[IMP:9][read_picture][PAGE_MODEL_ACCEPTED] operation_id=OP sha256=SHA picture=1 mode=mixed characters=44 reused=0
+[IMP:8][read_picture][PAGE_MODEL_REFUSED] operation_id=OP sha256=SHA picture=1 mode=mixed reason=model_unreachable error_class=ModelError child_end=exit_ok transport_error=refused
 [IMP:9][read_host_docx][PAGE_EVIDENCE_VALIDATED] operation_id=OP sha256=SHA picture=1 claims=0 credits=0 dropped_claims=0 dropped_credits=0
 [IMP:9][read_host_docx][PICTURE_UNREAD] operation_id=OP sha256=SHA picture=1 reason=model_not_configured
+[IMP:8][read_host_docx][PICTURE_READINGS_REFUSED] operation_id=OP sha256=SHA reason=model_not_configured readings=3 units=3 first_picture=1
 [IMP:9][read_host_docx][PICTURE_PLACED] operation_id=OP sha256=SHA picture=1 start_byte=40 end_byte=120
 [IMP:9][read_host_docx][NOTE_RENDERED] operation_id=OP sha256=SHA markdown_bytes=1831 spans=1 pictures_read=0 pictures_unread=0
 [IMP:9][read_host_docx][SOURCE_CONFIRMED] operation_id=OP sha256=SHA
