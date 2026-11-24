@@ -24,6 +24,10 @@ Stage A, native criteria, now, as new files only:
 - [x] AC-7
 - [x] AC-8
 - [x] AC-11
+- [ ] AC-12 (added 2026-11-24 by the pre-integration review)
+- [ ] AC-13 (added 2026-11-24 by the pre-integration review)
+- [ ] AC-14 (added 2026-11-24 by the pre-integration review)
+- [ ] AC-15 (added 2026-11-24 by the pre-integration review)
 
 Stage A, picture criteria, once the images core of T-017 is beside the PPTX code:
 

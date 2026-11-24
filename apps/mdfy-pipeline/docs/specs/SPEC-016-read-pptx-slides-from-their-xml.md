@@ -4,8 +4,18 @@ title: Read a PPTX deck into one Markdown part per slide from its XML, with embe
 roadmap: R-06
 status: ready
 created: 2026-11-23
-updated: 2026-11-23
+updated: 2026-11-24
 ---
+
+> **Amended 2026-11-24 (pre-merge review).** Two reviewers read the built change before merging. Six blocking findings change this specification, and each was reproduced in scratch on invented decks before the text was written:
+> - chart values are single-line places ("Single-line places", AC-11);
+> - a chart's cost, series and table are bounded before any row is built ("Charts", AC-12);
+> - SmartArt nesting is capped and its text is charged while it is built ("SmartArt", AC-12);
+> - multi-level categories are filled in one sorted pass, and each chart part is read once per deck ("Charts", AC-12);
+> - the anchor prefix is chosen in one pass ("Layout", AC-13);
+> - picture readings are placed through `escape_block`, as SPEC-014 places model text ("Escaping", "Pictures", AC-14).
+>
+> Smaller corrections are written in the same places: numbered-list nesting, empty tables, `mc:AlternateContent` with ordinary shapes, SmartArt with missing parts, the master placeholder lookup, the memory bound of AC-7 on every platform, the trace of a failed `--reverify`, the `reader` key, and the runtime dependencies (AC-2, AC-7, AC-15, "Scope of change"). Each changed passage is marked "Amended 2026-11-24". The status is `draft` until a Verifier reads the amended passages and criteria.
 
 ## What we build
 
@@ -20,7 +30,7 @@ What could not be read is disclosed. Speaker notes and hidden slides are eligibl
 The choice not to render slides, with its measurements and the rejected options, is [DEC-016](../decisions/DEC-016-read-pptx-from-its-xml-without-rendering-slides.md). This specification fits the converter contract of [SPEC-013](SPEC-013-one-registration-per-format.md) and uses the picture input of [SPEC-014](SPEC-014-standalone-pictures-and-scans.md). The code was read as of 2026-11-23. The donor has no PPTX converter.
 
 **Two stages.**
-- **Stage A, now:** new files only. The format is built on top of the images converter once SPEC-014's stage A core exists. The native criteria (AC-1, AC-2, AC-6–AC-8) can be accepted before that. The picture criteria (AC-3–AC-5) run after it.
+- **Stage A, now:** new files only. The format is built on top of the images converter once SPEC-014's stage A core exists. The native criteria (AC-1, AC-2, AC-6–AC-8, AC-11–AC-13, AC-15) can be accepted before that. The picture criteria (AC-3–AC-5, AC-14) run after it.
 - **Stage B, after SPEC-013's slices:** the registration, description through the `fragments` adapter, and watched-folder acceptance. Its criteria apply once SPEC-013 holds the record field `summary`, under which a format's conversion summary travels (here `slides`, not PDF's `pages`).
 
   **Clarified 2026-11-23 (SPEC-013 amendments).** The contract's Architect declined a declared set of fragment-start candidates as unnecessary: every Markdown block start is already a candidate (`section_windows.py`). Slide headings start blocks and are eligible from the line start, as measured under "Spans". So stage B no longer waits for it, and slide starts need no declaration. The format's own summary key was taken as the record field `summary`.
@@ -32,6 +42,8 @@ The choice not to render slides, with its measurements and the rejected options,
 - **stdout:** one JSON object with `operation_id`, `sha256`, `reader`, `markdown`, `reason`, `slides` (the summary), `spans`, `provenance` and `model`. `model` is the page model's name when at least one reading was accepted, otherwise null.
 - **stderr** carries the trace. The exit code is 1 on any refusal or failure.
 - **`--reverify`** takes a saved stdout object of an earlier run on the same path and digest. It re-derives the note from freshly verified bytes and that object's `provenance`, with no model call. It prints the same object, or `reason: pptx_note_invalid`.
+
+  **Amended 2026-11-24 (trace of a failed re-derivation).** A saved file that cannot be read, is not JSON, or lacks a well-formed `provenance` gives `reason: pptx_note_invalid` like any other mismatch. Every re-derivation that reaches the deck's slides ends with exactly one `PPTX_REVERIFIED` line: `outcome=match`, or `outcome=mismatch` with `spans=0` when no body could be rebuilt. Before this, an unreadable saved file failed with no `PPTX_REVERIFIED` line. A failure before that point (a changed source, a refused deck) has its own `FAILED` line and no `PPTX_REVERIFIED`.
 
 **Registration (stage B), per SPEC-013:**
 
@@ -95,11 +107,24 @@ The deck is read with `zipfile` and `xml.etree.ElementTree` only, adding no depe
 | an embedded object (`p:oleObj`, typically `Requires="v"`) | nothing. `*Embedded object (slide K) — not read*`, counted under `objects`; its preview picture is never sent |
 | anything else | nothing. `*Content (slide K) — not read*`, counted under `other_unread` |
 
+**Amended 2026-11-24 (ordinary shapes in `mc:Choice`; corrected after the Verifier's reading).** PowerPoint wraps ordinary shapes in `mc:AlternateContent` when they use a newer feature (for example `Requires="p14"` or `a14`), and the Fallback then holds an older copy of the same shapes. Before this, such text was disclosed as `*Content … — not read*` and lost. The table above is therefore applied to each direct child of the Choice, not to the Choice as a whole. The children are decided one by one, in document order, and the Fallback is never read:
+- a `p:sp` whose own `p:txBody` holds `a14:m`: the equation row;
+- a `p:graphicFrame` whose own `a:graphic/a:graphicData` has the `cx` chart URI: the `cx` chart row; one that holds `p:oleObj` or has the OLE URI: the embedded-object row;
+- a `p:contentPart`, or an element in the ink namespace: the ink row;
+- any other `p:sp`, `p:pic`, `p:graphicFrame`, `p:grpSp` or `p:cxnSp`, and a nested `mc:AlternateContent`: walked as a shape of the slide's own tree, by the rules for its kind. A `p:pic` that carries media (its `nvPr` holds `a:videoFile`, `a:audioFile`, `a:quickTimeFile` or `p14:media`) is thus disclosed as media by the picture rules, as before;
+- any other element, a bare `p14:media` outside a `p:pic` included: no text, and one `*Content (slide K) — not read*` line for the Choice, counted once under `other_unread`, however many such children it has.
+
+A Choice with no direct child is "anything else". Each decision looks only at the child itself and the fixed paths named above (its own text body, its own graphic data, its own `nvPr` for media); it never searches the subtree below a group or a nested `mc:AlternateContent`.
+
+**A walked Choice is a group level (amended 2026-11-24, after the Verifier's reading).** The children of a Choice are walked one group level below the `mc:AlternateContent`, with the scale of its container, and count toward the 16 group levels exactly as a `p:grpSp` does. A deck whose group and Choice levels together pass 16 is refused with `pptx_limit` and `limit_kind=depth`. The Verifier measured why, on the first amendment's rule patched in scratch: a Choice holding a text box and another `mc:AlternateContent`, nested 450 times, took 6.3 s, since each level searched its whole subtree to classify it; nested deeper, it ended in a `RecursionError` and `unexpected_error`. Without the walk (the built code) such a Choice is "anything else", so the built code is not exposed.
+
 **Clarified 2026-11-23 (media in `mc:Choice`).** Media found in a Choice is disclosed exactly as media outside one: a `*Video (slide K) — not read*` or `*Audio (slide K) — not read*` line, counted under `media`. That is the built behaviour; no criterion changes.
 
 **Title.** The first title or centred-title placeholder that carries text goes on the heading line. It is not repeated in the body.
 
-**Single-line places** are the title, table cells, chart titles, names and categories, SmartArt nodes, alternative text, and the shape text inside a relation. There, paragraphs are joined, and every `a:br`, LF, CR and tab becomes one space. Runs of spaces collapse to one and the result is trimmed.
+**Single-line places** are the title, table cells, chart titles, names and categories, chart values, SmartArt nodes, alternative text, and the shape text inside a relation. There, paragraphs are joined, and every `a:br`, LF, CR and tab becomes one space. Runs of spaces collapse to one and the result is trimmed.
+
+**Amended 2026-11-24 (chart values).** Chart values are single-line places too: every value of a category chart (each `c:v` of `c:val`), every x and y value of a scatter or bubble chart, and each level's label of a category before the levels are joined. A value is made single-line before it is escaped and before an `(x, y)` pair is formed. Before this, a value holding a line break (a line feed, or a carriage return written `&#13;`, since the XML parser turns a literal one into a line feed) ended its table row, and the next line could become a heading, a list or a quote. Measured on the built code: a value `7`, LF, `# head`, LF, `- item` gave a heading and a list in the note.
 
 **Elsewhere**, CR LF and CR become LF, and `a:br` becomes LF. A text shape is one block of its non-empty paragraphs, each rendered by its bullet:
 - **a bullet** (`a:buChar` or `a:buBlip`): an item `- `, indented two spaces per paragraph level;
@@ -107,9 +132,18 @@ The deck is read with `zipfile` and `xml.etree.ElementTree` only, adding no depe
 - **no bullet** (`a:buNone`, or nothing found): a plain paragraph, never indented, separated from the next by a blank line.
 
 Numbering is handled per paragraph level:
-- N starts at the paragraph's `startAt` (default 1) and counts consecutive numbered paragraphs at that level.
+- N starts at the paragraph's `startAt` (default 1) and counts consecutive numbered paragraphs at that level. A `startAt` below 1 or above 32,767, the schema's range, is clamped into it (amended 2026-11-24).
 - A deeper paragraph does not interrupt the count. A shallower paragraph, or a paragraph at that level that is not numbered, restarts it.
 - The scheme (letters, Roman numerals, parentheses) is not reproduced: items are always numbered `1.`, `2.`, ….
+
+**Indentation (amended 2026-11-24).** The earlier rule, two spaces per level, does not nest under a numbered item: CommonMark makes a line a child of an item only when it is indented to the item's content, which is three columns after `4. ` and four after `10. `. Measured on the built code: AC-1's numbered box rendered `4. Second step`, then `  - a detail`, then `5. Third step`, and markdown-it read three separate lists, with `5.` restarting the count. The rule is now:
+- Consecutive list items form a run. A plain paragraph ends the run, and so does the end of the text shape.
+- An item is indented to the content column of the nearest earlier item in the same run whose level is lower than its own. That column is that item's indentation plus its marker's width: 2 for `- `, and the digits plus 2 for `N. `.
+- An item with no such earlier item is not indented, whatever its level. Before this, a level-3 item after a plain paragraph was indented six spaces and became an indented code block.
+- An item's continuation lines (from `a:br`) are indented to its own content column, as before.
+- **A nested numbered list that does not start at 1 (amended 2026-11-24, after the Verifier's reading).** CommonMark lets an ordered list interrupt a paragraph only when it starts at 1. An indented numbered item that opens a nested list — no earlier item of the run has its level since the last item at a lower level — and whose number is not 1 is therefore preceded by a blank line. Measured with markdown-it: `- a`, then `  3. b` is read as the text of item `a`; with a blank line between them, it is an ordered list starting at 3 inside item `a`. The blank line makes the enclosing list loose, which changes only its spacing. It does not end the run. An unindented numbered item needs no blank line: after `- a`, the line `3. b` starts its own list (measured).
+
+For bullets under bullets whose levels follow one another (0, 1, 2) this gives the same two spaces per level as before. A skipped level (0, then 2) now indents to the level-0 item's content, two spaces, not four.
 
 **Amended after real files, 2026-11-23.** The earlier rule, "several paragraphs are a Markdown list", showed bullets that a slide does not have. An owner-supplied deck (Q-023) has a text box whose paragraphs all carry `a:buNone`, and it became a list. A paragraph is now a list item only when its bullet says so.
 
@@ -122,6 +156,8 @@ The bullet is resolved deterministically. The first `a:buNone`, `a:buChar`, `a:b
    3. then the master's `p:txStyles`: `p:titleStyle` for title and centred title, `p:bodyStyle` for body, subtitle and untyped placeholders, `p:otherStyle` for the rest.
 
    Placeholders are matched as for picture sizes: by `idx`, else by type.
+
+   **Amended 2026-11-24 (master placeholder lookup).** On the layout, a placeholder is matched by `idx`, else by type. On the master, it is matched by type alone, using the layout placeholder's type when one matched and the slide placeholder's otherwise. A master holds title, body, date, footer and slide-number placeholders, so the type is mapped first: `ctrTitle` to `title`; `obj` (the type of a placeholder with no `type`), `subTitle` and `body` to `body`; `dt`, `ftr`, `sldNum` and `title` to themselves. Any other type finds no master placeholder. Before this, an untyped content placeholder looked for an `obj` placeholder on the master, found none, and skipped the master's `body` list style and size. The same lookup serves step 3.2 here and step 2 of a picture's displayed size.
 4. for any other shape, text boxes included: the presentation's `p:defaultTextStyle`.
 
 Theme object defaults are not read. When nothing is found there is no bullet.
@@ -147,7 +183,13 @@ Runs and fields are concatenated. Hyperlinked text is read; its target is not.
   - a backslash before a heading, quote, list, setext or rule marker (`#`, `>`, `-`, `+`, `=`) after at most three leading spaces;
   - a backslash before the `.` or `)` of a leading number of up to nine digits;
   - leading spaces and tabs of each native line removed, so that no indented code block can arise. The current build does not yet do this.
-- **Not escaped:** generated markers (list markers, numbers, table pipes, arrows, headings, labels, anchors) and picture readings.
+- **Not escaped:** generated markers (list markers, numbers, table pipes, arrows, headings, labels, anchors, the picture delimiters and disclosure lines).
+- **Later shared rules (amended 2026-11-24, after the Verifier's reading).** Because the module is shared, PPTX's native text also follows SPEC-014's later amendments to it:
+  - "Amended 2026-11-24: two more shared rules": a backslash before a heading's closing `#` run, and before the neighbours of a U+FFFC stand-in. PPTX writes no stand-in, but native text can hold U+FFFC itself. So these rules change PPTX's output only for text whose line ends in ` #`, or that holds U+FFFC beside `!`, `^`, `(` or `:`.
+  - "Line endings", in SPEC-014's "Amended 2026-11-24 (pre-merge review)": a line starts after every LF and every CR, so CR and CR LF start lines for the block escape.
+  
+  The converter ID stays `pptx-ooxml/1`. No PPTX note was published before these rules, so no note of that ID exists in another form.
+- **Picture readings (amended 2026-11-24)** are model text and are placed through `escape_block`, as SPEC-014 places every reading ("Amended 2026-11-23: model text is placed inert", and its later amendments on line ends). The earlier line here listed readings as not escaped, which contradicted SPEC-014. See "Placing a reading" under "Pictures".
 
 What this means for the note:
 - **Byte ranges.** The note's text is the escaped form. Spans, model-reading ranges and evidence byte ranges all refer to the escaped body as published, and the text model's eligible stream is that escaped text. A quote that drops a backslash does not match and is omitted (counted), so text dense in these characters may keep fewer evidence quotes.
@@ -155,6 +197,8 @@ What this means for the note:
 - **Criteria.** Where a criterion says a value from the fixture appears in the note (AC-1 tables, charts and text; AC-3 alt text), it compares the source value with the unescaped note text. Sentinels (AC-9) use only letters and digits, which escaping leaves unchanged.
 
 **Tables** are Markdown tables with the first row as header. Merged cells are written once, and the cells they cover are left empty. Cell text gets the inline escape ("Escaping" above), which covers `\` and `|`.
+
+**Amended 2026-11-24 (a table with no cells).** A table whose rows hold no `a:tc`, or that has no rows, gives no block and is not counted under `tables`. It holds nothing to read, so no disclosure line is written. Before this, rows with no cells gave a width of 0 and the lines `| |` and `|`, which are not a table.
 
 **Charts** are numbered across the deck. A chart block is a label line `**Chart N** · <plot types>`, then the chart title and axis titles on one line each when present, then a table.
 
@@ -164,9 +208,31 @@ What this means for the note:
 - Categories come from the first series that has them. Multi-level categories are each written as their levels from outer to inner, joined by ` / `.
 
   **Clarified 2026-11-23 (multi-level categories).** The cache stores an outer label only at the first point of its group. Each level is therefore forward-filled: a point's label on a level is the label of that level's `c:pt` with the greatest `idx` not above the point's own. So the second quarter reads `2025 / Q2`, not `Q2`. A level with no `c:pt` at or before a point gives an empty label there. This changes AC-1: its column chart gains a two-level category axis, and the expected table shows the outer level on every column.
-- Values are the cached strings as written. `formatCode` is not applied, so dates appear as serial numbers and percentages as fractions.
+- Values are the cached strings as written, made single-line (amended 2026-11-24). `formatCode` is not applied, so dates appear as serial numbers and percentages as fractions.
 - A category chart, combination charts included, gives one row per series in plot then series order, and one column per category. A scatter or bubble chart gives one row per series with its `(x, y)` pairs.
-- A chart with no caches, of another type, or over 2,000 values is disclosed as not read.
+- A chart with no caches, of another type, or over its limits (below) is disclosed as not read.
+
+**What a chart may cost (amended 2026-11-24).** The earlier rule counted the points each cache declared and checked the total after the rows were built. An empty `<c:ser/>` cost nothing and still gave a row as wide as the categories. Measured on the built code: one chart part of 240 KB (a 4.7 KB deck) with 30,000 empty series and 2,000 categories ran 23.5 s and peaked at 578 MiB before the deck was refused on its character limit; with 19,000 series, 14.9 s and 381 MiB. A chart is now decided in this order, and no row, joined label or table text is built before every check has passed:
+1. **Series.** At most 255 `c:ser` elements in the chart, counted over all its plots, empty ones included. This is the per-chart series limit of PowerPoint and Excel. More makes the chart not read, before any series is read.
+2. **Cost.** The chart has a budget of 2,000. Each cache is charged as it is read, and the chart is not read as soon as the total exceeds the budget; no later cache is read.
+   - Each series costs at least 1. A category chart's series costs the larger of 1, its `c:val` count and the number of `c:pt` elements in that cache. A scatter or bubble series costs the larger of 1, its `c:xVal` count plus its `c:yVal` count, and the number of their `c:pt` elements.
+   - The category cache, taken once from the first series that has one, costs the larger of its count and the number of its `c:pt` elements. For a multi-level cache, the elements of all its levels are counted.
+   - A cache's count is its `c:ptCount`, or one more than its highest `idx` when that is absent, as before.
+3. **Levels.** A multi-level category cache has at most 16 `c:lvl` levels; more makes the chart not read.
+4. **Empty series.** A series with no point whose `idx` is below its count gives no row. For a scatter or bubble series, that means no x and no y point below its count, so it has no pair. It is not disclosed, since it holds nothing. When no series gives a row, the chart is not read, as before.
+5. **Table size.** A category chart's table holds at most 2,000 value cells: the series rows times the category columns, without the header row and the name column. More makes the chart not read. A chart that fits the cost budget with full series always fits, since each of its series is charged one per column.
+6. **Label text (amended 2026-11-24, after the Verifier's reading).** The forward fill repeats a level's label on every category until the next one, so one long outer label is written once per category. The Verifier measured it: an outer label of 50,000 letters over 1,999 categories, a 41 KB deck, ran 5.2 s and peaked at 674 MiB; in scratch, a 9.9 KB deck of that shape ran 6.4 s and peaked at 675 MiB before the deck was refused on its character limit. So the length of the category labels is computed in the fill pass, from integers, before any label is joined:
+   - each level's labels are made single-line once per `c:pt`, not once per category, and their lengths are taken;
+   - a category's label length is the sum of its non-empty level labels' lengths, plus 3 for each ` / ` between them;
+   - the chart's label length is the sum over its categories.
+   
+   When that sum exceeds the characters left in the deck's native-character budget (2,000,000 less what the deck has spent so far), the chart is not read. The deck is still read, as for the other checks here.
+
+A chart that is not read is disclosed (`*Chart (slide K) — not read*`, `charts_unread`) and takes no chart number; the deck is still read.
+
+**Filling multi-level categories (amended 2026-11-24).** The forward fill of the clarification above is done in one pass per level. A level's points whose `idx` is below the count are sorted by `idx` once, and a cursor walks them alongside the categories `0 … count − 1`, so the work is the points plus the categories, per level. The earlier code searched every point of a level for every category. Measured on the built code: a 7 MB chart part with two levels of 80,000 points, placed in 14 frames, took 33.9 s. The cost check above runs before the fill, so such a part is now not read without being expanded. Points that come out of `idx` order in the XML give the same labels as sorted ones.
+
+**Each chart part is read once per deck (amended 2026-11-24).** A chart part, and likewise a SmartArt data part, is inflated and parsed at most once per deck, however many frames point to it. The outcome is kept by its resolved part name and placed again for every later frame. For a chart it is the plot type names of the label line, the title lines and the table, or "not read"; the label line is written per placement from the kept names and that placement's number. For SmartArt it is the list, or "not read". Each placement still takes its own chart number, is counted under `charts` or `charts_unread` (or `smartart`), and is charged to the native-character budget. A later placement is charged its full text at once, since its lines are not built again; the deck is refused with `limit_kind=characters` when that passes the budget. The XML byte budget is charged once per part. Measured on the built code: the 7 MB chart part above, placed in 20 frames, was parsed once per frame, used up the 128 MiB XML budget, and the deck was refused with `limit_kind=xml_bytes` after 45.8 s.
 
 **Relations.** A connector whose `stCxn` and `endCxn` both name shapes that carry text gives one item `A → B` in the slide's relation list. `a:tailEnd` is the arrowhead at the end shape and `a:headEnd` the one at the start shape. So an arrowhead only at the end gives `→`, only at the start `←`, at both `↔`, and none `—`. Only the connector's own `a:ln` is read: arrowheads from a theme style are not resolved and give `—`. A connector is counted under `connectors_unattached`, and gives no item, when:
 - an end is missing;
@@ -174,6 +240,12 @@ What this means for the note:
 - an end names an `id` that two shapes on the slide share.
 
 **SmartArt** gives the text of its data part's points of type `node`, which is the default type, as a nested list. The nesting follows the connections of type `parOf` (also the default), with siblings ordered by `cxn/@srcOrd`. When those connections do not form a tree, the list is flat in `srcOrd` order. The drawing part (`dsp:`) is not read.
+
+**Amended 2026-11-24 (SmartArt bounds).** Nesting was unbounded, and a line at depth `d` carries `2d` spaces, so a chain of `parOf` connections gave text quadratic in its length. Measured on the built code: a chain of 40,000 nodes, a 6.5 MB data part in a 426 KB deck, peaked at 3,363 MiB before the character limit refused the deck; 20,000 nodes, 905 MiB. Now:
+- **Depth.** The nested list has at most 16 levels, the group limit. When the tree is deeper, the list is flat in `srcOrd` order, as for connections that do not form a tree. Every node's text is still written once; only the nesting is lost. The depth, like the tree test, is found in a first pass over the connections, before any line is built, so no nested line is built for a list that ends up flat.
+- **Characters.** Each line of the list, its indentation and marker included, is charged to the deck's native-character budget as it is built, and the finished list is not charged again. A data part whose list would exceed the budget refuses the deck with `limit_kind=characters` as soon as the line that crosses it is built, never after the whole list.
+- **Missing parts.** A SmartArt frame with no `dgm:relIds`, no `r:dm`, an `r:dm` that names no relationship of the slide, or an external one, gives `*SmartArt (slide K) — not read*` and is counted under `other_unread`. Before this it was counted with no line, so the reader could not see that something was skipped. An internal target that is missing from the package still refuses the deck (`pptx_malformed`, `check=target`), as every relationship does.
+- A data part is read once per deck, as charts are ("Charts" above).
 
 **Alternative text.** A picture's `p:cNvPr/@descr` is written under the picture as `Alt text: …`, whether or not the picture is read. Other shapes' alternative text and section names are not read.
 
@@ -199,7 +271,7 @@ Video, audio and embedded objects are never opened or executed. A relationship w
 
 The displayed size is found in this order:
 1. the picture's own `a:xfrm/a:ext`;
-2. for a picture in a placeholder with an empty `p:spPr`, the layout placeholder of the same `idx` (or type), then the master's;
+2. for a picture in a placeholder with an empty `p:spPr`, the layout placeholder of the same `idx` (or type), then the master's, found by the mapped type (amended 2026-11-24, see the master placeholder lookup under "The native layer");
 3. inside groups, scaled by each enclosing group's `a:ext` against its `a:chExt`.
 
 If no size can be found, the picture qualifies.
@@ -211,6 +283,14 @@ If no size can be found, the picture qualifies.
 2. Call `session.admit("slide", slide_ordinal, "mixed")`. A refusal leaves the picture unread with that reason, with no decoding: `model_not_configured`, `source_not_authorized`, `visual_unit_not_authorized` or `model_budget`.
 3. Inflate the part, the only picture held, and call `normalize_picture(data, declared_media_type)`. The service decodes in its child process `visual_child.py` and never imports Pillow. A refusal leaves the picture unread with it: `picture_unsupported` (a format the declared type did not reveal), `picture_limit`, `picture_malformed`, `visual_image_limit`, or `model_budget` when the session has already decoded 16 pictures. For a picture with an SVG body and a raster fallback, the raster fallback is the picture.
 4. Emit `PPTX_PICTURE_DECIDED`, then call `read_visual("slide", slide_ordinal, picture, slide_text, session, trace, mode="mixed")`, where `slide_text` is the slide's eligible text. The service's `PAGE_MODEL_*` events follow in the same order, so a picture's events are found by order. A refusal or failure leaves the picture unread with its reason: `model_timeout`, `model_unreachable`, `model_answer_invalid`, `model_abstained`, `native_text_repeated`, `model_budget` or `model_output_limit`.
+
+**Placing a reading (amended 2026-11-24).** A reading is untrusted model text: a picture can carry text crafted so that its reading opens a fence, a comment or a heading. Before this it was placed as returned. Measured on the built code: a reading of ```` ``` ````, `# x` and an HTML comment opener on three lines turned the rest of the note into code, and markdown-it found one slide heading of three. Now:
+- **Stored as accepted.** The accepted reading is kept unescaped, in `provenance.readings`, as SPEC-014 keeps its stored reading.
+- **Placed escaped.** The body holds `escape_block(reading)` between the picture's delimiters. Line ends and line starts are SPEC-014's: `escape_block` treats CR and CR LF as SPEC-014 decides for it, and removes leading spaces and tabs of each line.
+- **Dependency.** That CR handling is SPEC-014's "Line endings", part of its "Amended 2026-11-24 (pre-merge review)", which is a draft under reading. Until it lands in `markdown_escape.py`, a reading with a bare CR is not covered here; readings that come from the model are already LF-only, since `validate_visual_answer` normalizes `mixed` answers. AC-14's CR case is accepted only after that change lands.
+- **Ranges.** A reading's model-reading range covers its escaped bytes, from the byte after the opening delimiter's line end to the line end before the closing delimiter, as before.
+- **Re-derivation.** `reverify` escapes the saved readings again and requires the same body and spans. A saved reading that was altered no longer gives the stored body, so the result is `pptx_note_invalid`; whatever a saved reading holds, it is placed inert.
+- **Decoding.** A consumer recovers a reading from its range by the rule under "Escaping"; the leading whitespace of its lines does not come back.
 
 **Budget.** Each picture costs one request, in `mixed` mode: describe the figure, including legible labels, and exclude the slide's text. SPEC-014's transcription pass, which costs a second request per picture, is not used, so 16 pictures per deck fit the session's budget. That budget is 16 requests, 600 s, 90 s per call and 256,000 added characters. After the first `model_budget` or `model_output_limit`, no later picture is admitted or normalized: each is unread with that reason. The rule is SPEC-014's alone. A picture refused in step 1 or 2 spends nothing. Every decoding in step 3 counts against the session's 16, whether it succeeds or not, so a failed decode spends that picture's share of the budget. A deck with many pictures that pass step 1 and then fail to decode can therefore leave later readable pictures unread with `model_budget`. Step 1's content-type check keeps the common EMF and WMF pastes out of that count. A reader of a 40-picture deck finds the first pictures that could be sent read, and every later one marked *not read* in place.
 
@@ -249,6 +329,8 @@ Mention the south pier.
 - Slide parts are separated by one blank line.
 - The heading is `## Slide N`, then ` (hidden)` for a hidden slide, then ` · ` and the title when there is one, then the anchor.
 - The prefix `mdfy-pptx-n-` uses the smallest `n` that occurs in none of the rendered native strings and none of the accepted readings. It is checked after runs are joined and cells escaped, once all readings are known, and re-derived the same way.
+
+  **Amended 2026-11-24 (one pass).** The earlier code tried `n = 0, 1, 2, …` and searched every string for each, so text holding `mdfy-pptx-0-` to `mdfy-pptx-K-` cost K searches of the whole deck. Measured on the built code: 900,000 characters holding K = 53,595 such tokens took 8.6 s, against 0.25 s for 1,840,000 plain characters; the review measured 37 s at 1,840,000 characters. Now every string is scanned once for `mdfy-pptx-` followed by ASCII digits and `-`, and the digit strings found are collected. `n` is the smallest number whose decimal form, with no leading zero, is not among them. This is the same `n` as before: `mdfy-pptx-n-` occurs in a string exactly when the scan finds the digit string of `n` there, because the token can only start at an `m`, so no two matches overlap. Escaping never adds or removes a token, since it puts no backslash inside one, so the readings may be scanned in either form.
 - The anchor gives each slide a link target. The comment pair delimits each reading, so an offline reader can find slides and readings without trusting the visible text.
 
 **Disclosure lines.**
@@ -257,6 +339,7 @@ Mention the south pier.
 - `*Linked picture (slide K) — not fetched*`.
 - `*Chart (slide K) — not read*`, `*Equation (slide K) — not read*`, `*Content (slide K) — not read*`.
 - `*Video (slide K) — not read*`, `*Audio (slide K) — not read*`, `*Embedded object (slide K) — not read*`.
+- `*SmartArt (slide K) — not read*` (amended 2026-11-24, see "SmartArt").
 
 A disclosure line holds no reason: the reason is in the summary and the trace.
 
@@ -295,9 +378,11 @@ Media parts are checked only when a picture is about to be inflated. Over 50 MiB
 **While reading:**
 - every read stops at the declared size plus one byte;
 - an XML part containing a NUL byte, a UTF-16 or UTF-32 byte-order mark, or an encoding declaration whose name is not UTF-8, compared case-insensitively (`UTF-8`, `utf-8`, `utf8`), is refused (`check=encoding`). This makes the byte search for `<!DOCTYPE` complete (`check=doctype`), so no entity is ever expanded. Measured: Python 3.14's parser expands a UTF-16 part's internal entity, and this rule refuses UTF-16 and UTF-32 parts, with or without a byte-order mark, and any non-UTF-8 declaration;
-- at most 2,000 slides, 10,000 shapes on a slide, 16 group levels;
-- at most 100,000 table cells in the deck and 2,000 values in a chart;
-- at most 2,000,000 native characters.
+- at most 2,000 slides, 10,000 shapes on a slide, 16 group levels, each walked `mc:Choice` counting as one (amended 2026-11-24);
+- at most 100,000 table cells in the deck;
+- at most 2,000,000 native characters, SmartArt node text charged as it is read (amended 2026-11-24).
+
+These refuse the deck. Two further bounds only leave one block unread, with its disclosure line (amended 2026-11-24): a chart over 255 series, its cost budget of 2,000, 16 category levels, 2,000 value cells, or category label text longer than the characters the deck has left ("What a chart may cost"); and SmartArt deeper than 16 levels, which is written flat ("SmartArt"). Each chart part and SmartArt data part is read at most once per deck.
 
 Nothing is written to disk.
 
@@ -309,7 +394,7 @@ These items hold once SPEC-013's slices and its `summary` field are in place.
 - **Description** is the `fragments` adapter over the eligible spans, giving a compact note, in the version the shared writer writes, with Brief, Contents and Outcomes. Every slide heading is a fragment-start candidate, as any Markdown block start is. Fragments may also start inside a slide at a Markdown block boundary, and may span slides. The text model receives only eligible spans: never readings, anchors, disclosure lines, file names or layout text.
 - **The adapter today** accepts only text's span shape (`text_guide.py:118-126`), and `compact_note_reader.py` only `kind: text`. SPEC-013 slice 3 generalizes the first.
 - **Transcript cues.** The shared adapter's cue detection may read a one-paragraph shape such as `Goal: reduce cost` as a speaker label. Decks keep that behaviour of the shared adapter; it is not changed here.
-- **Raw HTML in a reading.** Native text can no longer open HTML, since `<` is escaped (amended 2026-11-23). A picture reading is not escaped, so a reading that opens an HTML block (`<!--` without `-->`, `<div>`) can still swallow a compact-note fragment marker. Description then fails with `section_map_invalid` (`compact_wire.py:86-93`), and the base note stays.
+- **Raw HTML in a reading.** Native text cannot open HTML, since `<` is escaped (amended 2026-11-23), and neither can a picture reading, which is placed through `escape_block` (amended 2026-11-24). The earlier text here said a reading could still swallow a compact-note fragment marker; that case is closed.
 - **Offline reading.** Guide and evidence are recovered by the shared `scenarios/compact_note_reader.py` through the header's `eligible_runs` (SPEC-013), like any non-text kind. It refuses evidence outside the runs, and so inside a reading.
 - **Slide structure** is kept in a small new file, `scenarios/pptx_note_reader.py`, used only for that. It calls the shared reader first and adds what that reader does not know:
   - it checks that `mdfy-pptx-n-` is minimal, as the shared reader does for its own fragment-marker prefix;
@@ -355,13 +440,14 @@ This changes AC-1, which also runs on the python-pptx decks. It also changes "Sc
   - Text follows shape-tree order.
   - The inherited bullets are `- ` items.
   - The `a:buNone` box is two plain paragraphs with no list marker.
-  - The numbered box reads `3.`, `4.`, its nested item, then `5.`.
+  - The numbered box reads `3.`, `4.`, its nested item, then `5.`. Parsed with markdown-it (`commonmark`), it is one ordered list of three items, and the nested item is a list inside item `4.` (amended 2026-11-24).
   - Tables and chart values equal the fixture's after unescaping, with empty cells for the missing points. The column chart's label line names it `column`, not `bar`.
   - The relations read `Report → Inspect` and `Inspect — Fix`. The SmartArt list follows `srcOrd`.
   - The equation box keeps its text and gets an equation line. The waterfall chart is disclosed, and its fallback notice is absent.
   - The notes are labelled. The prompt and footer text are absent, and `boilerplate` is 1.
   - The `slides` counts equal the fixture's, and zero model requests are made.
-- **Trace:** `ROUTE_SELECTED kind=pptx`, `PPTX_INSPECTED main_type=… slides=10` (`main_type` is `presentation` or `presentation_macro`; every line carries `reader=pptx`, while the note header's `converter` stays `pptx-ooxml/1`), one `PPTX_SLIDE_READ` per slide with its counts, `NOTE_RENDERED`, `FINISHED outcome=success`.
+- **Trace:** `ROUTE_SELECTED kind=pptx`, `PPTX_INSPECTED main_type=… slides=10` (`main_type` is `presentation` or `presentation_macro`), one `PPTX_SLIDE_READ` per slide with its counts, `NOTE_RENDERED`, `FINISHED outcome=success`.
+  - **The `reader` key (amended 2026-11-24).** Every line carries `reader`. It is `-` on every line before `ROUTE_SELECTED` (`STARTED` to `IDENTITY_VERIFIED`), the `FAILED` and `FINISHED` lines included when the run stops there: for example a changed source, an empty file, a CFB container, or a file that does not start with a ZIP signature. From `ROUTE_SELECTED` on it is `pptx`. The JSON result's `reader` is null in the first case and `pptx-ooxml/1` from the route on, and the note header's `converter` stays `pptx-ooxml/1`. The earlier text said every line carries `reader=pptx`, which the built code never did; the code is kept, because `-` correctly says that no route was chosen yet.
 
 ### AC-2 · The same bytes give the same note, and re-derivation binds it to the source
 
@@ -371,7 +457,8 @@ This changes AC-1, which also runs on the python-pptx decks. It also changes "Sc
   - The spans partition the body on UTF-8 boundaries, Cyrillic and Kazakh included.
   - No eligible span contains a byte of an anchor, a separator, a disclosure line, a picture heading, a delimiter or a reading, and every heading line starts with an eligible byte.
   - The unchanged re-derivation reproduces `markdown` and `spans`. The other two give `pptx_note_invalid`.
-- **Trace:** `PPTX_REVERIFIED outcome=match|mismatch spans=N`.
+  - Amended 2026-11-24: `--reverify` with a saved file that does not exist, one that is not JSON, and one whose JSON lacks `provenance`, each against the main fixture's bytes, gives `pptx_note_invalid`, exit 1, and exactly one `PPTX_REVERIFIED outcome=mismatch spans=0` line before `FAILED`.
+- **Trace:** `PPTX_REVERIFIED outcome=match|mismatch spans=N`, exactly once in every re-derivation that reaches the slides.
 
 ### AC-3 · Embedded pictures are read by the real page model, labelled, and kept out of eligible text
 
@@ -434,7 +521,7 @@ This changes AC-1, which also runs on the python-pptx decks. It also changes "Sc
 
 ### AC-7 · Hostile structure is refused or disclosed within bounds
 
-- **Verified by:** each run under `/usr/bin/time -l`, on these decks:
+- **Verified by:** each run in a child process, on these decks. Peak resident memory is read from the child's `ru_maxrss`, converted to bytes: the value is in bytes on macOS and in KiB on Linux. Amended 2026-11-24: the earlier "under `/usr/bin/time -l`" was a macOS-only command, and the module test that stood for it divided the Linux value by 1024 instead of multiplying, so on Linux it compared about a millionth of the peak with the bound and could not fail. The bounds below are now asserted by a module test for every deck in the list, on every platform the tests run on.
   1. a slide XML part declaring 512 MiB in under 1 MiB;
   2. a 2 MiB slide part compressed more than 200:1;
   3. 10,001 members;
@@ -456,6 +543,7 @@ This changes AC-1, which also runs on the python-pptx decks. It also changes "Sc
   - The external links are counted and never fetched.
   - The macro deck is read, and its macro part is never inflated.
   - Every run finishes in under 5 s, with peak resident memory under 400 MiB.
+  - Every measured peak is above 16 MiB, so a peak read in the wrong unit fails the test instead of passing it. Any real run exceeds it: the smallest peak measured in scratch for a converted deck was 41 MiB on macOS.
 - **Trace:** `FAILED stage=inspect|read reason=pptx_limit limit_kind=…` or `reason=pptx_malformed check=…`.
 
 ### AC-8 · The log tells the story and matches its sample
@@ -469,17 +557,112 @@ This changes AC-1, which also runs on the python-pptx decks. It also changes "Sc
 
 ### AC-11 · Native text cannot add Markdown structure to the note
 
-Added 2026-11-23 with the escaping rule.
+Added 2026-11-23 with the escaping rule. Amended 2026-11-24: chart values are places, and line breaks are hostile strings.
 
-- **Verified by:** the scenario, with no role, on a fixture that places each hostile string below in each native place. Those places are a plain paragraph, a list item, notes, the title, a table cell, a chart title, an axis title, a chart category and a series name, both relation ends, a SmartArt node and alt text. The strings are `<!-- open`, `<div>`, ```` ``` ````, `~~~`, `> quote`, `# head`, `---`, `===`, `1. item`, `2) item`, `- item`, `+ item`, four spaces then text, a tab then text, `[link](http://example.invalid)`, `[[wiki]]`, `![x](http://example.invalid/x.png)`, `$x$`, `*em*`, `a | b`, `&amp;`, `\`, `%%hidden%%`, `==mark==`, `a #tag`, `#tag`, `^id`, `a ^block-1` and `50%`. The output is parsed with markdown-it (`commonmark` with `table`, as `section_windows.markdown_blocks` does), and `SectionSource` is built over the body and spans.
+- **Verified by:** the scenario, with no role, on a fixture that places each hostile string below in each native place. Those places are a plain paragraph, a list item, notes, the title, a table cell, a chart title, an axis title, a chart category and a series name, a value of a category chart, the x and the y value of a scatter chart, both relation ends, a SmartArt node and alt text. The strings are `<!-- open`, `<div>`, ```` ``` ````, `~~~`, `> quote`, `# head`, `---`, `===`, `1. item`, `2) item`, `- item`, `+ item`, four spaces then text, a tab then text, `[link](http://example.invalid)`, `[[wiki]]`, `![x](http://example.invalid/x.png)`, `$x$`, `*em*`, `a | b`, `&amp;`, `\`, `%%hidden%%`, `==mark==`, `a #tag`, `#tag`, `^id`, `a ^block-1` and `50%`. Added 2026-11-24, four strings that break a line, written in the XML as character references so that the parser keeps them: `7&#10;# head&#10;- item`, `7&#13;&#10;> quote`, `7&#13;1. item` and `7&#9;b`. The output is parsed with markdown-it (`commonmark` with `table`, as `section_windows.markdown_blocks` does), and `SectionSource` is built over the body and spans.
 - **Passes when:**
   - Every slide after the `<!--` slide is present, with its heading.
   - No `html_block`, `html_inline`, `fence`, `code_block`, `blockquote`, `hr`, `heading` other than the slide and picture headings, `link` or `image` token has its source inside native text.
   - Each slide's block structure equals that of the same deck with every hostile string replaced by plain letters.
   - No `%%` comment, `==` highlight, `#tag` or `^id` block id forms: in the rendered text, every `%` and `=` of a run of two or more, and every such `#` and `^`, is preceded by a backslash, while `50%` is unchanged.
-  - Unescaping each place's rendered text gives back its source string, except leading whitespace at a line start.
+  - Unescaping each place's rendered text gives back its source string, except leading whitespace at a line start. In a single-line place it gives the source string made single-line: each LF, CR and tab one space, runs of spaces collapsed, trimmed. Elsewhere CR LF and CR compare as LF.
+  - In every single-line place, chart values included, the rendered text holds no LF, CR or tab, so each table row and each heading stays on one line. Every chart table has as many rows as the same chart with plain letters. On the built code the value `7&#10;# head&#10;- item` fails this: it adds a heading and a list (measured).
   - `SectionSource` raises no `SectionMapError`.
 - **Trace:** as AC-1; nothing new.
+
+### AC-12 · Charts and SmartArt are bounded before they are built
+
+Added 2026-11-24 (pre-merge review). The "before" figures were measured in scratch on the built code with invented decks of exactly these shapes.
+
+- **Verified by:** the scenario with no role, each run in a child process measured as in AC-7, on these decks:
+  1. one chart part of 240 KB: one series with one point, then 30,000 empty `<c:ser/>`, and 2,000 categories (before: 23.5 s, 578 MiB, deck refused with `limit_kind=characters`);
+  2. a chart of 255 series with one point each and 7 categories; the same chart with 256 series;
+  3. a chart whose second of three series has a `c:val` cache with no `c:pt`;
+  4. a chart of 60 series with one point each (`ptCount` 1) and 100 categories: cost 160, 6,000 value cells (before: read, a table of 6,000 cells, most of them empty);
+  5. one chart part of about 7 MB with two category levels of 80,000 points each and `ptCount` 1,999, placed in 20 frames on one slide (before: refused with `limit_kind=xml_bytes` after 45.8 s; with 14 frames, read in 33.9 s);
+  6. a multi-level category cache with 17 `c:lvl`; the same with 16;
+  7. AC-1's column chart with its levels' `c:pt` written in descending `idx` order;
+  8. AC-1's column chart part placed in three frames on two slides;
+  9. a SmartArt data part of 6.5 MB, a chain of 40,000 `parOf` connections each to a node with text `x`, in a 426 KB deck (before: peak 3,363 MiB, deck refused with `limit_kind=characters`);
+  10. SmartArt chains of 16 and of 17 nodes;
+  11. a SmartArt data part under 8 MiB whose node texts total 2,000,001 characters;
+  12. added after the Verifier's reading: a multi-level category cache with `ptCount` 1,999 and two levels of one `c:pt` each at `idx` 0: the outer a label of 50,000 letters, the inner `q`; one series with one point (`ptCount` 1). It passes rules 1 to 5: 1 series; cost 1,999 for the category cache (the larger of its count, 1,999, and its 2 `c:pt`) plus 1 for the series, 2,000, within the budget; 2 levels; a series with a point; 1 × 1,999 value cells. Only check 6 stops it: its labels come to 1,999 × 50,004 characters. Before: 5.2 s and 674 MiB on the built code (measured in scratch, as the Verifier measured), then the deck refused with `limit_kind=characters`;
+  13. added after the Verifier's reading: a text box wrapped in 16 nested `mc:AlternateContent`, each `mc:Choice` holding a text box and the next wrapper; the same with 17.
+- **Passes when:**
+  - Deck 1 is read. Its chart is disclosed as not read, `charts_unread` is 1 and `charts` 0.
+  - Deck 2's 255-series chart is read with 255 rows. The 256-series chart is not read.
+  - Deck 3's chart has two rows, for the first and third series.
+  - Deck 4's chart is not read.
+  - Deck 5 is read, with 20 chart disclosure lines and `charts_unread` 20.
+  - Deck 6's 17-level chart is not read, and its 16-level chart is read.
+  - Deck 7's table equals AC-1's.
+  - Deck 8 has three chart blocks numbered in order, with identical title lines and tables, and `charts` 3.
+  - Deck 9 is read. Its SmartArt is a flat list of 40,000 lines `- x`, none indented.
+  - Deck 10's 16-node chain is a nested list whose deepest line is indented 30 spaces. The 17-node chain is a flat list.
+  - Deck 11 gives `pptx_limit` with `limit_kind=characters`.
+  - Deck 12 is read. Its chart is disclosed as not read by check 6, and no category label of it is joined. A build without check 6 fails this line.
+  - Deck 13's 16 wrappers are read, with all 17 text boxes in document order. Its 17 wrappers give `pptx_limit` with `limit_kind=depth`.
+  - Every run finishes in under 5 s, with peak resident memory under 400 MiB and above 16 MiB.
+  - On the built code decks 1 to 5, 9 and 10 fail these lines (measured: the 256-series chart is read, the empty series gives a third row, deck 4 gives 6,000 value cells, the 17-node chain is indented 32 spaces), and so does deck 6 (by reading the code: it has no level cap). Deck 12 fails them too (measured). Decks 7, 8 and 11 guard behaviour that already holds. Deck 13 guards the walk of `mc:Choice` added by this amendment; the built code reads none of its text boxes.
+- **Trace:** as AC-1 for a read deck, with `charts=` in `PPTX_SLIDE_READ` counting read charts only; `FAILED stage=read reason=pptx_limit limit_kind=characters` for deck 11 and `limit_kind=depth` for deck 13's 17 wrappers. Nothing new.
+
+### AC-13 · The anchor prefix is chosen in one pass over the text
+
+Added 2026-11-24 (pre-merge review).
+
+- **Verified by:** the scenario with no role on two decks:
+  1. one text box of whole tokens `mdfy-pptx-0- mdfy-pptx-1- … mdfy-pptx-K-`, 1,840,000 characters in all;
+  2. one slide whose text holds `xmdfy-pptx-0-`, `mdfy-pptx-01-` and `mdfy-pptx-2-`.
+- **Passes when:**
+  - Deck 1's anchors use `mdfy-pptx-(K+1)-`. The run finishes in under 2 s, with peak resident memory under 400 MiB. On the built code it is quadratic: 8.6 s at 900,000 characters (measured), and 37 s at 1,840,000 by the review.
+  - Deck 2's anchors use `mdfy-pptx-1-`: `0` and `2` are taken, and `01` is not `1`. The earlier rule, which searched for each `n` in turn, gives the same prefix on this deck.
+  - AC-2's re-derivation reproduces both notes.
+- **Trace:** as AC-1; nothing new.
+
+### AC-14 · Hostile picture readings stay inert text in the note
+
+Added 2026-11-24 (pre-merge review), mirroring SPEC-014's AC-21 for PPTX.
+
+- **Verified by:**
+  - the scenario on the picture fixture against a loopback stub page endpoint, as in AC-5. For the first qualifying picture the stub answers a reading made of SPEC-014 AC-21's hostile lines: a comment opener (`<!` then `--`) followed by ` x`, a comment closer, `<script>`, `&lt;`, ```` ``` ````, `~~~`, `# H`, `#tag`, `> [!note]`, `- item`, `1. item`, `---`, `===`, `[a](http://e.example)`, `![i](http://e.example/x.png)`, `[[Wiki]]`, `[^1]: n`, `$$x$$`, `%%c%%`, `==hi==`, `^block` and `| a | b |`. Some lines are indented by four spaces and some by a tab. One line is a forged closing delimiter, the comment opener, `mdfy-pptx-0-picture-1-end`, then the comment closer. For the second it answers `Ящик 7, вес 50%.`;
+  - `--reverify` on the saved result unchanged, and with the first stored reading replaced by another hostile text;
+  - a module test that renders the fixture's native layer with readings whose lines end in CR and in CR LF, each followed by `# H`, `- item` and `> q`.
+- **Passes when:**
+  - Parsed with markdown-it (`commonmark` with `table`), the headings are exactly the slide headings and the picture headings. Every slide heading of the fixture is present, in order.
+  - No `fence`, `code_block`, `html_inline`, `blockquote`, `bullet_list`, `ordered_list`, `hr`, `link` or `image` token has its source inside a reading range. The only `html_block` tokens are the picture delimiters, each on its own line.
+  - Within each reading range, no `%%`, `==` or `[[` is unescaped, no `#` that would make a tag and no `^` that would make a block id, as in SPEC-014's AC-21.
+  - Each reading range decodes to its stored reading in `provenance.readings`, with line-start spaces and tabs removed from the comparison text. The second reading is placed byte for byte.
+  - The anchors use `mdfy-pptx-1-`, because the first reading holds `mdfy-pptx-0-`.
+  - Reading ranges hold no eligible byte (AC-2).
+  - The unchanged `--reverify` reproduces `markdown` and `spans`. The altered one gives `pptx_note_invalid` with `PPTX_REVERIFIED outcome=mismatch`.
+  - In the module test, no CR or CR LF line end lets a following line start a heading, a list or a quote. This line depends on SPEC-014's "Line endings" and is accepted only after that change lands in `markdown_escape.py`; the other lines of this criterion do not wait for it.
+  - On the built code the fence line turns the rest of the note into code, and markdown-it finds one slide heading where the fixture has more (measured).
+- **Trace:** as AC-3 and AC-5; nothing new.
+
+### AC-15 · Lists, empty tables, wrapped shapes, SmartArt and inherited placeholders are read as written
+
+Added 2026-11-24 (pre-merge review), for the non-blocking corrections. One hand-written fixture of the fixture writer holds every case.
+
+- **Verified by:** the scenario with no role on a deck that holds:
+  1. a text box of `a:buAutoNum` paragraphs with `startAt="9"`: `Nine`, a level-1 bulleted child, `Ten`, a level-1 bulleted child, `Eleven`;
+  2. a text box with a plain paragraph, then a level-3 bulleted paragraph;
+  3. a table frame whose `a:tbl` has two `a:tr` with no `a:tc`;
+  4. an `mc:AlternateContent` whose `mc:Choice Requires="p14"` holds a text box `Choice words`, a second text box `More words` and two elements of a namespace the converter does not know, and whose `mc:Fallback` holds a text box `Fallback words`;
+  5. a SmartArt frame whose `dgm:relIds` has no `r:dm`;
+  6. a layout whose untyped placeholder `idx="1"` has no `a:xfrm` and no list style, over a master whose `body` placeholder has an `a:xfrm` of 20 × 20 pt and an `a:buChar` in the `a:lvl1pPr` of its `a:lstStyle`, while the `a:lvl1pPr` of the master's `p:bodyStyle` gives `a:buNone`. On one slide a picture fills that placeholder (`p:ph idx="1"`) with an empty `p:spPr`. On another slide a paragraph fills it.
+  7. added after the Verifier's reading: a text box with a bulleted level-0 paragraph `Lead`, then two level-1 `a:buAutoNum` paragraphs with `startAt="3"`, `Third` and `Fourth`;
+  8. added after the Verifier's reading: two text boxes of one `a:buAutoNum` paragraph each, one with `startAt="0"`, one with `startAt="1000000000000"`;
+- **Passes when:**
+  - Case 1 parses, with markdown-it (`commonmark`), as one ordered list starting at 9 with three items, and items 9 and 10 each hold a nested bullet list.
+  - Case 2 parses as a paragraph, then a bullet list, with no `code_block`. On the built code it is a code block (measured).
+  - Case 3 gives no line starting with `|` on its slide, and `tables` is 0.
+  - Case 4's note holds `Choice words`, then `More words`, and not `Fallback words`, and exactly one `*Content (slide K) — not read*` line on its slide.
+  - Case 5 gives `*SmartArt (slide K) — not read*`. `other_unread` is 2: one for case 4's Choice and one for case 5.
+  - In case 6 the picture is `decorative`, by the master body's size, and the paragraph is a `- ` item, by the master body's list style. On the built code the picture qualifies and the paragraph is plain.
+  - Case 7 parses, with markdown-it (`commonmark`), as a bullet list whose item `Lead` holds an ordered list starting at 3 with two items. Without the blank line the amendment adds, `Third` and `Fourth` would be text of `Lead` (measured).
+  - Case 8 reads `1.` and `32767.`.
+  - AC-1 still passes.
+- **Trace:** as AC-1, with `PPTX_PICTURE_DECIDED decision=decorative` for case 6's picture; nothing new.
 
 ### AC-9 · Stage B: a watched deck is published and described through the host
 
@@ -510,7 +693,13 @@ Applies once SPEC-013's slices and its `summary` field are in place.
 - `scenarios/read_host_pptx.py`, `scenarios/pptx_fixtures.py` and the scenario record;
 - `tests/test_pptx_*.py` and `tests/fixtures/trace_samples/pptx.txt`.
 
-Nothing else is edited: `door*.py`, `routes.py`, `reader.py`, `notes.py`, `model_roles.py`, `section_*.py`, `text_*.py`, `visual_input.py`, `speech/*`, `../server/*`, `MAP.md`, `pyproject.toml` (except its `dev` group, see the independent-producer clarification) and `uv.lock` (regenerated only for that `dev` group) stay as they are. No runtime dependency is added.
+Nothing else is edited: `door*.py`, `routes.py`, `reader.py`, `notes.py`, `model_roles.py`, `section_*.py`, `text_*.py`, `visual_input.py`, `speech/*`, `../server/*`, `pyproject.toml` (except its `dev` group, see the independent-producer clarification) and `uv.lock` (regenerated only for that `dev` group) stay as they are.
+
+**Runtime dependencies (amended 2026-11-24).** The earlier sentence "No runtime dependency is added" was true of PPTX's own diff but not of what it runs with. PPTX adds no runtime dependency of its own: its native layer uses the standard library's `zipfile` and `xml.etree`, the existing PyYAML for the note header, and `markdown_escape.py`, the project's shared module, which uses only the standard library. It is built on the images change (SPEC-014), whose runtime dependencies add Pillow and pillow-heif. These are imported only by SPEC-014's decoding child, `visual_child.py`; the PPTX code never imports them, and with no page role it never loads the picture input at all. So the PPTX change needs the runtime set of the images change, and adds nothing to it. The lock file covering both is the owner's to allow, under the dependency rule of `AGENTS.md`.
+
+**The map (amended 2026-11-24).** `MAP.md` was removed from the list above. The built change added rows for the PPTX tests only. `converters/pptx.py`, `converters/pptx_package.py`, `pptx_reader.py`, `scenarios/read_host_pptx.py` and `scenarios/pptx_fixtures.py` have no row that names them or PPTX; the general `src/memory_os/` row speaks of PDF. Every PPTX file, source, scenario and test, is to be found from the map, by its own row or by a row for its group. Those rows are written in one rewrite of the map made once for all the format changes.
+
+**Pre-merge amendment (2026-11-24).** The fixes of the amended passages touch only the stage-A files above, together with the trace sample if a key changes (none is added) and the shared `markdown_escape.py` through SPEC-014 (PPTX only calls it). No reason, trace key or summary key is added, so the host vocabulary does not change. The one new note text is the disclosure line `*SmartArt (slide K) — not read*`.
 
 **Stage B:** the format record file and its list line; the host file and its table line; `scenarios/check_watched_pptx.py`, `scenarios/pptx_note_reader.py` and MAP rows — under SPEC-013's merge rule.
 
@@ -549,3 +738,19 @@ The `slides` summary counts each of these that it can see.
 
 - [non-blocking] **Wording, for the Implementer.** Step 1 refuses a declared EMF, WMF or SVG part with `picture_unsupported`, while "The stage A scenario" and AC-4 give every qualifying picture, EMF included, `model_not_configured` when the page role is unset. The specific no-role rule takes precedence: without a role no picture reaches step 1. In "Unit and ordinal", SPEC-014's reuse key is the SHA-256 of the raw encoded part bytes, taken before decoding, not of the normalized picture; the behaviour is SPEC-014's, and nothing here changes with it.
 - Read 2026-11-23 by a Verifier (Opus), against the code of that day and SPEC-014 as `ready`, with invented decks and the real `SectionSource` measured in scratch. The reading raised 23 findings (9 blocking) and its confirmation 4 more (1 blocking: a cap of 48 normalizations that contradicted SPEC-014's 16). All 27 (10 blocking) were answered in the text, and the answers were checked against the code, SPEC-014 and the measurements. Status set to `ready`.
+- Amended 2026-11-24 by the Architect (Opus) after the two-reviewer pre-merge review of the built change. Six blocking findings: chart values not single-lined; empty series costing nothing; SmartArt nesting unbounded; multi-level categories quadratic and chart parts re-read per frame; the anchor prefix chosen in quadratic time; picture readings placed raw, against SPEC-014. Each was reproduced in scratch on invented decks with the built code before the text was written, and the figures quoted in the amended passages come from those runs unless they say "by the review". The non-blocking corrections are numbered-list indentation, tables with no cells, ordinary shapes in `mc:Choice`, SmartArt with missing parts, the master placeholder type mapping, AC-7's memory unit, the trace of a failed `--reverify`, the `reader` key, the runtime dependencies and the map. Changed: the header note; "The stage A scenario" (`--reverify`); the `mc:AlternateContent` table; "Single-line places"; numbering ("Indentation"); the master lookup; "Escaping" ("Not escaped", picture readings); "Tables"; "Charts"; "SmartArt"; "Placing a reading" under "Pictures"; "Layout" (the prefix); "Disclosure lines"; "Limits"; stage B "Raw HTML in a reading"; AC-1 (numbered box, `reader`), AC-2, AC-7, AC-11; new AC-12 to AC-15; "Scope of change". Status set to `draft` until one Verifier reading of these passages and criteria.
+- Amendment read 2026-11-24 by a Verifier: 2 blocking and 9 non-blocking findings. All were answered in the text the same day by the Architect (Opus), with the Orchestrator's rulings on the two blocking ones, and re-measured in scratch where the built code allows:
+  - **Blocking, label text:** a long outer category label was repeated on every category past every check. Added check 6 "Label text" under "What a chart may cost": label lengths are summed from integers in the fill pass, and a chart whose labels would exceed the characters the deck has left is not read, while the deck goes on. This is AC-12 deck 12 (before: 6.4 s and 675 MiB, measured).
+  - **Blocking, walked `mc:Choice`:** a walked Choice now counts as one group level toward the 16, and each decision looks only at direct children and fixed paths in them. This is AC-12 deck 13 (16 wrappers read; 17 refused with `limit_kind=depth`).
+  - **Choice children:** the Choice table is applied child by child, ordinary children walked by their kind, and one "Content" line for anything unknown (AC-15 case 4).
+  - **Numbered lists:** an indented numbered list that does not start at 1 gets a blank line before it (AC-15 case 7, measured with markdown-it), and `startAt` is clamped to 1–32,767 (AC-15 case 8).
+  - **Read once:** the kept chart outcome names its plot types, and later placements are charged their full text, SmartArt included.
+  - **SmartArt depth:** decided in a first pass, before any line is built.
+  - **Empty series:** rule 4 now also covers scatter and bubble series.
+  - **Shared escaping:** SPEC-014's "two more shared rules" and "Line endings" are named under "Escaping", and `pptx-ooxml/1` is kept because no PPTX note was published before them.
+  - **CR dependency:** the dependency of "Placing a reading" and AC-14's CR line on SPEC-014's "Line endings" is stated; that line is accepted after the change lands in `markdown_escape.py`.
+  - **Scope:** `MAP.md` was removed from "Nothing else is edited", with "one rewrite of the map made once for all the format changes"; `markdown_escape.py` is named as the project's shared module that uses only the standard library.
+  
+  Status stays `draft` until the Verifier looks at the corrected lines.
+- Confirmation reading 2026-11-24 by a Verifier: one blocking line and two non-blocking lines, answered the same day by the Architect (Opus). AC-12 deck 12 had a cost of 2,001 (a 1,999-point inner level), so rule 2 stopped it before check 6 and a build without check 6 would pass. It is now an inner level of one `c:pt`, cost 2,000, and the criterion states how it passes rules 1 to 5 (measured before: 5.2 s, 674 MiB). The Choice media child is named by its `nvPr` markers, and a bare `p14:media` is "any other element". The shared-rules line now names U+FFFC beside `!`, `^`, `(` or `:` as the second case. Status stays `draft` until the Verifier confirms.
+- Amendment of 2026-11-24 read once by a Verifier (Opus), with its confirmation, against the built code, SPEC-014 (the newest copy, and its "Line endings" draft) and SPEC-013, measured in scratch on invented decks and with markdown-it. The amendment was corrected by 14 findings, 3 of them blocking: label text repeated by the multi-level fill, unbounded nesting of a walked `mc:Choice`, and AC-12 deck 12 stopped by the cost budget before check 6. Deck 12 now costs 2,000, passes rules 1 to 5 and is stopped only by check 6 (1,999 × 50,004 label characters); its "before" figure matches the Verifier's run of the same shape (5.2 s, 674 MiB). Status set to `ready`.
