@@ -1,7 +1,7 @@
 """The caller-selected `describe` request of the shared picture reading (SPEC-013, AC-9)."""
 
 import json
-import re
+import types
 from hashlib import sha256
 from pathlib import Path
 
@@ -9,7 +9,8 @@ import pytest
 
 from memory_os import model_roles
 from memory_os.model_roles import DESCRIBE_PROMPT, ModelError, ModelRoles, Role
-from memory_os.visual_evidence import DESCRIBE_SCHEMA, read_describe, validate_describe_shape
+from memory_os.visual_evidence import (DESCRIBE_SCHEMA, normalize_describe_answer, picture_event, read_describe,
+                                       read_picture, validate_describe_shape)
 
 DESCRIBE_SCHEMA_SHA = "affe447a5b9c11011bee138f3ae68ac1c295570869e21c8d0cb90fa76472c2f7"
 DESCRIBE_PROMPT_SHA = json.loads((Path(__file__).parent / "fixtures" / "picture_pins.json").read_text())["describe"]
@@ -177,6 +178,12 @@ def test_a_boolean_or_unknown_mode_is_refused_before_any_request(monkeypatch):
     assert stub.requests == []
 
 
+def fake_reader(call):
+    """A reader with the contract's attributes whose request is `call`."""
+    call.default_language, call.transcription_digest = None, lambda ordinal, use_transcription=True: ""
+    return call
+
+
 def test_read_describe_traces_start_and_accept_with_codes_only(monkeypatch):
     Stub(monkeypatch, GOOD, SCAN, GOOD, GOOD)
     events = []
@@ -187,10 +194,50 @@ def test_read_describe_traces_start_and_accept_with_codes_only(monkeypatch):
     read_describe(read, 4, b"png", note)                                     # attached
     read_describe(read, 4, b"png", note, use_transcription=False)           # withheld
     assert [e[2]["transcription"] for e in events if e[1] == "PAGE_MODEL_STARTED"] == ["absent", "attached", "withheld"]
-    assert events[0] == (8, "PAGE_MODEL_STARTED", {"function": "read_describe", "picture": 4, "mode": "describe",
-                                                   "transcription": "absent", "language": "en"})
-    assert events[1] == (9, "PAGE_MODEL_ACCEPTED", {"function": "read_describe", "picture": 4, "mode": "describe",
-                                                    "kind": "diagram"})
+    assert events[0] == (8, "PAGE_MODEL_STARTED", {"function": "read_picture", "picture": 4, "mode": "describe",
+                                                   "language": "en", "transcription": "absent"})
+    assert events[1] == (9, "PAGE_MODEL_ACCEPTED", {"function": "read_picture", "picture": 4, "mode": "describe",
+                                                    "kind": "diagram", "characters": 0, "reused": 0})
+    # no code at all is written `none`, never left out
+    assert events[2][2]["language"] == "none"
+
+
+def test_read_picture_traces_scan_and_mixed_and_returns_the_answer_unchanged_without_accept(monkeypatch):
+    Stub(monkeypatch, SCAN, {"text": "mixed text", "claims": [], "credits": []})
+    events = []
+    read = roles().page_reader("x")
+    note = lambda importance, block, **details: events.append((importance, block, details))
+    assert read_picture(read, 1, b"png", note, mode="scan") == SCAN
+    assert read_picture(read, 1, b"png", note, mode="mixed", language="ru")["text"] == "mixed text"
+    assert [(e[1], e[2]["mode"], e[2].get("transcription"), e[2].get("characters")) for e in events] == [
+        ("PAGE_MODEL_STARTED", "scan", "none", None), ("PAGE_MODEL_ACCEPTED", "scan", None, len(SCAN["text"])),
+        ("PAGE_MODEL_STARTED", "mixed", "none", None), ("PAGE_MODEL_ACCEPTED", "mixed", None, 10)]
+    assert "kind" not in events[1][2] and events[2][2]["language"] == "ru"
+
+
+def test_accept_returns_the_reading_whose_text_gives_the_characters(monkeypatch):
+    Stub(monkeypatch, GOOD)
+    events = []
+    reading = types.SimpleNamespace(text="rendered block", kind="diagram")
+    got = read_describe(roles().page_reader("x"), 1, b"png", lambda i, b, **d: events.append((b, d)),
+                        accept=lambda answer: reading)
+    assert got is reading and events[1][1]["characters"] == len("rendered block") and events[1][1]["kind"] == "diagram"
+
+
+def test_a_refusal_of_accept_is_traced_once_and_a_pdf_read_error_becomes_a_model_error(monkeypatch):
+    from memory_os.converters.pdf_text import PdfReadError
+    Stub(monkeypatch, GOOD, GOOD)
+    events = []
+    note = lambda i, b, **d: events.append((b, d))
+    for error in (PdfReadError("model_abstained"), ModelError("model_answer_invalid")):
+        def accept(answer, error=error):
+            raise error
+        with pytest.raises(ModelError) as raised:
+            read_describe(roles().page_reader("x"), 1, b"png", note, accept=accept)
+        assert raised.value.args == error.args
+    refusals = [d for b, d in events if b == "PAGE_MODEL_REFUSED"]
+    assert [(d["reason"], d["error_class"]) for d in refusals] == [("model_abstained", "PdfReadError"),
+                                                                    ("model_answer_invalid", "ModelError")]
 
 
 def test_read_describe_logs_a_refusal_once_and_raises(monkeypatch):
@@ -208,57 +255,103 @@ def test_read_describe_logs_transport_codes_and_a_fixed_code_for_a_malformed_rea
         error = ModelError("Bad Reason: with text")
         error.child_end, error.transport_error = "exit_ok", "refused"
         raise error
-    read.default_language, read.transcription_digest = None, lambda ordinal: ""
     events = []
     with pytest.raises(ModelError):
-        read_describe(read, 1, b"p", lambda i, b, **d: events.append((b, d)))
-    assert events[1][1] == {"function": "read_describe", "picture": 1, "mode": "describe", "reason": "model_error",
+        read_describe(fake_reader(read), 1, b"p", lambda i, b, **d: events.append((b, d)))
+    assert events[1][1] == {"function": "read_picture", "picture": 1, "mode": "describe", "reason": "model_error",
                             "error_class": "ModelError", "child_end": "exit_ok", "transport_error": "refused"}
 
 
-def test_read_describe_names_the_class_of_an_unexpected_exception_and_reraises():
+def test_an_unexpected_exception_is_one_unexpected_error_refusal_and_a_model_error():
+    class AVeryLongExceptionClassNameThatGoesBeyondThirtyCharacters(Exception):
+        pass
+
     def read(*args, **keywords):
         raise KeyError("boom")
-    read.default_language, read.transcription_digest = None, lambda ordinal: ""
     events = []
+    with pytest.raises(ModelError, match="^unexpected_error$") as raised:
+        read_describe(fake_reader(read), 1, b"p", lambda i, b, **d: events.append((b, d)))
+    assert isinstance(raised.value.__cause__, KeyError)
+    assert events[1][1]["reason"] == "unexpected_error" and events[1][1]["error_class"] == "KeyError"
+    assert [e[0] for e in events] == ["PAGE_MODEL_STARTED", "PAGE_MODEL_REFUSED"]
+
+    def read_long(*args, **keywords):
+        raise AVeryLongExceptionClassNameThatGoesBeyondThirtyCharacters()
+    events.clear()
+    with pytest.raises(ModelError):
+        read_describe(fake_reader(read_long), 1, b"p", lambda i, b, **d: events.append((b, d)))
+    assert len(events[1][1]["error_class"]) == 30
+    import trace_support
+    trace_support.check([trace_support.as_line(b, d) for b, d in events], trace_support.SEEN)
+
+
+def test_an_unexpected_exception_of_accept_is_refused_the_same_way(monkeypatch):
+    Stub(monkeypatch, GOOD)
+    events = []
+
+    def accept(answer):
+        raise TypeError("x")
+    with pytest.raises(ModelError, match="^unexpected_error$"):
+        read_describe(roles().page_reader("x"), 1, b"png", lambda i, b, **d: events.append((b, d)), accept=accept)
+    assert [(b, d.get("reason"), d.get("error_class")) for b, d in events[1:]] == [
+        ("PAGE_MODEL_REFUSED", "unexpected_error", "TypeError")]
+
+
+def test_picture_event_writes_the_three_lines_only_and_names_an_outcome():
+    seen = []
+    note = lambda importance, block, **facts: seen.append((importance, block, facts))
+    picture_event(note, "started", picture=1, mode="scan", language="none", transcription="none")
+    picture_event(note, "accepted", picture=1, mode="scan", characters=3, reused=1)
+    picture_event(note, "refused", picture=1, mode="scan", reason="x", error_class="Y")
+    assert [(i, b) for i, b, _ in seen] == [(8, "PAGE_MODEL_STARTED"), (9, "PAGE_MODEL_ACCEPTED"), (8, "PAGE_MODEL_REFUSED")]
+    assert all(facts["function"] == "read_picture" for _, _, facts in seen)
     with pytest.raises(KeyError):
-        read_describe(read, 1, b"p", lambda i, b, **d: events.append((b, d)))
-    assert events[1][1]["reason"] == "model_error" and events[1][1]["error_class"] == "KeyError"
-    events = [e[0] for e in events]
-    assert events == ["PAGE_MODEL_STARTED", "PAGE_MODEL_REFUSED"]
+        picture_event(note, "PAGE_MODEL_STARTED", picture=1)
+    with pytest.raises(ValueError):
+        picture_event(note, "started", picture=1, mode="scan", language="none", transcription="none", extra=1)
 
 
-def test_trace_keys_equal_every_line_of_the_picture_sample(monkeypatch):
-    """The caller's wrapper adds operation_id, sha256 and reader. `language`, `child_end` and `transport_error`
-    are optional in the sample."""
-    from pathlib import Path
-    sample = (Path(__file__).parent / "fixtures" / "trace_samples" / "picture.txt").read_text().splitlines()
-    wanted = {line.split("][")[2].split("]")[0]: set(re.findall(r"(\w+)=\S*", line.split("] ", 1)[1]))
-              for line in sample}
-    assert list(wanted) == ["PAGE_MODEL_STARTED", "PAGE_MODEL_ACCEPTED", "PAGE_MODEL_REFUSED"]
-    envelope = {"operation_id", "sha256", "reader"}
-    seen = {}
+def test_a_describe_answer_is_stored_lf_only_and_a_cr_in_another_string_is_refused(monkeypatch):
+    Stub(monkeypatch, {**GOOD, "prose": "first\r\nsecond\rthird"}, {**GOOD, "summary": "a\rb"})
+    read = roles().page_reader("x")
+    assert read(1, b"png", "describe")["prose"] == "first\nsecond\nthird"
+    with pytest.raises(ModelError, match="model_answer_invalid"):
+        read(1, b"png", "describe")
+    assert normalize_describe_answer({"a": ["x\r\ny", {"b": "z\r"}], "c": 3}) == {"a": ["x\ny", {"b": "z\n"}], "c": 3}
 
-    def note(importance, block, **details):
-        seen.setdefault(block, []).append(set(details) - {"function"} | envelope)
-    for language in ("ru", None):
-        Stub(monkeypatch, GOOD)
-        read_describe(roles().page_reader("x"), 2, b"p", note, language=language)
-        assert seen["PAGE_MODEL_STARTED"][-1] == wanted["PAGE_MODEL_STARTED"] - ({"language"} if language is None else set())
-    assert seen["PAGE_MODEL_ACCEPTED"][-1] == wanted["PAGE_MODEL_ACCEPTED"]
 
-    def failing(*args, **keywords):
-        error = ModelError("model_unreachable")
-        error.child_end, error.transport_error = "exit_ok", "refused"
-        raise error
-    failing.default_language, failing.transcription_digest = None, lambda ordinal: ""
-    with pytest.raises(ModelError):
-        read_describe(failing, 2, b"p", note)
-    assert seen["PAGE_MODEL_REFUSED"][-1] == wanted["PAGE_MODEL_REFUSED"]
-    Stub(monkeypatch, {"kind": "x"})
-    with pytest.raises(ModelError):
-        read_describe(roles().page_reader("x"), 2, b"p", note)
-    assert seen["PAGE_MODEL_REFUSED"][-1] == wanted["PAGE_MODEL_REFUSED"] - {"child_end", "transport_error"}
+def test_every_line_of_the_one_sample_passes_the_vocabulary_and_defines_each_picture_block_once():
+    import trace_support
+    from host_vocabulary import load
+    lines = (Path(__file__).parent / "fixtures" / "trace_samples" / "image.txt").read_text().splitlines()
+    assert not (Path(__file__).parent / "fixtures" / "trace_samples" / "picture.txt").exists()
+    blocks = [trace_support.parse(line)[0] for line in lines]
+    for block in ("PAGE_MODEL_STARTED", "PAGE_MODEL_ACCEPTED", "PAGE_MODEL_REFUSED", "PICTURE_READINGS_REFUSED"):
+        assert blocks.count(block) == 1, block
+    keys = {block: set(trace_support.parse(line)[1]) for block, line in zip(blocks, lines)}
+    assert keys["PAGE_MODEL_STARTED"] == {"operation_id", "sha256", "reader", "picture", "mode", "language",
+                                          "transcription"}
+    assert keys["PAGE_MODEL_ACCEPTED"] == {"operation_id", "sha256", "reader", "picture", "mode", "kind", "characters",
+                                           "reused"}
+    assert keys["PAGE_MODEL_REFUSED"] == {"operation_id", "sha256", "reader", "picture", "mode", "reason",
+                                          "error_class", "child_end", "transport_error"}
+    assert all(f"[{'read_picture'}]" in line for block, line in zip(blocks, lines) if block.startswith("PAGE_MODEL"))
+    for line in lines:
+        trace_support.check_vocabulary(line.split(" ", 2)[2].replace("?=", "="))
+
+
+def test_the_vocabulary_check_fails_an_unlisted_key_and_an_unlisted_reason():
+    import trace_support
+    good = trace_support.as_line("PAGE_MODEL_REFUSED", {"picture": 1, "mode": "scan", "reason": "model_unreachable",
+                                                        "error_class": "ModelError"})
+    trace_support.check_vocabulary(good.split(" ", 2)[2])
+    for bad in (good + " not_a_listed_key=1", good.replace("model_unreachable", "not_a_listed_reason")):
+        with pytest.raises(AssertionError):
+            trace_support.check_vocabulary(bad.split(" ", 2)[2])
+    for value in ("0", "1", "none"):
+        trace_support.check_vocabulary(f"[IMP:9][read_host_image][PICTURE_INSPECTED] declared_matches={value}")
+    with pytest.raises(AssertionError):
+        trace_support.check_vocabulary("[IMP:9][read_host_image][PICTURE_INSPECTED] declared_matches=2")
 
 
 def test_an_unsupported_schema_type_is_refused_not_read_as_an_object():

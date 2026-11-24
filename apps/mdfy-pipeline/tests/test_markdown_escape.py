@@ -16,6 +16,14 @@ STAND = "\ufffc"
 STAND_IN_CASES = [f"x!{STAND}", f"x ^{STAND}", f"{STAND}(u)", f"{STAND}: u", f"!{STAND}(", f"a{STAND}!"]
 
 
+CR_CASES = {
+    "a\r# H": "a\r\\# H", "a\r\n# H": "a\r\n\\# H", "a\r  - x": "a\r\\- x", "x\r> q": "x\r\\> q",
+    "a\r\r1. x": "a\r\r1\\. x", "a\r=\r": "a\r\\=\r", "a\r    code": "a\rcode",
+    "Plan #\rx": "Plan \\#\rx", "\r": "\r", "\r\n": "\r\n",
+}
+CR_INPUTS = [*CR_CASES, "a\r2) x\r+ y\r\n- z", "a\r\n  \t> q\r   # h", "x #\r\ny ##\r"]
+
+
 def unescape(text):
     return re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", text)
 
@@ -62,7 +70,7 @@ def test_obsidian_markers():
 
 
 @pytest.mark.parametrize("value", HOSTILE + ["%%c%%", "==m==", "x #tag y", "^blockid", "see ^a-1 here", "2^3 and x^2", "50%", "  - a\n\t> b\n#t"]
-                         + ["Plan #", "Plan ##", "Plan # ", "C #", "#", "a # b", "C#"] + STAND_IN_CASES)
+                         + ["Plan #", "Plan ##", "Plan # ", "C #", "#", "a # b", "C#"] + STAND_IN_CASES + CR_INPUTS)
 @pytest.mark.parametrize("function", [escape_inline, escape_block])
 def test_the_map_places_every_source_character(function, value):
     escaped, offsets = function(value, with_map=True)
@@ -87,7 +95,7 @@ def _kept(function, value, start, stop):
     for index, character in enumerate(value):
         if at_start and character in " \t":
             continue
-        at_start = character == "\n"
+        at_start = character in "\r\n"
         if start <= index < stop:
             kept.append(character)
     return "".join(kept)
@@ -177,3 +185,36 @@ def test_text_beside_a_generated_item_does_not_join_it(case, prefix, item):
     kinds = [t.type for t in flat]
     assert "image" not in kinds and "definition" not in kinds, (case, item, kinds)
     assert kinds.count("link_open") <= (1 if item.startswith("[l]") else 0), (case, item, kinds)
+
+
+@pytest.mark.parametrize("source", CR_CASES)
+def test_a_cr_and_a_cr_lf_end_a_line_like_an_lf(source):
+    assert escape_block(source) == CR_CASES[source] == reference.escape_block(source)
+    kinds = {t.type for t in MarkdownIt("commonmark").enable("table").parse(escape_block(source))}
+    assert not kinds & {"heading_open", "bullet_list_open", "ordered_list_open", "blockquote_open", "hr",
+                        "code_block", "fence"}, (source, kinds)
+
+
+def test_a_closing_run_ends_at_a_cr_and_the_heading_keeps_its_text():
+    assert escape_inline("Plan #\r") == "Plan \\#\r" == reference.escape_inline("Plan #\r")
+    heading = next(t for t in MarkdownIt("commonmark").parse("# " + escape_block("Plan #\rx")) if t.type == "inline")
+    assert unescape(heading.content.split("\n")[0]) == "Plan #"
+
+
+def test_what_a_cr_removes_has_zero_width_in_the_map():
+    escaped, offsets = escape_block("a\r    code", with_map=True)
+    assert escaped == "a\rcode" and offsets[2:7] == [2, 2, 2, 2, 2] and offsets[-1] == len(escaped)
+
+
+def test_chunked_escaping_with_line_ends_equals_unchunked(monkeypatch):
+    from memory_os import markdown_escape
+    generator = random.Random(7)
+    alphabet = list("ab #>-+=.)1 2\t\r\n%=^!(:*_[]\\\ufffc")
+    texts = ["".join(generator.choice(alphabet) for _ in range(120)) for _ in range(1500)]
+    whole = [escape_block(text, with_map=True) for text in texts]
+    monkeypatch.setattr(markdown_escape, "CHUNK", 4)
+    for text, (escaped, offsets) in zip(texts, whole):
+        assert escape_block(text) == escaped
+        assert not {t.type for t in MarkdownIt("commonmark").enable("table").parse(escaped)} & {
+            "heading_open", "bullet_list_open", "ordered_list_open", "blockquote_open", "hr", "code_block",
+            "fence", "html_block"}, text

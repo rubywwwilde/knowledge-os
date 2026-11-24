@@ -13,6 +13,7 @@ import pytest
 
 import image_fixtures
 from memory_os import visual_input
+from memory_os.model_roles import ModelRoles, Role
 from memory_os.visual_input import (NormalizedPicture, PictureInfo, PictureRefusal, VisualRefusal,
                                     inspect_picture, normalize_picture, open_visual_session, read_visual)
 from conftest import reading
@@ -149,7 +150,9 @@ def test_the_only_child_is_the_decoder_even_for_eps(pictures, monkeypatch):
 
 def test_child_stderr_is_counted_and_discarded(pictures):
     refusal = normalize_picture(data(pictures, "corrupt_lzw.tif"))
-    assert refusal.decoder_stderr_bytes >= 0  # libtiff may write to stderr; nothing reaches this process
+    assert refusal.decoder_stderr_bytes >= 1  # libtiff writes to descriptor 2; nothing reaches this process
+    clean = normalize_picture(data(pictures, "still.png"))
+    assert clean.decoder_stderr_bytes == 0
 
 
 def png_of(width, height):
@@ -289,62 +292,64 @@ def test_the_russian_diagram_fixture_has_twelve_boxes_and_long_labels(pictures):
     assert len(expect["labels"]) == 12 and sum(len(label) >= 40 for label in expect["labels"]) >= 6
 
 
-def forwarding_reader(recorded):
-    def read(page_number, png, mixed, language=None):
-        recorded.append(("mixed" if mixed else "scan", language))
-        return {"text": "Привет, это длинное русское описание картинки без повторов." if not mixed
-                else "Схема блоков.", "claims": [], "credits": []}
-    return lambda self, digest: read
+def forwarding_reader(recorded, scan_text="Привет, это длинное русское описание картинки без повторов."):
+    """A stand-in for `page_reader` with the contract's shape; it records the mode and the code of each call."""
+    def factory(self, digest, *, unit="page"):
+        def read(ordinal, png, mode, *, language=None, use_transcription=True):
+            assert type(mode) is str
+            recorded.append((mode, language))
+            if mode == "describe":
+                return {"kind": "scene", "summary": "", "prose": "Схема блоков.", "nodes": [], "edges": [],
+                        "callouts": [], "chart": {"unit": "", "categories": [], "series": []}}
+            return {"text": scan_text, "claims": [], "credits": []}
+        read.default_language, read.transcription_digest = None, lambda ordinal, use_transcription=True: ""
+        return read
+    return factory
 
 
-def test_language_is_forwarded_per_call_only_when_the_reader_takes_it(pictures, monkeypatch):
+@pytest.mark.parametrize("setting, env, scan_text, expected", [
+    (None, None, None, [("scan", None), ("describe", "ru")]),          # a Russian transcription gives ru
+    ("kk", None, None, [("scan", "kk"), ("describe", "ru")]),          # the setting for the transcription
+    ("ru", None, "", [("scan", "ru"), ("describe", "ru")]),            # a refused transcription: the setting again
+    (None, "en", None, [("scan", None), ("describe", "ru")]),          # the process environment is not read
+])
+def test_language_reaches_each_request_from_the_roles_not_the_environment(pictures, monkeypatch, setting, env,
+                                                                         scan_text, expected):
     import memory_os.converters.image as converter
-    from memory_os.model_roles import ModelRoles, Role
-    # a stand-in with the drafted rule: the shared language task owns the real function
-    monkeypatch.setattr(converter, "language_hint", lambda text: "ru" if any("а" <= c <= "я" for c in text.lower()) else None)
-    roles = ModelRoles(page_role=Role("m", "http://127.0.0.1:1/v1", ""))
+    # a stand-in with a short rule: the real function needs 200 letters
+    monkeypatch.setattr(converter, "language_hint",
+                        lambda text: "ru" if any("а" <= c <= "я" for c in text.lower()) else None)
+    roles = ModelRoles(page_role=Role("m", "http://127.0.0.1:1/v1", ""), visual_language=setting)
     raw = data(pictures, "still.png")
-    digest = hashlib.sha256(raw).hexdigest()
-    expectations = [(None, [("scan", None), ("mixed", "ru")]), ("kk", [("scan", "kk"), ("mixed", "ru")])]
-    for setting, expected in expectations:
-        recorded = []
-        monkeypatch.setattr(ModelRoles, "page_reader", forwarding_reader(recorded))
-        monkeypatch.delenv("MEMORY_OS_VISUAL_LANGUAGE", raising=False)
-        if setting:
-            monkeypatch.setenv("MEMORY_OS_VISUAL_LANGUAGE", setting)
-        log, trace = events()
-        converter.convert_picture(raw, digest, roles, trace)
-        assert recorded == expected
-        assert [f["language"] for b, f in log if b == "PAGE_MODEL_STARTED"] == [x[1] or "none" for x in expected]
-    # transcription refused, setting ru: both calls carry ru
     recorded = []
-
-    def refusing(self, digest):
-        def read(page_number, png, mixed, language=None):
-            recorded.append(("mixed" if mixed else "scan", language))
-            return {"text": "" if not mixed else "Схема.", "claims": [], "credits": []}
-        return read
-    monkeypatch.setattr(ModelRoles, "page_reader", refusing)
-    monkeypatch.setenv("MEMORY_OS_VISUAL_LANGUAGE", "ru")
-    converter.convert_picture(raw, digest, roles, events()[1])
-    assert recorded == [("scan", "ru"), ("mixed", "ru")]
-
-
-def test_a_reader_without_the_keyword_is_called_as_today(pictures, monkeypatch):
-    from memory_os.model_roles import ModelRoles, Role
-    calls = []
-
-    def old_reader(self, digest):
-        def read(page_number, png, mixed):
-            calls.append(mixed)
-            return {"text": "Words", "claims": [], "credits": []}
-        return read
-    monkeypatch.setattr(ModelRoles, "page_reader", old_reader)
-    session = open_visual_session(ModelRoles(page_role=Role("m", "http://127.0.0.1:1/v1", "")), "0" * 64)
+    kwargs = {} if scan_text is None else {"scan_text": scan_text}
+    monkeypatch.setattr(ModelRoles, "page_reader", forwarding_reader(recorded, **kwargs))
+    monkeypatch.delenv("MEMORY_OS_VISUAL_LANGUAGE", raising=False)
+    if env:
+        monkeypatch.setenv("MEMORY_OS_VISUAL_LANGUAGE", env)
     log, trace = events()
-    out = read_visual("picture", 1, normalize_picture(data(pictures, "still.png"), None, session=session), "",
-                      session, trace, mode="scan", language="ru")
-    assert out.text == "Words" and calls == [False]
-    # The trace names the code actually sent, so a reader that cannot take it logs none.
-    started = [facts for block, facts in log if block == "PAGE_MODEL_STARTED"]
-    assert [facts["language"] for facts in started] == ["none"]
+    converter.convert_picture(raw, hashlib.sha256(raw).hexdigest(), roles, trace)
+    assert recorded == expected
+    assert [f["language"] for b, f in log if b == "PAGE_MODEL_STARTED"] == [x[1] or "none" for x in expected]
+
+
+def test_an_unknown_language_code_in_the_roles_refuses_every_reading_once_before_any_decode(pictures, monkeypatch):
+    import memory_os.converters.image as converter
+    recorded = []
+    monkeypatch.setattr(ModelRoles, "page_reader", forwarding_reader(recorded))
+
+    def only_inspection(argv, *args, **kwargs):
+        assert "normalize" not in argv, "a decode started"
+        return ordinary_run(argv, *args, **kwargs)
+    monkeypatch.setattr(subprocess, "run", only_inspection)
+    roles = ModelRoles(page_role=Role("m", "http://127.0.0.1:1/v1", ""), visual_language="xx")
+    raw = data(pictures, "scan.tif")
+    log, trace = events()
+    result = converter.convert_picture(raw, hashlib.sha256(raw).hexdigest(), roles, trace)
+    assert recorded == [] and result.pictures["requests"] == 0
+    assert all(r["transcription"] == r["description"] == "invalid_language" for r in result.pictures["readings"])
+    assert [(b, f) for b, f in log if b.startswith(("PICTURE_READINGS", "PAGE_MODEL", "PICTURE_NORMALIZED"))] == [
+        ("PICTURE_READINGS_REFUSED", {"reason": "invalid_language", "readings": 4, "units": 2, "first_picture": 1})]
+
+
+ordinary_run = subprocess.run

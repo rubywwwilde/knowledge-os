@@ -14,7 +14,9 @@ import pytest
 from host_vocabulary import load
 
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "memory_os"
-TRACE_NAMES = {"trace", "_trace", "_trace_guide", "emit", "_emit"}
+TRACE_NAMES = {"trace", "_trace", "_trace_guide", "emit", "_emit", "picture_event", "event"}
+# A call of these names an outcome, not a block (`picture_event(event, "refused", ...)`): its keywords are trace keys.
+OUTCOME_CALLS = {"picture_event"}
 REASON_CALLS = {"ModelError": 0, "SourceError": 0, "SourceRefusal": 0, "TextConversionError": 0, "PdfReadError": 0,
                 "SectionMapError": 0, "Rejection": 0, "_rejected": 0, "DoorError": 1, "StepResult": 1}
 # Keys that belong to a call's own signature, not to the trace line.
@@ -41,7 +43,7 @@ def keys_in_source():
     found = {}
     for path in sorted(SOURCE.rglob("*.py")):
         for node in calls(path):
-            if name_of(node) in TRACE_NAMES and block_literal(node):
+            if name_of(node) in TRACE_NAMES and (name_of(node) in OUTCOME_CALLS or block_literal(node)):
                 for keyword in node.keywords:
                     if keyword.arg is not None and keyword.arg not in NOT_FACTS:
                         found.setdefault(keyword.arg, f"{path.name}:{node.lineno}")
@@ -84,7 +86,7 @@ def reasons_in_source(root=SOURCE):
                     first = node.args[0]
                     if isinstance(first, ast.Constant):
                         add(first.value, path, node)
-                if name in TRACE_NAMES and block_literal(node):
+                if name in TRACE_NAMES and (name in OUTCOME_CALLS or block_literal(node)):
                     for keyword in node.keywords:
                         if keyword.arg == "reason" and isinstance(keyword.value, ast.Constant):
                             add(keyword.value.value, path, node)
@@ -178,3 +180,24 @@ def test_the_scan_sees_reasons_in_rejections_tuples_and_dicts(tmp_path):
     found = reasons_in_source(tmp_path)
     assert {"model_timeout_x", "window_incomplete", "epoch_not_final_x", "step_not_supported_x", "budget_spent_x"} <= set(found)
     assert "not_a_status_pair" not in found
+
+
+def test_the_picture_route_writes_only_listed_keys_forms_and_reasons():
+    data, forms = load()
+    assert "zero_one_none" in forms and data["keys"]["declared_matches"] == "zero_one_none"
+    for key in ("nodes", "edges", "groups", "callouts", "values", "dropped_nodes", "dropped_edges", "dropped_labels",
+                "dropped_callouts", "dropped_values", "legend_lines_merged", "number_lines_merged",
+                "legend_rows_unmerged", "merge_dropped_claims", "merge_dropped_credits", "readings", "first_picture"):
+        assert data["keys"][key] == "counter", key
+    assert data["keys"]["fallback"] == "code" and data["keys"]["memory_guard"] == "code"
+    assert not set(data["reasons"]) & set(data["trace_only_reasons"])
+    assert {"visual_unit_not_authorized", "invalid_mode"} <= set(data["trace_only_reasons"])
+    assert {"visual_image_limit", "invalid_page_answer", "model_abstained", "native_text_repeated",
+            "model_output_limit", "structure_too_small", "structure_invalid", "model_error"} <= {
+        *data["reasons"], *data["trace_only_reasons"]}
+    assert "model_describe_unavailable" not in {*data["reasons"], *data["trace_only_reasons"]}
+
+
+def test_every_picture_outcome_call_is_in_the_scan():
+    found = keys_in_source()
+    assert {"language", "transcription", "error_class"} <= set(found)

@@ -36,7 +36,7 @@ The proxy reads the key and the driver never prints it. A `model_unreachable` ou
 | `stub.budget_16_then_refused` | 16 describe calls pass and the 17th is `model_budget`: describe shares the 16-call budget. |
 | `pdf.<case>.byte_identical` | For each of AC-8's six PDF fixtures the built code and the reference copy send byte-identical request bodies to a recording stub. |
 
-The trace of the real run holds `PAGE_MODEL_STARTED picture=N mode=describe transcription=attached|withheld|absent` and `PAGE_MODEL_ACCEPTED picture=N mode=describe kind=diagram`; the refusal run holds `PAGE_MODEL_REFUSED ... reason=visual_unit_not_authorized`. The keys of these lines equal those of `tests/fixtures/trace_samples/picture.txt`, apart from the caller's envelope keys (`operation_id`, `sha256`, `reader`) and the optional ones; the module test compares them line by line.
+The trace of the real run holds `PAGE_MODEL_STARTED picture=N mode=describe transcription=attached|withheld|absent` and `PAGE_MODEL_ACCEPTED picture=N mode=describe kind=diagram`; the refusal run holds `PAGE_MODEL_REFUSED ... reason=visual_unit_not_authorized`. Since the review before integration these lines are written by `visual_evidence.picture_event` with the function name `read_picture`, always with `language` (`none` when no code is sent). Their keys equal those of the three `PAGE_MODEL_*` lines of `tests/fixtures/trace_samples/image.txt`, apart from the caller's envelope keys (`operation_id`, `sha256`, `reader`) and the optional ones; the module test compares them line by line.
 
 ## Latest run (2026-11-24, after the pre-push review fixes)
 
@@ -54,3 +54,7 @@ Verdict `pass`, exit code 0, 28 of 28 checks true.
 | PDF fixtures `ru`, `en`, `uk`, `mixed`, `scan`, `ru_white` | each 1 request, byte-identical to the reference copy's |
 
 Findings: none open. A caller reads a picture with `describe` through `read_describe`, which writes the trace; `scan` and `mixed` on pictures log no `mode` until a traced wrapper exists (a later converter task). Not covered here: the language sentence on a real `describe` request (unit-tested only), and the host's relay of the new trace keys (`picture`, `mode`, `transcription`), which is a host task.
+
+## Rerun 2026-11-24 (after the shared picture input's review fixes)
+
+Verdict `pass`, exit code 0, 28 of 28 checks true, with `--font` and `--reference-src` as above. The driver is unchanged and still calls `read_describe` without `accept`; the `describe` trace lines now come from `visual_evidence.picture_event` with the function name `read_picture`.

@@ -12,7 +12,7 @@ import yaml
 
 import image_fixtures
 import trace_support
-from conftest import reading, is_description
+from conftest import described, reading, is_description
 from memory_os.image_reader import read_host_image, reverify_image
 from memory_os.model_roles import ModelRoles, Role
 
@@ -77,8 +77,13 @@ def test_local_note_names_every_unit_unread_and_sends_nothing(pictures, name):
     assert names[:7] == ["STARTED", "VALIDATED", "SOURCE_OPENED", "SOURCE_READ", "IDENTITY_VERIFIED",
                          "ROUTE_SELECTED", "PICTURE_INSPECTED"]
     assert names[-3:] == ["NOTE_RENDERED", "SOURCE_CONFIRMED", "FINISHED"]
-    assert names.count("PICTURE_FINISHED") == len(expect["units"])
-    assert "PICTURE_NORMALIZED" not in names and not any(n.startswith("PAGE_MODEL") for n in names)
+    # One line counts the refused readings of all units; no unit had a reading past `admit`.
+    refused = [line for line in lines if "PICTURE_READINGS_REFUSED" in line]
+    n = len(expect["units"])
+    assert len(refused) == 1 and f"reason=model_not_configured readings={2 * n} units={n} first_picture=1" in refused[0]
+    assert names[7:-3] == ["PICTURE_READINGS_REFUSED"]
+    assert "PICTURE_FINISHED" not in names and "PICTURE_NORMALIZED" not in names
+    assert not any(n.startswith("PAGE_MODEL") for n in names)
 
 
 def test_the_rotated_jpeg_header_is_byte_equal_to_the_measured_layout(pictures):
@@ -140,7 +145,7 @@ def test_unreadable_pixels_with_a_page_role_are_a_named_unread_unit(pictures, st
 
 def scan_answers(body):
     if is_description(body):
-        return reading("A page of printed text lines.", [])
+        return described("A page of printed text lines.")
     return reading("Delivery note for the Harbour Lantern Society.\n\nReference code 7341-KESTREL",
                    [{"subject": "Reference code", "relation": "is", "object": "7341-KESTREL",
                      "attribution": "Observation of the page", "quote": "Reference code 7341-KESTREL"}])
@@ -155,7 +160,9 @@ def test_readings_evidence_and_reverification(pictures, stub):
     assert head["evidence_version"] == 1 and {entry["picture"] for entry in head["picture_evidence"]} == {1, 2}
     for request in server.requests:
         parts = request["messages"][1]["content"]
-        assert [part["type"] for part in parts] == ["text", "image_url"]
+        # A description also carries the picture's own accepted transcription as its one data part.
+        assert [part["type"] for part in parts] == (["text", "image_url", "text"] if is_description(request)
+                                                    else ["text", "image_url"])
         assert parts[1]["image_url"]["url"].startswith("data:image/png;base64,")
     body_bytes = result.markdown.split("\n---\n\n", 1)[1].encode()
     saved = {"markdown": result.markdown, "provenance": result.provenance}
@@ -193,11 +200,12 @@ def test_model_failures_leave_a_local_note_with_named_reasons(pictures, stub):
     assert result.pictures["requests"] == len(broken.requests) == 2
 
     paragraph = "This paragraph is clearly longer than forty characters in total."
-    repeating = stub(lambda body: reading(paragraph + (" Extra words." if is_description(body) else "")))
+    repeating = stub(lambda body: described(paragraph + " Extra words.") if is_description(body)
+                     else reading(paragraph))
     result, _ = run(pictures, "still.png", roles=repeating.roles())
     # A standalone picture has no native text, so its own transcription never makes a description a repeat.
     assert result.pictures["readings"][0] == {"picture": 1, "transcription": "accepted", "description": "accepted",
-                                              "kind": "none", "fallback": "none"}
+                                              "kind": "scene", "fallback": "none"}
     assert "### Visual content (picture 1)" in result.markdown and result.markdown.count(paragraph) == 2
 
 
@@ -207,8 +215,10 @@ def test_a_17_page_scan_reads_16_and_names_the_budget(pictures, stub):
     assert len(server.requests) == result.pictures["requests"] == 16
     names = blocks(lines)
     assert names.count("PICTURE_NORMALIZED") == 16
-    refused = [line for line in lines if "PAGE_MODEL_REFUSED" in line and "reason=model_budget" in line]
-    assert len(refused) == 18
+    refused = [line for line in lines if "PICTURE_READINGS_REFUSED" in line]
+    assert len(refused) == 1 and "reason=model_budget readings=18 units=17 first_picture=1" in refused[0]
+    assert not any("PAGE_MODEL_REFUSED" in line and "reason=model_budget" in line for line in lines)
+    assert names.count("PICTURE_FINISHED") == 16
     readings = result.pictures["readings"]
     assert all(r["transcription"] == "accepted" for r in readings[:16]) and readings[16]["transcription"] == "model_budget"
     assert all(r["description"] == "model_budget" for r in readings)
@@ -224,12 +234,15 @@ def test_restricted_mode_lets_out_only_the_listed_picture(pictures, stub):
                    "description": "visual_unit_not_authorized", "kind": "none", "fallback": "none"}
     assert result.pictures["readings"][0]["transcription"] == "accepted"
     assert len(server.requests) == 2 and blocks(lines).count("PICTURE_NORMALIZED") == 1
-    assert any("PAGE_MODEL_REFUSED" in line and "picture=2" in line for line in lines)
+    refused = [line for line in lines if "PICTURE_READINGS_REFUSED" in line]
+    assert len(refused) == 1 and "reason=visual_unit_not_authorized readings=2 units=1 first_picture=2" in refused[0]
     wrong = stub(lambda body: reading("Words"))
     roles = wrong.roles(allowed_digest="f" * 64, allowed_pages=frozenset({1}), allowed_model="stub-model")
     result, lines = run(pictures, "scan.tif", roles=roles)
     assert {r["transcription"] for r in result.pictures["readings"]} == {"source_not_authorized"}
     assert wrong.requests == [] and "PICTURE_NORMALIZED" not in blocks(lines)
+    refused = [line for line in lines if "PICTURE_READINGS_REFUSED" in line]
+    assert len(refused) == 1 and "reason=source_not_authorized readings=4 units=2 first_picture=1" in refused[0]
 
 
 def test_stage_a_leaves_the_existing_pdf_route_alone():

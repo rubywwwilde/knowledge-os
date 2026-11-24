@@ -23,7 +23,8 @@ _LINE_BREAKS = {"\n", "\r", "\x0b", "\x0c", "\x85"}
 def validate_structure_shape(answer) -> None:
     """The closed schema: every key present, types, lengths and counts. Raises ValueError."""
     def text(value, limit, multiline=False):
-        if not _valid_text(value, limit, multiline=multiline):
+        # A CR never reaches a stored structure: the reader maps line ends to LF at the model boundary.
+        if not _valid_text(value, limit, multiline=multiline) or "\r" in value:
             raise ValueError("invalid_structure")
 
     def records(value, limit, fields):
@@ -228,7 +229,7 @@ class Checked:
 
 def check_structure(answer: dict, transcription: str | None) -> Checked:
     """Decide the fallback, keep only items that occur in the transcription and count what was dropped."""
-    from .visual_render import render_block  # the size rule is decided after rendering
+    from . import visual_render  # the size rule and the flowchart rule are decided after rendering
 
     forms = transcription_forms(transcription)
     kind = answer["kind"]
@@ -258,12 +259,28 @@ def check_structure(answer: dict, transcription: str | None) -> Checked:
         checked.categories, checked.series, checked.unit = [], [], ""
         return checked
     checked.view = kind
-    if len(render_block(checked)) > MAX_PAGE_ANSWER:
+    if not _renders_cleanly(checked, visual_render):
         checked.fallback, checked.view = "structure_invalid", "prose"
         checked.nodes, checked.edges, checked.groups, checked.callouts = [], [], [], []
         checked.categories, checked.series, checked.unit = [], [], ""
         checked.drops = dict.fromkeys(COUNTS, 0)
     return checked
+
+
+def _renders_cleanly(checked, visual_render) -> bool:
+    """The rendered block is within the size rule and, for a diagram, passes the flowchart validator.
+
+    The renderer cannot produce a flowchart the validator rejects; this guards the note against a renderer defect,
+    and `reverify` decides the same.
+    """
+    if len(visual_render.render_block(checked)) > MAX_PAGE_ANSWER:
+        return False
+    if checked.view == "diagram":
+        try:
+            visual_render.validate_flowchart(visual_render.render_flowchart(checked.nodes, checked.edges))
+        except ValueError:
+            return False
+    return True
 
 
 def _check_diagram(answer, forms, checked):
@@ -358,44 +375,58 @@ class Merge:
     legend_rows_unmerged: int = 0
 
 
-def merge_legend(transcription: str, rows: list) -> Merge:
-    """Remove at most one legend block, and whole bare-number lines, from the transcription.
+def find_legend_block(text: str, rows: list):
+    """The best legend block in `text` (the joined match form), as `(start, end, rows)`, or None.
 
-    `rows` are the table's (number, name) texts in table order.
+    The most rows, then the shortest, then the earliest. The search is linear in the length of `text`: a match
+    can follow only a match whose end is followed by nothing but filler up to its own start, so each match looks
+    at one bucket (see SPEC-014, "The legend merge").
     """
-    form = build_form(transcription, join=True)
-    text = form.text
+    length = len(text)
+    # The first position at or after each position that is not filler.
+    after_filler = [length] * (length + 1)
+    for position in range(length - 1, -1, -1):
+        after_filler[position] = after_filler[position + 1] if text[position] in _FILLER else position
     matches = []
     for order, (number, name) in enumerate(rows):
         pattern = re.escape(match_text(number)) + r" ?[.):|-]? ?" + re.escape(match_text(name))
         for found in re.finditer(pattern, text):
             start, end = found.span()
-            if (start == 0 or _boundary(text[start - 1])) and (end == len(text) or _boundary(text[end])):
+            if (start == 0 or _boundary(text[start - 1])) and (end == length or _boundary(text[end])):
                 matches.append((start, end, order))
     matches.sort()
-    best = {}  # index -> (rows, first start, chain)
+    waiting: dict[int, list] = {}      # position of the next non-filler -> matches whose end is followed by it
+    count, first_start = [0] * len(matches), [0] * len(matches)
+    pick = None                        # ((-rows, length, first start), index of the chain's last match)
     for j, (start, end, order) in enumerate(matches):
-        candidate = (1, start, [j])
-        for i in range(j):
-            s2, e2, o2 = matches[i]
-            if o2 < order and e2 <= start and set(text[e2:start]) <= _FILLER:
-                count, first, chain = best[i]
-                if (count + 1, first) > candidate[:2]:
-                    candidate = (count + 1, first, chain + [j])
-        best[j] = candidate
-    pick = None
-    for j, (count, first, chain) in best.items():
-        if count < 2:
-            continue
-        length = matches[chain[-1]][1] - first
-        key = (-count, length, first)
-        if pick is None or key < pick[0]:
-            pick = (key, chain)
+        rows_so_far, begin = 1, start
+        for i in waiting.get(start, ()):
+            if matches[i][2] < order and (count[i] + 1, first_start[i]) > (rows_so_far, begin):
+                rows_so_far, begin = count[i] + 1, first_start[i]
+        count[j], first_start[j] = rows_so_far, begin
+        waiting.setdefault(after_filler[end], []).append(j)
+        if rows_so_far >= 2:
+            key = (-rows_so_far, end - begin, begin)
+            if pick is None or key < pick[0]:
+                pick = (key, j)
     if pick is None:
-        return Merge(transcription, legend_rows_unmerged=len(rows))
-    chain = pick[1]
-    first, last = matches[chain[0]], matches[chain[-1]]
-    a, b = form.spans[form.index[first[0]]][0], form.spans[form.index[last[1] - 1]][1]
+        return None
+    (rows_found, _, begin), last = pick[0], pick[1]
+    return begin, matches[last][1], -rows_found
+
+
+def merge_legend(transcription: str, rows: list) -> Merge:
+    """Remove at most one legend block, and whole bare-number lines, from the transcription.
+
+    `rows` are the table's (number, name) texts in table order. The text returned has its outer white space
+    removed, as the shared validation does, whether or not a block was removed.
+    """
+    form = build_form(transcription, join=True)
+    block = find_legend_block(form.text, rows)
+    if block is None:
+        return Merge(transcription.strip(), legend_rows_unmerged=len(rows))
+    first_start, last_end, found_rows = block
+    a, b = form.spans[form.index[first_start]][0], form.spans[form.index[last_end - 1]][1]
     merged = transcription[:a] + transcription[b:]
     touched = transcription.count("\n", a, b) + 1
     numbers = {match_text(number) for number, _ in rows}
@@ -440,4 +471,4 @@ def merge_legend(transcription: str, rows: list) -> Merge:
         previous_blank = blank
     while result and not result[-1].strip():
         result.pop()
-    return Merge("\n".join(result), touched, removed, len(rows) - len(chain))
+    return Merge("\n".join(result).strip(), touched, removed, len(rows) - found_rows)

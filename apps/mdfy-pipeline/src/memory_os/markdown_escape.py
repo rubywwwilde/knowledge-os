@@ -25,17 +25,19 @@ _INLINE = (
     r"[\\`*_\[\]<$~|&]"                  # emphasis, code, links and wikilinks, HTML, math, strike, cells, entities
     r"|%(?=%)|(?<=%)%"                    # Obsidian comment `%%`: every `%` of a run of two or more
     r"|=(?==)|(?<==)="                    # Obsidian highlight `==`: every `=` of a run of two or more
-    r"|(?<![^\s])#(?=[^\s#]|#*[ \t]*$)"   # Obsidian tag, and a heading's closing `#` run: after a start or whitespace
+    r"|(?<![^\s])#(?=[^\s#]|#*[ \t]*(?:$|\r))"  # Obsidian tag, and a heading's closing `#` run (ends at LF, CR or the end)
     r"|(?<![^\s])\^(?=[^\W_]|-)"          # Obsidian block id: `^` at a start or after whitespace, then a letter, digit or `-`
     "|[!^](?=\ufffc)|(?<=\ufffc)[(:]"       # the neighbours of a converter's stand-in U+FFFC: they could join a generated `[...]`
 )
+# A line starts at the text's start, after an LF and after a CR (CommonMark ends a line at either; CR LF is one end).
+_LINE_START = r"(?:^|(?<=\r))"
 _BLOCK = (
-    r"|^[#>\-+=]"                         # a heading, quote, list, setext or rule marker at a line start
-    + "".join(rf"|(?<=^\d{{{width}}})[.)]" for width in range(1, 10))  # the `.` or `)` of a leading number
+    rf"|{_LINE_START}[#>\-+=]"             # a heading, quote, list, setext or rule marker at a line start
+    + "".join(rf"|(?<=^\d{{{width}}})[.)]|(?<=\r\d{{{width}}})[.)]" for width in range(1, 10))  # the `.` or `)` of a leading number
 )
 _ESCAPE_INLINE = re.compile(_INLINE, re.MULTILINE)
 _ESCAPE_BLOCK = re.compile(_INLINE + _BLOCK, re.MULTILINE)
-_LEADING = re.compile(r"^[ \t]+", re.MULTILINE)
+_LEADING = re.compile(_LINE_START + r"[ \t]+", re.MULTILINE)
 _BACKSLASH_BEFORE = "\\\\\\g<0>"
 # Two neighbours that neither depend on the character before nor on the one after them (always-escaped
 # characters and letters): a text can be cut between them and the halves escaped separately.
@@ -122,6 +124,7 @@ def escape_inline(text: str, *, with_map: bool = False):
 def escape_block(text: str, *, with_map: bool = False):
     """As `escape_inline`, and also whatever would start a heading, quote, list, rule or fence at a line start.
 
-    Leading spaces and tabs of every line are removed, so no indented code block can arise.
+    Leading spaces and tabs of every line are removed, so no indented code block can arise. A line ends at LF,
+    at CR and at CR LF; line ends are kept as they are.
     """
     return _escape(text, True, with_map)

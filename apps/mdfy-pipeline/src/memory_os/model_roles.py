@@ -15,8 +15,8 @@ from urllib.parse import urlsplit
 
 from .description import DESCRIPTION_SCHEMA, validate_description
 from .language import LANGUAGES
-from .visual_evidence import (DESCRIBE_SCHEMA, MAX_CLAIMS, MAX_CREDITS, PAGE_SCHEMA, validate_describe_shape,
-                              validate_visual_shape)
+from .visual_evidence import (DESCRIBE_SCHEMA, MAX_CLAIMS, MAX_CREDITS, PAGE_SCHEMA, normalize_describe_answer,
+                              validate_describe_shape, validate_visual_shape)
 
 CALL_SECONDS = 90
 DISCOVERY_CALL_SECONDS = 120  # a discovery request alone may take longer (SPEC-020); every other request keeps 90 s
@@ -259,9 +259,8 @@ class ModelRoles:
         format. It only chooses the refusal code of an unlisted ordinal (SPEC-013): `page_not_authorized` or
         `visual_unit_not_authorized`.
 
-        A caller that reads a picture with `describe` goes through `visual_evidence.read_describe`, which writes
-        the trace. `scan` and `mixed` calls on pictures log no `mode` until a traced wrapper exists (a later
-        converter task); PDF's own calls log as before.
+        A caller that reads a picture in any mode goes through `visual_evidence.read_picture` (or `read_describe`
+        for `describe`), which writes the trace; PDF's own calls log as before.
 
         `read(ordinal, png, mode, *, language=None, use_transcription=True)` takes `mode` `scan`, `mixed` or
         `describe`. The reader remembers its own last shape-valid `scan` text per ordinal and attaches it to a
@@ -308,7 +307,7 @@ class ModelRoles:
                     validate_describe_shape(answer)
                 except ValueError:
                     raise ModelError("model_answer_invalid") from None
-                return answer
+                return normalize_describe_answer(answer)
             prompt = ("Describe only the illustration, diagram or table, including legible labels, relationships "
                       "and arrow directions. Omit surrounding prose. Return empty text if no legible figure."
                       if mode == "mixed" else "Faithfully transcribe readable page text in reading order, including labels. "

@@ -1,12 +1,11 @@
 """Turn a verified picture source into a note: local layer, page-model readings and evidence."""
 
-import os
-import re
 from dataclasses import dataclass
 from time import monotonic
 
 import yaml
 
+from ..language import language_hint
 from ..markdown_escape import escape_block
 from ..notes import enrich_note
 from ..section_evidence import document_credits
@@ -15,12 +14,6 @@ from ..visual_input import (PictureInfo, PictureRefusal, VisualReading, VisualRe
                             normalize_picture, open_visual_session, read_visual)
 from ..visual_render import callout_rows, render_block
 from ..visual_structure import Merge, check_structure, merge_legend, validate_structure_shape
-
-try:  # a shared, code-only helper owned by another task; without it no code is derived
-    from ..language import language_hint
-except ImportError:
-    def language_hint(text):
-        return None
 
 READER = "pillow"
 UNIT = "picture"
@@ -217,7 +210,7 @@ def convert_picture(content: bytes, sha256: str, roles, event, *, describe_mode:
           capture_invalid=info.capture_invalid, exif_tags_dropped=info.exif_tags_dropped,
           declared_matches="none" if info.declared_matches is None else int(info.declared_matches),
           decoder_warnings=info.decoder_warnings, decoder_stderr_bytes=info.decoder_stderr_bytes,
-          duration_ms=info.duration_ms)
+          memory_guard=info.memory_guard, duration_ms=info.duration_ms)
 
     session = open_visual_session(roles, sha256)
     decoded: dict = {}
@@ -239,19 +232,22 @@ def convert_picture(content: bytes, sha256: str, roles, event, *, describe_mode:
                 event(9, "PICTURE_NORMALIZED", picture=number, width=normalized.width, height=normalized.height,
                       bytes_count=len(normalized.data), steps=normalized.steps, pixel_mode=normalized.mode,
                       decoder_warnings=normalized.decoder_warnings,
-                      decoder_stderr_bytes=normalized.decoder_stderr_bytes, duration_ms=normalized.duration_ms)
+                      decoder_stderr_bytes=normalized.decoder_stderr_bytes,
+                      memory_guard=normalized.memory_guard, duration_ms=normalized.duration_ms)
             decoded[number] = normalized
         return decoded[number]
 
-    describe_mode = "mixed" if describe_mode == "mixed" or not session.can_describe else "describe"
+    describe_mode = "mixed" if describe_mode == "mixed" else "describe"
+    admitted: set = set()     # the units with a reading that passed `admit`
 
     def attempt(number, kind, language, transcription=None):
         began = monotonic()
         mode = describe_mode if kind == "description" else MODES[kind]
         try:
-            refusal = session.admit(UNIT, number, mode, event)
+            refusal = session.admit(UNIT, number, mode, decoded=number in decoded)
             if refusal is not None:
                 return refusal.reason
+            admitted.add(number)
             known = decoded.get(number)
             if isinstance(known, PictureRefusal):
                 return known.reason
@@ -262,8 +258,7 @@ def convert_picture(content: bytes, sha256: str, roles, event, *, describe_mode:
             normalized = picture(number)
             if isinstance(normalized, PictureRefusal):
                 if normalized.reason == "model_budget":
-                    event(8, "PAGE_MODEL_REFUSED", picture=number, mode=mode, reason="model_budget",
-                          error_class="DecodeBudget")
+                    session.record("model_budget", number, mode)   # the decode budget, as `admit` would have said
                 return normalized.reason
             outcome = read_visual(UNIT, number, normalized, "", session, event, mode=mode, language=language,
                                   transcription=transcription if mode == "describe" else None,
@@ -272,8 +267,7 @@ def convert_picture(content: bytes, sha256: str, roles, event, *, describe_mode:
         finally:
             spent[number] += monotonic() - began
 
-    setting = os.environ.get("MEMORY_OS_VISUAL_LANGUAGE")
-    setting = setting if setting and re.fullmatch(r"[a-z]{2,3}", setting) else None
+    setting = session.roles.visual_language
     for unit in info.units:
         results[unit.ordinal]["transcription"] = attempt(unit.ordinal, "transcription", setting)
     for unit in info.units:
@@ -283,6 +277,7 @@ def convert_picture(content: bytes, sha256: str, roles, event, *, describe_mode:
         results[unit.ordinal]["description"] = attempt(
             unit.ordinal, "description", hint or setting, None if isinstance(first, str) else first.text)
 
+    session.summarize(event)
     texts, evidence, readings, provenance_readings = {}, {}, [], {}
     structured = fallbacks = 0
     for unit in info.units:
@@ -322,10 +317,11 @@ def convert_picture(content: bytes, sha256: str, roles, event, *, describe_mode:
         provenance_readings[str(number)] = dict(texts[number])
         accepted = sum(value == "accepted" for value in status.values())
         settled = sum(value in ("accepted", "model_abstained") for value in status.values())
-        event(9, "PICTURE_FINISHED", picture=number,
-              outcome="read" if accepted and settled == 2 else "partial" if accepted else "unread",
-              transcription=status["transcription"], description=status["description"],
-              duration_ms=int(spent[number] * 1000))
+        if number in admitted:
+            event(9, "PICTURE_FINISHED", picture=number,
+                  outcome="read" if accepted and settled == 2 else "partial" if accepted else "unread",
+                  transcription=status["transcription"], description=status["description"],
+                  duration_ms=int(spent[number] * 1000))
 
     note = build_note(info, sha256, len(content), texts, evidence, strict=True)
     import hashlib

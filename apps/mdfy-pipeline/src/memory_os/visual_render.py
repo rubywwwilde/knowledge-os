@@ -7,7 +7,7 @@ import re
 
 from .markdown_escape import escape_block, escape_inline
 
-ESCAPES = str.maketrans({'"': "#quot;", "#": "#35;", "<": "#lt;", ">": "#gt;", "`": "#96;", "%": "#37;"})
+ESCAPES = str.maketrans({'"': "#quot;", "#": "#35;", "<": "#lt;", ">": "#gt;", "`": "#96;", "%": "#37;", "$": "#36;"})
 ARROWS = {"forward": "-->", "both": "<-->", "none": "---"}
 
 
@@ -84,9 +84,9 @@ def render_block(checked, *, escape: bool = False) -> str:
     return f"{summary}\n\n{body}" if summary else body
 
 
-_NODE = re.compile(r'(?P<indent> +)(?P<id>n[0-9]+)\["(?P<label>(?:[^"#<>`]|#(?:quot|lt|gt|35|96|37);)*)"\]')
-_GROUP = re.compile(r'  subgraph (?P<id>g[0-9]+)\["(?P<label>(?:[^"#<>`]|#(?:quot|lt|gt|35|96|37);)*)"\]')
-_EDGE = re.compile(r'  (?P<a>n[0-9]+) (?:-->|<-->|---)(?:\|"(?:[^"#<>`]|#(?:quot|lt|gt|35|96|37);)+"\|)? (?P<b>n[0-9]+)')
+_NODE = re.compile(r'(?P<indent> +)(?P<id>n[0-9]+)\["(?P<label>(?:[^"#<>`%$\r\n]|#(?:quot|lt|gt|35|36|37|96);)*)"\]')
+_GROUP = re.compile(r'  subgraph (?P<id>g[0-9]+)\["(?P<label>(?:[^"#<>`%$\r\n]|#(?:quot|lt|gt|35|36|37|96);)*)"\]')
+_EDGE = re.compile(r'  (?P<a>n[0-9]+) (?:-->|<-->|---)(?:\|"(?:[^"#<>`%$\r\n]|#(?:quot|lt|gt|35|36|37|96);)+"\|)? (?P<b>n[0-9]+)')
 
 
 def validate_flowchart(block: str) -> None:

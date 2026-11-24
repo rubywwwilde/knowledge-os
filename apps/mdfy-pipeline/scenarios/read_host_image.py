@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from memory_os.image_reader import read_host_image, reverify_image
-from memory_os.model_roles import ModelRoles, TRANSPORT
+from memory_os.model_roles import ModelError, ModelRoles, TRANSPORT
 
 PROMPT_PNG = b"\x89PNG\r\n\x1a\n"
 
@@ -37,7 +37,7 @@ def _png_facts(data):
 
 
 def _prompt_digests():
-    """Capture the two prompts through a stub role, so the observer compares digests, not text."""
+    """Capture the three prompts through a stub role, so the observer compares digests, not text."""
     class Stub:
         def __init__(self):
             self.seen = []
@@ -50,10 +50,13 @@ def _prompt_digests():
             return {"text": "", "claims": [], "credits": []}
 
     stub = Stub()
-    read = ModelRoles(page_role=stub).page_reader("0" * 64)
-    read(1, PROMPT_PNG, False)
-    read(1, PROMPT_PNG, True)
-    return {stub.seen[0]: "scan", stub.seen[1]: "mixed"}
+    read = ModelRoles(page_role=stub).page_reader("0" * 64, unit="picture")
+    for mode in ("scan", "mixed", "describe"):
+        try:
+            read(1, PROMPT_PNG, mode)
+        except ModelError:      # the stub's empty answer does not fit the describe schema; its request was seen
+            pass
+    return {stub.seen[0]: "scan", stub.seen[1]: "mixed", stub.seen[2]: "describe"}
 
 
 def install_observer(output):

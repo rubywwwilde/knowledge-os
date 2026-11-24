@@ -29,7 +29,10 @@ def _positions(text: str, block: bool) -> set[int]:
         # Also the first `#` of a run that ends its line (only spaces or tabs after it): a heading's closing run.
         if character == "#" and (index == 0 or text[index - 1].isspace()):
             following = text[index + 1] if index + 1 < len(text) else ""
-            rest = text[index + 1:].split("\n", 1)[0].lstrip("#").strip(" \t")
+            stop = index + 1
+            while stop < len(text) and text[stop] not in "\r\n":   # the rest of the line: it ends at LF or CR
+                stop += 1
+            rest = text[index + 1:stop].lstrip("#").strip(" \t")
             if (following and not following.isspace() and following != "#") or not rest:
                 marked.add(index)
         # The neighbours of a converter's stand-in U+FFFC: they could join a generated `[...]`.
@@ -42,13 +45,16 @@ def _positions(text: str, block: bool) -> set[int]:
                 and (text[index + 1].isalnum() or text[index + 1] == "-")):
             marked.add(index)
     if block:
-        start = 0
-        for line in text.split("\n"):
-            offset = start + len(line) - len(line.lstrip(" \t"))
-            found = _BLOCK_START.match(text, offset, start + len(line))
+        # A line starts at the text's start and after every LF and every CR (a CR LF pair then holds one more,
+        # empty, line between its two characters, which never starts with a marker).
+        starts = [0] + [index + 1 for index, character in enumerate(text) if character in "\r\n"]
+        for start in starts:
+            offset = start
+            while offset < len(text) and text[offset] in " \t":
+                offset += 1
+            found = _BLOCK_START.match(text, offset)
             if found:
                 marked.add(found.end() if found.group(2) else offset)  # a number stays, its `.` or `)` is escaped
-            start += len(line) + 1
     return marked
 
 
@@ -62,7 +68,7 @@ def _escape(text: str, block: bool, with_map: bool):
         if block and at_line_start and character in " \t":
             offsets.append(length)  # removed: no native line may start indented (that would be a code block)
             continue
-        at_line_start = character == "\n"
+        at_line_start = character in "\r\n"
         offsets.append(length)
         if index in marked:
             out.append("\\")

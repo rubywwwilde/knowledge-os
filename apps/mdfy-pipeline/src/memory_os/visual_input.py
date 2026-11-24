@@ -5,7 +5,6 @@ service process never imports Pillow; every decode runs in `visual_child.py`.
 """
 
 import hashlib
-import inspect
 import json
 import re
 import struct
@@ -17,8 +16,9 @@ from time import monotonic
 
 from .converters.pdf_text import (MAX_ADDITIONS, MAX_IMAGE_EDGE, MAX_PNG_BYTES, MAX_PIXELS, PdfReadError,
                                   _normalize, _visual_answer)
+from .language import LANGUAGES
 from .model_roles import PAGE_BUDGET_SECONDS, PAGE_CALLS, ModelError, ModelRoles
-from .visual_evidence import validate_visual_answer
+from .visual_evidence import picture_event, read_picture, validate_visual_answer
 from .visual_render import render_block
 from .visual_structure import check_structure, validate_structure_shape
 
@@ -28,7 +28,9 @@ NORMALIZE_SECONDS = 60
 MAX_DECODES = 16
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # Refusals of page_reader that happen before its own request counter.
-_UNCOUNTED = {"source_not_authorized", "page_not_authorized", "model_not_configured", "model_budget"}
+_UNCOUNTED = {"invalid_mode", "invalid_language", "source_not_authorized", "page_not_authorized",
+              "visual_unit_not_authorized", "model_not_configured", "model_budget"}
+MEMORY_EXIT_STATUS = 77       # a child the memory watchdog ended (visual_child.py)
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,7 @@ class PictureInfo:
     decoder_warnings: int = 0
     decoder_stderr_bytes: int = 0
     duration_ms: int = 0
+    memory_guard: str = "rlimit"
 
 
 @dataclass(frozen=True)
@@ -80,6 +83,7 @@ class NormalizedPicture:
     decoder_stderr_bytes: int = 0
     duration_ms: int = 0
     max_rss_bytes: int | None = None
+    memory_guard: str = "rlimit"
 
 
 @dataclass(frozen=True)
@@ -126,6 +130,8 @@ def _run_child(arguments, data, timeout):
         if done.returncode != 0 or type(header) is not dict:
             raise ValueError()
     except (struct.error, ValueError):
+        if done.returncode == MEMORY_EXIT_STATUS and not done.stdout:
+            return refusal("picture_limit", "MemoryLimit", "memory", stderr)   # ended by the memory watchdog
         return refusal("picture_malformed", "ChildFailed", stderr=stderr)
     header["_stderr"] = stderr
     header["_ms"] = int((monotonic() - started) * 1000)
@@ -133,8 +139,12 @@ def _run_child(arguments, data, timeout):
 
 
 def _failure(header, stage):
-    return PictureRefusal(header["reason"], header.get("error_class", ""), header.get("limit"), stage,
-                          sum(header.get("warnings", {}).values()), header["_stderr"], header["_ms"])
+    try:
+        return PictureRefusal(header["reason"], header.get("error_class", ""), header.get("limit"), stage,
+                              sum(header.get("warnings", {}).values()), header["_stderr"], header["_ms"])
+    except (KeyError, TypeError, AttributeError):
+        return PictureRefusal("picture_malformed", "ChildFailed", None, stage, 0, header.get("_stderr", 0),
+                              header.get("_ms", 0))
 
 
 def inspect_picture(data: bytes, declared_media_type: str | None = None) -> PictureInfo | PictureRefusal:
@@ -145,39 +155,56 @@ def inspect_picture(data: bytes, declared_media_type: str | None = None) -> Pict
     header, _, _ = answer
     if not header.get("ok"):
         return _failure(header, "inspect")
-    media_type = header["media_type"]
-    return PictureInfo(
-        header["decoder_format"], media_type, header["picture_format"],
-        tuple(PictureUnit(number, width, height) for number, (width, height) in enumerate(header["units"], 1)),
-        header["frames_ignored"], header["captured_at"], header["capture_invalid"],
-        header["exif_tags_dropped"],
-        None if declared_media_type is None else declared_media_type == media_type,
-        sum(header.get("warnings", {}).values()), header["_stderr"], header["_ms"])
+    try:
+        media_type = header["media_type"]
+        return PictureInfo(
+            header["decoder_format"], media_type, header["picture_format"],
+            tuple(PictureUnit(number, width, height) for number, (width, height) in enumerate(header["units"], 1)),
+            header["frames_ignored"], header["captured_at"], header["capture_invalid"],
+            header["exif_tags_dropped"],
+            None if declared_media_type is None else declared_media_type == media_type,
+            sum(header.get("warnings", {}).values()), header["_stderr"], header["_ms"],
+            header["memory_guard"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return PictureRefusal("picture_malformed", "ChildFailed", None, "inspect", 0, header["_stderr"], header["_ms"])
 
 
 def normalize_picture(data: bytes, declared_media_type: str | None = None, *, unit: int = 1,
-                      session: "VisualSession | None" = None,
-                      _report_rss: bool = False) -> NormalizedPicture | PictureRefusal:
-    """Decode one unit to a bounded 8-bit PNG without metadata."""
+                      session: "VisualSession | None" = None, _report_rss: bool = False,
+                      _child_options: tuple = ()) -> NormalizedPicture | PictureRefusal:
+    """Decode one unit to a bounded 8-bit PNG without metadata.
+
+    `_report_rss` and `_child_options` (the child's test-only `--memory-limit-mb=N` and `--allocate-mb=N`) are
+    for tests; the converter never passes them.
+    """
     if session is not None:
         if session.decodes >= MAX_DECODES:
             return PictureRefusal("model_budget", "DecodeBudget", stage="normalize")
         session.decodes += 1
-    answer = _run_child(["normalize", str(unit), *(["--rss"] if _report_rss else [])], data, NORMALIZE_SECONDS)
+    answer = _run_child(["normalize", str(unit), *(["--rss"] if _report_rss else []), *_child_options], data,
+                        NORMALIZE_SECONDS)
     if isinstance(answer, PictureRefusal):
         return PictureRefusal(answer.reason, answer.error_class, answer.limit, "normalize",
                               answer.decoder_warnings, answer.decoder_stderr_bytes, answer.duration_ms)
     header, png, _ = answer
     if not header.get("ok"):
         return _failure(header, "normalize")
-    return NormalizedPicture(png, "image/png", header["width"], header["height"], header["source_format"],
-                             header["steps"], header["mode"], unit, hashlib.sha256(data).hexdigest(),
-                             sum(header.get("warnings", {}).values()), header["_stderr"], header["_ms"],
-                             header.get("max_rss_bytes"))
+    try:
+        return NormalizedPicture(png, "image/png", header["width"], header["height"], header["source_format"],
+                                 header["steps"], header["mode"], unit, hashlib.sha256(data).hexdigest(),
+                                 sum(header.get("warnings", {}).values()), header["_stderr"], header["_ms"],
+                                 header.get("max_rss_bytes"), header["memory_guard"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return PictureRefusal("picture_malformed", "ChildFailed", None, "normalize", 0, header["_stderr"],
+                              header["_ms"])
 
 
 class VisualSession:
-    """One conversion's budget: at most 16 decodes and 16 requests in 600 seconds."""
+    """One conversion's budget: at most 16 decodes and 16 requests in 600 seconds.
+
+    It makes its reader once, with `roles.page_reader(digest, unit="picture")`, and keeps the refusals `admit`
+    makes, which `summarize` writes as one line per reason.
+    """
 
     def __init__(self, roles: ModelRoles | None, digest: str):
         self.roles = roles or ModelRoles()
@@ -186,43 +213,55 @@ class VisualSession:
         self.requests = 0
         self.additions = 0
         self.first_request = None
-        self._read = self.roles.page_reader(digest)
-        # The language code is forwarded only when the reader takes it (the shared language task adds it).
-        parameters = inspect.signature(self._read).parameters
-        # The describe request belongs to the shared reader; it is used only when the reader offers it.
-        self._describes = "use_transcription" in parameters
-        self.forwards_language = "language" in parameters or any(
-            item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values())
+        self._read = self.roles.page_reader(digest, unit="picture")
+        code = self.roles.visual_language
+        self._language_unknown = code is not None and code not in LANGUAGES   # checked once, when the session opens
         self._accepted: dict[tuple, VisualReading] = {}
+        self._refusals: list[tuple] = []     # (reason, ordinal, mode), in order of occurrence
 
-    def admit(self, unit: str, ordinal: int, mode: str, trace=None) -> VisualRefusal | None:
-        """Say before any decoding whether a reading can be requested."""
+    def admit(self, unit: str, ordinal: int, mode: str, *, decoded: bool = False) -> VisualRefusal | None:
+        """Say before any decoding whether a reading can be requested.
+
+        `decoded` says that the caller already holds a decoded picture (or its refusal) for `ordinal`. A refusal
+        is recorded for `summarize`; nothing is written to a trace here.
+        """
         roles = self.roles
         reason = None
         if roles.page_role is None:
             reason = "model_not_configured"
+        elif self._language_unknown:
+            reason = "invalid_language"
         elif roles.allowed_digest is not None and self.digest != roles.allowed_digest:
             reason = "source_not_authorized"
         elif roles.allowed_digest is not None and ordinal not in roles.allowed_pages:
             reason = "visual_unit_not_authorized"
         elif self.requests >= PAGE_CALLS or (
-                self.first_request is not None and monotonic() - self.first_request >= PAGE_BUDGET_SECONDS):
+                self.first_request is not None and monotonic() - self.first_request >= PAGE_BUDGET_SECONDS) or (
+                self.decodes >= MAX_DECODES and not decoded):
             reason = "model_budget"
         if reason is None:
             return None
-        if trace is not None and reason != "model_not_configured":
-            trace(8, "PAGE_MODEL_REFUSED", picture=ordinal, mode=mode, reason=reason, error_class="VisualRefusal")
+        self.record(reason, ordinal, mode)
         return VisualRefusal(reason, "VisualRefusal")
+
+    def record(self, reason: str, ordinal: int, mode: str) -> None:
+        """Count a reading refused before any request, for `summarize`."""
+        self._refusals.append((reason, ordinal, mode))
+
+    def summarize(self, event) -> None:
+        """Write one `PICTURE_READINGS_REFUSED` line per reason, in the order of first refusal."""
+        reasons: dict[str, list] = {}
+        for reason, ordinal, _ in self._refusals:
+            reasons.setdefault(reason, []).append(ordinal)
+        for reason, ordinals in reasons.items():
+            event(8, "PICTURE_READINGS_REFUSED", reason=reason, readings=len(ordinals), units=len(set(ordinals)),
+                  first_picture=min(ordinals))
 
     @staticmethod
     def _key(raw_digest, unit_number, mode, language, transcription):
         """The last element is the SHA-256 of the remembered scan text (trimmed, LF), or "" when absent."""
         text = (transcription or "").replace("\r\n", "\n").replace("\r", "\n").strip()
         return (raw_digest, unit_number, mode, language, hashlib.sha256(text.encode()).hexdigest() if text else "")
-
-    @property
-    def can_describe(self) -> bool:
-        return self._describes
 
     def reuse(self, data: bytes, unit_number: int, mode: str, ordinal: int, trace=None, *,
               language: str | None = None, transcription: str | None = None) -> VisualReading | None:
@@ -236,7 +275,7 @@ class VisualSession:
             facts = {"picture": ordinal, "mode": mode, "characters": len(earlier.text), "reused": 1}
             if earlier.kind:
                 facts["kind"] = earlier.kind
-            trace(9, "PAGE_MODEL_ACCEPTED", **facts)
+            picture_event(trace, "accepted", **facts)
         return replace(earlier, reused=True)
 
 
@@ -275,44 +314,24 @@ def read_visual(unit: str, ordinal: int, picture: NormalizedPicture, native_text
                 transcription: str | None = None, use_transcription: bool = True) -> VisualReading | VisualRefusal:
     """Perform one bounded reading of a normalized picture.
 
-    `native_text` is text of the source outside the picture, never the picture's own transcription.
+    `native_text` is text of the source outside the picture, never the picture's own transcription. The request
+    goes through the traced wrapper `visual_evidence.read_picture`, which writes every `PAGE_MODEL_*` line.
     """
-    refusal = session.admit(unit, ordinal, mode, trace)
+    refusal = session.admit(unit, ordinal, mode, decoded=True)
     if refusal is not None:
         return refusal
-
-    def refuse(reason, error):
-        if reason != "model_not_configured":
-            trace(8, "PAGE_MODEL_REFUSED", picture=ordinal, mode=mode, reason=reason,
-                  error_class=type(error).__name__)
-        return VisualRefusal(reason, type(error).__name__)
-
-    if mode == "describe" and not session.can_describe:
-        return refuse("model_describe_unavailable", ModelError())
     if picture.media_type != "image/png" or not _png_within_limits(picture.data):
-        return refuse("visual_image_limit", PdfReadError("visual_image_limit"))
-    # The trace names the code actually sent: none while the reader cannot take it.
-    sent = language if language is not None and (session.forwards_language or mode == "describe") else None
-    trace(8, "PAGE_MODEL_STARTED", picture=ordinal, mode=mode, language=sent or "none")
+        picture_event(trace, "refused", picture=ordinal, mode=mode, reason="visual_image_limit",
+                      error_class="PdfReadError")
+        return VisualRefusal("visual_image_limit", "PdfReadError")
     if session.first_request is None:
         session.first_request = monotonic()
-    counted = True
-    try:
-        try:
-            if mode == "describe":
-                # The reader remembers its own last scan answer for this ordinal; the caller can only withhold it.
-                reply = session._read(ordinal, picture.data, "describe", language=language,
-                                      use_transcription=use_transcription)
-            elif sent is not None:
-                reply = session._read(ordinal, picture.data, mode == "mixed", language=sent)
-            else:
-                reply = session._read(ordinal, picture.data, mode == "mixed")
-        except ModelError as error:
-            counted = error.args[0] not in _UNCOUNTED if error.args else True
-            raise
-        finally:
-            if counted:
-                session.requests += 1
+    answered = False
+
+    def accept(reply):
+        """The caller's checks of the answer: they raise ModelError or PdfReadError with the reason."""
+        nonlocal answered
+        answered = True
         if mode == "describe":
             try:
                 validate_structure_shape(reply)
@@ -321,44 +340,44 @@ def read_visual(unit: str, ordinal: int, picture: NormalizedPicture, native_text
             checked = check_structure(reply, transcription)
             if checked.abstained:
                 raise PdfReadError("model_abstained")
-            answer = render_block(checked)
-            if len(answer) + session.additions > MAX_ADDITIONS:
+            text = render_block(checked)
+            if len(text) + session.additions > MAX_ADDITIONS:
                 raise PdfReadError("model_output_limit")
-            evidence = {"claims": [], "credits": []}
-            dropped_claims = dropped_credits = 0
-        else:
-            try:
-                evidence = validate_visual_answer(reply, mixed=mode == "mixed", allow_ungrounded=True)
-            except ValueError:
-                raise PdfReadError("invalid_page_answer") from None
-            dropped_claims = len(reply["claims"]) - len(evidence["claims"])
-            dropped_credits = len(reply["credits"]) - len(evidence["credits"])
-            answer = _visual_answer(evidence.pop("text"), "")
-            if mode == "mixed" and native_text and _mostly_repeated(answer, native_text):
-                raise PdfReadError("native_text_repeated")
-            if len(answer) + session.additions > MAX_ADDITIONS:
-                raise PdfReadError("model_output_limit")
-    except (ModelError, PdfReadError) as error:
+            return VisualReading(text, [], [], structure=reply, kind=reply["kind"], fallback=checked.fallback,
+                                 drops=checked.drops, checked=checked)
+        try:
+            evidence = validate_visual_answer(reply, mixed=mode == "mixed", allow_ungrounded=True)
+        except ValueError:
+            raise PdfReadError("invalid_page_answer") from None
+        dropped_claims = len(reply["claims"]) - len(evidence["claims"])
+        dropped_credits = len(reply["credits"]) - len(evidence["credits"])
+        text = _visual_answer(evidence.pop("text"), "")
+        if mode == "mixed" and native_text and _mostly_repeated(text, native_text):
+            raise PdfReadError("native_text_repeated")
+        if len(text) + session.additions > MAX_ADDITIONS:
+            raise PdfReadError("model_output_limit")
+        return VisualReading(text, evidence["claims"], evidence["credits"], dropped_claims, dropped_credits)
+
+    try:
+        reading = read_picture(session._read, ordinal, picture.data, trace, mode=mode, accept=accept,
+                               language=language, use_transcription=use_transcription)
+    except ModelError as error:
         reason = error.args[0] if error.args else "model_error"
         if not isinstance(reason, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", reason):
             reason = "model_error"
-        if reason == "page_not_authorized":
-            reason = "visual_unit_not_authorized"
-        if not counted and session.first_request is not None and session.requests == 0:
-            session.first_request = None
-        return refuse(reason, error)
-    answer = answer.replace("\r\n", "\n").replace("\r", "\n")
-    session.additions += len(answer)
-    reading = VisualReading(answer, evidence["claims"], evidence["credits"], dropped_claims, dropped_credits)
-    facts = {"picture": ordinal, "mode": mode, "characters": len(answer), "reused": 0}
-    if mode == "describe":
-        reading = replace(reading, structure=reply, kind=reply["kind"], fallback=checked.fallback,
-                          drops=checked.drops, checked=checked)
-        facts["kind"] = reply["kind"]
+        # A request the reader refused before its own counter is not a request; every other outcome is one.
+        if not answered and reason in _UNCOUNTED:
+            if session.requests == 0:
+                session.first_request = None
+        else:
+            session.requests += 1
+        return VisualRefusal(reason, type(error.__cause__ or error).__name__)
+    session.requests += 1
+    session.additions += len(reading.text)
     session._accepted[session._key(picture.source_key, picture.unit, mode, language,
                                   transcription if use_transcription else None)] = reading
-    trace(9, "PAGE_MODEL_ACCEPTED", **facts)
     if mode != "describe":
         trace(9, "PAGE_EVIDENCE_VALIDATED", picture=ordinal, claims=len(reading.claims),
-              credits=len(reading.credits), dropped_claims=dropped_claims, dropped_credits=dropped_credits)
+              credits=len(reading.credits), dropped_claims=reading.dropped_claims,
+              dropped_credits=reading.dropped_credits)
     return reading

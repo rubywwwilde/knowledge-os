@@ -96,7 +96,15 @@ def reading(text, claims=()):
 
 
 def is_description(body):
-    return body["messages"][1]["content"][0]["text"].startswith("Describe only")
+    """A `describe` request: its prompt part is `DESCRIBE_PROMPT`, not the `scan` or `mixed` prompt."""
+    return body["messages"][1]["content"][0]["text"].startswith("Classify the picture")
+
+
+def described(prose="A scene.", kind="scene", **fields):
+    """A `describe` answer in the closed schema, as the stub's reply."""
+    answer = {"kind": kind, "summary": "", "prose": prose, "nodes": [], "edges": [], "callouts": [],
+              "chart": {"unit": "", "categories": [], "series": []}, **fields}
+    return json.dumps(answer), 200
 
 
 @pytest.fixture

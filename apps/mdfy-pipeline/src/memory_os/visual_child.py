@@ -11,9 +11,12 @@ module path.
 import io
 import json
 import math
+import os
 import re
 import struct
 import sys
+import threading
+import time
 import warnings
 from collections import Counter
 from datetime import datetime
@@ -34,6 +37,9 @@ EXIF_POINTERS = {0x8769, 0x8825, 0xA005}
 # Tags that describe how a TIFF page is stored. They are not metadata about the subject.
 TIFF_STRUCTURE = {254, 255, 256, 257, 258, 259, 262, 263, 266, 273, 274, 277, 278, 279, 280, 281, 282, 283,
                   284, 286, 287, 296, 320, 322, 323, 324, 325, 338, 339, 340, 341, 530, 531, 532}
+MEMORY_LIMIT_BYTES = 4 << 30       # what one decoder child may hold (SPEC-014, "The child's memory limit")
+MEMORY_EXIT_STATUS = 77            # the status of a child the watchdog ended
+WATCHDOG_SECONDS = 0.02
 READ_IFD0 = {0x0112}
 READ_EXIF = {0x9003, 0x9004, 0x9011, 0x9012}
 
@@ -44,6 +50,35 @@ class Refuse(Exception):
         self.reason = reason
         self.error_class = error_class
         self.limit = limit
+
+
+def _peak_bytes():
+    import resource
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak if sys.platform == "darwin" else peak * 1024
+
+
+def guard_memory(limit):
+    """Hold the child to `limit` bytes before anything heavy is imported. Returns `rlimit` or `watchdog`.
+
+    Where the OS accepts RLIMIT_AS (Linux), a failed allocation raises MemoryError. Where it refuses it (macOS),
+    a daemon thread reads the child's own peak resident size every 20 ms and ends the process above the limit.
+    """
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        return "rlimit"
+    except (ImportError, ValueError, OSError):
+        pass
+
+    def watch():
+        while True:
+            time.sleep(WATCHDOG_SECONDS)
+            if _peak_bytes() > limit:
+                os._exit(MEMORY_EXIT_STATUS)
+
+    threading.Thread(target=watch, daemon=True).start()
+    return "watchdog"
 
 
 def _open(data):
@@ -305,14 +340,25 @@ def normalize(data, unit):
     return header, png
 
 
-def main(argv):
+def _option(argv, name):
+    for item in argv:
+        if item.startswith(name + "="):
+            return int(item.split("=", 1)[1])
+    return None
+
+
+def main(argv, guard="rlimit"):
     command = argv[1]
     unit = int(argv[2]) if command == "normalize" else 0
     report = "--rss" in argv
+    allocate = _option(argv, "--allocate-mb")    # test-only: hold this many MB, touched, before decoding
     data = sys.stdin.buffer.read()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         try:
+            held = []
+            for _ in range(0, allocate or 0, 64):
+                held.append(bytearray(b"\x01") * (min(64, allocate - 64 * len(held)) << 20))
             header, payload = inspect(data) if command == "inspect" else normalize(data, unit)
         except Refuse as refusal:
             header, payload = {"ok": False, "reason": refusal.reason,
@@ -324,10 +370,9 @@ def main(argv):
             header, payload = {"ok": False, "reason": "picture_malformed",
                                "error_class": type(error).__name__, "limit": None}, b""
     header["warnings"] = dict(Counter(item.category.__name__ for item in caught))
+    header["memory_guard"] = guard
     if report:
-        import resource
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        header["max_rss_bytes"] = peak if sys.platform == "darwin" else peak * 1024
+        header["max_rss_bytes"] = _peak_bytes()
     encoded = json.dumps(header).encode()
     sys.stdout.buffer.write(struct.pack(">I", len(encoded)) + encoded + payload)
     sys.stdout.buffer.flush()
@@ -335,7 +380,10 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    # HEIC decoding is registered here; the service process never imports Pillow.
+    limit = _option(sys.argv, "--memory-limit-mb")
+    # The limit is set before Pillow is imported; HEIC decoding is registered here, and the service process
+    # never imports Pillow.
+    guard = guard_memory(MEMORY_LIMIT_BYTES if limit is None else limit << 20)
     import pillow_heif
     pillow_heif.register_heif_opener()
-    raise SystemExit(main(sys.argv))
+    raise SystemExit(main(sys.argv, guard))

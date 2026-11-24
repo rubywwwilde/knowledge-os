@@ -8,7 +8,8 @@ import pytest
 import trace_support
 from memory_os.converters.image import convert_picture, reverify_note
 from memory_os.model_roles import ModelRoles, Role
-from memory_os.visual_input import NormalizedPicture, VisualRefusal, normalize_picture, open_visual_session, read_visual
+from memory_os.visual_evidence import normalize_describe_answer
+from memory_os.visual_input import NormalizedPicture, normalize_picture, open_visual_session, read_visual
 from memory_os.visual_render import callout_rows, render_block, render_flowchart, validate_flowchart
 from memory_os.visual_structure import (build_form, check_structure, merge_legend, occurs, transcription_forms,
                                         validate_structure_shape)
@@ -238,18 +239,26 @@ def test_no_block_removes_nothing_and_counts_every_row():
 # ---- the whole conversion, with a reader that remembers the scan text ---------------------------------
 
 def reader_factory(scan, describe, recorded):
-    def factory(self, digest):
+    """A stand-in for `ModelRoles.page_reader` that keeps the contract: `unit`, string modes, both keywords."""
+    def factory(self, digest, *, unit="page"):
         memory = {}
 
         def read(ordinal, png, mode, *, language=None, use_transcription=True):
+            assert type(mode) is str and mode in ("scan", "mixed", "describe"), mode
             if mode == "describe":
                 recorded.append({"ordinal": ordinal, "language": language, "scan": memory.get(ordinal),
                                  "use": use_transcription})
-                return describe(ordinal) if callable(describe) else describe
+                return normalize_describe_answer(describe(ordinal) if callable(describe) else describe)
             result = scan(ordinal) if callable(scan) else scan
-            if not mode:
+            if mode == "scan":
                 memory[ordinal] = result["text"].strip()
             return result
+
+        def transcription_digest(ordinal, use_transcription=True):
+            own = memory.get(ordinal, "") if use_transcription is True else ""
+            return hashlib.sha256(own.encode()).hexdigest() if own else ""
+
+        read.default_language, read.transcription_digest = None, transcription_digest
         return read
     return factory
 
@@ -391,30 +400,31 @@ def test_the_same_reading_twice_in_one_session_is_reused(pictures, monkeypatch):
     first = read_visual("picture", 1, picture, "", session, trace, mode="describe", transcription="Вал\nВтулка")
     again = session.reuse(raw, 1, "describe", 5, trace, transcription="Вал\nВтулка")
     assert again.reused and again.text == first.text and len(recorded) == 1 and session.requests == 2
-    assert log[-1] == ("PAGE_MODEL_ACCEPTED", {"picture": 5, "mode": "describe", "characters": len(first.text),
-                                                "reused": 1, "kind": "scene"})
+    assert log[-1] == ("PAGE_MODEL_ACCEPTED", {"function": "read_picture", "picture": 5, "mode": "describe",
+                                                "characters": len(first.text), "reused": 1, "kind": "scene"})
     assert session.reuse(raw, 1, "describe", 5, trace, transcription="другое") is None
     assert session.reuse(raw, 1, "describe", 5, trace, language="ru", transcription="Вал\nВтулка") is None
 
 
-def test_a_reader_without_the_describe_capability_keeps_mixed(pictures, monkeypatch):
+def test_the_session_makes_its_reader_once_for_pictures_and_reads_in_string_modes(pictures, monkeypatch):
     raw = (pictures[0] / "still.png").read_bytes()
-    modes = []
+    made, modes = [], []
+    factory = reader_factory(scan_answer("Words"), answer("scene", prose="x"), [])
 
-    def old(self, digest):
-        def read(page_number, png, mixed):
-            modes.append("mixed" if mixed else "scan")
-            return {"text": "Words", "claims": [], "credits": []}
-        return read
-    monkeypatch.setattr(ModelRoles, "page_reader", old)
+    def spy(self, digest, *, unit="page"):
+        made.append(unit)
+        read = factory(self, digest, unit=unit)
+
+        def traced(ordinal, png, mode, **keywords):
+            modes.append((mode, sorted(keywords)))
+            return read(ordinal, png, mode, **keywords)
+        traced.default_language, traced.transcription_digest = read.default_language, read.transcription_digest
+        return traced
+    monkeypatch.setattr(ModelRoles, "page_reader", spy)
     roles = ModelRoles(page_role=Role("m", "http://127.0.0.1:1/v1", ""))
     result = convert_picture(raw, hashlib.sha256(raw).hexdigest(), roles, lambda *a, **k: None)
-    assert modes == ["scan", "mixed"] and result.pictures["structured"] == 0
-    assert result.pictures["readings"][0]["kind"] == "none"
-    session = open_visual_session(roles, "0" * 64)
-    refusal = read_visual("picture", 1, normalize_picture(raw, None, session=session), "", session,
-                          lambda *a, **k: None, mode="describe")
-    assert refusal == VisualRefusal("model_describe_unavailable", "ModelError")
+    assert made == ["picture"] and result.pictures["requests"] == 2
+    assert modes == [("scan", ["language", "use_transcription"]), ("describe", ["language", "use_transcription"])]
 
 
 def test_a_filler_only_line_elsewhere_is_source_text():
