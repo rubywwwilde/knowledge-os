@@ -1,0 +1,28 @@
+[IMP:7][read_host_docx][STARTED] operation_id=OP sha256=-
+[IMP:9][read_host_docx][VALIDATED] operation_id=OP sha256=SHA
+[IMP:8][read_host_docx][SOURCE_OPENED] operation_id=OP sha256=SHA size_bytes=6752
+[IMP:8][read_host_docx][SOURCE_READ] operation_id=OP sha256=SHA bytes_read=6752
+[IMP:9][read_host_docx][IDENTITY_VERIFIED] operation_id=OP sha256=SHA
+[IMP:9][read_host_docx][ROUTE_SELECTED] operation_id=OP sha256=SHA kind=docx
+[IMP:9][read_host_docx][ARCHIVE_CHECKED] operation_id=OP sha256=SHA entries=15 uncompressed_bytes=15585
+[IMP:9][read_host_docx][PACKAGE_INSPECTED] operation_id=OP sha256=SHA
+[IMP:9][read_host_docx][XML_GUARDED] operation_id=OP sha256=SHA parts=14 xml_bytes=15545 max_depth=16
+[IMP:9][read_host_docx][CENSUS_COUNTED] operation_id=OP sha256=SHA pictures_remote=0 pictures_missing=0 comments_omitted=1 tracked_insertions=1 tracked_deletions=1 header_footer_parts_omitted=1 hidden_runs=1 embedded_objects_omitted=0 alt_chunks_omitted=1 charts_omitted=1 diagrams_omitted=0 equations_omitted=1 numbered_paragraphs=5 external_relationships=3
+[IMP:9][read_host_docx][FIELDS_UNWRAPPED] operation_id=OP sha256=SHA fields=1
+[IMP:9][read_host_docx][NATIVE_LAYER_RENDERED] operation_id=OP sha256=SHA blocks=26 body_bytes=967 warnings=2 pictures=0 placements=0
+[IMP:8][read_host_docx][PICTURE_FOUND] operation_id=OP sha256=SHA picture=1 media_type=image/png bytes=312 placements=2
+[IMP:9][read_host_docx][PICTURE_NORMALIZED] operation_id=OP sha256=SHA picture=1 width=640 height=400 bytes_count=9000 steps=0 mode=RGB
+[IMP:8][read_host_docx][PAGE_MODEL_STARTED] operation_id=OP sha256=SHA picture=1 mode=mixed language=none
+[IMP:9][read_host_docx][PAGE_MODEL_ACCEPTED] operation_id=OP sha256=SHA picture=1 mode=mixed characters=44 reused=0
+[IMP:8][read_host_docx][PAGE_MODEL_REFUSED] operation_id=OP sha256=SHA picture=1 mode=mixed reason=model_unreachable error_class=ModelError
+[IMP:9][read_host_docx][PAGE_EVIDENCE_VALIDATED] operation_id=OP sha256=SHA picture=1 claims=0 credits=0 dropped_claims=0 dropped_credits=0
+[IMP:9][read_host_docx][PICTURE_UNREAD] operation_id=OP sha256=SHA picture=1 reason=model_not_configured
+[IMP:9][read_host_docx][PICTURE_PLACED] operation_id=OP sha256=SHA picture=1 start_byte=40 end_byte=120
+[IMP:9][read_host_docx][NOTE_RENDERED] operation_id=OP sha256=SHA markdown_bytes=1831 spans=1 pictures_read=0 pictures_unread=0
+[IMP:9][read_host_docx][SOURCE_CONFIRMED] operation_id=OP sha256=SHA
+[IMP:9][read_host_docx][FINISHED] operation_id=OP sha256=SHA outcome=success duration_ms=15
+[IMP:10][read_host_docx][FAILED] operation_id=OP sha256=SHA stage=render reason=docx_malformed error_class=KeyError check=reader
+[IMP:10][read_host_docx][FAILED] operation_id=OP sha256=SHA stage=inspect reason=not_docx error_class=DocxRefusal
+[IMP:7][read_host_docx][FINISHED] operation_id=OP sha256=SHA outcome=failed reason=not_docx duration_ms=1
+[IMP:9][reverify_docx][READINGS_REPLACED] operation_id=OP sha256=SHA readings=3
+[IMP:9][reverify_docx][REVERIFIED] operation_id=OP sha256=SHA

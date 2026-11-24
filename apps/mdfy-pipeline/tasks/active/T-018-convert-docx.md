@@ -21,6 +21,7 @@ Stage A1, now, as new files only (AC-3 runs 1, 3, 4; AC-7 local runs):
 - [x] AC-1
 - [x] AC-5
 - [x] AC-6
+- [x] AC-12 (added 2026-11-24 with the shared escaping; accepted the same day by a Verifier, Opus)
 
 Stage A1 and A2 together (A2 once the images core of T-017 is beside the DOCX code):
 

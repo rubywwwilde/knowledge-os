@@ -4,7 +4,7 @@ title: Read a DOCX into source-linked Markdown with its pictures read by the pag
 roadmap: R-06
 status: ready
 created: 2026-11-23
-updated: 2026-11-23
+updated: 2026-11-24
 ---
 
 ## What we build
@@ -12,7 +12,7 @@ updated: 2026-11-23
 A Word document (`.docx`) placed in a watched folder becomes one Markdown note: the document's text in reading order as Markdown, each embedded picture read by the page model and placed beside the text, a header that counts what the body leaves out, and, with a text role, the Brief, Contents and Outcomes of the compact note in the version the shared writer writes ([SPEC-009](SPEC-009-compact-source-linked-markdown.md) defines version 3). *Clarified 2026-11-23:* "v3" in this specification means that shared compact-note version, whichever number the shared writer writes; DOCX pins none. It is a format under [SPEC-013](SPEC-013-one-registration-per-format.md). The library choice and its measurements are in [DEC-015](../decisions/DEC-015-docx-read-by-mammoth-rendered-by-the-module.md). Comments, headers and footers stay out of the body and are counted, no author name is stored, and tracked changes show as accepted text, as the owner answered in [Q-022](../../OWNER.md). The code was read as it stood on 2026-11-23; lines not cited were not checked.
 
 **Stages.** SPEC-013's slices are not built, so:
-- **Stage A1, now:** the converter core as new files only, driven directly by `scenarios/read_host_docx.py ABSOLUTE_PATH EXPECTED_SHA256 [--reverify SAVED_JSON]`. Standard output is one JSON object (`operation_id`, `sha256`, `outcome` `done`/`unsupported`/`failed`, `reason`, `markdown`, `counts`, `pictures`, `spans`, `provenance`); the trace goes to standard error; a failure exits 1. Fictional fixtures. Pictures go through a stub of SPEC-014's picture input that refuses every reading with `model_not_configured`. Accepted by AC-1, AC-3 (first, third and fourth runs), AC-5, AC-6 and AC-7 (local runs).
+- **Stage A1, now:** the converter core as new files only, driven directly by `scenarios/read_host_docx.py ABSOLUTE_PATH EXPECTED_SHA256 [--reverify SAVED_JSON]`. Standard output is one JSON object (`operation_id`, `sha256`, `outcome` `done`/`unsupported`/`failed`, `reason`, `markdown`, `counts`, `pictures`, `spans`, `provenance`); the trace goes to standard error; a failure exits 1. Fictional fixtures. Pictures go through a stub of SPEC-014's picture input that refuses every reading with `model_not_configured`. Accepted by AC-1, AC-3 (first, third and fourth runs), AC-5, AC-6, AC-7 (local runs) and AC-12.
 - **Stage A2, once SPEC-014's `visual_input.py` and its decoder dependency are available to the DOCX code:** real page-model readings. Accepted by AC-2, AC-3 (second run), AC-4 and AC-7 (reading runs).
 - **Stage B, after SPEC-013 slices 2–4 (and 5 if the host maintainer agrees), as SPEC-013's `ready` text states them** (*clarified 2026-11-23*; this replaces the two amendments first recorded here): (a) the shared `fragments` writer and offline reader accept any registered kind's spans, and shared packaging writes `eligible_runs: [[start_byte, end_byte], …]` into every non-text compact note's header from the verified spans; the shared offline reader uses that key for any kind; (b) the record fields `unsupported` (the reasons recorded as `unsupported` rather than `failed`) and `summary` (the conversion summary in `stages.convert`). DOCX changes none of the shared files. AC-8 to AC-11 are accepted only after those slices are built.
 
@@ -28,7 +28,7 @@ A Word document (`.docx`) placed in a watched folder becomes one Markdown note: 
 | `inspect` | the admission rules below, on the verified bytes |
 | `promote` | none |
 | `lane` | `document` (50 MiB source, hashed at submit) |
-| `converter` | `mammoth 1.13.0; mdfy-docx 1` — the library version from its installed metadata and the renderer version, raised on any change to the rendering rules |
+| `converter` | `mammoth 1.13.0; mdfy-docx 2` — the library version from its installed metadata and the renderer version, raised on any change to the rendering rules (*amended 2026-11-24:* 2 since the move to the shared escaping; see "Escaping") |
 | `binding`, mismatch reason | `rederive`, `docx_note_invalid` |
 | `span_keys` | none |
 | `adapter` | `fragments` |
@@ -73,15 +73,109 @@ The module renders that HTML to the body. The target renderer is Obsidian, which
 - Blocks are separated by one empty line; the body ends with exactly one LF; there is no CR.
 - A heading is `#` repeated by its level, one space and its inline text. A paragraph is its inline text. A line break inside a paragraph is `\` and LF. A tab becomes one space; white space at the start and end of a line is dropped.
 - Inline: bold `**…**`, italic `*…*`; white space at the edges of a bold or italic run is moved outside its markers, and an empty run is dropped. When a run's last character is punctuation and the next character is a letter or digit, or its first character is punctuation and the previous character is a letter or digit, its markers are dropped and its text is kept plain, because CommonMark would not close them ("**Note:**text"). Other formatting is dropped. A link with an `http`, `https` or `mailto` target is `[text](target)` with space, `<`, `>`, `(` and `)` percent-encoded; any other target (an internal bookmark, `file:`) leaves the text only. A link whose text contains a picture is reduced to its text, and the placement follows it. Links are never opened.
-- Authored text renders literally: ASCII `\` `` ` `` `*` `_` `[` `]` `<` `>` `|` `~` `&` `$` `#` are backslash-escaped everywhere; `=` and `%` are escaped when the next character is the same; a line-initial `+`, `-`, `=` or a number followed by `.` or `)` is escaped. Authored text therefore never forms HTML, an entity, a comment, a compact-note marker, a tag, a highlight, a formula or an Obsidian comment.
+- Authored text is escaped with the module's shared escaping, one rendered line at a time, as "Escaping" below states (*amended 2026-11-24*; this replaces the renderer's own escaping rule). Authored text therefore never forms HTML, an entity, a comment, a compact-note marker, a tag, a block id, a highlight, a formula or an Obsidian comment.
 - Lists: `- ` for bullets, `1. `, `2. `, … for numbers, counted from 1 in each list; a nested list and a continuation paragraph are indented by the width of the parent marker; single-paragraph items are tight. A list item with no text of its own (mammoth wraps a deeper level this way) gets no marker; its nested list is written at the item's own indentation.
 - **Numbering is a stated limit.** Mammoth gives only "ordered or not" and the level, not the label Word shows. So a numbered heading loses its number ("4." disappears), clause labels such as "4.1" and "4.2" are written as `1.` and `2.`, and a paragraph that interrupts a list restarts the next item at `1.`. The census counts the paragraphs this concerns (`numbered_paragraphs`), and AC-1 tests the exact output.
-- Tables become GitHub pipe tables: the column count is the widest row counted with its column spans; a merged cell's text is in its first slot and the slots it covers are empty; the first row is the header row; a cell's paragraphs are joined by `<br>`, list items in a cell start with `• `, and a nested table is flattened row by row the same way.
+- Tables become GitHub pipe tables: the column count is the widest row counted with its column spans; a merged cell's text is in its first slot and the slots it covers are empty; the first row is the header row; a cell's paragraphs are joined by `<br>`, list items in a cell start with `• `, and a nested table is flattened row by row the same way. Cell text gets `escape_inline`, which escapes `|` and `\` (*amended 2026-11-24*).
 - Footnotes are `[^N]` and endnotes `[^eN]` in order of first reference; their definitions follow the last block, footnotes first, a later paragraph of one note indented by four spaces.
-- A picture placement is `[Picture N]`, or `[Picture N: ALT]` with the alt text's white space collapsed, cut at 500 characters, then escaped. `N` numbers the distinct pictures (by SHA-256 of the part bytes) in order of first placement. *Amended after real files, 2026-11-23:* the first real-file run showed that alt text Word generates automatically fills placement lines and repeats the model reading. The published Open Specifications define no marker for generated alt text on `wp:docPr` or in its extensions. Searched on 2026-11-23: the DrawingML extension schemas of MS-ODRAWXML, including the 2010 `a14` and the 2017 `adec` decorative schema; no Word-saved sample was available to inspect. So the alt text stays as it is, and the converter matches no language-specific string. This is no loss for the text role, because placements are not eligible. If Word is found to write such a marker, dropping marked alt text and counting it as `alt_text_generated` is a one-rule change to this specification. A remote-linked or missing picture has no placement; it is counted.
+- A picture placement is `[Picture N]`, or `[Picture N: ALT]` with the alt text's white space collapsed, cut at 500 characters, then escaped with `escape_inline` (*amended 2026-11-24*). `N` numbers the distinct pictures (by SHA-256 of the part bytes) in order of first placement. *Amended after real files, 2026-11-23:* the first real-file run showed that alt text Word generates automatically fills placement lines and repeats the model reading. The published Open Specifications define no marker for generated alt text on `wp:docPr` or in its extensions. Searched on 2026-11-23: the DrawingML extension schemas of MS-ODRAWXML, including the 2010 `a14` and the 2017 `adec` decorative schema; no Word-saved sample was available to inspect. So the alt text stays as it is, and the converter matches no language-specific string. This is no loss for the text role, because placements are not eligible. If Word is found to write such a marker, dropping marked alt text and counting it as `alt_text_generated` is a one-rule change to this specification. A remote-linked or missing picture has no placement; it is counted.
 - Logical character order is kept; right-to-left marks (`w:bidi`, `w:rtl`) are dropped, as mammoth drops them.
 
 This rendering with no model is the **native layer**. It is deterministic for the same bytes and the locked versions of mammoth, the renderer and PyYAML.
+
+### Escaping
+
+*Amended 2026-11-24, at the owner's word to move DOCX onto the shared escaping.* Authored text, and the picture readings placed in the note (see "Pictures"), are escaped with the module's shared `memory_os/markdown_escape.py` (`escape_inline`, `escape_block`). PPTX native text, XLSX and CSV cell and text values, and the page model's readings in image notes already go through it. Its rules are stated in [SPEC-014](SPEC-014-standalone-pictures-and-scans.md): "Amended 2026-11-23: model text is placed inert", and "Amended 2026-11-24: two more shared rules", which this amendment adds. SPEC-016 states the same rule for PPTX. Its behaviour is pinned by `tests/test_markdown_escape.py`. DOCX defines no escaping of its own: the renderer's own escape function is removed. So DOCX, PPTX, the spreadsheets and the picture readings escape the same text to the same bytes.
+
+**The unit is one rendered line.** Escaping runs after mammoth's runs are flattened, white space is normalized (a tab and a line break inside a run become a space) and the white space at the edges of the line is dropped. It runs before any generated text is added. A rendered line is:
+- a paragraph line between hard breaks;
+- a heading line, before heading lines are joined by a space;
+- a line of a list item's paragraph;
+- a line of a footnote or endnote definition;
+- a cell line between `<br>`.
+
+The line's **source** is the text of its runs in order: plain, bold and italic alike, with white space moved outside emphasis markers included.
+- **Stand-ins.** A **generated item** stands in the source as one U+FFFC OBJECT REPLACEMENT CHARACTER. Generated items are a picture placement, a footnote or endnote reference, and a link written as `[text](target)`.
+- **Text-only links.** A link reduced to its text (a target other than `http`, `https` or `mailto`, or a link around a picture) is not a generated item. Its runs are part of the line like any others.
+- **Escaping and cutting.** The source is escaped once, with `with_map=True`. A run whose source range is `[a, b)` renders as `escaped[map[a]:map[b]]`.
+- **Dropping stand-ins.** Each stand-in is dropped by its position, the offset where the renderer put it, and the generated item is written there. Nothing searches for U+FFFC. So a U+FFFC that the author typed stays text: it is a run character like any other, written as it is.
+
+Context therefore crosses runs. For example, a paragraph starting with a plain `1`, then a bold `.` (its markers drop, "Inline" above) and ` x` renders as `1\. x`. The rule before this amendment judged line-start numbers within one run, so it wrote `1. x`, an ordered-list marker.
+
+U+FFFC is neither white space nor escaped, so a `#`, `^`, `%` or `=` right after a generated item is judged as following text. That matches the note as it renders (`]#tag`, `)%`). The shared rules added on 2026-11-24 (SPEC-014) also escape:
+- the characters that would join a generated `[…]` to the author's text: `!` and `^` right before a stand-in;
+- `(` and `:` right after one.
+
+So `x!` before a link does not make an image (`x\![l](…)`). `x ^` before a placement does not make an Obsidian inline note (`x \^[Picture 1]`). `(http://example.invalid)` after a placement does not make a link (`[Picture 1]\(http://example.invalid)`). `: http://example.invalid` after a placement or a footnote reference at a line start does not make a link or footnote definition. An author-typed U+FFFC gets the same backslashes beside it, which only adds a backslash.
+
+| Place | Function |
+|---|---|
+| Paragraph lines, including text-box paragraphs and field results | `escape_block` |
+| Heading lines | `escape_block` |
+| List item paragraphs, first and continuation, at every level | `escape_block` |
+| Footnote and endnote definition lines | `escape_block` |
+| Table cell lines, including cell list items and flattened nested tables | `escape_inline` |
+| Link text | `escape_inline` over the link's own runs, cut per run the same way |
+| Picture alt text | `escape_inline`, after collapsing and the 500-character cut |
+| A picture reading | `escape_block` over the whole answer, after trimming and folding CR to LF ("Pictures") |
+
+Why each function:
+- **Block:** a paragraph line, a list item's text and a definition's text can each start a block. A heading text that is only `#` would otherwise make `# #`, an empty heading.
+- **Inline in cells:** a GitHub table cell holds inline content only, so line-start markers there are plain text. Both functions escape `|`.
+- **Inline for links and alt text:** they never start a line, because `[` precedes them.
+
+**Generated text is never escaped** and never passed to the escaper:
+- heading `#`s and their space;
+- list markers, and the indentation of nested lists and continuation paragraphs;
+- the four-space indentation of later definition paragraphs;
+- `\` and LF hard breaks, `<br>`, `• `;
+- table pipes and the delimiter row;
+- emphasis markers;
+- link brackets and the percent-encoded target;
+- the labels `[^N]`, `[^eN]` and `[^N]:`;
+- a placement's brackets and `Picture N`;
+- a reading block's two code-written lines, `**Picture N · model reading**` and `**End of picture N**` (the reading between them is escaped, as the table says).
+
+**List indentation.** Indentation is added after escaping, so `escape_block`'s removal of leading spaces and tabs never touches it. On a line source the removal finds nothing: the source starts with a stand-in or a character other than white space, because DOCX drops a line's leading white space first.
+
+**What changes in the bytes,** compared with renderer version 1:
+- `>` is escaped only at a line start (block), no longer mid-line. Mid-line, CommonMark reads it as text, and `<` stays escaped everywhere.
+- `#` is escaped:
+  - at a line start (block);
+  - where it would open an Obsidian tag: at the start of the text or after white space, and followed by a character other than white space or `#`;
+  - the first `#` of a run of `#` that starts the text or follows white space and ends the line, apart from trailing spaces or tabs (shared rule of 2026-11-24). This is the run CommonMark would take as a heading's closing sequence. `Plan #` renders as `Plan \#`, and as a heading it keeps its `#`.
+
+  `a#b`, a mid-line `# x` and a mid-line `## y` stay unescaped.
+- `!` and `^` right before a generated item, and `(` and `:` right after one, are newly escaped (shared rule of 2026-11-24, above).
+- `^` is newly escaped where it would open an Obsidian block id: at the start of the text or after white space, followed by a letter, a digit or `-` (`^id`, `a ^b-1`). `2^3` stays.
+- `%` and `=`: every character of a run of two or more is escaped (`%%c%%` gives `\%\%c\%\%`). Version 1 escaped all but the last. A single `%` or `=` stays, so `50%` is unchanged.
+- A leading number counts as a list marker only up to nine digits, CommonMark's limit. So `1234567890.` keeps its `.` unescaped.
+- Context crosses runs within the line, in both directions (above).
+- Before a `#` or `^`, the shared rules count any Unicode white space as white space. So a `#tag` after a no-break space is escaped too, which only adds a backslash. Elsewhere this specification's "white space" still means the four ASCII characters.
+- Unchanged: `` \ ` * _ [ ] < | ~ & $ `` everywhere, and at a line start `-`, `+`, `=` and a leading number's `.` or `)`.
+
+**Why the result stays inert.** `tests/test_markdown_escape.py` escapes each hostile string with either function, alone, mid-line and after a line, and checks four things:
+- markdown-it (CommonMark with tables) parses the result to no HTML, fence, code block, quote, rule, heading, list, link, image, emphasis, strikethrough or code span;
+- the Obsidian comment, highlight, tag and block-id markers do not form;
+- unescaping gives back the source;
+- the map places every source character.
+
+With the rules of 2026-11-24 it also checks a heading's closing run and the neighbours of a stand-in, using the cases SPEC-014 lists. AC-12 checks the same on the rendered DOCX note.
+
+**Two gaps closed in the shared module.** Two gaps found in the shared rules are closed there, in `markdown_escape.py`, by SPEC-014's "Amended 2026-11-24: two more shared rules". DOCX adds no rule of its own.
+- **A heading's trailing `#` was lost.** With markdown-it, `# Plan #` gave the heading text `Plan`. Version 1 kept the `#`, because it escaped every `#`.
+- **Text next to a generated item could join it.** Measured with markdown-it on the shared rules before the fix:
+  - `x![l](https://e.invalid)` parsed as an image;
+  - `[Picture 1](http://example.invalid)` parsed as a link;
+  - `[Picture 1]: http://example.invalid` parsed as a link reference definition.
+
+**What this means for the note** (as SPEC-014 and SPEC-016 state for the shared escaping):
+- **Ranges refer to the escaped body.** Spans, `picture_readings`, placement ranges and every evidence range that description writes all refer to the escaped body as published. That includes the escaped readings. The text model's eligible stream is that escaped text, and so is the native text sent beside a picture. A quote that drops a backslash does not match and is omitted, as before. DOCX publishes no source offsets (`span_keys` none), so the offset map only cuts runs and is not stored.
+- **Eligibility is unchanged.** Escaping a placement's alt text changes the placement's bytes, not its eligibility.
+- **Unescaping.** A consumer removes each backslash that precedes an ASCII punctuation character, left to right. That gives back a line's source text with the generated text removed. The source is taken after DOCX's own white-space rules: tabs as spaces, line edges dropped, alt text collapsed and cut.
+- **Criteria.** A criterion that says a fixture value appears in the note compares it with the unescaped note text. AC-1's expected body is written by hand for renderer version 2.
+
+**Identity.** The renderer version rises to 2, so `converter` reads `mammoth 1.13.0; mdfy-docx 2`. A note written by version 1 fails re-derivation with `docx_note_invalid` (check `converter`). Description then refuses it and the base note stays, until `again` converts the source anew. Such notes come only from stage-A runs, because the host does not register DOCX before Stage B.
 
 ### Pictures
 
@@ -105,7 +199,13 @@ READING
 **End of picture N**
 ```
 
-`READING` is the answer as returned (trimmed, CR folded to LF), as PDF places its visual answers. Later placements of the same picture get no block.
+`READING` is the answer as returned, trimmed and with CR folded to LF, then escaped with `escape_block` (*amended 2026-11-24*, renderer version 2). This is how SPEC-014 ("model text is placed inert") requires every converter to place model text.
+- `escape_block` works line by line. It removes each line's leading spaces and tabs and escapes line-start markers, so a reading that holds `<!-- x`, `# h` or `**End of picture 1**` stays text inside its block.
+- The stored answer, `provenance.visual_answers`, stays as returned: unescaped, trimmed, without CR.
+- `picture_readings` and the spans cover the escaped bytes.
+- `reverify` escapes the saved answers again when it re-places them, and must reproduce the body.
+
+Later placements of the same picture get no block.
 
 **Eligibility.** Not eligible for the text role: each reading block, from the empty line before its first line through the LF after its last line, and each placement `[Picture N]` or `[Picture N: ALT]` (Word writes alt text automatically, so it is not treated as the author's text). Every other body byte is eligible. Spans have only `start_byte`, `end_byte` and `eligible`; they are maximal runs of equal eligibility (adjacent blocks merge, as in PDF's `assemble_body`), contiguous, in order, on UTF-8 boundaries, and they cover the body. `picture_readings` in the header lists each reading block on its own.
 
@@ -143,7 +243,7 @@ The whole note is at most 16 MiB (`markdown_limit`). A PyYAML or mammoth upgrade
 
 ### Re-derivation and description
 
-Conversion saves `provenance`: `epoch`, `note_sha256`, `spans` and `visual_answers` by ordinal. The readings' claims and credits are not saved and not published; the compact-note index carries native evidence only. `reverify` checks the source digest and identity. It then runs the admission and the native layer again with no model. It checks that each saved ordinal is a distinct picture of this layer and that its answer is a non-empty trimmed string without CR. It re-places the answers and rebuilds the header. The rebuilt note and spans must equal the stored ones byte for byte, including `converter`; otherwise the result is `docx_note_invalid`. It returns the body, the spans, the reading and placement ranges and the source identity. Shared describe then applies SPEC-013's span checks and the `fragments` adapter.
+Conversion saves `provenance`: `epoch`, `note_sha256`, `spans` and `visual_answers` by ordinal. The readings' claims and credits are not saved and not published; the compact-note index carries native evidence only. `reverify` checks the source digest and identity. It then runs the admission and the native layer again with no model. It checks that each saved ordinal is a distinct picture of this layer and that its answer is a non-empty trimmed string without CR. It re-places the answers, escaped as "Pictures" states (*amended 2026-11-24*), and rebuilds the header. The rebuilt note and spans must equal the stored ones byte for byte, including `converter`; otherwise the result is `docx_note_invalid`. It returns the body, the spans, the reading and placement ranges and the source identity. Shared describe then applies SPEC-013's span checks and the `fragments` adapter.
 
 In restricted mode, `MEMORY_OS_ALLOWED_PAGES` lists the picture ordinals allowed to the page model (SPEC-013).
 
@@ -165,7 +265,7 @@ Every block and key is in `tests/fixtures/trace_samples/docx.txt`. Until SPEC-01
 
 ## Acceptance criteria
 
-Stage A1: AC-1, AC-3 (runs 1, 3, 4), AC-5, AC-6, AC-7 (local). Stage A2: AC-2, AC-3 (run 2), AC-4, AC-7 (readings). Stage B: AC-8 to AC-11.
+Stage A1: AC-1, AC-3 (runs 1, 3, 4), AC-5, AC-6, AC-7 (local), AC-12. Stage A2: AC-2, AC-3 (run 2), AC-4, AC-7 (readings). Stage B: AC-8 to AC-11.
 
 ### AC-1 · A fictional DOCX gives the specified Markdown, the same in two processes
 
@@ -182,7 +282,7 @@ Stage A1: AC-1, AC-3 (runs 1, 3, 4), AC-5, AC-6, AC-7 (local). Stage A2: AC-2, A
     - a text box, once;
     - an inserted word present and a deleted word absent;
     - a simple field whose cached text "Figure 7" stays in its sentence;
-    - authored `*`, `<b>`, `&copy;`, `$x$`, `==x==`, `%%x%%`, a mid-line `#tag`, a line-initial `# ` and a cell `|`, all rendered literally;
+    - authored `*`, `<b>`, `&copy;`, `$x$`, `==x==`, `%%x%%`, a mid-line `#tag`, a line-initial `# ` and a cell `|`, all escaped as "Escaping" states (*amended 2026-11-24:* the expected body is written for renderer version 2. The fixture's line `Stars * and <b>bold</b> &copy; $x$ ==x== %%x%% tag #tag end.` is expected as `Stars \* and \<b>bold\</b> \&copy; \$x\$ \=\=x\=\= \%\%x\%\% tag \#tag end.`, measured as `escape_block` of that line);
     - a bold run with a leading space;
     - a Kazakh paragraph and a Hebrew paragraph, in logical order.
   - Spans fall on UTF-8 boundaries.
@@ -199,7 +299,7 @@ Stage A1: AC-1, AC-3 (runs 1, 3, 4), AC-5, AC-6, AC-7 (local). Stage A2: AC-2, A
 
 - **Verified by:** the pictures fixture holds, in this order:
   - a PNG bar chart whose bar is labelled with a number that exists only in its pixels, placed twice;
-  - a JPEG;
+  - a JPEG whose pixels show two lines of text, `<!-- x` and `# h` (*amended 2026-11-24*);
   - an SVG with a document type declaration and its PNG fallback;
   - a 32×32 PNG icon;
   - an EMF;
@@ -217,6 +317,12 @@ Stage A1: AC-1, AC-3 (runs 1, 3, 4), AC-5, AC-6, AC-7 (local). Stage A2: AC-2, A
   - Spans cover the body contiguously.
   - Every reading range in `picture_readings` and every placement lies inside a non-eligible span.
   - The number and the alt texts occur in no eligible span.
+  - *Amended 2026-11-24:* the readings are placed inert. The body is parsed as in AC-12:
+    - no `html_block`, `html_inline` or `heading_open` token starts on a line inside a reading range, other than the code-written lines;
+    - every block after the JPEG's reading is present;
+    - in each reading range, the text between the empty line after `**Picture N · model reading**` and the empty line before `**End of picture N**` equals `escape_block` of `provenance.visual_answers[N]`.
+
+    Whether the model repeats the JPEG's lines is the model's choice, so the module tests also place a stub answer that holds every AC-12 string on its own line, and the same three checks hold for it.
 - **Trace:** `PICTURE_FOUND` for 5 pictures, `PAGE_MODEL_STARTED picture=N mode=mixed` 3 times, `PICTURE_UNREAD` twice, `PICTURE_PLACED` 3 times.
 
 ### AC-3 · Without a page role, or with an unreachable model, the note is still produced locally
@@ -347,6 +453,46 @@ Requires SPEC-013 slices 2–4.
 - **Passes when:** picture 1 is read; pictures 2 and 3 are unread `visual_unit_not_authorized`, with 0 requests for them.
 - **Trace:** `PAGE_MODEL_REFUSED reason=visual_unit_not_authorized picture=2`.
 
+### AC-12 · Authored text cannot add Markdown or Obsidian structure to the note
+
+Added 2026-11-24 with the move to the shared escaping. Stage A1, no model.
+
+- **Verified by:** `scenarios/docx_fixtures.py NEW_DIR` also writes a hostile fixture and its twin. `read_host_docx.py` runs on both with no model role.
+  - **Places.** The hostile fixture puts each string below, as one run, in each of these places:
+    - a paragraph, and a paragraph line after a hard break;
+    - a heading (style `heading 2`);
+    - a bullet item, a numbered item's continuation paragraph, and a nested item;
+    - a table cell: in the header row, in a body row, as a cell's second paragraph, and as a cell list item;
+    - a footnote and an endnote;
+    - a text box and a simple field's cached result;
+    - the text of an `https` link, and a bold run alone in its paragraph;
+    - the alt text of one embedded PNG, placed once per string.
+  - **Strings:** `<!-- x`, `<div>`, ```` ``` ````, `~~~`, `> q`, `# h`, `---`, `===`, `1. x`, `2) x`, `- x`, `+ x`, `[l](http://example.invalid)`, `[[w]]`, `![i](http://example.invalid/i.png)`, `$x$`, `*e*`, `a | b`, `&amp;`, `\`, `%%c%%`, `==m==`, `a #tag`, `#tag`, `^id`, `a ^b-1`, `50%` and `x]`.
+  - **Two more paragraphs:** one of a plain `1`, a bold `.` and a plain ` x`; and a heading whose text is `Plan #`.
+  - **Generated-item paragraphs** (*added 2026-11-24*, the Verifier's cases), each a plain run beside one generated item:
+    - `x!` and `x ^`, each right before an `https` link and right before a picture placement (four paragraphs);
+    - `(http://example.invalid)` and `: http://example.invalid`, each right after a picture placement and right after a footnote reference. Each of these comes twice: with the item at the line start, and mid-line after `a ` (eight paragraphs).
+  - **The twin** is the same document with each character of each hostile string, and of the plain runs of the generated-item paragraphs, other than a space, replaced by a letter. The twin keeps the two extra paragraphs (`1` `.` ` x` and `Plan #`) byte for byte, because letters there would change which emphasis markers drop.
+- **Passes when:**
+  - Both outcomes are `done`, and `converter` is `mammoth 1.13.0; mdfy-docx 2`.
+  - Each place's rendered text, between the generated text around it, equals the place's function from the table in "Escaping" applied to the string: `escape_block(string)` or `escape_inline(string)`, byte for byte. In the bold run that text lies inside the markers. The three-run paragraph renders as `1\. x`.
+  - The body is parsed with markdown-it-py as `MarkdownIt("commonmark", {"inline_definitions": True}).enable("table")`. That is `section_windows.markdown_blocks`'s parser, with link reference definitions emitted as `definition` tokens. Its sequence of token types, inline children included and `text`, `text_special` and `softbreak` ignored, equals the twin's. So the hostile text adds none of these, and every block after the `<!-- x` paragraph is present:
+    - HTML, a fence, a code block, a quote, a rule, a heading, a list or a table cell;
+    - a link, an image or a link reference definition;
+    - emphasis or a code span.
+  - Every `!` or `^` of author text right before a generated item, and every `(` or `:` right after one, is preceded by a backslash. Examples: `x\![l](https://…)`, `x \^[Picture 1]`, `[Picture 1]\(http://example.invalid)`, `[^1]\: http://example.invalid`.
+  - No Obsidian marker forms. In the rendered text of every place, each of these is preceded by a backslash:
+    - every `%` and `=` of a run of two or more;
+    - every `#` that starts the place's text or follows white space, and precedes a character other than white space or `#`;
+    - every `^` that starts the place's text or follows white space, and precedes a letter, a digit or `-`.
+
+    `50%` renders as `50%`.
+  - Unescaping each place's rendered text gives back its string, the alt text inside each placement included.
+  - Every cell of the hostile table is in its own column: each row has as many unescaped `|` as the twin's.
+  - Spans cover the body contiguously, on UTF-8 boundaries, and every placement lies inside a non-eligible span.
+  - The heading `Plan #` renders as `## Plan \#`, and its heading text unescapes to `Plan #`.
+- **Trace:** as AC-1; no new event.
+
 ## Scope of change
 
 **Stage A (new files only):**
@@ -354,6 +500,12 @@ Requires SPEC-013 slices 2–4.
 - `scenarios/read_host_docx.py` and `scenarios/docx_fixtures.py`.
 - `tests/test_docx_*.py`, including `tests/test_docx_trace_sample.py`, and `tests/fixtures/trace_samples/docx.txt`.
 - The merge points `pyproject.toml` (one dependency line) and the regenerated `uv.lock`.
+- *Amended 2026-11-24:*
+  - `docx_render.py` imports `escape_inline` and `escape_block`, drops its own `escape`, escapes per rendered line as "Escaping" states, escapes each placed reading with `escape_block`, and sets the renderer version to 2;
+  - `docx.py`'s `reverify` re-places the saved answers through the same placement, so they are escaped again;
+  - `scenarios/docx_fixtures.py` also writes the AC-12 hostile fixture and its twin, the AC-2 JPEG, and AC-1's expected body for version 2;
+  - the DOCX tests and the trace sample follow;
+  - the shared module's two rules of 2026-11-24, in `src/memory_os/markdown_escape.py`, `tests/markdown_escape_reference.py` and `tests/test_markdown_escape.py`, as SPEC-014's "Amended 2026-11-24: two more shared rules" states. The module is the same file, byte for byte, in every format that carries it.
 
 DOCX imports, and does not edit, the names listed above from `reader.py`, `notes.MAX_MARKDOWN_BYTES` and SPEC-014's `visual_input.py`.
 
@@ -373,3 +525,16 @@ The shared writer, reader, `eligible_runs` and the record fields `unsupported` a
 - [non-blocking] **For the owner.** An embedded picture gets one description request (`mixed`), so a pasted scan of a letter is described rather than transcribed. Transcribing as well would cost a second request per picture and halve the number of pictures read within the 16-call budget. Recommendation: one request for the first release.
 - [non-blocking] **For the owner.** `.docm`, `.dotx` and `.dotm` are refused. Recommendation: register them later only if they appear in the owner's material; the change is one admission rule and the suffixes.
 - Read 2026-11-23 by a Verifier (Opus), against the code as it stood on 2026-11-23, with mammoth 1.13.0 measured on invented packages in scratch. The reading raised 19 findings (7 blocking), and its confirmation found 5 more (3 blocking), from the corrections: SVG picture parts caught by the XML guard, failed picture opens ending the conversion, and the count of numbered paragraphs. All 24 (10 blocking) were answered in the text and in DEC-015, and the answers were checked against the code, mammoth's source and the measurements. Stage B waits for the two SPEC-013 amendments under "Stages", as the Orchestrator ruled. Status set to `ready`.
+- Amended 2026-11-24 by the Architect, at the owner's word to move DOCX onto the shared escaping. Changed: "Escaping" (new), the native-layer escaping bullet, cell and alt-text escaping, the `converter` identity (`mdfy-docx 2`), AC-1's expected escaped strings, the new AC-12, "Scope of change", and one open question for the shared module. Wording that described a local copy of the code was replaced by the general fact. Status set back to `draft` until one Verifier reading of what changed.
+- The amendment was read on 2026-11-24 by a Verifier, once. It raised 2 blocking and 6 non-blocking findings, and the Architect answered all 8 in the text on the same day, with the Orchestrator's rulings. The shared module's gaps are fixed in that module now. They are not left open, because the module belongs to the format work.
+  - **B1** (text beside a generated item could join it): answered by the shared rule of 2026-11-24 in SPEC-014. It escapes `!` and `^` before U+FFFC, and `(` and `:` after it. "Escaping" states it, and AC-12 adds the Verifier's twelve paragraphs with a byte check. Measured on the shared module patched in scratch: `x![l](…)` was an image, and `[Picture 1](http://example.invalid)` and `[Picture 1]: http://example.invalid` were a link and a definition; none forms after the fix.
+  - **B2** (readings were placed unescaped): readings go through `escape_block` under renderer version 2, as SPEC-014 requires. `provenance.visual_answers` stays raw, ranges cover the escaped bytes and `reverify` escapes again ("Pictures", "Re-derivation"). AC-2 adds the JPEG with `<!-- x` and `# h` and a stub-answer module check.
+  - **N1:** the opening of "Escaping" names who uses the module and where its rule is stated.
+  - **N2:** AC-1 states the whole v2 line, measured, including `\</b>` and `\%\%x\%\%`.
+  - **N3:** `Plan #` stays in AC-12, ungated, because the shared fix is part of this work (`## Plan \#`, measured).
+  - **N4:** the twin keeps the `1` `.` ` x` paragraph and the `Plan #` heading byte for byte, and replaces the generated-item paragraphs' plain runs by letters.
+  - **N5:** stand-ins are placed and dropped by position, so an author's U+FFFC stays text. A link reduced to its text contributes runs, not a stand-in.
+  - **N6:** AC-12's parser has `inline_definitions: True`, so a definition shows as a token.
+
+  Measured in scratch: all 28 strings in 7 simulated places give the twin's token types under the patched module. Status stays `draft` until one reading of what changed.
+- Confirmation read 2026-11-24 by the same Verifier (Opus), of the changed lines only, against `docx_render.py`, `docx.py` and `markdown_escape.py` with SPEC-014's two shared rules applied in scratch. All 8 answers hold. Measured: `Plan #` gives `## Plan \#` and its heading text decodes to `Plan #`; `C#`, `a # b` and a mid-line `## y` are unchanged; the twelve generated-item paragraphs parse to no image, definition or extra link; a reading holding `<!-- x`, `# h` and `**End of picture 1**`, placed with `escape_block`, leaves every later block in place; AC-1's version-2 line is unchanged by the new rules. AC-2's and AC-12's new checks fail on the version-1 placement. No new finding. Status set to `ready`.
