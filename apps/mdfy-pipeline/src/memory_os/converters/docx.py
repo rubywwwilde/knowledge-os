@@ -14,11 +14,12 @@ import mammoth
 import yaml
 
 from .. import visual_input
+from ..language import language_hint
 from ..notes import MAX_MARKDOWN_BYTES
 from ..reader import (MAX_SOURCE_BYTES, SourceError, _confirm_source, _identity, _regular_file,
                       check_source_identity)
 from .docx_archive import CENSUS_KEYS, DocxRefusal, Inspected, inspect_docx, unwrap_fields
-from .docx_render import (RENDERER_VERSION, PICTURE_PREFIX, Rendered, Renderer, assemble, native_text_for)
+from .docx_render import (RENDERER_VERSION, PICTURE_PREFIX, Rendered, Renderer, assemble, hint_text, native_text_for)
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +183,8 @@ def _read_pictures(layer: NativeLayer, digest: str, event, visual, roles) -> tup
     unread: dict[int, str] = {}
     inspected_count = 0
     spent = 0.0
+    language = None
+    computed = False   # the conversion's one code, computed when the first picture reaches `read_visual`
     for number, picture_digest in enumerate(rendered.order, 1):
         data, media_type = layer.pictures[picture_digest]
         event(8, "PICTURE_FOUND", picture=number, media_type=shown_media_type(media_type), bytes=len(data),
@@ -218,8 +221,11 @@ def _read_pictures(layer: NativeLayer, digest: str, event, visual, roles) -> tup
         event(9, "PICTURE_NORMALIZED", picture=number, width=normalized.width, height=normalized.height,
               bytes_count=len(normalized.data), steps=normalized.steps, mode=normalized.mode)
         index = next(i for i, block in enumerate(rendered.blocks) if number in block.pictures)
+        if not computed:
+            language = language_hint(hint_text(rendered.blocks)) or session.roles.visual_language
+            computed = True
         reading = visual.read_visual("picture", number, normalized, native_text_for(rendered.blocks, index),
-                                     session, event, mode="mixed")
+                                     session, event, mode="mixed", language=language)
         if isinstance(reading, visual.VisualRefusal):
             refuse(reading.reason)
             continue

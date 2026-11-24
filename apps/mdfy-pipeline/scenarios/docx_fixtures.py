@@ -17,6 +17,8 @@ import zipfile
 import zlib
 from pathlib import Path
 
+import language_fixtures
+
 NS = {
     "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
     "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
@@ -912,6 +914,76 @@ def footnote_collision(path):
                                    overrides=[("/word/footnotes.xml", CT_PREFIX + "footnotes+xml")]))
 
 
+# -- the language fixtures (SPEC-015 AC-16) ------------------------------------------------------------
+
+LANGUAGE_FIGURE = "Invented figure"
+
+
+def _language_package(body, figures=1, extra_rels=(), parts=None, overrides=None):
+    media = {"word/media/picture.png": language_fixtures.wordless_png()}
+    rels = [("rIdPng", REL + "image", "media/picture.png", False)]
+    if figures > 1:
+        media["word/media/second.png"] = language_fixtures.second_wordless_png()
+        rels.append(("rIdPng2", REL + "image", "media/second.png", False))
+    media.update(parts or {})
+    return package(body, parts=media, doc_rels=rels + list(extra_rels), overrides=overrides)
+
+
+def _figure(number=1):
+    return drawing(blip("rIdPng" if number == 1 else "rIdPng2"), LANGUAGE_FIGURE, number)
+
+
+def _as_written(data):
+    """The eligible text as the native layer writes it: its blocks joined by a blank line."""
+    from memory_os.converters import docx as converter
+    _, layer = converter._admit_and_render(data, lambda *a, **k: None)
+    return "\n\n".join(block.native for block in layer.rendered.blocks)
+
+
+def language_docs(directory):
+    """AC-16's seven invented DOCX files; every stated hint is asserted before a file is written."""
+    ru, en = language_fixtures.paragraphs(language_fixtures.RU), language_fixtures.paragraphs(language_fixtures.EN)
+    texts = "".join(p(text) for text in ru)
+    ru_all = "\n\n".join(ru)
+    language_fixtures.assert_hint("1", ru_all, "ru")
+    language_fixtures.assert_hint("2", "\n\n".join(en), "en")
+    language_fixtures.assert_hint("3", language_fixtures.SHORT, None)
+    (directory / "lang-1-russian.docx").write_bytes(_language_package(texts + _figure()))
+    (directory / "lang-2-english.docx").write_bytes(_language_package("".join(p(t) for t in en) + _figure()))
+    (directory / "lang-3-short.docx").write_bytes(_language_package(p(language_fixtures.SHORT) + _figure()))
+
+    links = "<w:p>" + "".join(f'<w:hyperlink r:id="rL{i}">{run(str(i))}</w:hyperlink>' + run(" ")
+                              for i in range(1, 11)) + "</w:p>"
+    refs = "<w:p>" + run("Смотри") + "".join(f'<w:r><w:endnoteReference w:id="{n}"/></w:r>' for n in (1, 2, 3)) + "</w:p>"
+    rels = [("rIdEnd", REL + "endnotes", "endnotes.xml", False)]
+    rels += [(f"rL{i}", REL + "hyperlink", f"https://example.invalid/docs/report-{i}", True) for i in range(1, 11)]
+    data = _language_package(texts + links + refs + _figure(), extra_rels=rels,
+                             parts={"word/endnotes.xml": _notes("endnotes", {1: "1", 2: "2", 3: "3"})},
+                             overrides=[("/word/endnotes.xml", CT_PREFIX + "endnotes+xml")])
+    read_as = "\n\n".join(ru + ["Смотри"]) + "\n\n" + "\n\n".join(["1", "2", "3"])
+    language_fixtures.assert_hint("4 as read", read_as, "ru")
+    written = _as_written(data)
+    assert language_fixtures.letters(read_as) == (373, 0), language_fixtures.letters(read_as)
+    assert language_fixtures.letters(written) == (373, 296), language_fixtures.letters(written)
+    language_fixtures.assert_hint("4 as written", written, None)
+    (directory / "lang-4-links-and-labels.docx").write_bytes(data)
+
+    rows = "".join("<w:tr>" + _cell(p(f"Пункт {i}"), p(f"{i}.1")) + "</w:tr>" for i in range(1, 31))
+    table = "<w:tbl><w:tblGrid><w:gridCol/></w:tblGrid>" + rows + "</w:tbl>"
+    data = _language_package(texts + table + _figure())
+    read_as = ru_all + "\n\n" + "\n\n".join(f"Пункт {i} {i}.1" for i in range(1, 31))
+    language_fixtures.assert_hint("5 as read", read_as, "ru")
+    written = _as_written(data)
+    assert language_fixtures.letters(read_as) == (517, 0), language_fixtures.letters(read_as)
+    assert language_fixtures.letters(written) == (517, 60), language_fixtures.letters(written)
+    language_fixtures.assert_hint("5 as written", written, None)
+    (directory / "lang-5-table-cells.docx").write_bytes(data)
+
+    (directory / "lang-6-two-pictures.docx").write_bytes(
+        _language_package(texts + _figure(1) + p("Second figure") + _figure(2), figures=2))
+    (directory / "lang-7-no-picture.docx").write_bytes(package(texts))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory")
@@ -934,6 +1006,7 @@ def main() -> int:
     vocabulary_fixtures(directory)
     field_fixtures(directory)
     footnote_collision(directory / "ac15-footnotes.docx")
+    language_docs(directory)
     expectations = {"refusals": refusals(directory, arguments.listener),
                     "hostile": hostile(directory, arguments.listener, arguments.sentinel),
                     "bounded": bounded(directory)}

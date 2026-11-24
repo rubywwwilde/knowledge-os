@@ -33,7 +33,7 @@ def fake_visual(answers=None, seen=None, refuse_admit=()):
         seen.append(("normalize", len(data)))
         return stub.NormalizedPicture(b"png", "image/png", 64, 64, steps=0, mode="RGB")
 
-    def read_visual(unit, ordinal, picture, native_text, session, trace, *, mode):
+    def read_visual(unit, ordinal, picture, native_text, session, trace, *, mode, language=None):
         seen.append(("read", unit, ordinal, mode, native_text))
         trace(9, "PAGE_EVIDENCE_VALIDATED", picture=ordinal)
         if ordinal in answers:

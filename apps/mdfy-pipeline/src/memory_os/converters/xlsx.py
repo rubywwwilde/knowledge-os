@@ -58,6 +58,7 @@ UNSUPPORTED_PICTURE_TYPES = pptx.UNSUPPORTED_PICTURE_TYPES
 MAX_DEPTH = xlsx_package.MAX_DEPTH
 MAX_SHEETS = 1000
 MAX_CELLS = 5_000_000
+LANGUAGE_TEXT_LIMIT = 16_000   # PDF's cap on the eligible text it hints from
 MAX_SHARED = 2_000_000
 MAX_MERGES = 100_000
 MAX_HYPERLINKS = 100_000
@@ -255,12 +256,27 @@ class Book:
         self.order: list = []  # note order: a Picture, or the sheet ordinal of a linked picture
         self.chart_total = 0
         self.drawing_total = 0
+        self.language_rows: list[str] = []    # the text cells of each row, collected by the second pass
+        self.language_boxes: list[str] = []   # the paragraphs of the text boxes, in note order
+        self.language_length = 0
         self.budget = Budget()
         self.date_system = 1900
         self.overrides: dict = {}
         self.defaults: dict = {}
         self.main_type = ""
         self.media_type = ""
+
+    def add_language(self, text: str, box: bool = False) -> None:
+        """Keep one part of the text the language hint reads, until the cut (SPEC-019, "Language of the picture
+        readings"): a row's text cells joined by a space, or one paragraph of a text box."""
+        if self.language_length > LANGUAGE_TEXT_LIMIT or not text:
+            return
+        self.language_length += len(text) + 2
+        (self.language_boxes if box else self.language_rows).append(text)
+
+    def language_text(self) -> str:
+        """The collected text, cell rows first, then the text-box paragraphs, joined by a blank line and cut."""
+        return "\n\n".join(self.language_rows + self.language_boxes)[:LANGUAGE_TEXT_LIMIT]
 
     def by_name(self) -> dict:
         if not hasattr(self, "_by_name"):
@@ -881,6 +897,7 @@ class WorksheetReader:
         self.col = 0
         self.prev_col = 0
         self.cells: list[Cell] = []
+        self.row_texts: list[str] = []   # the stored strings of the row's text cells, for the language hint
         self.row_values = False
         self.row_hidden = False
         self.cell = None
@@ -1055,6 +1072,7 @@ class WorksheetReader:
         self.prev_row = row
         self.prev_col = 0
         self.cells = []
+        self.row_texts = []
         self.row_values = False
         self.row_hidden = attributes.get("hidden") in ("1", "true")
         if self.cover is not None:
@@ -1098,6 +1116,8 @@ class WorksheetReader:
     def _end_row(self):
         if not self.second:
             return
+        if self.row_texts:
+            self.book.add_language(" ".join(self.row_texts))
         cells = self.cells
         if cells:
             if self.row_hidden:
@@ -1224,6 +1244,7 @@ class WorksheetReader:
                 if cell["f"] and not v_text.strip(WHITE) and not self.i_text:
                     counts["formulas_without_value"] += 1
                 return None
+            self.row_texts.append(text)   # as stored: before a text section of the number format is applied
             if cell["s"]:
                 fmt = self.book.styles.format(cell["s"])
                 if fmt.kind == "number":
@@ -1443,6 +1464,8 @@ def _drawing_items(book: Book, sheet: Sheet, budget: int):
         elif kind == "text":
             counts["text_boxes"] += 1
             texts = _text_paragraphs(ctx, element)
+            for text in texts:
+                book.add_language(text, box=True)
             eligible_items = [("S", "\n\n", False, ordinal), ("F", "**Text box**", True, ordinal)]
             full = ["**Text box**"]
             size = len("**Text box**")
