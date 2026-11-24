@@ -18,7 +18,7 @@ pnpm build
 WEB_DIR=$PWD/apps/web/dist pnpm start   # the web app, sync and MCP on http://127.0.0.1:8100
 ```
 
-Without `WEB_DIR` the server serves no pages. With it, the server looks up every path other than its own (`/sync`, `/mcp`, `/content`, `/folders` and `/files`) in the build. A missing path without a file extension, such as `/types/x`, is a page of the app and gets `index.html`, but only when the request accepts HTML, as a browser's does. A plain `curl` gets 404. Any other missing file gets 404 too (`apps/server/src/WebApp.ts`). The server refuses to start when `WEB_DIR` holds no `index.html` file.
+Without `WEB_DIR` the server serves no pages. With it, the server looks up every path other than its own (`/sync`, `/mcp`, `/content`, `/folders`, `/files`, `/processing` and `/notes`) in the build. A missing path without a file extension, such as `/types/x`, is a page of the app and gets `index.html`, but only when the request accepts HTML, as a browser's does. A plain `curl` gets 404. Any other missing file gets 404 too (`apps/server/src/WebApp.ts`). The server refuses to start when `WEB_DIR` holds no `index.html` file.
 
 Open the web app at http://localhost:5173 with `pnpm dev`, or at http://127.0.0.1:8100 with `WEB_DIR`. The web app keeps the Knowledge Lake in the browser and syncs it through the server (see Data).
 
@@ -36,6 +36,8 @@ The server starts the Python pipeline in `apps/mdfy-pipeline` with itself, under
 
 Without one of these the server still starts, and folders still register: a file appears in the web app at once, because the folder watch never waits for the pipeline. Conversion waits. The server starts the pipeline again after 1 second, then 2, 4 and so on up to a minute, and its log says why each start failed (`STARTUP_FAILED`, with a reason such as `environment_sync_failed` or `startup_timeout`). Once the pipeline runs, the server finds every current version in the watched folders, asks the pipeline about each one, and gives it what it lacks (`RECONCILED` in the log). A restart of the server does the same. So the first start after an upgrade to this version converts every current file of every watched folder that the pipeline has not converted yet, and with a text model configured (`MEMORY_OS_TEXT_MODEL`) the text of those files goes to that model. A `STARTUP_FAILED` for a failed sync also carries `detail`, the last line of what `uv sync` said, with paths and long tokens removed.
 
+The web app shows the pipeline's work: a folder's page and `#file`'s table have a "Processing" column, the first after the name, with each file's state, and a file's page shows the note of the version it shows. Both are read from the pipeline through the server, so they need the server and a running pipeline. While the pipeline is starting or not running, the rows say so; a file that was finished keeps its state until the page is reloaded, and after a reload it says so too. The page asks about the rows it draws that are not finished, never twice within a second: every 2 seconds while something moves, every 10 seconds while the pipeline is not running or a state may still change (a file outside a watched folder, bytes the server can't read now), and not at all once every row on the screen is finished or the tab is hidden.
+
 ## Other devices
 
 To use the development web app on another device, such as an iPhone, the Mac shares it through Tailscale Serve: a private `https` address that only devices signed in to your Tailscale account can reach. Safari keeps the Lake on the device only for an `https` address, so plain `http://192.168.…` would leave the iPhone with a copy in memory.
@@ -50,7 +52,7 @@ To use the development web app on another device, such as an iPhone, the Mac sha
 
 4. Open the address on the iPhone.
 
-The server still listens on `127.0.0.1` only: Tailscale passes the requests to Vite on the Mac, and Vite passes the server's own paths on to it: `/sync`, `/mcp`, `/content`, where files are downloaded, `/folders`, where a folder is added, and `/files`, where a file is uploaded. `ALLOWED_HOST` makes the server and Vite accept requests for that one name (`apps/server/src/LocalOnly.ts`). There is no sign-in, so every device that reaches the address can read and change everything. `tailscale serve reset` stops sharing.
+The server still listens on `127.0.0.1` only: Tailscale passes the requests to Vite on the Mac, and Vite passes the server's own paths on to it: `/sync`, `/mcp`, `/content`, where files are downloaded, `/folders`, where a folder is added, `/files`, where a file is uploaded, `/processing`, where the app asks the pipeline's state of the files it draws, and `/notes`, where a file's page reads the note of the version it shows. `ALLOWED_HOST` makes the server and Vite accept requests for that one name (`apps/server/src/LocalOnly.ts`). There is no sign-in, so every device that reaches the address can read and change everything. `tailscale serve reset` stops sharing.
 
 The device has to be online to open the app, because nothing keeps the page for offline use yet. Once it is open, it works offline and sends its changes when it is back online.
 

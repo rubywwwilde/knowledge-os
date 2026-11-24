@@ -16,6 +16,7 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { live } from "./lake/live.ts"
 import { FileContent, FileRows } from "./fileRows.tsx"
 import { FolderFiles } from "./folderFiles.tsx"
+import { NotePanel } from "./notePanel.tsx"
 import { isText, nameOf, objectById, shownTypeOf } from "./objects.ts"
 import { typeById } from "./schema.ts"
 import { dispatch } from "./screen/CommandBus.ts"
@@ -89,6 +90,7 @@ function ObjectView(props: { readonly id: string }): JSX.Element {
         facts={<FileRows id={props.id} />}
       />
       <FileContent id={props.id} name={object()?.name ?? ""} />
+      <NotePanel id={props.id} />
       <FolderFiles id={props.id} />
     </>
   )

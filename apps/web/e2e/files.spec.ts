@@ -17,6 +17,25 @@ const fileContent = (page: Page) => page.getByRole("region", { name: "Content" }
 // A pass of the folder watch starts once the folder has been quiet for 2 seconds.
 const afterAPass = { timeout: 15_000 }
 
+// The words the Processing column can show: the closed list of states (src/processingWords.ts).
+const aLabel = new RegExp(`^(${
+  [
+    "Queued",
+    "Converting",
+    "Enriching",
+    "Waiting to enrich",
+    "Ready",
+    "Not enriched",
+    "Not read",
+    "Not supported",
+    "Not handed over",
+    "Waiting for the server",
+    "Pipeline starting",
+    "Pipeline not running",
+    "Can't tell now"
+  ].join("|")
+})$`)
+
 // The file's page, reached through the sidebar once the folder watch has recorded the file.
 const openFile = async (page: Page, name: string) => {
   await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
@@ -71,10 +90,11 @@ test("#file's table shows each file's folder, path, size, media type and modific
   await open("/")
   await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
   await expect(fileRow("big.txt")).toBeVisible(afterAPass)
-  await expect(page.getByRole("columnheader")).toHaveText(["Name", "Folder", "Path", "Size", "Media type", "Modified", ""])
-  // The name cell holds the name's field, whose value isn't its text; the last cell ends the row.
-  await expect(fileRow("plan.md").getByRole("cell")).toHaveText(["", "folder", "notes/plan.md", "7 bytes", "text/markdown", /\d/, ""])
-  await expect(fileRow("big.txt").getByRole("cell")).toHaveText(["", "folder", "big.txt", "2 kB", "text/plain", /\d/, ""])
+  await expect(page.getByRole("columnheader")).toHaveText(["Name", "Processing", "Folder", "Path", "Size", "Media type", "Modified", ""])
+  // The name cell holds the name's field, whose value isn't its text; the Processing cell holds
+  // whatever state the pipeline has reached, which no test here waits for; the last cell ends the row.
+  await expect(fileRow("plan.md").getByRole("cell")).toHaveText(["", aLabel, "folder", "notes/plan.md", "7 bytes", "text/markdown", /\d/, ""])
+  await expect(fileRow("big.txt").getByRole("cell")).toHaveText(["", aLabel, "folder", "big.txt", "2 kB", "text/plain", /\d/, ""])
   await expect(fileRow("big.txt").getByRole("link", { name: "Open folder", exact: true })).toBeVisible()
 
   // As text, "2 kB" would come before "7 bytes".
@@ -129,7 +149,7 @@ test("a long file name shows whole in #file's table while the page has room for 
   await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
   const tile = page.getByRole("link", { name: `Open ${name}`, exact: true })
   await expect(tile).toBeVisible(afterAPass)
-  for (const column of ["Folder", "Path", "Media type", "Modified"]) {
+  for (const column of ["Folder", "Path", "Media type", "Modified", "Processing"]) {
     await page.getByRole("button", { name: `${column}, column menu` }).click()
     await page.getByRole("menuitem", { name: "Hide" }).click()
   }

@@ -143,7 +143,7 @@ test.describe("with a folder watched already", () => {
     // starts hidden.
     await expect(tableTab).toHaveAttribute("aria-current", "page")
     await expect(tableTab).toHaveText(/^Table\s*3$/)
-    await expect(files.getByRole("columnheader")).toHaveText(["Name", "Path", "Size", "Media type", "Modified", ""])
+    await expect(files.getByRole("columnheader")).toHaveText(["Name", "Processing", "Path", "Size", "Media type", "Modified", ""])
     await files.getByRole("button", { name: "Path, column menu" }).click()
     await page.getByRole("menuitem", { name: "Sort ascending" }).click()
     await expect(paths).toHaveText(["notes/2026/plan.md", "notes/old.md", "top.md"])

@@ -1,0 +1,342 @@
+import { assert, describe, it, vi } from "@effect/vitest"
+import { createNoteController, cutNote, fetchNote, noteLimit, noteRetry, noteShown, type NoteDeps, noteViewOf, wantsNote } from "./noteSource.ts"
+import { type Processing, processingStates, type Seen } from "./processingWords.ts"
+
+const contentId = `sha256:${"ab".repeat(32)}`
+const reply = (body: unknown, status = 200) => async () => Response.json(body, { status })
+
+describe("a note from the server", () => {
+  it("is the asked version's, with its digest", async () => {
+    const result = await fetchNote(contentId, "d1", reply({ contentId, sha256: "d1", markdown: "# A" }))
+    assert.deepStrictEqual(result, { kind: "note", markdown: "# A", sha256: "d1" })
+  })
+
+  it("is never shown when the answer names another content", async () => {
+    const result = await fetchNote(contentId, undefined, reply({ contentId: "sha256:other", sha256: "d1", markdown: "x" }))
+    assert.strictEqual(result.kind, "error")
+  })
+
+  it("is never shown when its digest isn't the one the state named", async () => {
+    const result = await fetchNote(contentId, "d1", reply({ contentId, sha256: "d2", markdown: "x" }))
+    assert.strictEqual(result.kind, "error")
+  })
+
+  it("is absent on a 404 and an error on a failure or an unreachable server", async () => {
+    assert.strictEqual((await fetchNote(contentId, undefined, reply({ message: "no" }, 404))).kind, "absent")
+    assert.strictEqual((await fetchNote(contentId, undefined, reply({ message: "no" }, 503))).kind, "error")
+    const down = await fetchNote(contentId, undefined, async () => {
+      throw new Error("down")
+    })
+    assert.strictEqual(down.kind, "error")
+  })
+
+  it("is asked when the state names a note other than the shown one, and once for a not supported version", () => {
+    assert.strictEqual(wantsNote({ state: "ready", note: true, noteSha256: "d1" }, undefined, false), true)
+    assert.strictEqual(wantsNote({ state: "ready", note: true, noteSha256: "d1" }, "d1", false), false)
+    assert.strictEqual(wantsNote({ state: "enriching", note: true, noteSha256: "d2" }, "d1", false), true)
+    assert.strictEqual(wantsNote({ state: "not_supported", why: "not_watched", note: false }, undefined, false), true)
+    assert.strictEqual(wantsNote({ state: "not_supported", why: "not_watched", note: false }, undefined, true), false)
+    // A kind of file the app doesn't read has no note, so nothing is asked.
+    assert.strictEqual(wantsNote({ state: "not_supported", why: "not_a_candidate", note: false }, undefined, false), false)
+    assert.strictEqual(wantsNote({ state: "not_supported", why: "blob_unreadable", note: false }, undefined, false), false)
+    assert.strictEqual(wantsNote({ state: "queued", note: false }, undefined, false), false)
+  })
+})
+
+describe("a note that the server never sends", () => {
+  it("ends as an error after the limit", async () => {
+    vi.useFakeTimers()
+    try {
+      const pending = fetchNote(contentId, undefined, () => new Promise<Response>(() => {}))
+      await vi.advanceTimersByTimeAsync(noteLimit)
+      assert.strictEqual((await pending).kind, "error")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe("the part of a note shown", () => {
+  it("is the whole of a short note and the first 2,000,000 characters of a longer one", () => {
+    assert.deepStrictEqual(cutNote("abc"), { text: "abc", more: undefined })
+    const cut = cutNote("x".repeat(noteShown + 5))
+    assert.strictEqual(cut.text.length, noteShown)
+    assert.strictEqual(cut.more, "The first 2,000,000 characters of 2,000,005.")
+  })
+})
+
+const processing = (patch: Partial<Processing> = {}): Processing => ({
+  contentId,
+  state: "ready",
+  final: true,
+  note: true,
+  noteSha256: "d1",
+  ...patch
+})
+
+// A fake server for notes: what each request gets, in order, and the requests made.
+const controllerWorld = (replies: Array<() => Promise<Response>>) => {
+  const control = { hidden: false }
+  let show: () => void = () => {}
+  const asked: Array<string> = []
+  const deps: NoteDeps = {
+    fetch: (input) => {
+      asked.push(input)
+      const next = replies.length > 1 ? replies.shift()! : replies[0]!
+      return next()
+    },
+    setTimeout: (callback, ms) => globalThis.setTimeout(callback, ms),
+    clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
+    hidden: () => control.hidden,
+    onVisible: (callback) => {
+      show = callback
+      return () => {}
+    }
+  }
+  let changes = 0
+  const controller = createNoteController(contentId, deps, () => changes++)
+  return { controller, asked, control, show: () => show(), changes: () => changes }
+}
+
+const noteReply = (sha256: string, markdown = "# A", id = contentId) => async () => Response.json({ contentId: id, sha256, markdown })
+const failing = (status = 502) => async () => Response.json({ message: "no" }, { status })
+
+describe("the fetching of a note", () => {
+  it("shows the note after a failure and a retry 10 s later, for a version that is ready already", async () => {
+    vi.useFakeTimers()
+    try {
+      const world = controllerWorld([failing(503), noteReply("d1")])
+      world.controller.update(processing())
+      await vi.advanceTimersByTimeAsync(0)
+      assert.strictEqual(world.controller.failure(), "error")
+      assert.isUndefined(world.controller.note())
+      // New answers of the store in between don't bring it sooner.
+      world.controller.update(processing())
+      await vi.advanceTimersByTimeAsync(noteRetry - 1)
+      assert.strictEqual(world.asked.length, 1)
+      await vi.advanceTimersByTimeAsync(1)
+      assert.strictEqual(world.asked.length, 2)
+      assert.strictEqual(world.controller.note()?.sha256, "d1")
+      assert.isUndefined(world.controller.failure())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("fetches at most once per 10 s while a version is enriching and the server keeps failing", async () => {
+    vi.useFakeTimers()
+    try {
+      const world = controllerWorld([failing(502)])
+      for (let second = 0; second < 30; second++) {
+        world.controller.update(processing({ state: "enriching", final: false, noteSha256: "d1" }))
+        await vi.advanceTimersByTimeAsync(1000)
+      }
+      // At 0 s, 10 s, 20 s and 30 s: one in each 10 s, not one in each 2 s poll.
+      assert.strictEqual(world.asked.length, 4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("doesn't fetch a digest it shows, and fetches the next one when the state names it", async () => {
+    vi.useFakeTimers()
+    try {
+      const world = controllerWorld([noteReply("d1"), noteReply("d2", "# B")])
+      world.controller.update(processing({ state: "enriching", final: false }))
+      await vi.advanceTimersByTimeAsync(0)
+      world.controller.update(processing({ state: "enriching", final: false }))
+      world.controller.update(processing({ state: "enriching", final: false }))
+      await vi.advanceTimersByTimeAsync(5000)
+      assert.strictEqual(world.asked.length, 1)
+      world.controller.update(processing({ noteSha256: "d2" }))
+      await vi.advanceTimersByTimeAsync(0)
+      assert.strictEqual(world.asked.length, 2)
+      assert.strictEqual(world.controller.note()?.markdown, "# B")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("keeps the note shown when the newer one can't be read, and says so through its failure", async () => {
+    vi.useFakeTimers()
+    try {
+      const world = controllerWorld([noteReply("d1"), failing(502)])
+      world.controller.update(processing({ state: "enriching", final: false }))
+      await vi.advanceTimersByTimeAsync(0)
+      world.controller.update(processing({ noteSha256: "d2" }))
+      await vi.advanceTimersByTimeAsync(0)
+      assert.strictEqual(world.controller.note()?.sha256, "d1")
+      assert.strictEqual(world.controller.failure(), "error")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("refuses an answer for another content or another digest, and tries again later", async () => {
+    vi.useFakeTimers()
+    try {
+      const world = controllerWorld([noteReply("d1", "x", "sha256:other"), noteReply("d9"), noteReply("d1")])
+      world.controller.update(processing())
+      await vi.advanceTimersByTimeAsync(0)
+      assert.isUndefined(world.controller.note())
+      await vi.advanceTimersByTimeAsync(noteRetry)
+      assert.isUndefined(world.controller.note())
+      await vi.advanceTimersByTimeAsync(noteRetry)
+      assert.strictEqual(world.controller.note()?.sha256, "d1")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("retries a 404 while the state says a note exists, but not one for a version that isn't watched", async () => {
+    vi.useFakeTimers()
+    try {
+      const exists = controllerWorld([failing(404), noteReply("d1")])
+      exists.controller.update(processing())
+      await vi.advanceTimersByTimeAsync(0)
+      assert.strictEqual(exists.controller.failure(), "absent")
+      await vi.advanceTimersByTimeAsync(noteRetry)
+      assert.strictEqual(exists.controller.note()?.sha256, "d1")
+
+      const gone = controllerWorld([failing(404)])
+      const unwatched = processing({ state: "not_supported", why: "not_watched", final: false, note: false })
+      gone.controller.update({ contentId, state: unwatched.state, why: "not_watched", final: false, note: false })
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(60_000)
+      assert.strictEqual(gone.asked.length, 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("retries a failed fetch for a version that isn't watched, and asks nothing for a file it doesn't read", async () => {
+    vi.useFakeTimers()
+    try {
+      const gone = controllerWorld([failing(502), noteReply("d1")])
+      gone.controller.update({ contentId, state: "not_supported", why: "not_watched", final: false, note: false })
+      await vi.advanceTimersByTimeAsync(noteRetry + 10)
+      assert.strictEqual(gone.asked.length, 2)
+      const unread = controllerWorld([noteReply("d1")])
+      unread.controller.update({ contentId, state: "not_supported", why: "not_a_candidate", final: true, note: false })
+      await vi.advanceTimersByTimeAsync(30_000)
+      assert.strictEqual(unread.asked.length, 0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("waits for the tab to be visible before a retry", async () => {
+    vi.useFakeTimers()
+    try {
+      const world = controllerWorld([failing(502), noteReply("d1")])
+      world.controller.update(processing())
+      await vi.advanceTimersByTimeAsync(0)
+      world.control.hidden = true
+      await vi.advanceTimersByTimeAsync(noteRetry + 5000)
+      assert.strictEqual(world.asked.length, 1)
+      world.control.hidden = false
+      world.show()
+      await vi.advanceTimersByTimeAsync(0)
+      assert.strictEqual(world.asked.length, 2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe("an in-flight fetch of a panel that goes", () => {
+  it("is aborted when the panel goes, and its late answer is ignored", async () => {
+    vi.useFakeTimers()
+    try {
+      let release: () => void = () => {}
+      const world = controllerWorld([() => new Promise<Response>((resolve) => {
+        release = () => resolve(Response.json({ contentId, sha256: "d1", markdown: "# A" }))
+      })])
+      world.controller.update(processing())
+      await vi.advanceTimersByTimeAsync(0)
+      assert.strictEqual(world.asked.length, 1)
+      const before = world.changes()
+      world.controller.dispose()
+      release()
+      await vi.advanceTimersByTimeAsync(noteRetry * 2)
+      assert.isUndefined(world.controller.note())
+      assert.strictEqual(world.changes(), before)
+      assert.strictEqual(world.asked.length, 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("aborts the request's signal when it is cancelled", async () => {
+    let seen: AbortSignal | undefined
+    const cancel = new AbortController()
+    const pending = fetchNote(contentId, undefined, (_input, signal) => {
+      seen = signal
+      return new Promise<Response>(() => {})
+    }, noteLimit, undefined, cancel.signal)
+    cancel.abort()
+    assert.strictEqual((await pending).kind, "error")
+    assert.strictEqual(seen?.aborted, true)
+  })
+})
+
+const seenOf = (patch: Partial<Processing> | undefined, failed = false): Seen => ({
+  processing: patch === undefined ? undefined : { contentId, state: "ready", final: true, note: false, ...patch },
+  pipeline: undefined,
+  failed
+})
+const aNote = { markdown: "# A", sha256: "d1" }
+
+describe("what the panel shows", () => {
+  it("is waiting before the store's first answer, and an error when requests fail with none", () => {
+    assert.strictEqual(noteViewOf(seenOf(undefined), undefined, undefined).status, "waiting")
+    assert.strictEqual(noteViewOf(seenOf(undefined, true), undefined, undefined).status, "error")
+  })
+
+  it("keeps a note shown in the states that keep it, and drops it in the others", () => {
+    const keeping = ["enriching", "ready", "ready_base", "not_supported", "unavailable"]
+    for (const state of processingStates) {
+      const view = noteViewOf(seenOf({ state, note: true, noteSha256: "d1" }), aNote, undefined)
+      assert.strictEqual(view.status === "shown", keeping.includes(state), state)
+    }
+  })
+
+  it("shows the state's sentence and no note in every state when no note is shown", () => {
+    for (const state of processingStates) {
+      const view = noteViewOf(seenOf({ state, note: false, final: state === "ready" }), undefined, undefined)
+      assert.strictEqual(view.status, "none", state)
+    }
+  })
+
+  it("waits for a note the state says exists, and says it isn't there after a 404", () => {
+    const state = seenOf({ state: "ready", note: true, noteSha256: "d1" })
+    assert.strictEqual(noteViewOf(state, undefined, undefined).status, "waiting")
+    assert.strictEqual(noteViewOf(state, undefined, "absent").status, "none")
+  })
+
+  it("shows the read error with no note shown, and the remark when a newer note can't be read", () => {
+    const state = seenOf({ state: "ready", note: true, noteSha256: "d2" })
+    const error = noteViewOf(state, undefined, "error")
+    assert.deepStrictEqual(error, {
+      status: "error",
+      message: "The note couldn't be read from the server. Asked again shortly."
+    })
+    const newer = noteViewOf(state, aNote, "error")
+    assert.strictEqual(newer.status === "shown" && newer.remark, "The newer note couldn't be read yet; asked again shortly.")
+    // The same digest as shown: nothing newer to be sorry about.
+    const same = noteViewOf(seenOf({ state: "ready", note: true, noteSha256: "d1" }), aNote, "error")
+    assert.strictEqual(same.status === "shown" && same.remark, undefined)
+  })
+
+  it("treats a version that isn't watched, with and without a note", () => {
+    const gone = seenOf({ state: "not_supported", why: "not_watched", final: false })
+    assert.strictEqual(noteViewOf(gone, aNote, undefined).status, "shown")
+    assert.strictEqual(noteViewOf(gone, undefined, undefined).status, "none")
+    assert.strictEqual(noteViewOf(gone, undefined, "error").status, "error")
+  })
+
+  it("says \"Can't tell now\" for a version that isn't final while requests fail", () => {
+    const view = noteViewOf(seenOf({ state: "queued", final: false }, true), undefined, undefined)
+    assert.deepStrictEqual(view, { status: "error", message: "The server didn't answer. Asked again shortly." })
+  })
+})

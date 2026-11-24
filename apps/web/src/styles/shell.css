@@ -1475,6 +1475,19 @@
     line-height: var(--leading-s);
     color: var(--muted);
   }
+  /* The "Note" panel under "Content" (src/notePanel.tsx) is a file panel of its own. */
+  .kos-note-panel {
+    margin-top: 16px;
+  }
+  /* The "Processing" cell (src/processingColumn.tsx): progress and done read as the cell's own
+     ink; what isn't going to change by itself, or can't, is muted or in the warning ink. */
+  .kos-processing[data-tone="muted"] {
+    color: var(--muted);
+  }
+  .kos-processing[data-tone="warn"] {
+    color: var(--ink-2);
+    font-style: italic;
+  }
   .kos-file-more {
     border-top: 1px solid var(--hairline);
   }

@@ -9,17 +9,22 @@
 // file's folder and path, and nothing for the size, media type and time of a file whose first
 // version hasn't arrived.
 //
+// The "Processing" column is the one that isn't a fact of the Lake: it shows the pipeline's state
+// for the file's version, asked of the server (src/processing.ts, src/processingColumn.tsx). It
+// can't be sorted, so it is written as an object literal, not through `column`.
+//
 // A cell reads its own file's facts. A sort reads every file's at once (`Queries.allFiles`), so
 // sorting a table of tens of thousands of files is one query rather than one per file.
 import * as Queries from "@knowledge-os/lake/queries"
 import type { FileFacts, LakeObject } from "@knowledge-os/lake/queries"
-import { Clock, Folder, FolderTree, HardDrive, Shapes } from "lucide-solid"
+import { Clock, Folder, FolderTree, HardDrive, Shapes, Workflow } from "lucide-solid"
 import { type JSX, Show } from "solid-js"
 import type { ColumnSpec } from "./dataTable.tsx"
 import { FolderValue } from "./fileRows.tsx"
 import { exactSize, modifiedTime, roundSize } from "./files.ts"
 import { live } from "./lake/live.ts"
 import { nameOf, objectById } from "./objects.ts"
+import { ProcessingCell } from "./processingColumn.tsx"
 
 const factsOf = (objectId: string): FileFacts | undefined => live(Queries.file, objectId)
 
@@ -71,8 +76,13 @@ const column = (
   cell
 })
 
-// In the order of the file's page. Size sorts as a number, Modified by the time.
+// In the order of the file's page, but for Processing, which comes first after the name so that a
+// person sees each file's name and state together without scrolling sideways. Size sorts as a number, Modified by the time.
 const columns: ReadonlyArray<FileColumn> = [
+  {
+    spec: { id: `${PREFIX}processing`, label: "Processing", icon: Workflow, width: 170, hideable: true },
+    cell: (facts) => <ProcessingCell facts={facts} />
+  },
   // By the folder's name, which the sort reads for every folder, so renaming one sorts anew.
   column("folder", "Folder", Folder, 150, () => {
     const names = new Map(live(Queries.folders).map((folder) => [folder.id, nameOf(folder)]))

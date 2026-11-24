@@ -8,6 +8,7 @@ import { FolderRoutes } from "./FolderRoutes.ts"
 import { FolderWatches } from "./FolderWatches.ts"
 import { McpRoutes } from "./Mcp.ts"
 import * as Pipeline from "./Pipeline.ts"
+import { ProcessingRoutes } from "./ProcessingRoutes.ts"
 import * as ServerLake from "./ServerLake.ts"
 import { SyncHistory } from "./SyncHistory.ts"
 import { SyncRoutes } from "./SyncServer.ts"
@@ -24,19 +25,20 @@ const LakeLive = ServerLake.layerConfig.pipe(
 )
 
 // MCP, sync, the bytes of files for download (Content.ts), the server's folders for the web app
-// (FolderRoutes.ts), a file uploaded there (Upload.ts), and the built web app when WEB_DIR names
-// one (WebApp.ts).
+// (FolderRoutes.ts), a file uploaded there (Upload.ts), where the pipeline stands with a file and
+// the note it made (ProcessingRoutes.ts), and the built web app when WEB_DIR names one (WebApp.ts).
 //
 // The HTTP server is provided inside the Lake, so it starts listening only once the Lake has
 // booted. The other way round, a request that came in while the Lake booted was accepted and
 // never answered, because the routes are attached only after every layer is built.
 const HttpLive = HttpRouter.serve(
-  Layer.mergeAll(McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, WebApp.layerConfig)
+  Layer.mergeAll(McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, ProcessingRoutes, WebApp.layerConfig)
 ).pipe(
   Layer.provide(NodeHttpServer.layerConfig(createServer, {
     // Only this machine can connect: there is no authentication yet.
     host: Config.succeed("127.0.0.1"),
-    // Vite's proxy for `/sync`, `/mcp`, `/content`, `/folders` and `/files` reads the same PORT
+    // Vite's proxy for `/sync`, `/mcp`, `/content`, `/folders`, `/files`, `/processing` (where the
+    // pipeline stands with a file) and `/notes` (the note it made) reads the same PORT
     // (apps/web/vite.config.ts).
     port: Config.Port("PORT").pipe(Config.withDefault(8100))
   }))

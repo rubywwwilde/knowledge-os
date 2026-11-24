@@ -1,0 +1,152 @@
+// The mapping from the pipeline view of a version to what a person is told (SPEC-050, the table):
+// every line gives its state, reason, whether it is final, whether a note exists and whether it runs.
+import { assert, describe, it } from "@effect/vitest"
+import type { Availability, ServiceView, VersionView } from "./PipelineView.ts"
+import { processingOf, processingOfNote } from "./ProcessingState.ts"
+
+const id = `sha256:${"a".repeat(64)}`
+const ready: Availability = { state: "ready" }
+type Stage = Extract<ServiceView, { known: true }>["describe"]
+
+const known = (
+  over: Partial<Omit<Extract<ServiceView, { known: true }>, "known">> = {}
+): ServiceView => ({
+  known: true,
+  itemId: "item",
+  epoch: 1,
+  kind: "text",
+  final: false,
+  state: "waiting",
+  stage: "convert",
+  reason: "",
+  convert: { state: "waiting" },
+  describe: { state: "waiting" },
+  note: null,
+  running: null,
+  ...over
+})
+const note = { sha256: "b".repeat(64), bytes: 12 }
+const given = (service?: ServiceView, failure?: VersionView["failure"]): VersionView => ({
+  contentId: id,
+  handOff: { kind: "given" },
+  ...(service === undefined ? {} : { service }),
+  ...(failure === undefined ? {} : { failure })
+})
+const done = (describe: Stage, over: Parameters<typeof known>[0] = {}) =>
+  known({ convert: { state: "done" }, describe, note, ...over })
+
+type Row = [string, VersionView, Availability, Record<string, unknown>]
+const rows: Array<Row> = [
+  ["1 not_a_candidate", { contentId: id, handOff: { kind: "not_handed_over", reason: "not_a_candidate" } }, ready,
+    { state: "not_supported", why: "not_a_candidate", final: true, note: false }],
+  ["1 not_watched, whatever the availability", { contentId: id, handOff: { kind: "not_handed_over", reason: "not_watched" } },
+    { state: "stopping" }, { state: "not_supported", why: "not_watched", final: false, note: false }],
+  ["1 blob_unreadable", { contentId: id, handOff: { kind: "not_handed_over", reason: "blob_unreadable" } }, ready,
+    { state: "unavailable", why: "blob_unreadable", final: false, note: false }],
+  ["2 unknown_version", { contentId: id, handOff: { kind: "unknown_version" } }, ready,
+    { state: "unavailable", why: "server_behind", final: false, note: false }],
+  ["3 dropped keeps its reason while the pipeline is ready", { contentId: id, handOff: { kind: "dropped", reason: "overflow" } }, ready,
+    { state: "not_handed_over", why: "overflow", final: false, note: false }],
+  ["3 dropped keeps its reason while the pipeline is down", { contentId: id, handOff: { kind: "dropped", reason: "not_offered" } },
+    { state: "down", reason: "startup_timeout" }, { state: "not_handed_over", why: "not_offered", final: false, note: false }],
+  ["4 starting", given(known()), { state: "starting" }, { state: "unavailable", why: "pipeline_starting", final: false, note: false }],
+  ["4 down", given(known()), { state: "down", reason: "x" }, { state: "unavailable", why: "pipeline_down", final: false, note: false }],
+  ["4 stopping", given(known()), { state: "stopping" }, { state: "unavailable", why: "pipeline_stopping", final: false, note: false }],
+  ["4 a held version shows the pipeline's state", { contentId: id, handOff: { kind: "held", where: "intake" } },
+    { state: "starting" }, { state: "unavailable", why: "pipeline_starting", final: false, note: false }],
+  ["5 held intake", { contentId: id, handOff: { kind: "held", where: "intake" } }, ready,
+    { state: "queued", why: "host_queue", final: false, note: false }],
+  ["5 held retry_wait", { contentId: id, handOff: { kind: "held", where: "retry_wait", refusal: "door_busy" } }, ready,
+    { state: "queued", why: "host_queue", final: false, note: false }],
+  ["6 retryable failure", given(undefined, { reason: "request_timeout", retryable: true }), ready,
+    { state: "unavailable", why: "request_timeout", final: false, note: false }],
+  ["7 final failure", given(undefined, { reason: "invalid_response", retryable: false }), ready,
+    { state: "not_read", why: "invalid_response", final: true, note: false }],
+  ["10 the service has it queued", given(known({ itemId: null, kind: null, epoch: 0, reason: "queued" })), ready,
+    { state: "queued", why: "pipeline_intake", final: false, note: false }],
+  ["11 skipped, unsupported_source", given(known({ convert: { state: "skipped", reason: "unsupported_source" }, final: true })), ready,
+    { state: "not_supported", why: "unsupported_source", final: true, note: false }],
+  ["11 unsupported_format", given(known({ convert: { state: "unsupported", reason: "unsupported_format" }, final: true })), ready,
+    { state: "not_supported", why: "unsupported_format", final: true, note: false }],
+  ["12 failed conversion", given(known({ convert: { state: "failed", reason: "malformed_pdf" }, final: true })), ready,
+    { state: "not_read", why: "malformed_pdf", final: true, note: false }],
+  ["12 unsupported for another reason", given(known({ convert: { state: "unsupported", reason: "empty_source" }, final: true })), ready,
+    { state: "not_read", why: "empty_source", final: true, note: false }],
+  ["13 converting", given(known({ running: "convert" })), ready, { state: "converting", final: false, note: false, running: true }],
+  ["14 waiting its turn", given(known({ running: "describe" })), ready,
+    { state: "queued", why: "pipeline_queue", final: false, note: false }],
+  ["15 enriched", given(done({ state: "done" }, { final: true })), ready,
+    { state: "ready", final: true, note: true, noteSha256: note.sha256 }],
+  ["16 enrichment skipped", given(done({ state: "skipped", reason: "model_not_configured" }, { final: true })), ready,
+    { state: "ready_base", why: "model_not_configured", final: true, note: true }],
+  ["17 enrichment failed", given(done({ state: "failed", reason: "model_refused" }, { final: true })), ready,
+    { state: "ready_base", why: "model_refused", final: true, note: true }],
+  ["18 waiting for a model that never comes", given(done({ state: "waiting", reason: "not_described" }, { final: true })), ready,
+    { state: "ready_base", why: "not_described", final: true, note: true }],
+  ["19 waiting to enrich", given(done({ state: "waiting" })), ready, { state: "enriching", final: false, note: true }],
+  ["19 enriching now", given(done({ state: "waiting" }, { running: "describe" })), ready,
+    { state: "enriching", final: false, note: true, running: true }],
+  ["19 the convert step running is not enriching", given(done({ state: "waiting" }, { running: "convert" })), ready,
+    { state: "enriching", final: false, note: true }],
+  ["20 an enrichment state nobody knows", given(done({ state: "unsupported" })), ready,
+    { state: "unavailable", why: "unexpected_state", final: false, note: false }],
+  ["20 a conversion state nobody knows", given(known({ convert: { state: "skipped", reason: "other" } })), ready,
+    { state: "unavailable", why: "unexpected_state", final: false, note: false }],
+  ["20 given with nothing from the service", given(), ready,
+    { state: "unavailable", why: "unexpected_state", final: false, note: false }]
+]
+
+describe("What a version's processing is told as", () => {
+  for (const [name, view, availability, expected] of rows) {
+    it(name, () => {
+      const got = processingOf(view, availability, undefined, 0)
+      assert.deepStrictEqual<unknown>(got, { contentId: id, ...(expected.note === true ? { noteSha256: note.sha256 } : {}), ...expected })
+    })
+  }
+
+  it("lets the line order decide: a dropped version beats a down pipeline, a held one does not", () => {
+    const down: Availability = { state: "down", reason: "x" }
+    assert.strictEqual(processingOf({ contentId: id, handOff: { kind: "dropped", reason: "overflow" } }, down, undefined, 0).state, "not_handed_over")
+    assert.strictEqual(processingOf({ contentId: id, handOff: { kind: "held", where: "intake" } }, down, undefined, 0).state, "unavailable")
+  })
+
+  it("lets an unknown version with a failed read go on to the failure lines", () => {
+    const view = (retryable: boolean): VersionView => ({
+      contentId: id, handOff: { kind: "unknown_version" }, failure: { reason: "unexpected", retryable }
+    })
+    const got = (retryable: boolean, availability: Availability) => processingOf(view(retryable), availability, undefined, 0)
+    assert.deepStrictEqual(got(true, ready), { contentId: id, state: "unavailable", why: "unexpected", final: false, note: false })
+    assert.deepStrictEqual(got(false, ready), { contentId: id, state: "not_read", why: "unexpected", final: true, note: false })
+    for (const retryable of [true, false]) {
+      assert.deepStrictEqual(got(retryable, { state: "starting" }), {
+        contentId: id, state: "unavailable", why: "pipeline_starting", final: false, note: false
+      })
+      assert.deepStrictEqual(got(retryable, { state: "down", reason: "x" }), {
+        contentId: id, state: "unavailable", why: "pipeline_down", final: false, note: false
+      })
+    }
+  })
+
+  it("takes a given version the service doesn't know as queued for 60 seconds, then as not handed over", () => {
+    const view = given({ known: false })
+    const first = 1_000
+    assert.deepStrictEqual(processingOf(view, ready, undefined, first), {
+      contentId: id, state: "queued", why: "not_handed_yet", final: false, note: false
+    })
+    assert.strictEqual(processingOf(view, ready, first, first + 59_999).state, "queued")
+    assert.deepStrictEqual(processingOf(view, ready, first, first + 60_000), {
+      contentId: id, state: "not_handed_over", why: "not_handed_yet", final: false, note: false
+    })
+  })
+
+  it("tells a note's state from the note's own enrichment", () => {
+    const read = (describe: Stage, final: boolean) =>
+      processingOfNote(id, { found: true, epoch: 1, final, sha256: "c".repeat(64), markdown: "é", describe }, 2)
+    assert.deepStrictEqual(read({ state: "done" }, true), {
+      contentId: id, state: "ready", final: true, note: true, noteSha256: "c".repeat(64)
+    })
+    assert.strictEqual(read({ state: "waiting" }, false).state, "enriching")
+    assert.strictEqual(read({ state: "waiting" }, false).running, undefined)
+    assert.strictEqual(read({ state: "failed", reason: "model_refused" }, true).state, "ready_base")
+  })
+})

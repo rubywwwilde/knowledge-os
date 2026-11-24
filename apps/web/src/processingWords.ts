@@ -1,0 +1,215 @@
+// The words the web app uses for a version's processing: the label in the "Processing" column,
+// the tooltip, and the sentence the "Note" panel starts with. They are fixed here (SPEC-050,
+// "The closed list of states and the mapping"); the server sends only codes, and a code this table
+// doesn't know is shown as the code itself.
+
+import { Schema } from "effect"
+
+export const processingStates = [
+  "queued",
+  "converting",
+  "enriching",
+  "ready",
+  "ready_base",
+  "not_read",
+  "not_supported",
+  "not_handed_over",
+  "unavailable"
+] as const
+
+export type ProcessingState = typeof processingStates[number]
+
+// What the server answers about one version (POST /processing), decoded from its JSON.
+export const ProcessingAnswer = Schema.Struct({
+  contentId: Schema.String,
+  state: Schema.Literals(processingStates),
+  why: Schema.optionalKey(Schema.String),
+  running: Schema.optionalKey(Schema.Boolean),
+  final: Schema.Boolean,
+  note: Schema.Boolean,
+  noteSha256: Schema.optionalKey(Schema.String)
+})
+
+export type Processing = typeof ProcessingAnswer["Type"]
+
+export const AvailabilityAnswer = Schema.Union([
+  Schema.Struct({ state: Schema.Literals(["starting", "ready", "stopping"]) }),
+  Schema.Struct({ state: Schema.Literal("down"), reason: Schema.optionalKey(Schema.String) })
+])
+
+export type Availability = typeof AvailabilityAnswer["Type"]
+
+// A version is terminal by its answer's `final`, not by its state: a terminal answer is that
+// version's fact and is never asked again; the others are asked again.
+export const isFinal = (processing: Processing): boolean => processing.final
+
+// The states of work going on, which the store polls every 2 seconds while the pipeline is ready.
+export const isProgress = (state: ProcessingState): boolean =>
+  state === "queued" || state === "converting" || state === "enriching"
+
+const reasonTable: Readonly<Record<string, string>> = {
+  model_not_configured: "no text model is set",
+  not_described: "no text model is set",
+  no_eligible_text: "no text to enrich",
+  speech_text_not_authorized: "the recording isn't approved for the text model",
+  model_refused: "the model refused",
+  model_answer_invalid: "the model's answer was unusable",
+  model_answer_truncated: "the model's answer was unusable",
+  model_timeout: "it took too long",
+  media_timeout: "it took too long",
+  model_unreachable: "the model couldn't be reached",
+  empty_source: "the file is empty",
+  invalid_text_encoding: "the text isn't UTF-8",
+  malformed_pdf: "the PDF is damaged",
+  encrypted_pdf: "the PDF is encrypted",
+  source_limit: "the file is too large",
+  page_limit: "the file is too large",
+  character_limit: "the file is too large",
+  media_limit: "the file is too large",
+  no_audio_stream: "no sound track",
+  no_speech: "no speech found",
+  source_changed: "the file changed while it was read",
+  source_missing: "the file changed while it was read",
+  attempts_exhausted: "it failed three times",
+  unexpected: "an error in the pipeline",
+  dispatch_failed: "the hand-off failed",
+  unreadable_blob: "the server couldn't read the file",
+  overflow: "too many files were waiting",
+  lookup_failed: "the pipeline couldn't be asked",
+  not_offered: "the server never offered it, for example after a rename"
+}
+
+// A code in words; a code the table doesn't know is the code itself.
+export const reasonWords = (code: string | undefined): string =>
+  code === undefined ? "no reason given" : (reasonTable[code] ?? code)
+
+export type Tone = "progress" | "done" | "muted" | "warn"
+
+export interface Described {
+  readonly label: string
+  readonly title: string
+  readonly tone: Tone
+}
+
+// The enrichment ended without a model's answer for these reasons, so "failed", not "skipped".
+const enrichmentFailed: ReadonlySet<string> = new Set([
+  "model_refused",
+  "model_answer_invalid",
+  "model_answer_truncated",
+  "model_timeout",
+  "model_unreachable",
+  "attempts_exhausted",
+  "unexpected"
+])
+
+const unsupportedTitle = "Knowledge OS doesn't read this kind of file yet."
+
+const notEnrichedTitle = (why: string | undefined): string => {
+  if (why === "not_described" || why === "model_not_configured") return "No text model is set, so it isn't enriched."
+  if (why !== undefined && enrichmentFailed.has(why)) {
+    return `Enrichment failed (${reasonWords(why)}). The note without enrichment is shown.`
+  }
+  return `Not enriched: ${reasonWords(why)}.`
+}
+
+export const describeProcessing = (processing: Processing, pipeline?: Availability): Described => {
+  const { state, why } = processing
+  switch (state) {
+    case "not_supported": {
+      const title = why === "not_watched" ? "Only files of a watched folder are processed." : unsupportedTitle
+      return { label: "Not supported", title, tone: "muted" }
+    }
+    case "unavailable": {
+      if (why === "server_behind") {
+        return { label: "Waiting for the server", title: "The server hasn't got this version yet.", tone: "warn" }
+      }
+      if (why === "pipeline_starting") {
+        return { label: "Pipeline starting", title: "The pipeline is starting.", tone: "warn" }
+      }
+      if (why === "pipeline_stopping") {
+        return { label: "Pipeline not running", title: "The pipeline is stopping.", tone: "warn" }
+      }
+      if (why === "pipeline_down") {
+        const reason = pipeline?.state === "down" ? pipeline.reason : undefined
+        return {
+          label: "Pipeline not running",
+          title: `The pipeline isn't running (${reason ?? "no reason given"}). The server starts it again by itself.`,
+          tone: "warn"
+        }
+      }
+      if (why === "blob_unreadable") {
+        return {
+          label: "Can't tell now",
+          title: "The server can't read this file's bytes now. Asked again shortly.",
+          tone: "warn"
+        }
+      }
+      if (why === "unexpected_state") {
+        return {
+          label: "Can't tell now",
+          title: "The pipeline gave a state Knowledge OS doesn't know. Asked again shortly.",
+          tone: "warn"
+        }
+      }
+      return {
+        label: "Can't tell now",
+        title: `The pipeline didn't answer (${why ?? "no reason given"}). Asked again shortly.`,
+        tone: "warn"
+      }
+    }
+    case "not_handed_over":
+      return {
+        label: "Not handed over",
+        title: why === "not_handed_yet" || why === undefined
+          ? "The server hasn't handed this file to the pipeline yet. It tries again when the pipeline next starts."
+          : `Not handed to the pipeline (${reasonWords(why)}). The server tries again when the pipeline next starts.`,
+        tone: "warn"
+      }
+    case "queued":
+      return {
+        label: "Queued",
+        title: why === "pipeline_intake" || why === "pipeline_queue"
+          ? "In the pipeline's queue."
+          : "Waiting to be handed to the pipeline.",
+        tone: "progress"
+      }
+    case "converting":
+      return { label: "Converting", title: "Converting now.", tone: "progress" }
+    case "enriching":
+      return processing.running === true
+        ? { label: "Enriching", title: "Converted; enriching now.", tone: "progress" }
+        : { label: "Waiting to enrich", title: "Converted; waiting to be enriched.", tone: "progress" }
+    case "ready":
+      return { label: "Ready", title: "Converted and enriched.", tone: "done" }
+    case "ready_base":
+      return { label: "Not enriched", title: notEnrichedTitle(why), tone: "muted" }
+    case "not_read":
+      return {
+        label: "Not read",
+        title: `Not read: ${reasonWords(why)}.`,
+        tone: "warn"
+      }
+  }
+}
+
+export const cantTell: Described = {
+  label: "Can't tell now",
+  title: "The server didn't answer. Asked again shortly.",
+  tone: "warn"
+}
+
+// What the store knows about one version, as the cell and the panel read it.
+export interface Seen {
+  readonly processing: Processing | undefined
+  readonly pipeline: Availability | undefined
+  // The last request failed.
+  readonly failed: boolean
+}
+
+// What to show: nothing before the first answer, "Can't tell now" for a version that isn't
+// terminal while requests fail (a terminal answer is a fact and stays), else the answer's words.
+export const shownOf = (seen: Seen): Described | undefined => {
+  if (seen.processing === undefined) return seen.failed ? cantTell : undefined
+  if (seen.failed && !isFinal(seen.processing)) return cantTell
+  return describeProcessing(seen.processing, seen.pipeline)
+}

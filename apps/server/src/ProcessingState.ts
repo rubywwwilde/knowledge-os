@@ -1,0 +1,176 @@
+// What a person is told about a file's processing, computed from what the pipeline view says of a
+// version (SPEC-050, "The closed list of states and the mapping"). A pure function: the route reads
+// the clock and keeps the one fact it needs between calls (when it first answered `not_handed_yet`).
+//
+// The words a person reads for each state (labels, tooltips) belong to the web app. Here a state is
+// one of a closed list, with the reason code that explains it.
+import type { Availability, NoteRead, ServiceView, VersionView } from "./PipelineView.ts"
+
+export const states = [
+  "queued",
+  "converting",
+  "enriching",
+  "ready",
+  "ready_base",
+  "not_read",
+  "not_supported",
+  "not_handed_over",
+  "unavailable"
+] as const
+export type State = typeof states[number]
+
+export type Processing = {
+  readonly contentId: string
+  readonly state: State
+  // The reason code that explains the state, when there is one.
+  readonly why?: string
+  // True only while the service's worker is on this version in the step the state names.
+  readonly running?: true
+  // A final state changes only when the file is processed again.
+  readonly final: boolean
+  // Whether the service holds a note for the version (the base note while it is being enriched).
+  readonly note: boolean
+  readonly noteSha256?: string
+}
+
+// How long a `given` version the service doesn't know yet counts as on its way to the pipeline.
+export const handedWithin = 60_000
+
+type Known = Extract<ServiceView, { readonly known: true }>
+
+const of = (
+  contentId: string,
+  state: State,
+  final: boolean,
+  why?: string,
+  service?: Known,
+  running = false
+): Processing => ({
+  contentId,
+  state,
+  ...(why === undefined ? {} : { why }),
+  ...(running ? { running: true as const } : {}),
+  final,
+  note: service?.note != null,
+  ...(service?.note == null ? {} : { noteSha256: service.note.sha256 })
+})
+
+const unavailableBecause = (availability: Exclude<Availability, { readonly state: "ready" }>) =>
+  availability.state === "starting" ? "pipeline_starting" : availability.state === "down" ? "pipeline_down" : "pipeline_stopping"
+
+/**
+ * The state of one version. `firstUnhandedAt` is the time (milliseconds) of the route's first answer
+ * `not_handed_yet` for this content, or undefined when there has been none; `now` is the time of
+ * this answer. Lines are tried in the order of the specification's table; the first that matches wins.
+ */
+export const processingOf = (
+  view: VersionView,
+  availability: Availability,
+  firstUnhandedAt: number | undefined,
+  now: number
+): Processing => {
+  const id = view.contentId
+  const { handOff } = view
+  // 1-3: the host's own view, whatever the availability.
+  if (handOff.kind === "not_handed_over") {
+    // Only a kind of file the server never hands over is final: an unreadable blob and a folder not
+    // watched yet can change on the next ask.
+    if (handOff.reason === "blob_unreadable") return of(id, "unavailable", false, handOff.reason)
+    return of(id, "not_supported", handOff.reason === "not_a_candidate", handOff.reason)
+  }
+  // An unknown version whose read failed goes on to the failure lines: the pipeline's state, then the failure.
+  if (handOff.kind === "unknown_version" && view.failure === undefined) return of(id, "unavailable", false, "server_behind")
+  if (handOff.kind === "dropped") return of(id, "not_handed_over", false, handOff.reason)
+  // 4
+  if (availability.state !== "ready") return of(id, "unavailable", false, unavailableBecause(availability))
+  // 5
+  if (handOff.kind === "held" && handOff.where !== "submitting") return of(id, "queued", false, "host_queue")
+  // 6-7
+  if (view.failure !== undefined) {
+    return view.failure.retryable
+      ? of(id, "unavailable", false, view.failure.reason)
+      : of(id, "not_read", true, view.failure.reason)
+  }
+  const service = view.service
+  if (service !== undefined && !service.known) {
+    // 8-9
+    return firstUnhandedAt === undefined || now - firstUnhandedAt < handedWithin
+      ? of(id, "queued", false, "not_handed_yet")
+      : of(id, "not_handed_over", false, "not_handed_yet")
+  }
+  if (service === undefined) return unexpected(id)
+  return fromService(id, service)
+}
+
+// A state the mapping doesn't know may be a step the service has added: it is asked again, not frozen.
+const unexpected = (id: string) => of(id, "unavailable", false, "unexpected_state")
+
+const fromService = (id: string, s: Known): Processing => {
+  // 10
+  if (s.itemId === null) return of(id, "queued", false, "pipeline_intake")
+  const convert = s.convert
+  // 11
+  if (
+    (convert.state === "skipped" && convert.reason === "unsupported_source") ||
+    (convert.state === "unsupported" && convert.reason === "unsupported_format")
+  ) {
+    return of(id, "not_supported", true, convert.reason)
+  }
+  // 12
+  if (convert.state === "failed" || convert.state === "unsupported") {
+    return of(id, "not_read", true, convert.reason ?? s.reason)
+  }
+  // 13-14
+  if (convert.state === "waiting") {
+    return s.running === "convert"
+      ? of(id, "converting", false, undefined, undefined, true)
+      : of(id, "queued", false, "pipeline_queue")
+  }
+  if (convert.state !== "done") return unexpected(id)
+  const describe = s.describe
+  // 15-19
+  if (describe.state === "done") return of(id, "ready", true, undefined, s)
+  if (describe.state === "skipped" || describe.state === "failed") {
+    return of(id, "ready_base", true, describe.reason, s)
+  }
+  if (describe.state === "waiting") {
+    return s.final
+      ? of(id, "ready_base", true, describe.reason, s)
+      : of(id, "enriching", false, undefined, s, s.running === "describe")
+  }
+  // 20
+  return unexpected(id)
+}
+
+/**
+ * The state a note belongs to, from what the note read says: the version is taken as converted, its
+ * enrichment is the note's `describe`, and `running` is not told here.
+ */
+export const processingOfNote = (
+  contentId: string,
+  read: Extract<NoteRead, { readonly found: true }>,
+  bytes: number
+): Processing =>
+  processingOf(
+    {
+      contentId,
+      handOff: { kind: "given" },
+      service: {
+        known: true,
+        itemId: "note",
+        epoch: read.epoch,
+        kind: null,
+        final: read.final,
+        state: "done",
+        stage: "describe",
+        reason: "",
+        convert: { state: "done" },
+        describe: read.describe,
+        note: { sha256: read.sha256, bytes },
+        running: null
+      }
+    },
+    { state: "ready" },
+    undefined,
+    0
+  )
