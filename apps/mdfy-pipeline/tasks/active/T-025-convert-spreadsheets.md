@@ -35,6 +35,13 @@ Stage B, after the SPEC-013 slices:
 - [ ] AC-12
 - [ ] AC-13
 
+Added by the pre-integration review (SPEC-019, amended 2026-11-24):
+
+- [ ] AC-14
+- [ ] AC-15
+- [ ] AC-16
+- [ ] AC-17
+
 ## Evidence
 
 **Stage A, checked 2026-11-23 by a Verifier (Opus)** on the code before this change (the PPTX converter with its escaping fixes) plus the new stage-A files (SHA-256 of the untracked files concatenated in name order `ba5ce4b6…f9d2bd`). Tracked changes are only `pyproject.toml` (`openpyxl==3.1.5` in `dev`) and `uv.lock` (`openpyxl`, `et-xmlfile`); `git diff` against the code before this change shows nothing else. PPTX unchanged: the 28 decks of `pptx_fixtures.py` give identical results (minus `operation_id`) with and without the change. `uv run --locked pytest`: 816 passed (auxiliary). The full scenario, per criterion, with numbers is in the converter's `scenarios/T-025-read-xlsx-and-csv-in-place.md`, "Observed on".
