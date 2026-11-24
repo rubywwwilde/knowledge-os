@@ -212,6 +212,7 @@
   "passages": "counter",
   "pcm_buffer_bytes": "counter",
   "phase": "code",
+  "picture": "counter",
   "port": "counter",
   "previous_epoch": "nullable_counter",
   "promoted": "flag",
@@ -273,6 +274,7 @@
   "total_fragments": "counter",
   "total_sections": "counter",
   "transcript_bytes": "counter",
+  "transcription": "code",
   "transport_error": "code",
   "typed_brief": "counter",
   "unique_spans": "counter",
@@ -314,6 +316,7 @@
   "invalid_cursor",
   "invalid_language",
   "invalid_limit",
+  "invalid_mode",
   "invalid_model_config",
   "invalid_ref",
   "invalid_text_encoding",
@@ -378,6 +381,7 @@
   "unsupported_media",
   "unsupported_media_type",
   "usage",
+  "visual_unit_not_authorized",
   "visual_unread"
  ],
  "trace_only_reasons": [

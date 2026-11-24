@@ -206,8 +206,8 @@ def test_scan_can_convert_without_eligible_source_for_description(tmp_path):
         page = "fictional.page"
 
         def page_reader(self, digest):
-            def read(number, png, mixed):
-                assert (number, mixed) == (1, False)
+            def read(number, png, mode):
+                assert (number, mode) == (1, "scan")
                 assert png.startswith(b"\x89PNG\r\n\x1a\n")
                 return "Fictional scan transcription."
 

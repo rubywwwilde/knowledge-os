@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { NodeCrypto, NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import { vi } from "vitest"
@@ -158,7 +158,9 @@ it("forwards vetted Python reader events and drops launcher output", () => {
 })
 
 // One line per event, in the module's stderr trace format, shared with the Python tests: the relay must keep every key.
-const sampleFiles = ["speech_v2/trace_events.txt", "trace_samples/pdf.txt"]
+// Every file of the trace-sample folder is relayed, so a new sample cannot be left out of this test.
+const sampleFiles = ["speech_v2/trace_events.txt", ...readdirSync(new URL("../../mdfy-pipeline/tests/fixtures/trace_samples/", import.meta.url))
+  .filter((name) => name.endsWith(".txt")).sort().map((name) => "trace_samples/" + name)]
 const sampleEvents = () => sampleFiles.flatMap((file) =>
   readFileSync(new URL("../../mdfy-pipeline/tests/fixtures/" + file, import.meta.url), "utf8")
     .split("\n").filter((line) => line.trim() !== ""))

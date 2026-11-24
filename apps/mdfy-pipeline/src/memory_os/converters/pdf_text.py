@@ -30,7 +30,7 @@ MAX_IMAGE_EDGE = 2_048
 MAX_PIXELS = 4_000_000
 MAX_PNG_BYTES = 4 * 1024 * 1024
 MAX_VISIBILITY_CHECKS = 1_000_000
-PageReader = Callable[[int, bytes, bool], str | dict]
+PageReader = Callable[[int, bytes, str], str | dict]
 # Every PDFium call, including handle cleanup, stays under this lock.
 _pdfium_lock = Lock()
 
@@ -283,8 +283,8 @@ def extract_text(source: bytes, event, *, page_reader: PageReader | None = None,
                           **({"language": language} if language else {}))
                     calls += 1
                     try:
-                        reply = (page_reader(number, png, layer.route == "mixed", language=language) if language
-                                 else page_reader(number, png, layer.route == "mixed"))
+                        reply = (page_reader(number, png, layer.route, language=language) if language
+                                 else page_reader(number, png, layer.route))
                         evidence = None
                         if isinstance(reply, dict):
                             try:

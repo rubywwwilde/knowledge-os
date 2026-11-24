@@ -12,7 +12,6 @@ Use as a library (`CountingProxy`) or as a program: `counting_proxy.py UPSTREAM_
 import json
 import os
 import sys
-import unicodedata
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,7 +21,8 @@ from urllib.parse import urlsplit
 # The sentence SPEC-013 appends to the user prompt, written here from the specification, not from the product.
 SENTENCE = " Write descriptions, claims and summaries in {name}. Transcribe legible text exactly as written, in its own language."
 NAMES = {"ru": "Russian", "kk": "Kazakh", "en": "English"}
-MODE_PREFIX = {"mixed": "Describe only the illustration", "scan": "Faithfully transcribe readable page text"}
+MODE_PREFIX = {"mixed": "Describe only the illustration", "scan": "Faithfully transcribe readable page text",
+               "describe": "Classify the picture and return its content as data"}
 
 
 def digest(value):
@@ -30,7 +30,8 @@ def digest(value):
 
 
 def normalized(text):
-    return " ".join(unicodedata.normalize("NFC", text).split())
+    """A `scan` text as the page reader keeps it: line breaks mapped to LF, then trimmed (SPEC-013)."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
 def inspect_request(raw):
@@ -43,19 +44,27 @@ def inspect_request(raw):
         content = messages[-1]["content"]
     except (ValueError, KeyError, StopIteration, TypeError):
         return {**facts, "mode": "unparsed", "images": 0, "data_parts": 0}
+    if not isinstance(system, str):
+        return {**facts, "mode": "unparsed", "images": 0, "data_parts": 0}
     parts = content if isinstance(content, list) else [{"type": "text", "text": content}]
-    text = "".join(p.get("text", "") for p in parts if p.get("type") == "text")
-    data = [p["image_url"]["url"] for p in parts if p.get("type") == "image_url"]
-    mode = next((m for m, prefix in MODE_PREFIX.items() if text.startswith(prefix)), "other" if data else "text")
+    if not all(isinstance(part, dict) and isinstance(part.get("text", ""), str)
+               and (part.get("type") != "image_url" or isinstance(part.get("image_url"), dict)
+                    and isinstance(part["image_url"].get("url"), str)) for part in parts):
+        return {**facts, "mode": "unparsed", "images": 0, "data_parts": 0}
+    texts = [p.get("text", "") for p in parts if p.get("type") == "text"]
+    images = [p["image_url"]["url"] for p in parts if p.get("type") == "image_url"]
+    # The first text part is the prompt; every later text part is a data part (SPEC-013, `describe`).
+    text, data = (texts[0] if texts else ""), texts[1:]
+    mode = next((m for m, prefix in MODE_PREFIX.items() if text.startswith(prefix)), "other" if images else "text")
     suffix = next((code for code, name in NAMES.items() if text.endswith(SENTENCE.format(name=name))), None)
     base = text[:-len(SENTENCE.format(name=NAMES[suffix]))] if suffix else text
-    # The body with the user text blanked: the rest of the request (model, schema, system, data part).
+    # The body with the prompt text blanked: the rest of the request (model, schema, system, data part).
     shell = json.loads(raw)
-    for part in shell["messages"][-1]["content"] if isinstance(content, list) else []:
-        if part.get("type") == "text":
-            part["text"] = ""
-    return {**facts, "mode": mode, "images": len(data), "data_parts": len(data),
-            "data_sha256": digest("".join(data)) if data else None,
+    for part in [p for p in shell["messages"][-1]["content"] if p.get("type") == "text"][:1] if isinstance(content, list) else []:
+        part["text"] = ""
+    return {**facts, "mode": mode, "images": len(images), "data_parts": len(data),
+            "image_sha256": digest("".join(images)) if images else None,
+            "data_sha256": digest(data[0]) if data else None,
             "system_sha256": digest(system), "user_text_sha256": digest(text),
             "user_text_base_sha256": digest(base), "language_sentence": suffix,
             "shell_sha256": digest(json.dumps(shell, sort_keys=True)),
@@ -92,6 +101,15 @@ class CountingProxy:
             def do_POST(self):
                 raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
                 facts = inspect_request(raw)
+                if facts["mode"] == "unparsed":
+                    # A malformed request is answered, not forwarded and not raised on.
+                    with proxy.lock:
+                        proxy.records.append({"n": len(proxy.records) + 1, "label": proxy.label, "path": self.path,
+                                              **facts, "status": 400})
+                    self.send_response(400)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 client = HTTPSConnection if proxy.upstream.scheme == "https" else HTTPConnection
                 headers = {"Content-Type": "application/json"}
                 if proxy.key:

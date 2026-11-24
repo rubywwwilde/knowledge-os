@@ -1,5 +1,6 @@
 """Validate evidence from a page model and locate it within its rendered answer."""
 
+import re
 from unicodedata import category
 
 from .provenance import NativePage, assemble_body
@@ -36,6 +37,54 @@ PAGE_SCHEMA = {
 }
 
 
+KINDS = ("diagram", "callouts", "chart", "scene", "text")
+DIRECTIONS = ("forward", "both", "none")
+
+
+def _strings(fields: dict[str, int], *, enums: dict | None = None, booleans=()) -> dict:
+    properties = {field: {"type": "string", "maxLength": limit} for field, limit in fields.items()}
+    for field, values in (enums or {}).items():
+        properties[field] = {"type": "string", "enum": list(values)}
+    for field in booleans:
+        properties[field] = {"type": "boolean"}
+    return {"type": "object", "properties": properties, "required": list(properties),
+            "additionalProperties": False}
+
+
+def _list(item: dict, limit: int) -> dict:
+    return {"type": "array", "maxItems": limit, "items": item}
+
+
+NODE_FIELDS = {"id": 32, "label": 200, "group": 200}
+EDGE_FIELDS = {"from": 32, "to": 32, "label": 120}
+CALLOUT_FIELDS = {"number": 8, "name": 200}
+DESCRIBE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": list(KINDS)},
+        "summary": {"type": "string", "maxLength": 300},
+        "prose": {"type": "string", "maxLength": 4000},
+        "nodes": _list(_strings(NODE_FIELDS), 64),
+        "edges": _list(_strings(EDGE_FIELDS, enums={"direction": DIRECTIONS}), 128),
+        "callouts": _list(_strings(CALLOUT_FIELDS, booleans=("drawn",)), 200),
+        "chart": {
+            "type": "object",
+            "properties": {
+                "unit": {"type": "string", "maxLength": 40},
+                "categories": _list({"type": "string", "maxLength": 120}, 64),
+                "series": _list({"type": "object", "properties": {
+                    "name": {"type": "string", "maxLength": 120},
+                    "values": _list({"type": "string", "maxLength": 40}, 64)},
+                    "required": ["name", "values"], "additionalProperties": False}, 8),
+            },
+            "required": ["unit", "categories", "series"], "additionalProperties": False,
+        },
+    },
+    "required": ["kind", "summary", "prose", "nodes", "edges", "callouts", "chart"],
+    "additionalProperties": False,
+}
+
+
 def _normalize_lines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
@@ -68,6 +117,67 @@ def validate_visual_shape(answer) -> None:
         raise ValueError("invalid_visual_evidence")
     _validate_records(answer["claims"], CLAIM_LIMITS, MAX_CLAIMS)
     _validate_records(answer["credits"], CREDIT_LIMITS, MAX_CREDITS)
+
+
+# Strings that may hold line breaks and tabs; every other string refuses any control character.
+MULTILINE_FIELDS = frozenset({"prose"})
+
+
+def _conforms(value, schema: dict, name: str = "") -> bool:
+    """Whether `value` fits the JSON-schema subset DESCRIBE_SCHEMA uses: the one source of every limit."""
+    kind = schema["type"]
+    if kind not in ("boolean", "string", "array", "object"):
+        raise ValueError("unsupported_schema_type")
+    if kind == "boolean":
+        return type(value) is bool
+    if kind == "string":
+        return (type(value) is str and ("enum" not in schema or value in schema["enum"])
+                and _valid_text(value, schema.get("maxLength", MAX_PAGE_ANSWER), multiline=name in MULTILINE_FIELDS))
+    if kind == "array":
+        return (type(value) is list and len(value) <= schema["maxItems"]
+                and all(_conforms(item, schema["items"], name) for item in value))
+    return (type(value) is dict and value.keys() == schema["properties"].keys()
+            and all(_conforms(value[key], sub, key) for key, sub in schema["properties"].items()))
+
+
+def validate_describe_shape(answer) -> None:
+    """The closed `describe` schema: every key, types, lengths and counts. Raises ValueError."""
+    if not _conforms(answer, DESCRIBE_SCHEMA):
+        raise ValueError("invalid_visual_evidence")
+
+
+def read_describe(read, ordinal: int, png: bytes, event, *, language=None, use_transcription=True) -> dict:
+    """One `describe` request with its trace: `PAGE_MODEL_STARTED`, then `ACCEPTED` or `REFUSED`.
+
+    `event(importance, block, **details)` is the caller's trace. Only counts, the ordinal, the mode, the
+    kind code and reason codes are written.
+    """
+    from .model_roles import ModelError
+    language = read.default_language if language is None else language
+    # The branch that changes the request: the reader's own `scan` text attached, withheld by the caller, or none yet.
+    state = ("withheld" if use_transcription is not True
+             else "attached" if read.transcription_digest(ordinal) else "absent")
+    event(8, "PAGE_MODEL_STARTED", function="read_describe", picture=ordinal, mode="describe",
+          transcription=state, **({"language": language} if language else {}))
+    try:
+        answer = read(ordinal, png, "describe", language=language, use_transcription=use_transcription)
+    except ModelError as error:
+        reason = error.args[0] if error.args else "model_error"
+        if not isinstance(reason, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", reason):
+            reason = "model_error"
+        # How the transport child ended, when the refusal came from a dispatch: codes only.
+        ended = {key: getattr(error, key) for key in ("child_end", "transport_error")
+                 if isinstance(getattr(error, key, None), str)}
+        event(8, "PAGE_MODEL_REFUSED", function="read_describe", picture=ordinal, mode="describe",
+              reason=reason, error_class=type(error).__name__, **ended)
+        raise
+    except Exception as error:
+        # Unforeseen: name the class once, then let it propagate.
+        event(8, "PAGE_MODEL_REFUSED", function="read_describe", picture=ordinal, mode="describe",
+              reason="model_error", error_class=type(error).__name__)
+        raise
+    event(9, "PAGE_MODEL_ACCEPTED", function="read_describe", picture=ordinal, mode="describe", kind=answer["kind"])
+    return answer
 
 
 def _supported_credit(record: dict, text: str, index: int, *, mixed: bool) -> bool:

@@ -8,14 +8,13 @@ import pytest
 
 from memory_os.model_roles import ModelError, ModelRoles, Role
 from memory_os.reader import read_host_pdf
-from test_pdf_routes import IMAGE, fixture_pdf, put, text
+from test_pdf_routes import IMAGE, fixture_pdf, text
 
 SAMPLE = __import__("pathlib").Path(__file__).parent / "fixtures" / "trace_samples" / "pdf.txt"
 ENVELOPE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}) \[IMP:(\d{1,2})\]\[([a-z_]{1,32})\]\[([A-Z_]{1,32})\] (.+?) *$")
 # Fixed digests of the request text before the hint existed (reference copy of the source of T-022).
-SYSTEM_SHA = "342dcdb77b2e2aba570d0d46da57cc96f785a4527b6df6806fbc8c8b5daa744b"
-MIXED_SHA = "0fe62e20def4de1506ac5d1b4d65f9b5c3ee192fd5833a321ad6d1b53f567695"
-SCAN_SHA = "0a837dab351fdc3de6a25356d129d86acaa6141105433396923a4ce372434e7d"
+_PINS = __import__("json").loads((SAMPLE.parent.parent / "picture_pins.json").read_text())
+SYSTEM_SHA, MIXED_SHA, SCAN_SHA = _PINS["system"], _PINS["mixed"], _PINS["scan"]
 SENTENCE = (" Write descriptions, claims and summaries in Russian. "
             "Transcribe legible text exactly as written, in its own language.")
 LETTERS = "абвгдежзийклмнопрстуфхцчшщъыьэюя"
@@ -42,8 +41,8 @@ def mixed_page(lines, y=300):
 
 
 def stub(calls):
-    def read(number, png, mixed, **keywords):
-        calls.append((number, mixed, keywords))
+    def read(number, png, mode, **keywords):
+        calls.append((number, mode, keywords))
         return f"Fictional visual {number}"
     return read
 
@@ -60,7 +59,7 @@ def test_russian_native_text_gives_the_page_reader_the_code_ru_and_logs_it(tmp_p
     with caplog.at_level(logging.DEBUG):
         result, calls = run(tmp_path, [mixed_page([russian_line(line) for line in RUSSIAN])], russian_map())
     assert result.reason is None and result.pages["mixed"] == 1
-    assert calls == [(1, True, {"language": "ru"})]
+    assert calls == [(1, "mixed", {"language": "ru"})]
     started = [r.getMessage() for r in caplog.records if "[PAGE_MODEL_STARTED]" in r.getMessage()]
     assert len(started) == 1 and started[0].endswith("page=1 language=ru")
 
@@ -72,11 +71,11 @@ def test_english_gets_en_and_other_or_no_text_gets_no_hint(tmp_path, caplog):
                b"On Saturdays the readers meet and a small display of rare editions is shown to the public."]
     with caplog.at_level(logging.DEBUG):
         _, calls = run(tmp_path, [mixed_page(english)])
-        assert calls == [(1, True, {"language": "en"})]
+        assert calls == [(1, "mixed", {"language": "en"})]
         _, calls = run(tmp_path, [mixed_page([b"Short note."])])
-        assert calls == [(1, True, {})]
+        assert calls == [(1, "mixed", {})]
         _, calls = run(tmp_path, [IMAGE])  # a scan with no native text at all
-        assert calls == [(1, False, {})]
+        assert calls == [(1, "scan", {})]
     started = [r.getMessage() for r in caplog.records if "[PAGE_MODEL_STARTED]" in r.getMessage()]
     assert [("language=" in line) for line in started] == [True, False, False]
 
@@ -104,8 +103,8 @@ def prompts(monkeypatch, roles, **keywords):
     monkeypatch.setattr(Role, "ask", lambda self, system, user, schema, timeout: got.append((system, user[0]["text"]))
                         or {"text": "x", "claims": [], "credits": []})
     read = roles.page_reader("x")
-    read(1, b"x", True, **keywords)
-    read(2, b"x", False, **keywords)
+    read(1, b"x", "mixed", **keywords)
+    read(2, b"x", "scan", **keywords)
     return got
 
 
@@ -130,7 +129,7 @@ def test_an_unlisted_code_is_refused_before_any_request(monkeypatch):
     roles = ModelRoles(page_role=Role("fixture", "http://127.0.0.1", ""))
     monkeypatch.setattr(Role, "ask", lambda *a: pytest.fail("a request was sent"))
     with pytest.raises(ModelError, match="invalid_language"):
-        roles.page_reader("x")(1, b"x", True, language="xx")
+        roles.page_reader("x")(1, b"x", "mixed", language="xx")
 
 
 def test_the_instance_setting_is_a_default_when_the_source_gives_no_hint(monkeypatch):
