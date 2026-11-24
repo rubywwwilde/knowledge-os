@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
-  defaultBackoff, pipelineStderr, startPipelineProcess, syncReason, type Backoff, type Launch, type ReadyPipeline
+  defaultBackoff, disabledPipelineProcess, pipelineStderr, startPipelineProcess, syncReason, type Backoff, type Launch, type ReadyPipeline
 } from "./PipelineProcess.ts"
 
 let records: Array<Record<string, unknown>> = []
@@ -20,7 +20,8 @@ beforeEach(() => {
 afterEach(() => spy.mockRestore())
 
 // A stand-in for `memory-os serve`: it reports readiness as the service does, answers `/v1/status`, and then
-// stays, or exits after a time with a status, as its arguments say.
+// stays until a test ends it (`endWorker`), or exits with a status when the test signals it, as its
+// arguments say. No test ends a worker by a timer: a slow machine would make the exit overtake the readiness check.
 const stub = `
 import { createServer } from "node:http"
 const [mode, delay, code] = process.argv.slice(2)
@@ -32,7 +33,8 @@ const server = createServer((request, response) => {
 server.listen(0, "127.0.0.1", () => {
   const url = "http://127.0.0.1:" + server.address().port
   process.stdout.write(JSON.stringify({ ready: true, url, pid: process.pid, contract: "memory-os-door/2" }) + "\\n")
-  if (mode === "exit") setTimeout(() => process.exit(Number(code)), Number(delay))
+  // Exits with its status on SIGUSR2, which the test sends once the host has validated the worker as ready.
+  if (mode === "exit") process.on("SIGUSR2", () => process.exit(Number(code)))
 })
 `
 
@@ -76,8 +78,20 @@ const sleeper = (stopAfter: number) => {
   return { delays, sleep }
 }
 
+/** Ends a worker that has just been validated as ready, the way a crash would: its launcher is killed. */
+const endWorker = (ready: ReadyPipeline) => { process.kill(ready.launcherPid, "SIGKILL") }
+/** Asks a worker of the `exit` stub to exit with its status, from the `ready` callback. */
+const exitWorker = (ready: ReadyPipeline) => { process.kill(ready.launcherPid, "SIGUSR2") }
+
+/** A clock a test moves by hand: how long a worker has stayed ready is whatever the test says. */
+const handClock = () => {
+  const clock = { time: 0, now: () => clock.time }
+  return clock
+}
+
 const begin = (over: {
   launch?: Launch; backoff?: Backoff; stopAfter: number; ready?: (ready: ReadyPipeline) => void; exited?: (reason: string) => void
+  now?: () => number
 }) => {
   const waits = sleeper(over.stopAfter)
   const ready: Array<ReadyPipeline> = []
@@ -86,14 +100,16 @@ const begin = (over: {
     dataDir: join(directory, "data"), blobDir: join(directory, "blobs"), modelNames: new Set(),
     ready: (value) => { ready.push(value); over.ready?.(value) },
     exited: (reason) => { exited.push(reason); over.exited?.(reason) },
-    launch: over.launch ?? launch(), backoff: over.backoff ?? defaultBackoff, sleep: waits.sleep
+    launch: over.launch ?? launch(), backoff: over.backoff ?? defaultBackoff, sleep: waits.sleep,
+    ...(over.now === undefined ? {} : { now: over.now })
   })
   return { child, ready, exited, ...waits }
 }
 
 describe("the worker's lifecycle", () => {
   it("restarts the worker after every exit, with waits of 1, 2 and 4 seconds, and a new token each time", async () => {
-    const run = begin({ launch: launch({ serveArgs: ["exit", "100", "1"] }), stopAfter: 3 })
+    const clock = handClock()
+    const run = begin({ stopAfter: 3, now: clock.now, ready: endWorker })
     await wait(() => run.delays.length >= 3, "three exits")
     await run.child.close()
     expect(run.delays.slice(0, 3)).toEqual([1_000, 2_000, 4_000])
@@ -109,18 +125,35 @@ describe("the worker's lifecycle", () => {
   })
 
   it("returns to the first wait after the worker has stayed ready long enough", async () => {
+    // The clock moves by the stable time while each worker is ready, so each run counts as stable; no real time passes.
+    const clock = handClock()
     const run = begin({
-      launch: launch({ serveArgs: ["exit", "50", "1"] }), backoff: { ...defaultBackoff, stableMs: 0 }, stopAfter: 3
+      stopAfter: 3, now: clock.now,
+      ready: (ready) => { clock.time += defaultBackoff.stableMs; endWorker(ready) }
     })
     await wait(() => run.delays.length >= 3, "three exits")
     await run.child.close()
     expect(run.delays.slice(0, 3)).toEqual([1_000, 1_000, 1_000])
   })
 
+  it("doubles the wait after a run shorter than the stable time, and returns to the first after one of exactly that time", async () => {
+    const clock = handClock()
+    const lengths = [defaultBackoff.stableMs - 1, defaultBackoff.stableMs - 1, defaultBackoff.stableMs, 1]
+    let run = 0
+    const worker = begin({
+      stopAfter: 4, now: clock.now,
+      ready: (ready) => { clock.time += lengths[run++]!; endWorker(ready) }
+    })
+    await wait(() => worker.delays.length >= 4, "four exits")
+    await worker.child.close()
+    expect(worker.delays.slice(0, 4)).toEqual([1_000, 2_000, 1_000, 2_000])
+  })
+
   it("names an exit with status 4 as an aborted worker", async () => {
-    const run = begin({ launch: launch({ serveArgs: ["exit", "50", "4"] }), stopAfter: 1 })
+    const run = begin({ launch: launch({ serveArgs: ["exit", "0", "4"] }), stopAfter: 1, ready: exitWorker })
     await wait(() => run.delays.length >= 1, "an exit")
     await run.child.close()
+    expect(run.ready).toHaveLength(1)
     expect(run.exited).toEqual(["worker_aborted"])
   })
 
@@ -169,11 +202,11 @@ describe("the worker's lifecycle", () => {
   it("gives the sync a limit of its own: a slow sync is followed by a start that gets its whole window", async () => {
     // The sync takes longer than the service's startup window would allow it.
     const run = begin({
-      launch: launch({ sync: ["node", "-e", "setTimeout(() => {}, 1500)"], startupMs: 800, syncLimitMs: 10_000 }), stopAfter: 99
+      launch: launch({ sync: ["node", "-e", "setTimeout(() => {}, 2500)"], startupMs: 2_000, syncLimitMs: 10_000 }), stopAfter: 99
     })
     await wait(() => run.ready.length === 1, "a start after the slow sync")
     const synced = blocks("ENVIRONMENT_SYNCED")[0]!
-    expect(synced.elapsed_ms as number).toBeGreaterThanOrEqual(1_400)
+    expect(synced.elapsed_ms as number).toBeGreaterThanOrEqual(2_400)
     expect(blocks("STARTUP_FAILED")).toHaveLength(0)
     await run.child.close()
   })
@@ -207,6 +240,21 @@ describe("the worker's lifecycle", () => {
   })
 })
 
+describe("a disabled supervisor", () => {
+  it("is down with the reason disabled, logs that once, spawns nothing and closes at once", async () => {
+    const pipeline = disabledPipelineProcess()
+    expect(pipeline.phase()).toEqual({ state: "down", reason: "disabled" })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(pipeline.phase()).toEqual({ state: "down", reason: "disabled" })
+    expect(blocks("PIPELINE_DISABLED")).toEqual([expect.objectContaining({ reason: "disabled", importance: 8 })])
+    for (const block of ["START_BEGUN", "SPAWN", "ENVIRONMENT_SYNC_STARTED", "STARTUP_FAILED", "CHILD_RESTART_SCHEDULED"]) {
+      expect(blocks(block), block).toEqual([])
+    }
+    await pipeline.close()
+    expect(pipeline.phase()).toEqual({ state: "stopping" })
+  })
+})
+
 describe("availability, from memory (SPEC-030, N1)", () => {
   it("follows the supervisor: starting, down with the latest reason through the waits, ready, starting after an exit, stopping", async () => {
     const counter = join(directory, "starts")
@@ -220,7 +268,7 @@ import { pathToFileURL } from "node:url"
 const n = Number(readFileSync(${JSON.stringify(counter)}, "utf8"))
 if (n === 2) setTimeout(() => {}, 30000)
 else {
-  process.argv = [process.argv[0], ${JSON.stringify(script)}, "exit", "150", "1"]
+  process.argv = [process.argv[0], ${JSON.stringify(script)}, "stay"]
   await import(pathToFileURL(${JSON.stringify(script)}).href)
 }`)
     const seen: Array<{ at: string; phase: unknown }> = []
@@ -234,9 +282,9 @@ else {
     }
     child = startPipelineProcess({
       dataDir: join(directory, "data"), blobDir: join(directory, "blobs"), modelNames: new Set(),
-      ready: () => seen.push({ at: "ready", phase: child.phase() }),
+      ready: (ready) => { seen.push({ at: "ready", phase: child.phase() }); endWorker(ready) },
       exited: () => seen.push({ at: "exited", phase: child.phase() }),
-      launch: launch({ sync: ["node", "-e", syncScript], serve: () => ["node", chooser], startupMs: 400 }),
+      launch: launch({ sync: ["node", "-e", syncScript], serve: () => ["node", chooser], startupMs: 2_000 }),
       backoff: defaultBackoff, sleep
     })
     // Before the first start completes.

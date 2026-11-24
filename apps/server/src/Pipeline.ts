@@ -6,7 +6,7 @@ import { channel } from "node:diagnostics_channel"
 import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
 import { PassCounters, PipelineHandoff, registrationFor, type PassCountersState } from "./FolderWatch.ts"
-import { pipelineTrace, startPipelineProcess } from "./PipelineProcess.ts"
+import { disabledPipelineProcess, pipelineTrace, startPipelineProcess } from "./PipelineProcess.ts"
 import { hasPdfPrefix, makePipelineQueue, type Registration } from "./PipelineQueue.ts"
 import { PipelineView, type Availability } from "./PipelineView.ts"
 import { makePipelineViewService } from "./PipelineViewLive.ts"
@@ -28,6 +28,8 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
     textEndpoint: Config.String("MEMORY_OS_TEXT_ENDPOINT").pipe(Config.withDefault(""))
   })
   const {pageModel, pageEndpoint, textModel, textEndpoint} = yield* roleConfig
+  // `PIPELINE_DISABLED=true` starts no pipeline: no child, no environment sync, no restart loop (docs/development.md).
+  const disabled = yield* Config.Boolean("PIPELINE_DISABLED").pipe(Config.withDefault(false))
 
   // The reconciliation reads the server's copy of the Lake, which the layer captured. It runs as a fiber of
   // this set, so it ends with the layer's scope and is never a floating promise.
@@ -65,7 +67,9 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   )
   const reconcileNow = () => { runFork(reconcileEffect) }
 
-  const child = startPipelineProcess({
+  // A disabled pipeline never reaches `ready`, so the queue holds what the watch gives it and sends nothing: the
+  // view then answers `held` for it, which is true, as it does while the pipeline is down.
+  const child = disabled ? disabledPipelineProcess() : startPipelineProcess({
     dataDir,
     blobDir: blobs.directory,
     modelNames: new Set([pageModel, textModel]),

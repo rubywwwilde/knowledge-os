@@ -10,3 +10,9 @@ export const childEnv = (extra: Record<string, string>, base: NodeJS.ProcessEnv 
   }
   return { ...env, ...extra }
 }
+
+// The server's own switch for the pipeline (docs/development.md). A test server of the web app has no use for the
+// pipeline, so it runs without one: no child process, no `uv` (a runner may not have it, and where it has it the
+// first environment sync takes minutes), no restarts and none of their log lines. A test that wants the pipeline says
+// so with `test.use({ pipeline: true })`.
+export const pipelineEnv = (pipeline: boolean) => ({ PIPELINE_DISABLED: pipeline ? "false" : "true" })

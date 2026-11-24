@@ -890,13 +890,16 @@ describe("The folder watch", () => {
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       yield* write(root, "report.docx", "a report")
-      yield* watching(root, { quiet: Duration.millis(300), settle: Duration.millis(700) })
+      yield* watching(root, { quiet: Duration.millis(1_000), settle: Duration.millis(2_300) })
       yield* eventually(Effect.map(at("report.docx"), (file) => file !== undefined))
       const report = yield* at("report.docx")
 
-      // A save that the next pass leaves: the file is old enough 700 milliseconds after it.
+      // A save that the next pass leaves: the file is old enough 2,300 milliseconds after it. The waits are long
+      // against the loop's 60 millisecond rounds, so that a stall of the runner of a few hundred milliseconds does
+      // not make the folder quiet: the folder watch runs on the file system's own events and the real clock, which
+      // a test cannot move.
       yield* write(root, "notes.md", "# Notes")
-      yield* Effect.sleep(Duration.millis(450))
+      yield* Effect.sleep(Duration.millis(1_500))
       // From before that moment until long after it, a program saves the report again and again by
       // deleting it and writing it anew. Most of the time the report isn't in the folder, and the
       // folder is never quiet.

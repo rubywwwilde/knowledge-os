@@ -11,7 +11,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     # Services the tests need (Qdrant, from MAR-114) go here as `services:`.
     steps:
       - uses: actions/checkout@v7
@@ -40,5 +40,7 @@ jobs:
       # service that `pnpm check` uses.
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
-      - run: pnpm test
+      # One package after another: the server's tests start many processes, and run beside the web app's
+      # end-to-end tests on two cores they made the pages open too slowly.
+      - run: pnpm test:ci
       - run: pnpm build

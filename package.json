@@ -12,6 +12,7 @@
     "start": "pnpm --filter @knowledge-os/server start",
     "check": "pnpm -r check",
     "test": "pnpm -r --if-present test",
+    "test:ci": "pnpm -r --workspace-concurrency=1 --if-present test",
     "build": "pnpm -r --if-present build"
   },
   "devDependencies": {

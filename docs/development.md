@@ -36,6 +36,8 @@ The server starts the Python pipeline in `apps/mdfy-pipeline` with itself, under
 
 Without one of these the server still starts, and folders still register: a file appears in the web app at once, because the folder watch never waits for the pipeline. Conversion waits. The server starts the pipeline again after 1 second, then 2, 4 and so on up to a minute, and its log says why each start failed (`STARTUP_FAILED`, with a reason such as `environment_sync_failed` or `startup_timeout`). Once the pipeline runs, the server finds every current version in the watched folders, asks the pipeline about each one, and gives it what it lacks (`RECONCILED` in the log). A restart of the server does the same. So the first start after an upgrade to this version converts every current file of every watched folder that the pipeline has not converted yet, and with a text model configured (`MEMORY_OS_TEXT_MODEL`) the text of those files goes to that model. A `STARTUP_FAILED` for a failed sync also carries `detail`, the last line of what `uv sync` said, with paths and long tokens removed.
 
+`PIPELINE_DISABLED=true` starts no pipeline (no child, no `uv`, no restarts) and the pipeline then reads as down with the reason `disabled`; the value is read as `true`, `yes`, `on`, `1` or `y` for on and `false`, `no`, `off`, `0` or `n` for off, in lower case, and any other spelling (such as `TRUE`) stops the server at its start; and the web app's end-to-end tests set it for every server they start unless a test says `test.use({ pipeline: true })`.
+
 The web app shows the pipeline's work: a folder's page and `#file`'s table have a "Processing" column, the first after the name, with each file's state, and a file's page shows the note of the version it shows. Both are read from the pipeline through the server, so they need the server and a running pipeline. While the pipeline is starting or not running, the rows say so; a file that was finished keeps its state until the page is reloaded, and after a reload it says so too. The page asks about the rows it draws that are not finished, never twice within a second: every 2 seconds while something moves, every 10 seconds while the pipeline is not running or a state may still change (a file outside a watched folder, bytes the server can't read now), and not at all once every row on the screen is finished or the tab is hidden.
 
 ## Other devices
@@ -109,7 +111,8 @@ The tools, their inputs and results, refusals and retry rules are in [mcp-schema
 
 ```sh
 pnpm check   # type check and the Effect language service
-pnpm test    # every package's tests, the web app's end-to-end tests included
+pnpm test    # every package's tests, the web app's end-to-end tests included, the packages at the same time
+pnpm test:ci # the same, one package after another, as CI runs them on its two cores
 ```
 
 The web app's end-to-end tests drive the production build in the installed Google Chrome, against a server started for each test with an empty Lake ([architecture.md](architecture.md#tests)). To run them alone, or some of them:
@@ -144,7 +147,7 @@ pnpm -F @knowledge-os/lake perf
 
 It prints the time of a rename in an empty Lake and with the files, and how long recording the files took, and fails when the rename takes more than twice as long with them. Its protocol and results are in [architecture.md](architecture.md#the-speed-of-a-change).
 
-CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs `pnpm install --frozen-lockfile`, `pnpm check`, `pnpm test` and `pnpm build` on every push to `main` and every pull request, on the oldest Node major that `engines.node` in `package.json` allows.
+CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs `pnpm install --frozen-lockfile`, `pnpm check`, `pnpm test:ci` and `pnpm build` on every push to `main` and every pull request, on the oldest Node major that `engines.node` in `package.json` allows.
 
 ## Checking a change in the running app
 

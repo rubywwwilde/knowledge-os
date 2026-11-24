@@ -2,10 +2,15 @@ import { createHash } from "node:crypto"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect } from "effect"
+import { NodeCrypto, NodeServices } from "@effect/platform-node"
+import { inMemory } from "@knowledge-os/lake/testing"
+import { ConfigProvider, Effect, Layer } from "effect"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { BlobStore } from "./BlobStore.ts"
+import { WatchedFolders } from "./WatchedFolders.ts"
 import { handOffRules, registrationFor, type HandOffRules } from "./FolderWatch.ts"
 import * as Pipeline from "./Pipeline.ts"
+import { disabledPipelineProcess } from "./PipelineProcess.ts"
 import { PipelineFailure, type Snapshot } from "./PipelineResult.ts"
 import { hasPdfPrefix, makePipelineQueue, type PipelineClientLike, type Registration } from "./PipelineQueue.ts"
 import { InvalidRequest, NoteUnavailable, PipelineView, type Availability } from "./PipelineView.ts"
@@ -799,5 +804,65 @@ describe("the review's fixes", () => {
       release()
       expect((await pending).versions[0]!.handOff.kind).toBe("given")
     })
+  })
+})
+
+describe("a pipeline that is disabled (PIPELINE_DISABLED)", () => {
+  it("is down with the reason disabled, holds what the watch gives it, sends nothing and has no note", async () => {
+    // A queue that never gets a worker, as in the disabled server: no `ready`, no `exited`.
+    const h = build()
+    const pipeline = disabledPipelineProcess()
+    expect(blocks("PIPELINE_DISABLED")).toEqual([expect.objectContaining({ reason: "disabled", function: "PipelineProcess" })])
+    // The disabled supervisor's phase is the availability; the queue never gets a worker, so it is not ready.
+    h.setAvailability(pipeline.phase())
+    for (const n of [1, 2]) h.blob(n, "text")
+    h.blob(3, "not a pdf", "plain.bin")
+    h.file({ id: "f1", contentId: contentOf(1), path: "f1.txt" })
+    h.file({ id: "f3", contentId: contentOf(3), path: "f3.bin" })
+    h.file({ id: "up", contentId: contentOf(2), path: null, folderId: null })
+    h.queue.enqueue(h.registration(1, "f1.txt"))
+    const answer = await h.states(["f1", 1], ["f3", 3], ["up", 2])
+    expect(answer.availability).toEqual({ state: "down", reason: "disabled" })
+    expect(answer.versions.map((version) => version.handOff)).toEqual([
+      { kind: "held", where: "intake" },
+      { kind: "not_handed_over", reason: "not_a_candidate" },
+      { kind: "not_handed_over", reason: "not_watched" }
+    ])
+    expect(answer.versions.every((version) => version.service === undefined && version.failure === undefined)).toBe(true)
+    expect(await Effect.runPromise(h.view.service.availability)).toEqual({ state: "down", reason: "disabled" })
+    const note = await settle(h.view.service.note(contentOf(1)))
+    expect((note as { left: NoteUnavailable }).left).toMatchObject({
+      reason: "pipeline_unavailable", retryable: true, availability: { state: "down", reason: "disabled" }
+    })
+    expect(h.requests).toEqual([])
+    // It stays down while the host runs, and closes without a process to stop.
+    expect(pipeline.phase()).toEqual({ state: "down", reason: "disabled" })
+    await pipeline.close()
+    expect(pipeline.phase()).toEqual({ state: "stopping" })
+    expect(blocks("PIPELINE_DISABLED")).toHaveLength(1)
+    h.cleanup()
+  })
+})
+
+describe("the layer with PIPELINE_DISABLED=true", () => {
+  it("starts no pipeline: it reads down with the reason disabled, logs that once, and starts and spawns nothing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pipeline-layer-"))
+    try {
+      const layers = Layer.mergeAll(BlobStore.layer(join(dir, "blobs")), WatchedFolders.layer(join(dir, "folders.json"))).pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))
+      )
+      const config = ConfigProvider.layer(ConfigProvider.fromUnknown({ PIPELINE_DISABLED: "true", DATA_DIR: join(dir, "data") }))
+      const seen = await Effect.runPromise(inMemory(Effect.gen(function*() {
+        const view = yield* PipelineView
+        // Long enough for a supervisor that did start to have begun its first start.
+        yield* Effect.sleep("100 millis")
+        return yield* view.availability
+      }).pipe(Effect.provide(Pipeline.layer.pipe(Layer.provide(Layer.mergeAll(layers, config)))), Effect.scoped)))
+      expect(seen).toEqual({ state: "down", reason: "disabled" })
+      expect(blocks("PIPELINE_DISABLED")).toHaveLength(1)
+      for (const block of ["START_BEGUN", "ENVIRONMENT_SYNC_STARTED", "SPAWN", "STARTUP_FAILED"]) expect(blocks(block), block).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

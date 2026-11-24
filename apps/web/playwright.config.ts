@@ -12,8 +12,9 @@ export default defineConfig({
   timeout: 30_000,
   expect: { timeout: 5_000 },
   fullyParallel: true,
-  // Each worker runs Chrome, Vite and a server. In CI, `pnpm -r test` runs the other packages'
-  // tests at the same time on few cores, so two workers there; locally one per two cores.
+  // Each worker runs Chrome, Vite and a server. CI runs `pnpm test:ci`, one package after another,
+  // on few cores, so two workers there; plain `pnpm test` still runs the packages together, and
+  // locally the workers are one per two cores.
   // @effect-diagnostics-next-line processEnv:off
   workers: process.env["CI"] === undefined ? "50%" : 2,
   retries: 0,

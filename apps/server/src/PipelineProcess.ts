@@ -284,6 +284,27 @@ export interface Backoff {
 
 export const defaultBackoff: Backoff = { firstMs: 1_000, maxMs: 60_000, stableMs: 10 * 60_000 }
 
+/** What the host holds of the worker's supervisor: its phase, and a close that ends it. */
+export interface PipelineProcess {
+  /** The supervisor's phase, from memory. */
+  readonly phase: () => Phase
+  readonly close: () => Promise<void>
+}
+
+/**
+ * The supervisor of a pipeline the host was told not to run (`PIPELINE_DISABLED`): it starts nothing, spawns nothing
+ * and waits for nothing. Its phase is `down` with the reason `disabled` for as long as the host runs, and it says so
+ * in the log once.
+ */
+export function disabledPipelineProcess(): PipelineProcess {
+  pipelineTrace("PipelineProcess", "PIPELINE_DISABLED", { operation_id: randomUUID(), reason: "disabled" })
+  let phase: Phase = { state: "down", reason: "disabled" }
+  return {
+    phase: () => phase,
+    close: async () => { phase = { state: "stopping" } }
+  }
+}
+
 export function startPipelineProcess(options: {
   readonly dataDir: string
   readonly blobDir: string
@@ -295,7 +316,10 @@ export function startPipelineProcess(options: {
   readonly backoff?: Backoff
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
   readonly env?: NodeJS.ProcessEnv
-}) {
+  /** The clock that measures how long a worker stayed ready, in milliseconds; a test gives its own. */
+  readonly now?: () => number
+}): PipelineProcess {
+  const now = options.now ?? (() => performance.now())
   const launch = options.launch ?? defaultLaunch
   const backoff = options.backoff ?? defaultBackoff
   const sleep = options.sleep ?? ((ms: number, signal: AbortSignal) => delay(ms, undefined, { signal }).then(() => undefined))
@@ -471,7 +495,7 @@ export function startPipelineProcess(options: {
         throw new Error(reason)
       }
       ready = true
-      readyAt = performance.now()
+      readyAt = now()
       if (!stopping) phase = { state: "ready" }
       options.ready(origin)
       reason = await exited
@@ -492,7 +516,7 @@ export function startPipelineProcess(options: {
         live.delete(group)
       }
     }
-    return readyAt === undefined ? undefined : performance.now() - readyAt
+    return readyAt === undefined ? undefined : now() - readyAt
   }
 
   // Start, and start again after every failed start or exit, with a wait that doubles up to a limit.
@@ -523,7 +547,6 @@ export function startPipelineProcess(options: {
   const running = supervise().catch(() => trace("SUPERVISOR_FAILED", { reason: "unexpected" }, 10))
 
   return {
-    /** The supervisor's phase, from memory. */
     phase: (): Phase => phase,
     async close() {
       stopping = true

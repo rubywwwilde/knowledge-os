@@ -5,7 +5,8 @@
 // a test sees only what it made. A test file about files turns the folder watch on with
 // `test.use({ watch: true })`: its server is then asked, as the web app asks it, to watch an
 // empty folder of the test's own. Every test also has a second folder, which its server watches
-// only once the test adds it in the app.
+// only once the test adds it in the app. No test server starts the pipeline unless the test says
+// `test.use({ pipeline: true })`: see `pipelineEnv`.
 import { expect, type Page, test as base } from "@playwright/test"
 import { type ChildProcess, spawn } from "node:child_process"
 import { once } from "node:events"
@@ -15,7 +16,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { outDir, vite } from "./build.ts"
-import { childEnv } from "./childEnv.ts"
+import { childEnv, pipelineEnv } from "./childEnv.ts"
 
 const webDir = fileURLToPath(new URL("..", import.meta.url))
 const serverDir = fileURLToPath(new URL("../../server", import.meta.url))
@@ -135,6 +136,9 @@ interface TestFixtures {
   // Whether the test's server watches a folder. Off unless the test asks: the other tests'
   // servers then run as before files, with nothing else going on in them.
   readonly watch: boolean
+  // Whether the test's server starts the pipeline. Off unless the test asks: the pipeline needs `uv` and the module's
+  // environment, which a test of the web app doesn't, and a start without them only fills the server's log.
+  readonly pipeline: boolean
   readonly lake: Lake
   // Opens a path of the app and waits until the page has opened the Lake.
   readonly open: (path: string, page?: Page) => Promise<void>
@@ -167,7 +171,9 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
 
   watch: [false, { option: true }],
 
-  lake: async ({ ports, watch }, use, testInfo) => {
+  pipeline: [false, { option: true }],
+
+  lake: async ({ ports, watch, pipeline }, use, testInfo) => {
     // The data directory and the watched folder side by side: neither can be inside the other.
     const root = await mkdtemp(join(tmpdir(), "kos-e2e-"))
     const dataDir = join(root, "data")
@@ -177,7 +183,7 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     await mkdir(archive)
     const server = spawn("node", ["src/main.ts"], {
       cwd: serverDir,
-      env: childEnv({ PORT: String(ports.server), DATA_DIR: dataDir }),
+      env: childEnv({ PORT: String(ports.server), DATA_DIR: dataDir, ...pipelineEnv(pipeline) }),
       stdio: "pipe"
     })
     const output = capture(server)
