@@ -50,14 +50,12 @@ export interface ViewDeps {
   readonly watchedFolders: () => Promise<ReadonlyArray<string>>
   readonly blobPath: (contentId: string) => string | undefined
   readonly hasBlob: (contentId: string) => Promise<boolean>
-  /** Whether the blob at the path starts like a PDF; throws when it cannot be read. */
-  readonly hasPdfPrefix: (path: string) => Promise<boolean>
   /** The folder watch's two pass counters: passes that began their hand-off step, and passes that ended it. */
   readonly passes: () => { readonly started: number; readonly handedOff: number }
   readonly clock?: () => number
   /** The hand-off rules the predicate uses; the host's own unless a test gives others. */
   readonly rules?: HandOffRules
-  /** The most prefix and `not_offered` verdicts the view keeps; a test lowers it. */
+  /** The most `not_offered` verdicts the view keeps; a test lowers it. */
   readonly verdictLimit?: number
 }
 
@@ -93,7 +91,6 @@ export function makePipelineViewService(deps: ViewDeps) {
   const { queue } = deps
   // Final answers by digest, no bodies; the oldest goes first.
   const finals = new Map<string, Known>()
-  const prefixVerdicts = new Map<string, boolean>()
   // Candidates nobody offered, by digest: stamped with the admission count and the worker's generation.
   const notOffered = new Map<string, { readonly admissions: number; readonly generation: number }>()
   let folders: { readonly at: number; readonly list: Promise<ReadonlyArray<string>> } | undefined
@@ -125,23 +122,6 @@ export function makePipelineViewService(deps: ViewDeps) {
   const neverOffered = (digest: string) =>
     queue.admissions(digest) === 0 && heldAny(digest) === undefined && queue.reconciledThisWorker()
 
-  /** Whether the pipeline would be offered this content: the host's own predicate, the blob read once per content. */
-  async function candidate(path: string, contentId: string): Promise<"candidate" | "not_a_candidate" | "blob_unreadable"> {
-    const placement = placementOf(path, deps.rules)
-    if (placement.textCandidate || placement.mediaCandidate) return "candidate"
-    const known = prefixVerdicts.get(contentId)
-    if (known !== undefined) return known ? "candidate" : "not_a_candidate"
-    const blob = deps.blobPath(contentId)
-    if (blob === undefined) return "blob_unreadable"
-    try {
-      const pdf = await deps.hasPdfPrefix(blob)
-      remember(prefixVerdicts, contentId, pdf, deps.verdictLimit ?? maxVerdicts)
-      return pdf ? "candidate" : "not_a_candidate"
-    } catch {
-      return "blob_unreadable"
-    }
-  }
-
   /** Where the host's hand-off of the version stands, decided in the order of the specification. */
   async function decide(ref: VersionRef, digest: string): Promise<VersionView["handOff"]> {
     const file = deps.fileOf(ref.fileId)
@@ -150,8 +130,7 @@ export function makePipelineViewService(deps: ViewDeps) {
     if (file.folderId === null || file.gone || file.path === null || !(await watched()).includes(file.folderId)) {
       return { kind: "not_handed_over", reason: "not_watched" }
     }
-    const verdict = await candidate(file.path, ref.contentId)
-    if (verdict !== "candidate") return { kind: "not_handed_over", reason: verdict }
+    // Every placement of a watched folder is offered to the pipeline (SPEC-022): the service decides a file by its bytes.
     const key = placementOf(file.path, deps.rules).mediaCandidate ? digest + ":media" : digest
     const job = queue.held(key)
     if (job !== undefined) {

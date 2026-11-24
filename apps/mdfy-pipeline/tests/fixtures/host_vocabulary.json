@@ -436,6 +436,7 @@
   "csv_not_text",
   "csv_note_invalid",
   "csv_setting_invalid",
+  "description_not_built",
   "docx_archive_limit",
   "docx_encrypted",
   "docx_legacy_binary",
@@ -528,6 +529,7 @@
   "unsupported_format",
   "unsupported_media",
   "unsupported_media_type",
+  "unsupported_source",
   "usage",
   "visual_unread",
   "xlsx_binary_unsupported",
@@ -569,7 +571,6 @@
   "render_failed",
   "structure_invalid",
   "structure_too_small",
-  "unsupported_source",
   "visual_image_limit",
   "visual_unit_not_authorized",
   "work_aborted"

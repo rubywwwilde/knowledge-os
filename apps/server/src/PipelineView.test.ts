@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { handOffRules, registrationFor, type HandOffRules } from "./FolderWatch.ts"
 import * as Pipeline from "./Pipeline.ts"
 import { PipelineFailure, type Snapshot } from "./PipelineResult.ts"
-import { hasPdfPrefix, makePipelineQueue, type PipelineClientLike, type Registration } from "./PipelineQueue.ts"
+import { makePipelineQueue, type PipelineClientLike, type Registration } from "./PipelineQueue.ts"
 import { InvalidRequest, NoteUnavailable, PipelineView, type Availability } from "./PipelineView.ts"
 import { makeLimiter, makePipelineViewService } from "./PipelineViewLive.ts"
 
@@ -111,7 +111,6 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
   let inFlight = 0
   let peak = 0
   let delay: Promise<void> | undefined
-  const prefixReads: Array<string> = []
   let availability: Availability = { state: "ready" }
   const folders = { list: ["f1"] as Array<string> }
   // The folder watch's pass counters, which a test moves by hand.
@@ -157,10 +156,6 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
     watchedFolders: async () => folders.list,
     blobPath: (id) => blobs.get(id),
     hasBlob: async (id) => blobs.has(id),
-    hasPdfPrefix: async (path) => {
-      prefixReads.push(path)
-      return hasPdfPrefix(path)
-    },
     clock: time.clock,
     ...(rules === undefined ? {} : { rules }),
     ...(limits.verdicts === undefined ? {} : { verdictLimit: limits.verdicts })
@@ -177,7 +172,7 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
     Effect.runPromise(view.service.states(refs.map(([fileId, n]) => ({ fileId, contentId: contentOf(n) }))))
   const registration = (n: number, path: string): Registration => registrationFor(`file-${n}`, "run", contentOf(n), path)
   return {
-    time, files, blobs, script, passes, requests, queue, view, blob, file, states, registration, prefixReads, folders,
+    time, files, blobs, script, passes, requests, queue, view, blob, file, states, registration, folders,
     peak: () => peak,
     setDelay: (promise: Promise<void> | undefined) => { delay = promise },
     setAvailability: (value: Availability) => { availability = value },
@@ -204,29 +199,18 @@ describe("AC-1 the exports", () => {
 })
 
 describe("AC-3 the hand-off view", () => {
-  it("judges candidates as the host does: names first, a PDF prefix otherwise, the prefix read once", async () => {
+  it("offers every placement of a watched folder, whatever its name or bytes, and reads no blob (SPEC-022)", async () => {
     const h = current
     h.blob(1, "text"); h.file({ id: "a", contentId: contentOf(1), path: "notes/a.txt" })
     h.blob(2, "text"); h.file({ id: "b", contentId: contentOf(2), path: "b.MD" })
     h.blob(3, "sound"); h.file({ id: "c", contentId: contentOf(3), path: "c.mp3" })
     h.blob(4, "%PDF-1.7 fictional"); h.file({ id: "d", contentId: contentOf(4), path: "d" })
     h.blob(5, "\u0089PNG fictional"); h.file({ id: "e", contentId: contentOf(5), path: "e.png" })
-    const answer = await h.states(["a", 1], ["b", 2], ["c", 3], ["d", 4], ["e", 5])
-    expect(answer.versions.map((v) => v.handOff.kind)).toEqual(["given", "given", "given", "given", "not_handed_over"])
-    expect(answer.versions[4]!.handOff).toEqual({ kind: "not_handed_over", reason: "not_a_candidate" })
-    const reads = h.prefixReads.length
-    expect(reads).toBe(2)
-    await h.states(["d", 4], ["e", 5])
-    expect(h.prefixReads.length).toBe(reads)
-  })
-
-  it("judges an unreadable blob again on the next call", async () => {
-    const h = current
+    h.blob(7, "bytes of no kind"); h.file({ id: "g", contentId: contentOf(7), path: "g.bin" })
     h.blobs.set(contentOf(6), join(tmpdir(), "does-not-exist-" + Math.random()))
     h.file({ id: "f", contentId: contentOf(6), path: "f" })
-    expect((await handOffOf(h, "f", 6)).handOff).toEqual({ kind: "not_handed_over", reason: "blob_unreadable" })
-    await handOffOf(h, "f", 6)
-    expect(h.prefixReads.length).toBe(2)
+    const answer = await h.states(["a", 1], ["b", 2], ["c", 3], ["d", 4], ["e", 5], ["f", 6], ["g", 7])
+    expect(answer.versions.map((v) => v.handOff.kind)).toEqual(Array(7).fill("given"))
   })
 
   it("knows an upload, a gone file and an unwatched folder as not watched, with no service part", async () => {
@@ -385,23 +369,20 @@ describe("AC-3 the hand-off view", () => {
     expect(answer.service).toEqual({ known: false })
   })
 
-  it("asks one function, whose answer a test changes and all three follow", async () => {
-    const h = current
-    const rules: HandOffRules = { text: [".xyz"], media: handOffRules.media }
-    h.blob(1, "\u0089PNG"); h.file({ id: "a", contentId: contentOf(1), path: "note.xyz" })
-    expect((await handOffOf(h, "a", 1)).handOff).toEqual({ kind: "not_handed_over", reason: "not_a_candidate" })
-    // The same rules go to the view, to the registration the folder watch hands over and to the one reconciliation builds.
-    const other = build(rules)
-    try {
-      other.blob(1, "\u0089PNG"); other.file({ id: "a", contentId: contentOf(1), path: "note.xyz" })
-      other.queue.ready(connect)
-      expect((await handOffOf(other, "a", 1)).handOff.kind).toBe("given")
-    } finally {
-      other.cleanup()
-    }
+  it("asks one function for the hint of a name, and the registrations the watch and the reconciliation build follow it", () => {
+    const rules: HandOffRules = { text: [".xyz"], media: handOffRules.media, formats: [{ hint: "csv", suffixes: [".tbl"] }] }
     expect(registrationFor("a", "r", contentOf(1), "note.xyz", rules)).toMatchObject({ textCandidate: true })
     expect(registrationFor("a", "r", contentOf(1), "note.txt", rules)).toMatchObject({ textCandidate: false })
+    expect(registrationFor("a", "r", contentOf(1), "note.TBL", rules)).toMatchObject({ textCandidate: false, format: "csv" })
+    expect(registrationFor("a", "r", contentOf(1), "note.csv", rules)).not.toHaveProperty("format")
     expect(registrationFor("a", "r", contentOf(1), "note.txt")).toMatchObject({ textCandidate: true })
+    for (const [name, hint] of [["a.JPG", "image"], ["a.heic", "image"], ["a.docx", "docx"], ["a.pptx", "pptx"],
+      ["a.xlsm", "xlsx"], ["a.xls", "xlsx"], ["a.tsv", "csv"], ["a.csv", "csv"]] as const) {
+      expect(registrationFor("a", "r", contentOf(1), name)).toMatchObject({ textCandidate: false, mediaCandidate: false, format: hint })
+    }
+    for (const name of ["a.docm", "a.pptm", "a.doc", "a.ppt", "a.bin", "a", "a.txt", "a.mp3"]) {
+      expect(registrationFor("a", "r", contentOf(1), name)).not.toHaveProperty("format")
+    }
   })
 })
 
@@ -741,15 +722,6 @@ describe("the review's fixes", () => {
       for (let n = 1; n <= 5; n++) h.queue.enqueue(h.registration(n, `f${n}.txt`))
       // The newest three are counted; the two oldest read as never admitted.
       expect([1, 2, 3, 4, 5].map((n) => h.queue.admissions(hex(n)))).toEqual([0, 0, 1, 1, 1])
-      // The prefix verdicts keep the newest two: the first content is read again after the others.
-      await h.states(["f1", 1])
-      await h.states(["f2", 2])
-      await h.states(["f3", 3])
-      const reads = h.prefixReads.length
-      await h.states(["f3", 3])
-      expect(h.prefixReads.length).toBe(reads)
-      await h.states(["f1", 1])
-      expect(h.prefixReads.length).toBe(reads + 1)
     } finally {
       h.cleanup()
     }

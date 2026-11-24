@@ -41,13 +41,23 @@ def versions(root):
         host.watch(watch)
 
         first = host.result(first_id, success=True)
-        assert first["epoch"] == 0 and first["bodySha256"] == sha(normalized)
+        assert first["bodySha256"] == sha(normalized)
+        # `a.unknown` has no name of a kind: when its submission reached the service first, the item was an unsupported
+        # one, and the hinted versions promoted it in a new epoch (SPEC-022). Otherwise the epoch is 0.
+        opening = [e["change"] for e in host.feed(first_id)]
+        assert first["epoch"] == 0 or opening[:2] == ["received", "step_started"] and "started_again" in opening
         assert host.item(first_id)["kind"] == "text"
         assert host.item(first_id)["source"] == str(host.blobs / first_id)
         assert len(host.wait_version(first_id)) == 3
-        assert host.result(first_id, success=False)["reason"] == "not_pdf"
-        assert host.result(sha(extensionless), success=False)["reason"] == "not_pdf"
-        assert host.item(sha(extensionless), expected=404)["errors"][0]["code"] == "item_not_found"
+        # Every version of the bytes ends `ok=true`, or, for the unhinted copy, `ok=false unsupported_source`.
+        until(lambda: len([e for e in host.events() if e.get("result", {}).get("digest") == first_id]) >= 3,
+              "an outcome of each version of the first bytes")
+        for event in host.events():
+            result = event.get("result")
+            if result and result.get("digest") == first_id:
+                assert result["ok"] or result["reason"] == "unsupported_source", result
+        assert host.result(sha(extensionless), success=False)["reason"] == "unsupported_source"
+        assert host.item(sha(extensionless))["kind"] == "unknown"
         assert host.content(first_id) == original and host.item(first_id)["note"]["markdown"] == first["markdown"]
         assert [e["change"] for e in host.feed(first_id)].count("received") == 1
 
@@ -64,7 +74,7 @@ def versions(root):
         assert restarted["bodySha256"] == first["bodySha256"] and restarted["itemId"] == first["itemId"]
         assert restarted["describe"]["reason"] == "model_not_configured" and "pages" not in restarted["convert"]
         assert host.item(second_id)["epoch"] == 0
-    return {"original_items": 2, "older_version_restarts": 1, "ineligible_placements_without_receipt": 2}
+    return {"original_items": 2, "older_version_restarts": 1, "unsupported_placements_as_items": 1}
 
 
 def intake(root):
@@ -172,7 +182,7 @@ def recovery(root):
         assert [event["change"] for event in host.feed(typed)].count("received") == 1
 
         without_hint = until(host.issue("recover", digest_only), "digest-only recovery result")
-        assert without_hint["reason"] == "unsupported_format"
+        assert without_hint["reason"] == "unsupported_source"
         assert host.item(digest_only)["kind"] == "unknown" and host.item(digest_only)["note"] is None
     return {"typed_recoveries": 1, "digest_only_text_receipts": 0}
 

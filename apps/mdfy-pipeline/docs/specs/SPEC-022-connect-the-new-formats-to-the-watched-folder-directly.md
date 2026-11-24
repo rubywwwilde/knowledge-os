@@ -431,3 +431,5 @@ Every reason a conversion or description of the five kinds and of an unsupported
 | `model_not_configured` | describe `skipped`, all five | No text model is configured, so the note was not enriched. |
 | `no_eligible_text` | describe `skipped`, image | The file holds only pictures, so there is no text of its own to enrich. |
 | `description_not_built` | describe `skipped`, docx, pptx, xlsx, csv | Enrichment of this file type is not built yet; the converted note is complete. |
+- Note 2026-11-24 by the Orchestrator, no change of behaviour: the owner decided that files uploaded through the app are processed like watched files (a later task adds that hand-off). So the suffix→kind table of `HandOffRules` is also exposed as one exported function that decides the kind from a bare file name, which `placementOf` uses; the upload hand-off will call the same function. Status stays `ready`.
+- 2026-11-24 · Orchestrator: the owner's answer to the open question on describing DOCX, PPTX, XLSX and CSV: «Yes, converted first» (Q-037) — converted-only now, SPEC-013's slice 3 next.

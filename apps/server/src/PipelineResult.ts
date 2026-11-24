@@ -9,7 +9,12 @@ export const Operation = Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}-[0-9
 const Counter = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
 const Sequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
 const IsDigest = Schema.is(Digest)
-const KnownKind = Schema.Literals(["pdf", "text", "media"])
+// The kinds of an item the host knows (SPEC-022): the three routes and the five formats the watched folder names.
+const formatKinds = ["image", "docx", "pptx", "xlsx", "csv"] as const
+const KnownKind = Schema.Literals(["pdf", "text", "media", ...formatKinds])
+export type ItemKind = typeof KnownKind.Type
+/** The kinds whose description is not built yet (`description_not_built`); a picture's has no eligible text. */
+const undescribedKinds = new Set<string>(["docx", "pptx", "xlsx", "csv"])
 
 export const Receipt = Schema.Struct({item_id: Uuid, epoch: Counter, kind: KnownKind, event: Sequence})
 export type Receipt = typeof Receipt.Type
@@ -35,7 +40,7 @@ export const Snapshot = Schema.Struct({
   sha256: Digest,
   item_id: Schema.NullOr(Uuid),
   epoch: Counter,
-  kind: Schema.NullOr(Schema.Literals(["pdf", "text", "media", "unknown"])),
+  kind: Schema.NullOr(Schema.Literals(["pdf", "text", "media", ...formatKinds, "unknown"])),
   source: Schema.optionalKey(Schema.NullOr(Schema.String)),
   final: Schema.Boolean,
   state: Schema.Literals(["waiting", "done", "failed"]),
@@ -73,7 +78,7 @@ const event = Schema.Struct({
   item_id: Uuid,
   change: Schema.Literals([
     "received", "submitted_again", "started_again", "step_started", "converted",
-    "note_written", "failed", "unsupported", "step_finished", "described", "description_skipped", "description_failed"
+    "note_written", "failed", "unsupported", "skipped", "step_finished", "described", "description_skipped", "description_failed"
   ]),
   epoch: Schema.optionalKey(Counter),
   unit: Schema.optionalKey(Uuid),
@@ -93,6 +98,7 @@ type Feed = typeof Feed.Type
 
 const header = Schema.Union([
   Schema.Struct({kind: Schema.Literal("pdf"), sha256: Digest}),
+  ...formatKinds.map((kind) => Schema.Struct({kind: Schema.Literal(kind), sha256: Digest})),
   Schema.Struct({
     kind: Schema.Literal("media"), sha256: Digest, enriched_by: Schema.optionalKey(modelName),
     doc_type: Schema.optionalKey(Schema.String), topic: Schema.optionalKey(Schema.String), summary: Schema.optionalKey(Schema.String),
@@ -132,7 +138,19 @@ const serviceReasons = new Set([
   "speech_text_not_authorized", "speech_authorization_invalid", "speech_recipient_mismatch", "speech_redirect_refused",
   // Returned by the module, and named here so that they keep their names in the host's outcome (SPEC-021).
   "invalid_model_config", "invalid_language", "step_not_supported", "epoch_not_final", "base_unavailable",
-  "attempts_exhausted", "model_request_invalid"
+  "attempts_exhausted", "model_request_invalid",
+  // The reasons of the five formats and of an item no converter reads (SPEC-022; the module's `host_vocabulary.json`).
+  "unsupported_source", "description_not_built",
+  "picture_unsupported", "picture_limit", "picture_malformed",
+  "not_docx", "docx_encrypted", "docx_legacy_binary", "docx_variant_unsupported", "docx_malformed",
+  "docx_archive_limit", "docx_xml_limit",
+  "pptx_not_presentation", "pptx_encrypted", "pptx_legacy_binary", "pptx_strict_unsupported", "pptx_malformed",
+  "pptx_limit",
+  "xlsx_not_workbook", "xlsx_encrypted", "xlsx_legacy_binary", "xlsx_binary_unsupported", "xlsx_strict_unsupported",
+  "xlsx_malformed", "xlsx_limit",
+  "csv_not_text", "csv_encoding_unsupported", "csv_malformed", "csv_limit", "csv_setting_invalid",
+  "image_reading_invalid", "picture_decorative", "docx_note_invalid", "pptx_note_invalid", "xlsx_note_invalid",
+  "csv_note_invalid"
 ])
 
 export function serviceReason(reason: string | undefined): string {
@@ -143,7 +161,7 @@ export function serviceReason(reason: string | undefined): string {
 }
 
 function descriptionSkipped(reason: string | undefined) {
-  return reason === "no_eligible_text" || reason === "model_not_configured" || reason === "section_map_unavailable" ||
+  return reason === "no_eligible_text" || reason === "description_not_built" || reason === "model_not_configured" || reason === "section_map_unavailable" ||
     reason === "speech_text_not_authorized"
 }
 
@@ -193,6 +211,7 @@ export function checkedSnapshot(snapshot: Snapshot, digest: string, itemId?: str
       case "skipped":
         if (snapshot.state === "done" && descriptionSkipped(describe.reason) &&
             (snapshot.kind === "media" ? describe.reason === "model_not_configured" || describe.reason === "speech_text_not_authorized"
+              : describe.reason === "description_not_built" ? undescribedKinds.has(snapshot.kind)
               : describe.reason !== "speech_text_not_authorized")) {
           return snapshot
         }
@@ -205,6 +224,16 @@ export function checkedSnapshot(snapshot: Snapshot, digest: string, itemId?: str
         break
     }
     throw PipelineFailure.withReason("invalid_response")
+  }
+  if (convert.state === "skipped") {
+    // A file no converter reads: an item that is final and not failed (the service's `Door._note`).
+    if (convert.reason !== "unsupported_source" || snapshot.kind !== "unknown" || snapshot.state !== "done" ||
+        snapshot.stage !== "convert" || snapshot.reason !== "unsupported_source" || snapshot.note !== null ||
+        convert.model !== undefined || describe.state !== "skipped" || describe.reason !== "not_converted" ||
+        describe.model !== undefined) {
+      throw PipelineFailure.withReason("invalid_response")
+    }
+    return snapshot
   }
   const waiting = convert.state === "waiting"
   const expectedReason = snapshot.item_id ? "intake_unfinished" : "queued"
@@ -228,7 +257,7 @@ export type VerifiedNote = {
 export function verifyNote(
   result: NonNullable<Snapshot["note"]>,
   digest: string,
-  kind: "pdf" | "text" | "media",
+  kind: ItemKind,
   description: Snapshot["stages"]["describe"],
   describeOnly = false
 ): VerifiedNote {
@@ -286,7 +315,7 @@ type Unit = {
   readonly id: string
   readonly epoch: number
   readonly step: "convert" | "describe"
-  transition?: "converted" | "failed" | "unsupported" | "described" | "description_skipped" | "description_failed"
+  transition?: "converted" | "failed" | "unsupported" | "skipped" | "described" | "description_skipped" | "description_failed"
   outcome?: "done" | "skipped" | "failed" | "unsupported"
   noteDigest?: string
   reason?: string | undefined
@@ -387,6 +416,7 @@ export class ItemHistory {
       case "converted":
       case "failed":
       case "unsupported":
+      case "skipped":
         if (current.transition || current.step !== "convert") throw PipelineFailure.withReason("invalid_feed")
         current.transition = entry.change
         if (entry.change !== "converted") current.reason = serviceReason(entry.reason)

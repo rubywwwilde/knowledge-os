@@ -161,9 +161,38 @@ it("forwards vetted Python reader events and drops launcher output", () => {
 // Every file of the trace-sample folder is relayed, so a new sample cannot be left out of this test.
 const sampleFiles = ["speech_v2/trace_events.txt", ...readdirSync(new URL("../../mdfy-pipeline/tests/fixtures/trace_samples/", import.meta.url))
   .filter((name) => name.endsWith(".txt")).sort().map((name) => "trace_samples/" + name)]
+// The samples the converters wrote are templates, not lines (SPEC-022): they have comment lines, no timestamp, the
+// placeholders `OP` and `SHA`, optional keys marked `?key=` or `key?=`, empty values, and no `operation_id`, `sha256`
+// or `reader`. Each line is turned into a line of the trace format before it is relayed, in this order.
+const vocabulary = JSON.parse(readFileSync(
+  new URL("../../mdfy-pipeline/tests/fixtures/host_vocabulary.json", import.meta.url), "utf8"
+)) as { forms: Record<string, { sample: string }>; keys: Record<string, string> }
+const sampleOf = (key: string) => {
+  const form = vocabulary.keys[key]
+  if (form === undefined) throw new Error("a sample key is not in the vocabulary: " + key)
+  return vocabulary.forms[form]!.sample
+}
+const expandSample = (template: string) => {
+  // 1 (empty and comment lines are dropped by the caller); 2: a timestamp.
+  const line = template.startsWith("[IMP") ? "2026-01-01 00:00:00,000 " + template : template
+  const [, head = "", rest = ""] = /^(.*?\]\[[A-Z_]+\])(?: (.*))?$/.exec(line) ?? []
+  const facts = rest.split(" ").filter((fact) => fact !== "").map((fact) => {
+    // 4: the optional marker in either spelling.
+    const [rawKey, ...value] = fact.split("=")
+    const key = rawKey!.replace(/^\?/, "").replace(/\?$/, "")
+    // 3: the placeholders; 5: an empty value takes the sample of its key's form.
+    const text = value.join("=")
+    return [key, text === "OP" ? sampleOf("operation_id") : text === "SHA" ? sampleOf("sha256") : text === "" ? sampleOf(key) : text] as const
+  })
+  // 6: the identifiers every converter line carries.
+  const have = new Set(facts.map(([key]) => key))
+  const added = (["operation_id", "sha256", "reader"] as const).filter((key) => !have.has(key)
+    && !(key === "operation_id" && have.has("operation"))).map((key) => [key, key === "reader" ? "-" : sampleOf(key)] as const)
+  return `${head} ${[...added, ...facts].map(([key, value]) => `${key}=${value}`).join(" ")}`
+}
 const sampleEvents = () => sampleFiles.flatMap((file) =>
   readFileSync(new URL("../../mdfy-pipeline/tests/fixtures/" + file, import.meta.url), "utf8")
-    .split("\n").filter((line) => line.trim() !== ""))
+    .split("\n").filter((line) => line.trim() !== "" && !line.startsWith("#")).map(expandSample))
 const traceFacts = (line: string) => line.replace(/^.*?\]\[[A-Z_]+\] /, "").split(" ").map((fact) => fact.split("=") as [string, string])
 
 it("relays every key and value of the shared sample trace events", () => {

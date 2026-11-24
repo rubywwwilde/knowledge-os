@@ -15,6 +15,7 @@ from uuid import uuid7
 
 from .door import Door, DoorError
 from .door import _ref as validate_ref
+from .routes import HINTS
 
 logger = logging.getLogger(__name__)
 _MAX_BODY = 65_536
@@ -282,7 +283,7 @@ class DoorHandler(BaseHTTPRequestHandler):
         if route == "submit":
             self._query(query, set())
             body = self._body({"path", "wait_seconds", "format", "expected_sha256"}, required=True)
-            if ("format" in body or "expected_sha256" in body) and body.get("format") not in ("text", "media"):
+            if ("format" in body or "expected_sha256" in body) and body.get("format") not in HINTS:
                 raise DoorError(400, "usage")
             return door.submit(_path(body.get("path")), _wait(body.get("wait_seconds", 0)),
                                operation, self._disconnected, format=body.get("format"),

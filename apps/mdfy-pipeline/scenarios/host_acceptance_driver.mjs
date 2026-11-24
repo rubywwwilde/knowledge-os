@@ -38,6 +38,9 @@ subscribe("knowledge-os.pipeline.driver", (driver) => {
         if (command.method === "again") return driver.again(command.contentId)
         if (command.method === "recover") return driver.recover(command.contentId, command.baseline)
         if (command.method === "recoverWatch") return driver.recoverWatch(command.registration)
+        // The pipeline's view for other server code, as the process holds it (SPEC-022 reads each note three ways).
+        if (command.method === "states") return driver.view.states(command.versions)
+        if (command.method === "note") return driver.view.note(command.contentId)
         throw new Error("Unknown acceptance action")
       }).then(finish, (error) => finish({ driverError: error.constructor.name }))
     }

@@ -55,21 +55,49 @@ import { WatchedFolders } from "./WatchedFolders.ts"
 
 export const mediaSuffix = /\.(?:ogg|oga|opus|wav|mp3|m4a|aac|flac|mp4|m4v|mov|mkv|webm)$/
 
-// The hand-off predicate (SPEC-030): which placements the pipeline is offered by their names. The folder watch, the
-// reconciliation and the view of the pipeline all ask it, so the three agree. A name that is neither a text nor a
-// recording is offered only if the bytes start like a PDF, which the dispatcher reads (`hasPdfPrefix`). The rules are an
-// value so that a test can hand its own rules to the three callers.
+// The hand-off predicate (SPEC-030, SPEC-022): which placements the pipeline is offered by their names, and under which
+// hint. The folder watch, the reconciliation and the view of the pipeline all ask it, so the three agree. Every
+// placement is handed over: a name with no hint is submitted without one, and the service decides it by its bytes (a PDF
+// signature, or an item that says the file is not read). The rules are a value so that a test can hand its own rules to
+// the three callers.
+export type FormatHint = "image" | "docx" | "pptx" | "xlsx" | "csv"
 export interface HandOffRules {
   readonly text: ReadonlyArray<string>
   readonly media: RegExp
+  readonly formats: ReadonlyArray<{ readonly hint: FormatHint; readonly suffixes: ReadonlyArray<string> }>
 }
-export const handOffRules: HandOffRules = { text: [".txt", ".md"], media: mediaSuffix }
+export const handOffRules: HandOffRules = {
+  text: [".txt", ".md"],
+  media: mediaSuffix,
+  formats: [
+    {
+      hint: "image",
+      suffixes: [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".avif"]
+    },
+    { hint: "docx", suffixes: [".docx"] },
+    { hint: "pptx", suffixes: [".pptx"] },
+    { hint: "xlsx", suffixes: [".xlsx", ".xlsm", ".xltx", ".xltm", ".xls"] },
+    { hint: "csv", suffixes: [".csv", ".tsv"] }
+  ]
+}
+
+/**
+ * The hint of a bare file name (no folder needed, so an upload that has only a name can ask it too): `text`, `media`, one
+ * of the formats' hints, or none. Text and media come first; the rules' lists do not overlap.
+ */
+export const hintOfName = (name: string, rules: HandOffRules = handOffRules): "text" | "media" | FormatHint | undefined => {
+  const lower = name.toLowerCase()
+  if (rules.text.some((suffix) => lower.endsWith(suffix))) return "text"
+  if (rules.media.test(lower)) return "media"
+  return rules.formats.find((entry) => entry.suffixes.some((suffix) => lower.endsWith(suffix)))?.hint
+}
 
 export const placementOf = (path: string, rules: HandOffRules = handOffRules) => {
-  const lower = path.toLowerCase()
+  const hint = hintOfName(path, rules)
   return {
-    textCandidate: rules.text.some((suffix) => lower.endsWith(suffix)),
-    mediaCandidate: rules.media.test(lower)
+    textCandidate: hint === "text",
+    mediaCandidate: hint === "media",
+    ...(hint === undefined || hint === "text" || hint === "media" ? {} : { format: hint })
   }
 }
 

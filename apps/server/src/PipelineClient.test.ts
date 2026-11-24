@@ -349,6 +349,114 @@ ${body}`
   })
 })
 
+describe("PipelineClient formats, SPEC-022", () => {
+  const formatNote = (kind: string) => {
+    const text = `---\nkind: '${kind}'\nsha256: "${digest}"\n---\n\n${body}`
+    return {markdown: text, sha256: sha256(text)}
+  }
+  const converted = (kind: string, describe: Record<string, unknown> = {state: "skipped", reason: "description_not_built"}) => ({
+    ...ok, kind, note: formatNote(kind), state: "done", reason: describe.reason,
+    stages: {convert: {state: "done"}, describe}
+  })
+  const skipped = {
+    ...ok, kind: "unknown", final: true, state: "done", stage: "convert", reason: "unsupported_source", note: null,
+    stages: {
+      convert: {state: "skipped", reason: "unsupported_source"},
+      describe: {state: "skipped", reason: "not_converted"}
+    }
+  }
+  const queued = {sha256: digest, outcome: "queued"}
+  const seen = {sha256: digest, outcome: "seen_again"}
+  const refused = async (value: unknown) => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({...Object(value), submission: seen}))
+    return (await client.submit(source, ctx, false, false, "docx")).refused
+  }
+
+  it("sends the format and the expected digest, and follows a queued promotion of an unsupported item into its kind", async () => {
+    const {client, ctx, fetch} = setup()
+    const promoted = {...converted("docx", {state: "waiting", reason: "not_described"}), state: "waiting", epoch: 7}
+    fetch.mockResolvedValueOnce(response({...skipped, final: false, submission: queued}))
+    const old = [
+      {seq: 2, change: "step_started", item_id: item, epoch: 0, unit: oldUnit, step: "convert"},
+      {seq: 3, change: "skipped", item_id: item, epoch: 0, reason: "unsupported_source"},
+      {seq: 4, change: "step_finished", item_id: item, epoch: 0, unit: oldUnit, step: "convert",
+        outcome: "skipped", reason: "unsupported_source"}
+    ]
+    const converting = completed(7, 9, newUnit).map((entry) => entry.change === "note_written" ? {...entry, note_sha256: promoted.note.sha256} : entry)
+    const events = [receipt, ...old, {seq: 7, change: "started_again", item_id: item}, {seq: 8, change: "submitted_again", item_id: item},
+      ...converting]
+    fetch.mockImplementation(async (target) => new URL(String(target)).pathname === "/v1/changes"
+      ? page(new URL(String(target)).searchParams.get("after_event") === "0" ? events : [], 13)
+      : response({...promoted, epoch: 7}))
+    const observe = await client.submit(source, ctx, false, false, "docx")
+    expect(fetch.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({path: source, wait_seconds: 0, format: "docx", expected_sha256: digest}))
+    expect(await observe()).toMatchObject({ok: true, epoch: 7, unit: newUnit, describe: {state: "waiting", reason: "not_described"}})
+  })
+
+  it("sends no hint for a name no format registers, and ends a skipped item with its reason", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({...pending, submission: queued}))
+    fetch.mockResolvedValueOnce(response(skipped))
+    const observe = await client.submit(source, ctx)
+    expect(fetch.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({path: source, wait_seconds: 0}))
+    expect(await observe()).toMatchObject({ok: false, reason: "unsupported_source"})
+  })
+
+  it("resubmits a hinted recovery whose item is unknown, with its hint", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response(skipped))
+    fetch.mockResolvedValueOnce(response({result: null, errors: [{code: "changed_since_submitted"}]}, 409))
+    expect(await (await client.recover(source, ctx, undefined, false, false, "pptx"))()).toMatchObject({ok: false, reason: "changed_since_submitted"})
+    expect(fetch.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({path: source, wait_seconds: 0, format: "pptx", expected_sha256: digest}))
+  })
+
+  it("accepts the five kinds in snapshots and a skipped item, final or not, and every reason of the formats", async () => {
+    for (const kind of ["image", "docx", "pptx", "xlsx", "csv"]) {
+      const reason = kind === "image" ? "no_eligible_text" : "description_not_built"
+      expect(await refused(converted(kind, {state: "skipped", reason})), kind).toBeUndefined()
+    }
+    for (const final of [true, false]) expect(await refused({...skipped, final}), String(final)).toBeUndefined()
+    expect(await refused({...ok, state: "failed", kind: "csv", note: null, stage: "convert", reason: "csv_encoding_unsupported",
+      stages: {convert: {state: "unsupported", reason: "csv_encoding_unsupported"}, describe: {state: "skipped", reason: "not_converted"}}}))
+      .toBeUndefined()
+  })
+
+  it("refuses an unregistered kind, a skipped conversion of any other shape, and a reason that is not listed", async () => {
+    const bad = (over: Record<string, unknown>, convert: Record<string, unknown> = {}, describe: Record<string, unknown> = {}) => ({
+      ...skipped, ...over,
+      stages: {convert: {...skipped.stages.convert, ...convert}, describe: {...skipped.stages.describe, ...describe}}
+    })
+    const cases: Array<[string, unknown]> = [
+      ["kind", {...converted("docx"), kind: "rtf"}],
+      ["skipped with another reason", bad({reason: "empty_source"}, {reason: "empty_source"})],
+      ["skipped on a known kind", bad({kind: "docx"})],
+      ["skipped with a note", bad({note: formatNote("docx")})],
+      ["skipped, failed state", bad({state: "failed"})],
+      ["skipped at the describe stage", bad({stage: "describe"})],
+      ["skipped with a described stage", bad({}, {}, {state: "waiting", reason: "not_described"})],
+      ["skipped with a model", bad({}, {model: "fictional.page"})],
+      ["an unlisted reason of a description", converted("docx", {state: "skipped", reason: "description_made_up"})],
+      ["description_not_built on an image", converted("image")],
+      ["description_not_built on a pdf", converted("pdf")],
+      ["description_not_built on a text", {...converted("text")}],
+      ["description_not_built on media", converted("media")]
+    ]
+    for (const [label, value] of cases) expect((await refused(value))?.reason, label).toBe("invalid_response")
+  })
+
+  it("refuses a note whose header kind differs from the item's, and an unlisted failure reason", async () => {
+    const {client, ctx, fetch} = setup()
+    const wrong = {...converted("docx"), note: formatNote("pptx")}
+    fetch.mockResolvedValueOnce(response({...wrong, submission: seen}))
+    expect(await (await client.submit(source, ctx, false, false, "docx"))()).toMatchObject({ok: false, reason: "invalid_note_header"})
+    const other = setup()
+    other.fetch.mockResolvedValueOnce(response({...ok, kind: "docx", state: "failed", note: null, stage: "convert", reason: "made_up",
+      stages: {convert: {state: "failed", reason: "made_up"}, describe: {state: "skipped", reason: "not_converted"}}, submission: seen}))
+    expect(await (await other.client.submit(source, other.ctx, false, false, "docx"))()).toMatchObject({ok: false, reason: "invalid_response"})
+  })
+})
+
 describe("PipelineClient media receipts", () => {
   const ticket = "00000000-0000-7000-8000-000000000006"
   const renewed = "00000000-0000-7000-8000-000000000007"

@@ -13,9 +13,10 @@ from time import monotonic
 
 from .converters.text import TextConversionError, convert_text
 from .reader import MAX_SOURCE_BYTES, _identity
-from .routes import classify, signature_size
+from .routes import FORMATS, classify, signature_size
 
 MAX_MEDIA_BYTES = 2 * 1024**3
+MAX_NON_MEDIA_BYTES = MAX_MEDIA_BYTES
 TAKE_MEDIA_SECONDS = 120
 _MEDIA_HASH_PROGRAM = r"""
 import hashlib
@@ -127,7 +128,7 @@ class MediaHashLane:
 
 
 def hash_source(path: str, instance: Path, event, *, expected_sha256: str | None = None,
-                recognize_text: bool = False, media_deadline: float | None = None,
+                recognize_text: bool = False, hint: str | None = None, media_deadline: float | None = None,
                 cancelled: Callable[[], bool] = lambda: False,
                 media_hash_lane: MediaHashLane | None = None) -> tuple[str, str]:
     """Stream the digest once, keeping only a signature for media admission."""
@@ -139,6 +140,9 @@ def hash_source(path: str, instance: Path, event, *, expected_sha256: str | None
     named = _source_info(path, instance)
     if media_deadline is not None and named.st_size > MAX_MEDIA_BYTES:
         raise SourceRefusal("media_limit")
+    if media_deadline is None and named.st_size > MAX_NON_MEDIA_BYTES:
+        # A file this large would be hashed whole inside one request: refuse it before reading a byte.
+        raise SourceRefusal("source_limit")
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as error:
@@ -174,6 +178,8 @@ def hash_source(path: str, instance: Path, event, *, expected_sha256: str | None
             return verified, kind
         if media_deadline is not None:
             return verified, "media"
+        if hint in FORMATS:
+            return verified, hint
         if not recognize_text:
             return verified, "text"
         if candidate is None:

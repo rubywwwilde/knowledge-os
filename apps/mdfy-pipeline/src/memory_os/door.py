@@ -16,6 +16,7 @@ from uuid import UUID, uuid7
 
 from . import door_steps
 from .door_source import TAKE_MEDIA_SECONDS, MediaHashLane, SourceRefusal, check_media_source, hash_source
+from .routes import HINTS
 from .door_store import MAX_ATTEMPTS, SCHEMA_VERSION, DoorStore, pending, timestamp
 from .model_roles import ModelError, ModelRoles
 from .reader import SourceError, check_source_identity
@@ -210,12 +211,13 @@ class Door:
             hook(self.stopping)
 
     def _hash(self, path: str, operation: str, phase: str, *, expected_sha256: str | None = None,
-              recognize_text: bool = False, media_deadline: float | None = None) -> tuple[str, str]:
+              recognize_text: bool = False, hint: str | None = None,
+              media_deadline: float | None = None) -> tuple[str, str]:
         try:
             return hash_source(
                 path, self.instance,
                 lambda importance, block, /, **details: _trace(importance, phase, block, operation, **details),
-                expected_sha256=expected_sha256, recognize_text=recognize_text,
+                expected_sha256=expected_sha256, recognize_text=recognize_text, hint=hint,
                 media_deadline=media_deadline,
                 cancelled=self.stopping.is_set,
                 media_hash_lane=self.media_hash_lane,
@@ -232,7 +234,7 @@ class Door:
                cancelled: Cancellation | None = None, *, format: str | None = None,
                expected_sha256: str | None = None) -> dict:
         hinted = format is not None or expected_sha256 is not None
-        if hinted and (format not in ("text", "media") or not isinstance(expected_sha256, str)
+        if hinted and (format not in HINTS or not isinstance(expected_sha256, str)
                           or not DIGEST.fullmatch(expected_sha256)):
             raise DoorError(400, "usage")
         with self.changed:
@@ -247,11 +249,12 @@ class Door:
             digest, kind = expected_sha256, "media"
             _trace(8, "submit", "MEDIA_SOURCE_CHECKED", operation, size_bytes=size, sha256=digest)
         else:
-            digest, kind = self._hash(path, operation, "submit", expected_sha256=expected_sha256)
+            digest, kind = self._hash(path, operation, "submit", expected_sha256=expected_sha256, hint=format)
         if hinted and digest != expected_sha256:
             _trace(9, "submit", "DIGEST_MISMATCH", operation, sha256=expected_sha256, verified=digest)
             raise DoorError(409, "changed_since_submitted")
-        _trace(9, "submit", "ROUTE_SELECTED", operation, sha256=digest, kind=kind, text_hint=format == "text")
+        _trace(9, "submit", "ROUTE_SELECTED", operation, sha256=digest, kind=kind, text_hint=format == "text",
+               format=format or "-")
         with self.changed:
             self._admitting()
             key = (path, digest, format)
@@ -437,7 +440,7 @@ class Door:
         if observe_refusal and ref not in self.pending_digests:
             retained = self.last_refusals.get(ref)
             if retained is not None and (item is None or
-                                         (retained.hint == "text" and item["item_id"] not in self.restarts)):
+                                         (retained.hint is not None and item["item_id"] not in self.restarts)):
                 raise DoorError(*retained.refusal)
         if item is None:
             if ref not in self.pending_digests:
@@ -482,6 +485,9 @@ class Door:
         elif convert["state"] in {"failed", "unsupported"}:
             state = "failed"
             review = [reason]
+        elif convert["state"] == "skipped":
+            # No converter reads this kind: the item is final and nothing failed.
+            state = "done"
         reply.update(state=state, stage=stage, reason=reason, review=review, blocked=[],
                      stages={"convert": convert, "describe": describe}, **self._runtime())
         return reply
@@ -615,7 +621,7 @@ class Door:
             digest, kind = self._hash(
                 entry.path, entry.operation, "take",
                 expected_sha256=entry.digest if entry.hint else None, recognize_text=recognize_text,
-                media_deadline=media_deadline,
+                hint=entry.hint, media_deadline=media_deadline,
             )
             if digest != entry.digest:
                 refusal = (409, "changed_since_submitted")

@@ -328,6 +328,15 @@
 - **Owner's answer:** 2026-11-24, in conversation: «Yes, regenerate it».
 - **Done after the answer:** The combined lock was regenerated from the existing set; it adds only `mammoth` and `cobble`.
 
+## Q-037 · decision · closed · Connect DOCX, PPTX and XLSX/CSV converted-only first, their description next?
+
+- **Created:** 2026-11-24
+- **What is needed:** Connected directly (Q-035), DOCX, PPTX and XLSX/CSV reach the watched folder as converted notes: their text, tables and picture readings, without Brief, Contents and Outcomes. Describing them needs slice 3 of the converter contract (SPEC-013), which teaches the description's checks to work on these notes. Pictures get no description either way: they have no text of their own, and their readings are part of the conversion.
+- **Options:** (a) Connect them converted-only now, and build slice 3 next so they gain the description. (b) Wait and connect them with the description.
+- **Recommendation:** (a), for the owner's priority of the next days.
+- **Owner's answer:** 2026-11-24, in conversation: «Yes, converted first».
+- **Done after the answer:** the direct connection specifies describe `skipped / description_not_built` for them; slice 3 of SPEC-013 follows.
+
 ## Q-040 · decision · closed · When to build the pipeline's contract for a status screen
 
 - **Created:** 2026-11-24

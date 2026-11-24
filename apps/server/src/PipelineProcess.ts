@@ -63,10 +63,36 @@ const counters = new Set([
   "identity_dropped", "lines", "line_cuts", "line_candidates", "cap", "longest_line", "part", "passage", "start_byte", "end_byte", "unreviewed_passages", "unreviewed_bytes", "withheld_chapters",
   "withheld_overview", "withheld_outcomes", "withheld_fields", "clipped_ends", "dropped_after_end", "alignments_dropped",
   "pages", "port", "visible_characters", "hidden_characters", "raster_count", "vector_count",
-  "raster_ppm", "vector_ppm", "width", "height", "bytes_count", "input_length", "text", "mixed", "scan", "blank", "unread", "model_read", "visual_unread", "queued", "schema_version", "size_bytes", "status", "wait_seconds"
+  "raster_ppm", "vector_ppm", "width", "height", "bytes_count", "input_length", "text", "mixed", "scan", "blank", "unread", "model_read", "visual_unread", "queued", "schema_version", "size_bytes", "status", "wait_seconds",
+  // The counters of the five formats (SPEC-022).
+  "alt_chunks_omitted", "blocks", "budget", "callouts", "capture_invalid", "captured", "cells", "charts",
+  "charts_omitted", "columns", "comments_omitted", "controls_removed", "date_system", "declared_bytes",
+  "decoder_stderr_bytes", "decoder_warnings", "diagrams_omitted", "dropped_callouts", "dropped_edges",
+  "dropped_labels", "dropped_nodes", "dropped_values", "edges", "embedded_objects_omitted", "entries",
+  "equations_omitted", "exif_tags_dropped", "external_relationships", "fields", "first_picture", "formulas",
+  "frames_ignored", "groups", "header_footer_parts_omitted", "hidden", "hidden_runs", "hyperlinks", "kept_blocks",
+  "kept_candidates", "kept_units", "legend_lines_merged", "legend_rows_unmerged", "long_cells", "max_depth",
+  "members", "merge_dropped_claims", "merge_dropped_credits", "merges", "native_bytes", "nodes", "notes",
+  "number_lines_merged", "numbered_paragraphs", "omitted_units", "parts", "picture", "pictures", "pictures_missing",
+  "pictures_read", "pictures_remote", "pictures_unread", "placements", "quote_irregular", "ragged_rows",
+  "reading_ranges", "readings", "records_sampled", "relations", "reused", "score", "sep_line", "sheet", "sheets",
+  "slide", "slides", "smartart", "steps", "streamed_parts", "strings", "tables", "text_boxes", "titled",
+  "tracked_deletions", "tracked_insertions", "uncompressed_bytes", "units", "values", "warnings", "xml_bytes"
 ])
-const codes = new Set(["address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient"])
+const codes = new Set(["address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient",
+  // The codes of the five formats (SPEC-022).
+  "decision", "delimiter", "description", "fallback", "form", "format", "limit_kind", "main_type", "memory_guard",
+  "transcription", "type"
+])
 const flags = new Set(["final", "more", "recovering", "page_configured", "text_configured", "describe_due", "text_hint", "promoted", "recovered", "voiced", "key_sent", "released"])
+// Keys of the five formats whose values have a form of their own (SPEC-022): each is matched in full.
+const keyForms: Readonly<Record<string, RegExp>> = {
+  declared_matches: /^(?:0|1|none)$/,
+  encoding: /^(?:utf-8|utf-8-bom|utf-16-le|utf-16-be|windows-1251)$/,
+  media_type: /^(?:[a-z0-9][a-z0-9.+-]{0,60}\/[a-z0-9][a-z0-9.+-]{0,60}|other)$/,
+  pixel_mode: /^[A-Za-z0-9;]{1,8}$/,
+  state: /^(?:visible|hidden|veryHidden|other)$/
+}
 const nullableCounters = new Set(["duration_ms", "previous_epoch"])
 const versions = new Set(["binding", "ffprobe_version", "ffmpeg_version"])
 const mediaFacts: Readonly<Record<string, ReadonlySet<string>>> = {
@@ -111,6 +137,8 @@ function decodePipelineTrace(line: string, token: string, configuredModels: Read
     } else if (Object.hasOwn(mediaFacts, key) && mediaFacts[key]!.has(value)) {
       fields[key] = value
     } else if (key === "stage" && /^speech_description_(?:authorization|base|discovery|synthesis|packaging|final_identity)$/.test(value)) {
+      fields[key] = value
+    } else if (Object.hasOwn(keyForms, key) && keyForms[key]!.test(value)) {
       fields[key] = value
     } else if (codes.has(key) && /^(?:[A-Za-z][A-Za-z0-9_]{0,29}|-)$/.test(value)) {
       fields[key] = value
