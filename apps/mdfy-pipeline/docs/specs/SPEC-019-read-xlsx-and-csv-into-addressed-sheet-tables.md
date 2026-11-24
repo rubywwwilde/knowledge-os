@@ -77,7 +77,7 @@ The checks run in this order on the verified bytes; the first that fails decides
 | 10 | That content type is not one of the four accepted main types below. Examples: a DOCX, a PPTX, an add-in (`.xlam`) | `xlsx_not_workbook` |
 | 11 | A workbook with no sheet, or whose sheets hold no cell value, chart, text box or picture | `empty_source` |
 | 12 | Broken XML, an XML part that is not UTF-8, a document type declaration, an internal relationship target that is missing or outside the package, a cell reference outside `A1:XFD1048576`, rows or cells out of ascending order, or a shared-string index out of range | `xlsx_malformed`, with `check=` in the trace |
-| 13 | Over a limit | `xlsx_limit`, with `limit=` in the trace |
+| 13 | Over a limit | `xlsx_limit`, with `limit_kind=` in the trace |
 | 14 | A note over 16 MiB | `markdown_limit` (existing; the budgets below keep it out of reach) |
 
 **Main types accepted:** the workbook, macro-enabled workbook, template and macro-enabled template (`…spreadsheetml.sheet.main+xml`, `application/vnd.ms-excel.sheet.macroEnabled.main+xml`, `…spreadsheetml.template.main+xml`, `application/vnd.ms-excel.template.macroEnabled.main+xml`). A macro part (`vbaProject.bin`) is never inflated and never run; its presence is counted as `macros: 1`. Excel 4.0 macro sheets and dialog sheets are never read (below).
@@ -99,23 +99,23 @@ Any other `PptxError` reason is a defect and gives `unexpected_error`.
 - the first chunk: no UTF-16 or UTF-32 byte-order mark, and an encoding declaration, if any, names UTF-8 (`check=encoding`);
 - every chunk: no NUL byte (`check=encoding`);
 - no `<!DOCTYPE` anywhere, searched with an overlap of 8 bytes across chunk boundaries (`check=doctype`). The parser's start-of-doctype handler also refuses, so no entity is ever declared or expanded;
-- element depth at most 64 (`limit=depth`); ill-formed XML gives `check=xml`.
+- element depth at most 64 (`limit_kind=depth`); ill-formed XML gives `check=xml`.
 
 ### Limits (untrusted input)
 
 **From the central directory, before anything is inflated:**
-- the `Package` limits above; its total is reported as `limit=xml_bytes`, as in PPTX;
-- a worksheet part at most 256 MiB declared; the shared strings, styles, and each comments or threaded-comments part at most 64 MiB; each over 1 MiB at most 200 times its compressed size (`limit=declared_size` or `ratio`);
-- the sum of the declared sizes of every part that will be streamed, counted once per pass, at most 1 GiB (`limit=stream_bytes`), checked before the first one is read. Each worksheet is streamed twice (below), so this allows 512 MiB of streamed parts.
+- the `Package` limits above; its total is reported as `limit_kind=xml_bytes`, as in PPTX;
+- a worksheet part at most 256 MiB declared; the shared strings, styles, and each comments or threaded-comments part at most 64 MiB; each over 1 MiB at most 200 times its compressed size (`limit_kind=declared_size` or `ratio`);
+- the sum of the declared sizes of every part that will be streamed, counted once per pass, at most 1 GiB (`limit_kind=stream_bytes`), checked before the first one is read. Each worksheet is streamed twice (below), so this allows 512 MiB of streamed parts.
 
 **While reading:**
 - every read stops at the declared size plus one byte;
-- at most 1,000 sheets of any type (`limit=sheets`);
-- at most 5,000,000 cell elements in the workbook, counted in the first pass whether or not they hold a value (`limit=cells`);
-- at most 2,000,000 shared strings (`limit=shared_strings`);
-- at most 100,000 merged ranges and 100,000 hyperlinks in a sheet (`limit=merges`, `limit=hyperlinks`);
-- at most 20,000 drawing objects (every anchor of every drawing, linked pictures and unread content included; `limit=drawing_objects`), 10,000 numbered pictures (`limit=pictures`) and 1,000 charts (`limit=charts`) in the workbook, and PPTX's 2,000 values per chart, beyond which a chart is disclosed as not read;
-- at most 16 group levels in a drawing (`limit=depth`).
+- at most 1,000 sheets of any type (`limit_kind=sheets`);
+- at most 5,000,000 cell elements in the workbook, counted in the first pass whether or not they hold a value (`limit_kind=cells`);
+- at most 2,000,000 shared strings (`limit_kind=shared_strings`);
+- at most 100,000 merged ranges and 100,000 hyperlinks in a sheet (`limit_kind=merges`, `limit_kind=hyperlinks`);
+- at most 20,000 drawing objects (every anchor of every drawing, linked pictures and unread content included; `limit_kind=drawing_objects`), 10,000 numbered pictures (`limit_kind=pictures`) and 1,000 charts (`limit_kind=charts`) in the workbook, and PPTX's 2,000 values per chart, beyond which a chart is disclosed as not read;
+- at most 16 group levels in a drawing (`limit_kind=depth`).
 
 Media parts are checked only when a picture is about to be inflated (below). Members that are never read (macros, embedded objects, the parts of external links, connections, pivot caches, printer settings) are not inflated and not checked.
 
@@ -144,7 +144,7 @@ Measured for these numbers (DEC-020): a 50,001 × 10 sheet streamed in 0.67 s at
    3. pictures are read;
    4. the note is written.
 
-Each sheet's cell elements are counted once, against `limit=cells`, in the first pass, so a refusal comes before any rendering.
+Each sheet's cell elements are counted once, against `limit_kind=cells`, in the first pass, so a refusal comes before any rendering.
 
 ### Cells
 
@@ -302,7 +302,7 @@ The checks run in this order on the verified bytes:
 | 6 | Otherwise decoded as UTF-8; if that fails and the setting is on, decoded as Windows-1251 (Python's `cp1251`); if that fails too (the byte `98`, undefined there), or the setting is off | `csv_encoding_unsupported` |
 | 7 | After decoding: C0 and C1 control characters other than tab, LF and CR are removed and counted under `controls_removed`, as XLSX removes them | — |
 | 8 | A quoted field still open at the end of the file | `csv_malformed` (`check=quote`) |
-| 9 | A field over 1,048,576 characters, more than 16,384 fields in a record, or more than 5,000,000 fields in non-empty records in all | `csv_limit` (`limit=field`, `columns` or `cells`) |
+| 9 | A field over 1,048,576 characters, more than 16,384 fields in a record, or more than 5,000,000 fields in non-empty records in all | `csv_limit` (`limit_kind=field`, `columns` or `cells`) |
 | 10 | No non-empty field after parsing, a byte-order mark and white space included | `empty_source` |
 | 11 | A note over 16 MiB | `markdown_limit` |
 
@@ -402,7 +402,7 @@ Row blocks in a kept area are cut by the 8,192-byte rule over the rows actually 
 K = max(0, 11 MiB − N − 160 × P),
 
 where:
-- N is every byte of the body except kept units, picture headings, picture delimiters, picture lines and readings. It includes headings, anchors, separators, all eligible text, the area lines, and every possible omission line at its longest (both counts written with 7 digits). Each occurrence of the prefix is counted at a width of 6 digits for `n`; a prefix that would need more is refused with `xlsx_limit limit=prefix` (`csv_limit` for CSV).
+- N is every byte of the body except kept units, picture headings, picture delimiters, picture lines and readings. It includes headings, anchors, separators, all eligible text, the area lines, and every possible omission line at its longest (both counts written with 7 digits). Each occurrence of the prefix is counted at a width of 6 digits for `n`; a prefix that would need more is refused with `xlsx_limit limit_kind=prefix` (`csv_limit` for CSV).
 - P is the number of numbered pictures; 160 bytes each cover a picture's heading, delimiters and line at their longest (`### Picture 10000 (sheet 1000)`, its two delimiter lines and blank lines, or its longest disclosure line).
 
 Kept units are placed in note order while their total stays at most K. At the first unit that does not fit, it and every later kept unit of the workbook are omitted.
@@ -483,7 +483,7 @@ Summary `table` for CSV: `rows` (records with a non-empty field), `columns`, `ce
 
 Functions `read_host_xlsx`, `read_host_csv`, `reverify_xlsx` and `reverify_csv`, with `operation_id`, `sha256` and `reader` on every event:
 - source and route: `STARTED mode`, `VALIDATED`, `ROLES_READY page text`, `SOURCE_OPENED size_bytes`, `SOURCE_READ bytes_read`, `IDENTITY_VERIFIED`, `ROUTE_SELECTED kind=xlsx|csv`;
-- XLSX: `XLSX_INSPECTED main_type members sheets date_system`, `XLSX_PARTS_CHECKED streamed_parts declared_bytes`, `XLSX_SHARED_STRINGS_READ strings characters`, one `XLSX_SHEET_SCANNED sheet cells columns merges hyperlinks` per worksheet (first pass), one `XLSX_SHEET_READ sheet type state form cells rows columns formulas charts text_boxes pictures long_cells eligible_bytes kept_candidates` per sheet (`form` is `full`, `large`, `kept` or `none`), `XLSX_DRAWINGS_PLACED blocks eligible_bytes kept_blocks`, `XLSX_KEPT_BUDGET budget native_bytes pictures kept_units omitted_units`, `XLSX_PICTURE_DECIDED sheet picture decision ?reason`, `XLSX_PICTURE_READ sheet picture characters claims credits`, the shared input's `PAGE_MODEL_*` and `PAGE_EVIDENCE_VALIDATED` events in order;
+- XLSX: `XLSX_INSPECTED main_type members sheets date_system` (`main_type` is `workbook`, `workbook_macro`, `template` or `template_macro`; every line's `reader` is the short code `xlsx` or `csv`, apart from the note header's `converter`), `XLSX_PARTS_CHECKED streamed_parts declared_bytes`, `XLSX_SHARED_STRINGS_READ strings characters`, one `XLSX_SHEET_SCANNED sheet cells columns merges hyperlinks` per worksheet (first pass), one `XLSX_SHEET_READ sheet type state form cells rows columns formulas charts text_boxes pictures long_cells eligible_bytes kept_candidates` per sheet (`form` is `full`, `large`, `kept` or `none`), `XLSX_DRAWINGS_PLACED blocks eligible_bytes kept_blocks`, `XLSX_KEPT_BUDGET budget native_bytes pictures kept_units omitted_units`, `XLSX_PICTURE_DECIDED sheet picture decision ?reason`, `XLSX_PICTURE_READ sheet picture characters claims credits`, the shared input's `PAGE_MODEL_*` and `PAGE_EVIDENCE_VALIDATED` events in order;
 - CSV: `CSV_DECODED encoding bytes characters controls_removed`, `CSV_DIALECT_CHOSEN delimiter sep_line records_sampled score width`, `CSV_PARSED records rows columns cells ragged_rows quote_irregular form`, `CSV_KEPT_BUDGET budget native_bytes kept_units omitted_units`;
 - end: `XLSX_REVERIFIED` or `CSV_REVERIFIED outcome spans`, `NOTE_RENDERED characters body_bytes spans eligible_bytes`, `SOURCE_CONFIRMED`, `FINISHED outcome ?reason duration_ms`. A failure emits `FAILED stage reason error_class ?check ?limit` once.
 
@@ -540,7 +540,7 @@ The fixtures are invented and contain no real names, user paths or machine addre
 
 ### AC-3 · Large sheets follow option (C), and the text model's share and the note stay bounded
 
-- **Verified by:** the reader on: XlsxWriter's 50,001 × 10 sheet of invented values; a workbook of seven sheets of 1,500 rows × 10 columns (about 232 KB each in full form, so six fit the cells budget and the seventh does not); a large sheet of 300 columns × 60 rows of text heavy in `|`; a sheet of 200 columns × 30 rows; a large sheet of 100 columns × 60 rows whose cells hold 50 characters each (6,000 cells of about 53 bytes, over 250,000); a workbook of 300 sheets of 1,600 rows × 10 columns (4,800,000 cells, under `limit=cells`); a workbook of one small sheet and 40 charts of about 10 KB each; and a one-column CSV of 900,000 records whose kept rows pass K; and its workbook twin, a one-column worksheet of the same 900,000 values, once without a picture, once with one picture without alt text, and once with one picture with alt text.
+- **Verified by:** the reader on: XlsxWriter's 50,001 × 10 sheet of invented values; a workbook of seven sheets of 1,500 rows × 10 columns (about 232 KB each in full form, so six fit the cells budget and the seventh does not); a large sheet of 300 columns × 60 rows of text heavy in `|`; a sheet of 200 columns × 30 rows; a large sheet of 100 columns × 60 rows whose cells hold 50 characters each (6,000 cells of about 53 bytes, over 250,000); a workbook of 300 sheets of 1,600 rows × 10 columns (4,800,000 cells, under `limit_kind=cells`); a workbook of one small sheet and 40 charts of about 10 KB each; and a one-column CSV of 900,000 records whose kept rows pass K; and its workbook twin, a one-column worksheet of the same 900,000 values, once without a picture, once with one picture without alt text, and once with one picture with alt text.
 - **Passes when:**
   - The 50,001-row sheet is in large form: its shape line gives 50,001 rows and 10 columns; the profile has 10 rows whose counts, ranges and most frequent text values equal those computed from the values given; rows 1–50 and 49,997–50,001 are eligible tables; rows 51–49,996 follow in its kept cells area, after `*Rows kept below, not sent to the text model: 49946 rows*`, and are not eligible; there is no omission line. Its eligible bytes are at most 20,000, and `rows_not_sent` is 49,946.
   - In the seven-sheet workbook, sheets 1–6 take full form and sheet 7 large form, as computed from their rendered sizes.
@@ -592,7 +592,7 @@ The fixtures are invented and contain no real names, user paths or machine addre
 
 - **Verified by:** the scenario with `--kind xlsx` on: an empty file; a CFB with `EncryptionInfo` and `EncryptedPackage`; a CFB without them (a stand-in `.xls`); an HTML file; a file that starts with `PK` and has no central directory; a ZIP with two members differing only in case; a ZIP member with the encryption flag; a generated DOCX; a package whose main part `xl/workbook.bin` has the `.xlsb` type through a `Default` for `bin`; a Strict workbook; a workbook whose only sheet is empty; a sheet part cut off mid-element; a cell `XFE1`; rows `3` then `2`; a shared-string index past the end; a sheet relationship pointing outside the package; a wrong expected digest.
 - **Passes when:** they give, in that order: `empty_source`, `xlsx_encrypted`, `xlsx_legacy_binary`, `xlsx_not_workbook`, `xlsx_malformed` (`zip`), `xlsx_malformed` (`duplicate`), `xlsx_encrypted` (`member`), `xlsx_not_workbook`, `xlsx_binary_unsupported`, `xlsx_strict_unsupported`, `empty_source`, `xlsx_malformed` (`xml`), `xlsx_malformed` (`cell_ref`), `xlsx_malformed` (`order`), `xlsx_malformed` (`shared_string`), `xlsx_malformed` (`target`), `source_changed`. The JSON `outcome` is `unsupported` for the reasons of the record's `unsupported` list and `failed` otherwise. Each exits 1, with no Markdown and zero requests.
-- **Trace:** one `FAILED stage=… reason=… error_class=…` with `check=` or `limit=` where defined, then `FINISHED outcome=failed`. No cell text, name or path appears.
+- **Trace:** one `FAILED stage=… reason=… error_class=…` with `check=` or `limit_kind=` where defined, then `FINISHED outcome=failed`. No cell text, name or path appears.
 
 ### AC-8 · Hostile workbooks are refused or disclosed within bounds
 
@@ -615,7 +615,7 @@ The fixtures are invented and contain no real names, user paths or machine addre
   16. a shared string and an inline string of 40,000 `|` characters each, a text box of one 70,000-character paragraph, alt text of 40,000 characters, a hyperlink target of 3,000 characters, and a chart whose title is 3,000 characters;
   17. at the limit: one sheet of 1,900 inline strings of exactly 32,767 characters each, `|` with one hexadecimal digit, drawn from a fixed seed, after every 64 (so each string differs and the part compresses at about 50:1, under the ratio limit); and a CSV of 750 records of two comma-separated fields of exactly 32,767 characters each, `\` with a hexadecimal digit after every 64, so that the delimiter rule finds the comma.
 - **Passes when:**
-  - Runs 1–8 give `xlsx_limit` with `limit=` `declared_size`, `ratio`, `members`, `stream_bytes`, `sheets`, `cells`, `shared_strings` and `depth` respectively; run 4 before any part is inflated, run 6 in the first pass.
+  - Runs 1–8 give `xlsx_limit` with `limit_kind=` `declared_size`, `ratio`, `members`, `stream_bytes`, `sheets`, `cells`, `shared_strings` and `depth` respectively; run 4 before any part is inflated, run 6 in the first pass.
   - Run 9 gives `xlsx_malformed` with `check=doctype` twice and `check=encoding`, and no entity is expanded.
   - Run 10 gives a table of 2 rows and 2 columns (`A`, `XFD`) in under 1 s.
   - Run 11 is read, and its picture is unread with `picture_limit` and not inflated.
@@ -625,7 +625,7 @@ The fixtures are invented and contain no real names, user paths or machine addre
   - Run 16 is read: both strings, the text box and the alt text are cut at 32,767 characters with ` …` and counted in `texts_cut`; each long text has 2,000 eligible characters and its remainder as a kept unit; the link is shown as text and counted in `links_dropped`; the chart is disclosed as not read before `chart_block` is called; no eligible line is over 20,000 characters.
   - Run 17 is read with no text cut, and its note is under 12 MiB plus 8 KiB.
   - Every other run finishes in under 20 s, and every run under 800 MiB of peak resident memory.
-- **Trace:** `FAILED stage=inspect|read reason=xlsx_limit limit=…` or `reason=xlsx_malformed check=…`.
+- **Trace:** `FAILED stage=inspect|read reason=xlsx_limit limit_kind=…` or `reason=xlsx_malformed check=…`.
 
 ### AC-9 · Fictional CSV files give the specified table under each dialect and encoding
 
@@ -643,7 +643,7 @@ The fixtures are invented and contain no real names, user paths or machine addre
 
 - **Verified by:** the scenario with `--kind csv` on: an empty file; a file of a byte-order mark and spaces; an XLSX renamed; UTF-16LE without a byte-order mark, of Russian text; the same of Kazakh text (`ә` is `D9 04`, not valid UTF-8); UTF-16LE with a byte-order mark and an odd byte count; a UTF-8 byte-order mark followed by invalid UTF-8; a non-UTF-8 file holding the byte `98`; a NUL in a UTF-8 field; an unterminated quoted field; a field of 1,048,577 characters; a record of 16,385 fields; 5,000,001 fields; `MEMORY_OS_CSV_LEGACY_ENCODING=koi8`; a wrong expected digest; and, accepted, 50 MiB of empty lines. Each under `/usr/bin/time -l`.
 - **Passes when:** they give, in that order: `empty_source` twice, `csv_not_text` three times, `csv_encoding_unsupported` three times, `csv_not_text`, `csv_malformed` (`quote`), `csv_limit` with `field`, `columns` and `cells`, `csv_setting_invalid`, `source_changed`; the file of empty lines gives `empty_source` in under 20 s. Each exits 1, with no Markdown, in under 20 s and under 800 MiB.
-- **Trace:** `FAILED stage=… reason=… error_class=… ?check= ?limit=`, `FINISHED outcome=failed`.
+- **Trace:** `FAILED stage=… reason=… error_class=… ?check= ?limit_kind=`, `FINISHED outcome=failed`.
 
 ### AC-11 · The log tells the story and matches its samples
 
@@ -716,8 +716,8 @@ Applies once SPEC-013's slices are in place.
   - The criteria keep their meaning; AC-3's fixtures and cases are restated.
 
 - **Clarified 2026-11-23 (from the stage A build; fixtures and one rule).**
-  - AC-3's 300-sheet workbook has 1,600 rows per sheet: 2,000 rows made 6,000,000 cells, over `limit=cells`.
-  - AC-8 run 17's strings carry a hexadecimal digit after every 64 characters, because 32,767 identical `|` compressed at about 1,000:1 and were refused with `limit=ratio`. Its CSV uses `\` and comma-separated pairs, because fields of `|` made the pipe the delimiter.
+  - AC-3's 300-sheet workbook has 1,600 rows per sheet: 2,000 rows made 6,000,000 cells, over `limit_kind=cells`.
+  - AC-8 run 17's strings carry a hexadecimal digit after every 64 characters, because 32,767 identical `|` compressed at about 1,000:1 and were refused with `limit_kind=ratio`. Its CSV uses `\` and comma-separated pairs, because fields of `|` made the pipe the delimiter.
   - The East Asian built-in format ids were checked against ECMA-376 Part 1, §18.8.30 (the docx4java rendering of the standard, read 2026-11-23). The earlier list called 34 date and 35 time, but both depend on the locale, as do 52, 53, 55 and 56, and the file does not record which locale wrote it. Those six are now shown by the `General` rule (wording aligned with "Built-in ids" after Q-027) and counted under the new summary key `formats_ambiguous`.
   - The criteria keep their meaning: no criterion names these ids, and the new key is zero in every fixture.
 

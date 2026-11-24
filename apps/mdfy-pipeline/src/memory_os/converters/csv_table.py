@@ -1,0 +1,338 @@
+"""Read a CSV file into addressed Markdown tables: decoding, dialect and records, with limits.
+
+The same renderer that writes a worksheet writes the one table of a CSV (`sheet_render`). Nothing is guessed from
+a file name; the decoding order, the delimiter rule and the record rules are the specification's.
+"""
+
+import os
+import re
+from collections import Counter
+from datetime import datetime
+from decimal import Decimal
+from typing import NamedTuple
+
+from .sheet_render import MAX_TEXT, Accumulator, Cell, Ctx, Placement, build_body, header_yaml
+
+READER = "csv-rfc4180/1"
+MEDIA_TYPE = "text/csv"
+SETTING = "MEMORY_OS_CSV_LEGACY_ENCODING"
+MAX_FIELD = 1_048_576
+MAX_COLUMNS = 16_384
+MAX_FIELDS = 5_000_000
+SAMPLE_BYTES = 1024 * 1024
+SAMPLE_RECORDS = 100
+COUNTERS = ("rows", "columns", "cells", "ragged_rows", "quote_irregular", "controls_removed", "long_cells",
+            "texts_cut", "large_sheets", "sheets_not_sent", "rows_not_sent", "rows_omitted")
+DELIMITERS = (",", ";", "\t", "|")
+LABELS = {",": "comma", ";": "semicolon", "\t": "tab", "|": "pipe"}
+BINARY = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08", b"\x1f\x8b",
+          b"\x7fELF", bytes.fromhex("d0cf11e0a1b11ae1"))
+_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x80-\x9f]")
+_RUN = re.compile(r"[\r\n]+")  # a class, not an alternation: no backtracking state per line break
+
+
+class CsvError(Exception):
+    """An anticipated refusal: args[0] is the stable reason."""
+
+    def __init__(self, reason: str, *, check: str | None = None, limit: str | None = None):
+        super().__init__(reason)
+        self.check = check
+        self.limit = limit
+
+
+class NoteInvalid(Exception):
+    """A saved note cannot be re-derived from the source."""
+
+
+class Decoded(NamedTuple):
+    text: str
+    encoding: str
+    controls: int
+
+
+def legacy_setting(environ=None) -> str:
+    """`windows-1251` when unset or so set, `none` when off; anything else fails the conversion."""
+    value = (os.environ if environ is None else environ).get(SETTING)
+    if value is None or value == "windows-1251":
+        return "windows-1251"
+    if value == "none":
+        return "none"
+    raise CsvError("csv_setting_invalid")
+
+
+def decode(data: bytes, setting: str) -> Decoded:
+    """Admission rows 1 to 7: empty, binary, byte-order marks, NUL, UTF-8, the legacy fallback, controls."""
+    if not data:
+        raise CsvError("empty_source")
+    bare = data[3:] if data.startswith(b"\xef\xbb\xbf") else data
+    if bare.startswith(BINARY):
+        raise CsvError("csv_not_text")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encoding = "utf-16-le" if data.startswith(b"\xff\xfe") else "utf-16-be"
+        try:
+            text = data[2:].decode(encoding)
+        except UnicodeDecodeError:
+            raise CsvError("csv_encoding_unsupported") from None
+    elif b"\x00" in data:
+        raise CsvError("csv_not_text")
+    elif data.startswith(b"\xef\xbb\xbf"):
+        encoding = "utf-8-bom"
+        try:
+            text = data[3:].decode("utf-8")
+        except UnicodeDecodeError:
+            raise CsvError("csv_encoding_unsupported") from None
+    else:
+        try:
+            text, encoding = data.decode("utf-8"), "utf-8"
+        except UnicodeDecodeError:
+            if setting != "windows-1251":
+                raise CsvError("csv_encoding_unsupported") from None
+            try:
+                text, encoding = data.decode("cp1251"), "windows-1251"
+            except UnicodeDecodeError:
+                raise CsvError("csv_encoding_unsupported") from None
+    text, removed = _CONTROL.subn("", text)
+    return Decoded(text, encoding, removed)
+
+
+class Dialect(NamedTuple):
+    delimiter: str | None
+    label: str
+    sep_line: bool
+    start: int
+    sampled: int
+    score: int
+    width: int
+
+
+def records(text: str, delimiter: str | None, start: int = 0, strict: bool = True):
+    """Yield (ordinal, fields, irregular) for each non-empty-line record; empty lines keep their ordinal."""
+    length = len(text)
+    position = start
+    ordinal = 0
+    unquoted = re.compile(rf"[^{re.escape(delimiter)}\r\n]*" if delimiter else r"[^\r\n]*")
+    while position < length:
+        if text[position] in "\r\n":
+            found = _RUN.match(text, position)
+            run = found.group()
+            ordinal += run.count("\n") + run.count("\r") - run.count("\r\n")
+            position = found.end()
+            continue
+        ordinal += 1
+        fields = []
+        irregular = False
+        while True:
+            if position < length and text[position] == '"':
+                pieces = []
+                index = position + 1
+                while True:
+                    end = text.find('"', index)
+                    if end < 0:
+                        if strict:
+                            raise CsvError("csv_malformed", check="quote")
+                        return
+                    pieces.append(text[index:end])
+                    if text.startswith('""', end):
+                        pieces.append('"')
+                        index = end + 2
+                        continue
+                    index = end + 1
+                    break
+                value = "".join(pieces)
+                found = unquoted.match(text, index)
+                tail = found.group()
+                position = found.end()
+                if tail:
+                    value += tail
+                    irregular = True
+            else:
+                found = unquoted.match(text, position)
+                value = found.group()
+                position = found.end()
+            fields.append(value)
+            if delimiter and position < length and text[position] == delimiter:
+                position += 1
+                continue
+            break
+        if position < length:
+            position += 2 if text.startswith("\r\n", position) else 1
+        yield ordinal, fields, irregular
+
+
+def choose_dialect(text: str) -> Dialect:
+    """The `sep=` line, else the delimiter whose first 100 records agree best on a width of two or more."""
+    end = len(text)
+    for index, char in enumerate(text[:8]):
+        if char in "\r\n":
+            end = index
+            break
+    first = text[:end]
+    if len(first) == 5 and first.startswith("sep=") and first[4] not in '"\r\n':
+        start = end + (2 if text.startswith("\r\n", end) else 1 if end < len(text) else 0)
+        delimiter = first[4]
+        return Dialect(delimiter, LABELS.get(delimiter, "other"), True, start, 0, 0, 0)
+    sample = text[:SAMPLE_BYTES]
+    best = None
+    sampled = 0
+    for order, delimiter in enumerate(DELIMITERS):
+        widths = Counter()
+        count = 0
+        for _, fields, _ in records(sample, delimiter, 0, strict=False):
+            if not any(field.strip(" \t\r\n") for field in fields):
+                continue
+            widths[len(fields)] += 1
+            count += 1
+            if count >= SAMPLE_RECORDS:
+                break
+        sampled = max(sampled, count)
+        if not widths:
+            continue
+        width = max(widths, key=lambda w: (widths[w], w))
+        if width < 2:
+            continue
+        rank = (widths[width], width, -order)
+        if best is None or rank > best[0]:
+            best = (rank, delimiter, widths[width], width)
+    if best is None:
+        return Dialect(None, "none", False, 0, sampled, 0, 0)
+    _, delimiter, score, width = best
+    return Dialect(delimiter, LABELS[delimiter], False, 0, sampled, score, width)
+
+
+# -- classification for the profile --------------------------------------------------------
+
+_NUMBER = re.compile(r"[+-]?[0-9]+(?:[.,][0-9]+)?")
+_ISO = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})(?: ([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?)?")
+_DOTTED = re.compile(r"([0-9]{2})\.([0-9]{2})\.([0-9]{4})")
+
+
+def classify(text: str):
+    """(class, key, label) of a CSV field: number, date or text."""
+    value = text.strip(" \t\r\n")
+    if _NUMBER.fullmatch(value):
+        return "n", Decimal(value.replace(",", ".")), value
+    found = _ISO.fullmatch(value)
+    if found:
+        year, month, day, hour, minute, second = (int(part) if part else 0 for part in found.groups())
+        try:
+            datetime(year, month, day, hour, minute, second)
+        except ValueError:
+            return "t", None, ""
+        return "d", (year, month, day, hour, minute, second), value
+    found = _DOTTED.fullmatch(value)
+    if found:
+        day, month, year = (int(part) for part in found.groups())
+        try:
+            datetime(year, month, day)
+        except ValueError:
+            return "t", None, ""
+        return "d", (year, month, day, 0, 0, 0), value
+    return "t", None, ""
+
+
+# -- the native layer ----------------------------------------------------------------------
+
+
+class CsvNative(NamedTuple):
+    ctx: Ctx
+    decoded: Decoded
+    dialect: Dialect
+    placed: object
+    size: int
+
+
+def read_native(data: bytes, event) -> CsvNative:
+    ctx = Ctx("csv", COUNTERS)
+    setting = legacy_setting()
+    decoded = decode(data, setting)
+    event(9, "CSV_DECODED", encoding=decoded.encoding, bytes=len(data), characters=len(decoded.text),
+          controls_removed=decoded.controls)
+    ctx.counts["controls_removed"] = decoded.controls
+    text = decoded.text
+    dialect = choose_dialect(text)
+    event(9, "CSV_DIALECT_CHOSEN", delimiter=dialect.label, sep_line=int(dialect.sep_line),
+          records_sampled=dialect.sampled, score=dialect.score, width=dialect.width)
+
+    columns: set[int] = set()
+    widths: Counter = Counter()
+    rows = fields_total = irregular_records = 0
+    for _, fields, irregular in records(text, dialect.delimiter, dialect.start):
+        if len(fields) > MAX_COLUMNS:
+            raise CsvError("csv_limit", limit="columns")
+        if not any(field.strip(" \t\r\n") for field in fields):
+            continue
+        rows += 1
+        fields_total += len(fields)
+        if fields_total > MAX_FIELDS:
+            raise CsvError("csv_limit", limit="cells")
+        widths[len(fields)] += 1
+        irregular_records += irregular
+        for index, field in enumerate(fields, 1):
+            if len(field) > MAX_FIELD:
+                raise CsvError("csv_limit", limit="field")
+            if field.strip(" \t\r\n"):
+                columns.add(index)
+    if rows == 0:
+        raise CsvError("empty_source")
+    mode = max(widths, key=lambda w: (widths[w], w))
+    ctx.counts["ragged_rows"] = sum(count for width, count in widths.items() if width != mode)
+    ctx.counts["quote_irregular"] = irregular_records
+    ctx.counts["rows"] = rows
+
+    accumulator = Accumulator(ctx, 1, sorted(columns))
+    for ordinal, fields, _ in records(text, dialect.delimiter, dialect.start):
+        cells = []
+        for index, field in enumerate(fields, 1):
+            if not field.strip(" \t\r\n"):
+                continue
+            label_text = field
+            if len(field) > MAX_TEXT:
+                label_text = field[:MAX_TEXT] + " …"
+                ctx.counts["texts_cut"] += 1
+            cls, key, label = classify(label_text)
+            cells.append(Cell(index, label_text, cls, key, label, None))
+        if cells:
+            accumulator.add_row(ordinal, cells)
+    content = accumulator.finish()
+    ctx.counts["columns"] = len(columns)
+    items = list(content.items)
+    if items and items[0][0] == "S":
+        items = items[1:]
+    items.append(("O", 1))
+    event(9, "CSV_PARSED", records=rows, rows=rows, columns=len(columns), cells=ctx.counts["cells"],
+          ragged_rows=ctx.counts["ragged_rows"], quote_irregular=irregular_records, form=content.form)
+    placed = Placement(ctx, items, 0).run()
+    ctx.counts["rows_omitted"] = placed.rows_omitted
+    event(9, "CSV_KEPT_BUDGET", budget=placed.budget, native_bytes=placed.native_bytes,
+          kept_units=placed.kept_units, omitted_units=placed.omitted_units)
+    return CsvNative(ctx, decoded, dialect, placed, len(data))
+
+
+class Rendered(NamedTuple):
+    body: str
+    spans: list
+    summary: dict
+    prefix: str
+    eligible_bytes: int
+    placed: object
+
+
+def render(native: CsvNative) -> Rendered:
+    pieces = list(native.placed.pieces)
+    if not (pieces and pieces[-1][0].endswith("\n")):
+        pieces.append(("\n", False, 1, None))
+    body, spans, _, prefix, number = build_body(pieces, "csv", sheets=False)
+    if number > 999_999:
+        raise CsvError("csv_limit", limit="prefix")
+    summary = {key: native.ctx.counts[key] for key in COUNTERS}
+    eligible = sum(span["end_byte"] - span["start_byte"] for span in spans if span["eligible"])
+    return Rendered(body, spans, summary, prefix, eligible, native.placed)
+
+
+def render_note(native: CsvNative, rendered: Rendered, sha256: str) -> str:
+    dialect = native.dialect
+    pairs = [("kind", "csv"), ("media_type", MEDIA_TYPE), ("sha256", sha256), ("size_bytes", native.size),
+             ("converter", READER), ("source_encoding", native.decoded.encoding),
+             ("csv_dialect", {"delimiter": dialect.label, "sep_line": dialect.sep_line}),
+             ("csv_census", rendered.summary)]
+    return header_yaml(pairs) + rendered.body

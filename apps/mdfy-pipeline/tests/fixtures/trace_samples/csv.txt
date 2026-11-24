@@ -1,0 +1,19 @@
+# One line for every block the CSV converter can emit. `key=` is required, `?key=` may be absent.
+# Every line also carries operation_id, sha256 and reader. Values are never field text or paths.
+[IMP:7][read_host_csv][STARTED] mode=
+[IMP:9][read_host_csv][VALIDATED]
+[IMP:8][read_host_csv][ROLES_READY] page= text=
+[IMP:8][read_host_csv][SOURCE_OPENED] size_bytes=
+[IMP:8][read_host_csv][SOURCE_READ] bytes_read=
+[IMP:9][read_host_csv][IDENTITY_VERIFIED]
+[IMP:9][read_host_csv][ROUTE_SELECTED] kind=
+[IMP:9][read_host_csv][CSV_DECODED] encoding= bytes= characters= controls_removed=
+[IMP:9][read_host_csv][CSV_DIALECT_CHOSEN] delimiter= sep_line= records_sampled= score= width=
+[IMP:9][read_host_csv][CSV_PARSED] records= rows= columns= cells= ragged_rows= quote_irregular= form=
+[IMP:9][read_host_csv][CSV_KEPT_BUDGET] budget= native_bytes= kept_units= omitted_units=
+[IMP:9][read_host_csv][NOTE_RENDERED] characters= body_bytes= spans= eligible_bytes=
+[IMP:9][read_host_csv][SOURCE_CONFIRMED]
+[IMP:10][read_host_csv][FAILED] stage= reason= error_class= ?check= ?limit_kind=
+[IMP:7][read_host_csv][FINISHED] outcome= ?reason= duration_ms=
+[IMP:9][read_host_csv][FINISHED] outcome= duration_ms=
+[IMP:9][reverify_csv][CSV_REVERIFIED] outcome= spans=
