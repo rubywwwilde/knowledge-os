@@ -12,7 +12,7 @@ updated: 2026-11-24
 A Word document (`.docx`) placed in a watched folder becomes one Markdown note: the document's text in reading order as Markdown, each embedded picture read by the page model and placed beside the text, a header that counts what the body leaves out, and, with a text role, the Brief, Contents and Outcomes of the compact note in the version the shared writer writes ([SPEC-009](SPEC-009-compact-source-linked-markdown.md) defines version 3). *Clarified 2026-11-23:* "v3" in this specification means that shared compact-note version, whichever number the shared writer writes; DOCX pins none. It is a format under [SPEC-013](SPEC-013-one-registration-per-format.md). The library choice and its measurements are in [DEC-015](../decisions/DEC-015-docx-read-by-mammoth-rendered-by-the-module.md). Comments, headers and footers stay out of the body and are counted, no author name is stored, and tracked changes show as accepted text, as the owner answered in [Q-022](../../OWNER.md). The code was read as it stood on 2026-11-23; lines not cited were not checked.
 
 **Stages.** SPEC-013's slices are not built, so:
-- **Stage A1, now:** the converter core as new files only, driven directly by `scenarios/read_host_docx.py ABSOLUTE_PATH EXPECTED_SHA256 [--reverify SAVED_JSON]`. Standard output is one JSON object (`operation_id`, `sha256`, `outcome` `done`/`unsupported`/`failed`, `reason`, `markdown`, `counts`, `pictures`, `spans`, `provenance`); the trace goes to standard error; a failure exits 1. Fictional fixtures. Pictures go through a stub of SPEC-014's picture input that refuses every reading with `model_not_configured`. Accepted by AC-1, AC-3 (first, third and fourth runs), AC-5, AC-6, AC-7 (local runs) and AC-12.
+- **Stage A1, now:** the converter core as new files only, driven directly by `scenarios/read_host_docx.py ABSOLUTE_PATH EXPECTED_SHA256 [--reverify SAVED_JSON]`. Standard output is one JSON object (`operation_id`, `sha256`, `outcome` `done`/`unsupported`/`failed`, `reason`, `markdown`, `counts`, `pictures`, `spans`, `provenance`); the trace goes to standard error; a failure exits 1. Fictional fixtures. Pictures go through a stub of SPEC-014's picture input that refuses every reading with `model_not_configured`. Accepted by AC-1, AC-3 (first, third and fourth runs), AC-5, AC-6, AC-7 (local runs), AC-12, AC-13, AC-14 and AC-15.
 - **Stage A2, once SPEC-014's `visual_input.py` and its decoder dependency are available to the DOCX code:** real page-model readings. Accepted by AC-2, AC-3 (second run), AC-4 and AC-7 (reading runs).
 - **Stage B, after SPEC-013 slices 2–4 (and 5 if the host maintainer agrees), as SPEC-013's `ready` text states them** (*clarified 2026-11-23*; this replaces the two amendments first recorded here): (a) the shared `fragments` writer and offline reader accept any registered kind's spans, and shared packaging writes `eligible_runs: [[start_byte, end_byte], …]` into every non-text compact note's header from the verified spans; the shared offline reader uses that key for any kind; (b) the record fields `unsupported` (the reasons recorded as `unsupported` rather than `failed`) and `summary` (the conversion summary in `stages.convert`). DOCX changes none of the shared files. AC-8 to AC-11 are accepted only after those slices are built.
 
@@ -28,7 +28,7 @@ A Word document (`.docx`) placed in a watched folder becomes one Markdown note: 
 | `inspect` | the admission rules below, on the verified bytes |
 | `promote` | none |
 | `lane` | `document` (50 MiB source, hashed at submit) |
-| `converter` | `mammoth 1.13.0; mdfy-docx 2` — the library version from its installed metadata and the renderer version, raised on any change to the rendering rules (*amended 2026-11-24:* 2 since the move to the shared escaping; see "Escaping") |
+| `converter` | `mammoth 1.13.0; mdfy-docx 2` — the library version from its installed metadata and the renderer version, raised on any change to the rendering rules (*amended 2026-11-24:* 2 since the move to the shared escaping; see "Escaping". The rendering corrections of the pre-merge review, the same day, are part of version 2: no version-2 note has reached a host, because the host registers DOCX only in Stage B. Saved output of earlier stage-A runs therefore fails `--reverify` with `docx_note_invalid` (check `note`), because version 2's bytes changed) |
 | `binding`, mismatch reason | `rederive`, `docx_note_invalid` |
 | `span_keys` | none |
 | `adapter` | `fragments` |
@@ -56,7 +56,8 @@ The checks run in this order on the verified in-memory bytes; the first that fai
    - a part over 16 MiB, or the guarded parts over 24 MiB in all, gives `docx_xml_limit` (check `size`);
    - an element nested deeper than 100 gives `docx_xml_limit` (check `depth`). Mammoth converts the tree recursively and raised `RecursionError` at depth 170 (nested tables; measured, 155 passed);
    - a document type declaration gives `docx_malformed` (check `dtd`), detected when the declaration starts, before any entity is declared or expanded;
-   - ill-formed XML gives `docx_malformed` (check `xml`).
+   - ill-formed XML gives `docx_malformed` (check `xml`);
+   - *amended 2026-11-24 (pre-merge review):* more than 10,000 **picture references** in body parts gives `docx_xml_limit` (check `pictures`). A picture reference is an `a:blip` element or a `v:imagedata` element, whatever it names (embedded, remote or missing). Every placement mammoth makes comes from one of them, so the number of placements can never pass this cap. The cap is checked once the guard pass and the census are complete. So `XML_GUARDED` and `CENSUS_COUNTED` precede the refusal, and `FIELDS_UNWRAPPED` and mammoth do not run.
 
    The same pass takes the census counts (see the header).
 7. **Reader:** any exception raised out of mammoth (measured: `KeyError` for a hyperlink whose relationship is missing, `IOError` for a missing part, `RecursionError`) gives `docx_malformed` (check `reader`), with the exception's class in the trace. An exception from the module's own renderer is a defect and gives `unexpected_error`.
@@ -65,19 +66,63 @@ Old `.doc`, `.docm`, `.dotx` and `.dotm` are not registered; their suffixes stay
 
 ### Native layer
 
-**Before mammoth.** Each `w:fldSimple` in the main, footnotes and endnotes parts (as resolved above) is unwrapped: its start and end tags are removed from an in-memory copy of the part, at the byte offsets the guard's parse reports, so its cached result runs stay in the sentence (mammoth drops the element with its result: "Figure 7 caption" became " caption", measured by the Verifier). The copy is packed, stored, into an in-memory ZIP with the other entries unchanged. A self-closing `w:fldSimple` has no result and is removed whole. An unwrapped field's `w:fldData` child stays in the paragraph, where mammoth warns about it, so it adds to `converter_warnings`. A package without `w:fldSimple` is passed as it is. *Clarified 2026-11-23:* an XML part encoded in UTF-16 is transcoded to UTF-8, with its XML declaration's encoding updated, before fields are unwrapped, so a UTF-16 document converts exactly as its UTF-8 twin.
+**Before mammoth.** Each `w:fldSimple` in the main, footnotes and endnotes parts (as resolved above) is unwrapped: its start and end tags are removed from an in-memory copy of the part, at the byte offsets the guard's parse reports, so its cached result runs stay in the sentence (mammoth drops the element with its result: "Figure 7 caption" became " caption", measured by the Verifier). The copy is packed, stored, into an in-memory ZIP with the other entries unchanged. A self-closing `w:fldSimple` has no result and is removed whole. *Amended 2026-11-24 (pre-merge review):* a field is self-closing when its own start tag ends in `/>`. This is read from that tag, never from the bytes that follow it. Before the amendment, the code judged a field by whether `</` followed it. So a self-closing field that was the last child of its paragraph lost the paragraph's end tag, and the conversion failed with `docx_malformed` (check `reader`). Measured: `Before` followed by `<w:fldSimple w:instr=" PAGE "/>` and `</w:p>`. An unwrapped field's `w:fldData` child stays in the paragraph, where mammoth warns about it, so it adds to `converter_warnings`. A package without `w:fldSimple` is passed as it is. *Clarified 2026-11-23:* an XML part encoded in UTF-16 is transcoded to UTF-8, with its XML declaration's encoding updated, before fields are unwrapped, so a UTF-16 document converts exactly as its UTF-8 twin.
 
 Mammoth converts the verified bytes from memory, never the path, with external file access off, to HTML. Its style map is fixed: `Title` maps to heading level 1; a paragraph style whose `w:outlineLvl` is 0–5, on the style itself or on the nearest style it is based on (`w:basedOn`, at most 10 steps, a cycle ends the walk), maps to that level plus one; Word's built-in heading names map as mammoth does by default (*clarified 2026-11-23:* a style named `heading N` is a level-N heading whatever outline level it inherits through `w:basedOn`, so the built-in name wins and the outline-level rule applies only to other style names); comment references are not mapped. Only style names matching `[A-Za-z0-9 _.-]{1,100}` enter the style map, so no untrusted name is quoted into mammoth's style syntax; other styles stay paragraphs. An outline level set on a paragraph rather than on its style is not read. Mammoth's picture callback receives each picture with its alt text in document order and opens its bytes. When opening fails, the callback catches the error and returns a marker that the renderer drops, so the picture has no placement, and the conversion goes on. Measured on mammoth 1.13.0: `a:blip r:link` raises `ExternalFileAccessIsDisabledError`, a VML `v:imagedata` with an external relationship raises `KeyError`, and an `a:blip r:embed` naming a missing part raises `KeyError`. Such pictures are counted in `pictures_remote` or `pictures_missing`. Mammoth's warnings are counted, never logged as text.
+
+*Amended 2026-11-24 (pre-merge review).* **Each picture part is read from the archive at most once per conversion.**
+- The callback keys what it has read by the part's archive entry name. A later placement of the same part reuses the bytes and the SHA-256 already taken, without reading the part again.
+- Mammoth 1.13.0 opens an embedded picture with `zipfile.ZipFile.open`, and the opened file object carries the entry name (`name`). This was measured: the callback learns the name before reading anything.
+- An entry whose open or read failed is remembered by name as failed. A later placement of it is dropped without reading, so it has no placement, as the first one had none. For example, a part whose CRC does not match is decompressed in full before the check fails. Measured by the Verifier: such a part placed 10,000 times took 32 s when every placement read it again.
+- Two different parts with the same bytes are each read once and keep one picture number, as "Pictures" states.
+- What all distinct parts hold together is bounded by the archive guard (256 MiB declared uncompressed).
+- Measured on one invented 20 MiB part placed 10,000 times: 84.3 s when every placement read the part, 0.94 s and 330 MB peak when it is read once. At 20,000 placements, read once: 3.8 s and 527 MB, most of it mammoth.
+
+The 64-picture and 120-second inspection budget of "Pictures" is unchanged.
 
 The module renders that HTML to the body. The target renderer is Obsidian, which reads CommonMark with GitHub tables and footnotes and its own syntax. White space below means only U+0009, U+000A, U+000D and U+0020; other Unicode spaces are text.
 - Blocks are separated by one empty line; the body ends with exactly one LF; there is no CR.
 - A heading is `#` repeated by its level, one space and its inline text. A paragraph is its inline text. A line break inside a paragraph is `\` and LF. A tab becomes one space; white space at the start and end of a line is dropped.
-- Inline: bold `**…**`, italic `*…*`; white space at the edges of a bold or italic run is moved outside its markers, and an empty run is dropped. When a run's last character is punctuation and the next character is a letter or digit, or its first character is punctuation and the previous character is a letter or digit, its markers are dropped and its text is kept plain, because CommonMark would not close them ("**Note:**text"). Other formatting is dropped. A link with an `http`, `https` or `mailto` target is `[text](target)` with space, `<`, `>`, `(` and `)` percent-encoded; any other target (an internal bookmark, `file:`) leaves the text only. A link whose text contains a picture is reduced to its text, and the placement follows it. Links are never opened.
+- Inline: bold `**…**`, italic `*…*`; white space at the edges of a bold or italic run is moved outside its markers, and an empty run is dropped. When a run's last character is punctuation and the next character is a letter or digit, or its first character is punctuation and the previous character is a letter or digit, its markers are dropped and its text is kept plain, because CommonMark would not close them ("**Note:**text"). Other formatting is dropped. A link with an `http`, `https` or `mailto` target is `[text](target)`, its target encoded as "Link targets" below states (*amended 2026-11-24, pre-merge review*; this replaces the rule that encoded only space, `<`, `>`, `(` and `)`). Any other target (an internal bookmark, `file:`) leaves the text only. A link whose text contains a picture is reduced to its text, and the placement follows it. *Amended 2026-11-24:* a line break inside a link's text becomes one space of the line's source, as a tab does. So it is escaped in context: in `a<br>#tag` the `#` follows white space and is escaped. A link's text is inline in every place it can stand: a paragraph, a heading and a table cell. Before the amendment, the break was dropped and the words on either side were joined (`[onetwo](…)`). Links are never opened.
+- **Link targets** (*amended 2026-11-24, pre-merge review*). The target is written so that it stays one link destination and adds no structure, in a paragraph and inside a table cell. A valid URL keeps its meaning in practice; the one exception is the rare `;` case under step 3. The target is not escaped: a backslash in a destination would be read as an escape, and a reader's unescaping would remove it. Instead these steps run in order, each writing `%` and two uppercase hexadecimal digits of the character's code:
+  1. A `%` that is not followed by two hexadecimal digits becomes `%25`. A valid escape such as `%20` stays, and no `%%` can remain.
+  2. These characters are always encoded: U+0000 to U+0020 (controls and space), U+007F, `<`, `>`, `(`, `)`, `[`, `]`, `{`, `}`, `\`, `|`, `` ` ``, `^`, `"`, `'`, `*`, `_`, `~` and `$`. A raw one is not allowed in a URL (RFC 3986), or is an unreserved or sub-delimiter character whose encoded form means the same in practice. One exception: the brackets of an IPv6 host stay. These are a `[` right after `scheme://`, followed by hexadecimal digits, `:` and `.` only, up to its `]`, as in `http://[::1]/p`.
+  3. A `&` that would start a character reference becomes `%26`. That is `&` followed by a letter and up to 31 letters or digits, or by `#` and 1–7 digits, or by `#x` or `#X` and 1–6 hexadecimal digits, then `;`. CommonMark would otherwise decode `&amp;` or `&#X7C;` in the destination (markdown-it decodes both). Any other `&`, such as the query separator in `?a=1&b=2`, stays. A query whose parameter name is followed by `;` is caught too: `?a&b;c` becomes `?a%26b;c`. That changes its meaning, and such queries are rare.
+  4. Each `=` of a run of two or more becomes `%3D`, so an Obsidian highlight cannot form. A single `=`, as in `?a=1` or a base64 value's one padding `=`, stays.
+
+  Unchanged: letters, digits, characters outside ASCII, `#` (so a fragment works), and `!`, `+`, `,`, `-`, `.`, `/`, `:`, `;`, `?` and `@`. The encoded target is generated text ("Escaping").
+
+  Why these steps: markdown-it (AC-12's parser) was run on `[l](target)` in a paragraph and in a table cell. Under the rule before the amendment:
+  - a `|` in the target split the cell, and the link was lost;
+  - a trailing `\` escaped the closing `)`, and the link was lost;
+  - U+007F ended the link;
+  - `%%` and `==` stayed in the destination as Obsidian comment and highlight markers.
+
+  With the four steps, every one of these targets gives exactly one link, and the token types equal those of the plain target `https://example.invalid/x`: `https://example.invalid/a|b`, `…/a\`, `…/%%c%%`, `…/?t==m==`, `` …/a`b ``, `…/?a=1&amp;b=2`, `…/a b(c)<d>`, `…/[[w]]`, `…/^id*e*_u_~~s~~$x$"q"'r'`, `…/<!-- x`, `…/a` U+007F `b` and `…/?a=1&#X41;b`. These targets stay byte for byte: `https://example.invalid/p?q=a%20b&lang=en#sec-2`, `mailto:a@example.invalid?subject=x%2Fy`, `http://[::1]/p`, `https://example.invalid/?a=1&b=2;c=3` and `https://example.invalid/?t=abc=`. A valid target with `~` and `_` is encoded to an equivalent form: `https://example.invalid/~user/a_b` becomes `https://example.invalid/%7Euser/a%5Fb`.
 - Authored text is escaped with the module's shared escaping, one rendered line at a time, as "Escaping" below states (*amended 2026-11-24*; this replaces the renderer's own escaping rule). Authored text therefore never forms HTML, an entity, a comment, a compact-note marker, a tag, a block id, a highlight, a formula or an Obsidian comment.
-- Lists: `- ` for bullets, `1. `, `2. `, … for numbers, counted from 1 in each list; a nested list and a continuation paragraph are indented by the width of the parent marker; single-paragraph items are tight. A list item with no text of its own (mammoth wraps a deeper level this way) gets no marker; its nested list is written at the item's own indentation.
+- Lists: `- ` for bullets, `1. `, `2. `, … for numbers, counted from 1 in each list; a nested list and a continuation paragraph are indented by the width of the parent marker; single-paragraph items are tight. A list item with no text of its own (mammoth wraps a deeper level this way) gets no marker. *Amended 2026-11-24 (pre-merge review):* its nested list becomes the nested list of the nearest earlier item of the same list that has a marker, so it is indented by that item's marker width and its items stay one level deeper than that item. When no earlier item of the list has a marker, its nested list is written at the item's own indentation. That is the case for the list's first item, and for every textless item that follows only textless items. So `<ul><li><ul><li>a</li></ul></li><li><ul><li>b</li></ul></li></ul>` gives `- a` and `- b`. Before the amendment the nested list was always written at the item's own indentation. So `<ol><li>x</li><li><ul><li>p</li></ul></li><li>y</li></ol>` gave `1. x`, `- p`, `2. y`, three lists in CommonMark. It now gives `1. x`, `   - p`, `2. y`, one top-level list (both measured with markdown-it). Mammoth 1.13.0 writes no `start` attribute on `ol` (checked in its source), so the renderer reads none. Two adjacent lists of the same kind are read by CommonMark as one list; this is part of the numbering limit below.
 - **Numbering is a stated limit.** Mammoth gives only "ordered or not" and the level, not the label Word shows. So a numbered heading loses its number ("4." disappears), clause labels such as "4.1" and "4.2" are written as `1.` and `2.`, and a paragraph that interrupts a list restarts the next item at `1.`. The census counts the paragraphs this concerns (`numbered_paragraphs`), and AC-1 tests the exact output.
-- Tables become GitHub pipe tables: the column count is the widest row counted with its column spans; a merged cell's text is in its first slot and the slots it covers are empty; the first row is the header row; a cell's paragraphs are joined by `<br>`, list items in a cell start with `• `, and a nested table is flattened row by row the same way. Cell text gets `escape_inline`, which escapes `|` and `\` (*amended 2026-11-24*).
-- Footnotes are `[^N]` and endnotes `[^eN]` in order of first reference; their definitions follow the last block, footnotes first, a later paragraph of one note indented by four spaces.
+- Tables become GitHub pipe tables: the column count is the widest row, counted with the column spans of the cells that start in it and of the cells that cover it from a row above; a merged cell's text is in its first slot and the slots it covers are empty; the first row is the header row; a cell's paragraphs are joined by `<br>`, list items in a cell start with `• `, and a nested table is flattened row by row the same way. Cell text gets `escape_inline`, which escapes `|` and `\` (*amended 2026-11-24*).
+- **Table limits** (*amended 2026-11-24, pre-merge review*). A table's **slots** are its rows times its column count, covered slots included. The rules:
+  - A column span that is not a whole number from 1 to 1,000 counts as 1. A row span that is not a whole number of at least 1 counts as 1. A row span has no cap of its own: it is clipped so that it never reaches past the table's last row, which bounds it. A cap of 1,000 on row spans would shift later rows: the Verifier measured this on a real merge over more than 1,000 rows.
+  - Before any cell of a table is rendered, the table's shape is computed in one pass over its rows. The pass keeps one count per column of the rows a span above still covers, so each row costs its own width, not a search of every earlier slot.
+  - The slots of all gridded tables in one conversion together may be at most 1,000,000. That includes tables inside list items and inside footnote and endnote definitions. A nested table, flattened into cell lines, has no grid and is not counted.
+  - The pass stops at the first row that takes the conversion past 1,000,000 slots, or at a single row wider than what remains. The conversion then fails with `docx_xml_limit` (check `table`, stage `render`), and nothing of the table is rendered.
+
+  Measured on invented packages, with the shape pass prototyped in scratch:
+  - 1,000 rows of one cell spanning 1,000 columns (1,000,000 slots, a 1.6 KB file): 0.31 s and 113 MB peak. Under the rule before the amendment, 1,001 such rows took 35.7 s, because its occupied-slot search grew with every row.
+  - 5,000 such rows (3 KB): refused in 0.46 s at 93 MB.
+  - The largest realistic table measured, Word's maximum of 63 columns by 2,000 rows of short text (126,000 slots), converts in 8.3 s and 0.69 GB, nearly all of it mammoth.
+  - A 16 MiB part of the smallest realistic cells (about 50 bytes each) holds about 335,000 cells. So the cap is reached only by span or padding inflation, never by cells a document actually holds.
+- **The body stops at the note limit** (*amended 2026-11-24, pre-merge review*). The renderer counts the UTF-8 bytes of each top-level block as it adds it. As soon as the body passes 16 MiB (`notes.MAX_MARKDOWN_BYTES`), rendering stops and the conversion fails with `markdown_limit` (stage `render`), before `NATIVE_LAYER_RENDERED` and before any picture is handled. A body that fits is still checked with its header against the same limit, as "Header" states. The body is assembled once per conversion, when the note is written. `body_bytes` in `NATIVE_LAYER_RENDERED` is that count of the blocks and their separators, taken without assembling the body.
+- Footnotes are `[^N]` and endnotes `[^eN]`; their definitions follow the last block, footnotes first, a later paragraph of one note indented by four spaces. *Amended 2026-11-24 (pre-merge review):*
+  - **Labels.** Each kind is numbered from 1 and written as a worklist, footnotes first, then endnotes:
+    1. The notes the body references are numbered in order of first reference. Each is put on the worklist in that order.
+    2. Definitions are written from the front of the worklist. A definition that names a note of the same kind not yet numbered gives that note the next number, and puts it at the end of the worklist. A note of the other kind that it names is numbered the same way within that kind's sequence.
+    3. When the worklist is empty, the first unnumbered note of the kind in source order gets the next number and is written at once. A note named only by such a definition takes the next number then, and is written next. Then the next unnumbered note follows.
+
+    So definitions are written in label order, every note has exactly one number, and no two definitions share a label. Every footnote is numbered and written before the endnotes, so a footnote that only an endnote's definition names already has its number. Before the amendment, a note first referenced inside another definition took a label already given to an unreferenced note (two `[^2]:` were measured). 
+  - **Lists and tables in a definition** are rendered as in the body and indented by four spaces, each separated from its neighbours by an empty line. Their lines are escaped as list item and table cell lines are. A definition whose first block is a list or a table is written as its label alone (`[^1]:`), an empty line, then the indented block. Before the amendment they were flattened into one line with no separators (`i1i2`).
 - A picture placement is `[Picture N]`, or `[Picture N: ALT]` with the alt text's white space collapsed, cut at 500 characters, then escaped with `escape_inline` (*amended 2026-11-24*). `N` numbers the distinct pictures (by SHA-256 of the part bytes) in order of first placement. *Amended after real files, 2026-11-23:* the first real-file run showed that alt text Word generates automatically fills placement lines and repeats the model reading. The published Open Specifications define no marker for generated alt text on `wp:docPr` or in its extensions. Searched on 2026-11-23: the DrawingML extension schemas of MS-ODRAWXML, including the 2010 `a14` and the 2017 `adec` decorative schema; no Word-saved sample was available to inspect. So the alt text stays as it is, and the converter matches no language-specific string. This is no loss for the text role, because placements are not eligible. If Word is found to write such a marker, dropping marked alt text and counting it as `alt_text_generated` is a one-rule change to this specification. A remote-linked or missing picture has no placement; it is counted.
 - Logical character order is kept; right-to-left marks (`w:bidi`, `w:rtl`) are dropped, as mammoth drops them.
 
@@ -87,7 +132,7 @@ This rendering with no model is the **native layer**. It is deterministic for th
 
 *Amended 2026-11-24, at the owner's word to move DOCX onto the shared escaping.* Authored text, and the picture readings placed in the note (see "Pictures"), are escaped with the module's shared `memory_os/markdown_escape.py` (`escape_inline`, `escape_block`). PPTX native text, XLSX and CSV cell and text values, and the page model's readings in image notes already go through it. Its rules are stated in [SPEC-014](SPEC-014-standalone-pictures-and-scans.md): "Amended 2026-11-23: model text is placed inert", and "Amended 2026-11-24: two more shared rules", which this amendment adds. SPEC-016 states the same rule for PPTX. Its behaviour is pinned by `tests/test_markdown_escape.py`. DOCX defines no escaping of its own: the renderer's own escape function is removed. So DOCX, PPTX, the spreadsheets and the picture readings escape the same text to the same bytes.
 
-**The unit is one rendered line.** Escaping runs after mammoth's runs are flattened, white space is normalized (a tab and a line break inside a run become a space) and the white space at the edges of the line is dropped. It runs before any generated text is added. A rendered line is:
+**The unit is one rendered line.** Escaping runs after mammoth's runs are flattened, white space is normalized (a tab and a line break inside a run become a space, and so does a break inside link text, *amended 2026-11-24*) and the white space at the edges of the line is dropped. It runs before any generated text is added. A rendered line is:
 - a paragraph line between hard breaks;
 - a heading line, before heading lines are joined by a space;
 - a line of a list item's paragraph;
@@ -112,9 +157,9 @@ So `x!` before a link does not make an image (`x\![l](…)`). `x ^` before a pla
 |---|---|
 | Paragraph lines, including text-box paragraphs and field results | `escape_block` |
 | Heading lines | `escape_block` |
-| List item paragraphs, first and continuation, at every level | `escape_block` |
+| List item paragraphs, first and continuation, at every level, in the body and in definitions | `escape_block` |
 | Footnote and endnote definition lines | `escape_block` |
-| Table cell lines, including cell list items and flattened nested tables | `escape_inline` |
+| Table cell lines, including cell list items and flattened nested tables, in the body and in definitions | `escape_inline` |
 | Link text | `escape_inline` over the link's own runs, cut per run the same way |
 | Picture alt text | `escape_inline`, after collapsing and the 500-character cut |
 | A picture reading | `escape_block` over the whole answer, after trimming and folding CR to LF ("Pictures") |
@@ -127,11 +172,11 @@ Why each function:
 **Generated text is never escaped** and never passed to the escaper:
 - heading `#`s and their space;
 - list markers, and the indentation of nested lists and continuation paragraphs;
-- the four-space indentation of later definition paragraphs;
+- the four-space indentation of later definition paragraphs, and of lists and tables inside a definition;
 - `\` and LF hard breaks, `<br>`, `• `;
 - table pipes and the delimiter row;
 - emphasis markers;
-- link brackets and the percent-encoded target;
+- link brackets and the target, encoded as "Link targets" states;
 - the labels `[^N]`, `[^eN]` and `[^N]:`;
 - a placement's brackets and `Picture N`;
 - a reading block's two code-written lines, `**Picture N · model reading**` and `**End of picture N**` (the reading between them is escaped, as the table says).
@@ -181,7 +226,7 @@ With the rules of 2026-11-24 it also checks a heading's closing run and the neig
 
 One visual session serves the conversion. Pictures are numbered from 1 in source order (order of first placement); a distinct picture is one set of part bytes (by SHA-256), so a part placed twice, or two parts with the same bytes, keep one number. A refused picture keeps its number, so numbers come from the source alone and stay the same under `rederive`. Each picture is handled once, in number order, and stops at the first refusal:
 1. `session.admit("picture", N, "mixed")`, before anything is decoded: `model_not_configured` without a page role, `source_not_authorized`, `visual_unit_not_authorized` in restricted mode, `model_budget` after 16 requests or 600 s. Without a page role nothing is inspected or decoded.
-2. At most 64 pictures are inspected per conversion, and inspection stops after 120 s in all. A later picture is unread with `picture_budget`.
+2. At most 64 pictures are inspected per conversion, and inspection stops after 120 s in all. A later picture is unread with `picture_budget`. *Amended 2026-11-24 (pre-merge review):* `picture_budget` is a per-picture outcome, in `PICTURE_UNREAD` and the JSON `pictures[].reason`, and it never ends the conversion. So it is listed under `trace_only_reasons` in `tests/fixtures/host_vocabulary.json`, not under `reasons` (AC-14). This follows the contract round's ruling for `visual_unit_not_authorized`.
 3. `inspect_picture` (headers only, in SPEC-014's child process): its refusals (`picture_unsupported`, `picture_limit`, `picture_malformed`). This covers EMF, WMF and their compressed forms, which no allowed decoder renders; LibreOffice is not used. An SVG is read through the PNG fallback Word stores beside it; an SVG without one is `picture_unsupported`. An embedded picture with several units is read as its first unit.
 4. Both displayed edges at most 48 px: `picture_decorative` (icons, bullets; not decoded, no request).
 5. `normalize_picture` of the first unit, in the child process: its refusals (`picture_limit`, `picture_malformed`, `visual_image_limit`). A picture that breaks while decoding is an unread picture with that reason, never a failed conversion.
@@ -256,16 +301,16 @@ Function `read_host_docx` (and `reverify_docx`), with `operation_id` and `sha256
 - admission: `ARCHIVE_CHECKED entries uncompressed_bytes`, `PACKAGE_INSPECTED`, `XML_GUARDED parts xml_bytes max_depth`, `CENSUS_COUNTED` (the 14 census keys known at admission), `FIELDS_UNWRAPPED fields`;
 - native layer: `NATIVE_LAYER_RENDERED blocks body_bytes warnings pictures placements`;
 - *Clarified 2026-11-23:* the four census keys known only after mammoth and the pictures run are reported where they become known: `pictures` and `converter_warnings` as `pictures` and `warnings` in `NATIVE_LAYER_RENDERED`, and `pictures_read` and `pictures_unread` in `NOTE_RENDERED`. All 18 are in the header and the JSON `counts`.
-- per picture: `PICTURE_FOUND picture media_type bytes placements`; the shared input's `PICTURE_NORMALIZED`, `PAGE_MODEL_*` and `PAGE_EVIDENCE_VALIDATED` events with `picture=N`; `PICTURE_UNREAD picture reason` for every unread picture; `PICTURE_PLACED picture start_byte end_byte`;
+- per picture: `PICTURE_FOUND picture media_type bytes placements` (*amended 2026-11-24, pre-merge review:* `media_type` is the part's content type lower-cased when it then matches `[a-z0-9][a-z0-9.+-]{0,60}/[a-z0-9][a-z0-9.+-]{0,60}`, else `other`; the JSON `pictures[].media_type` carries the same value, never the raw content type; the host vocabulary gives the key its own form, AC-14); the shared input's `PICTURE_NORMALIZED`, `PAGE_MODEL_*` and `PAGE_EVIDENCE_VALIDATED` events with `picture=N`; `PICTURE_UNREAD picture reason` for every unread picture; `PICTURE_PLACED picture start_byte end_byte`;
 - end: `NOTE_RENDERED markdown_bytes spans pictures_read pictures_unread`, `SOURCE_CONFIRMED`, and `FINISHED outcome` with `success` or `failed`, as `reader.py` writes it. The JSON `outcome` is the stage outcome `done`, `unsupported` or `failed`.
 
-Re-derivation adds `READINGS_REPLACED readings` and `REVERIFIED`. A failure emits `FAILED stage reason error_class` once, with `check` for `docx_malformed`, `docx_xml_limit` and `docx_note_invalid`. No event carries document text, titles, alt text, link targets, names or paths.
+Re-derivation adds `READINGS_REPLACED readings` and `REVERIFIED`. A failure emits `FAILED stage reason error_class` once, with `check` for `docx_malformed`, `docx_xml_limit` and `docx_note_invalid`. *Amended 2026-11-24 (pre-merge review):* `docx_xml_limit` has two new checks, `pictures` (stage `inspect`, after `CENSUS_COUNTED` and before `FIELDS_UNWRAPPED`) and `table` (stage `render`, before `NATIVE_LAYER_RENDERED`). A `markdown_limit` found while rendering is also reported at stage `render` before `NATIVE_LAYER_RENDERED`. No event carries document text, titles, alt text, link targets, names or paths.
 
 Every block and key is in `tests/fixtures/trace_samples/docx.txt`. Until SPEC-013 slice 1 delivers that folder's comparison test, the DOCX copy brings its own comparison test, `tests/test_docx_trace_sample.py`.
 
 ## Acceptance criteria
 
-Stage A1: AC-1, AC-3 (runs 1, 3, 4), AC-5, AC-6, AC-7 (local), AC-12. Stage A2: AC-2, AC-3 (run 2), AC-4, AC-7 (readings). Stage B: AC-8 to AC-11.
+Stage A1: AC-1, AC-3 (runs 1, 3, 4), AC-5, AC-6, AC-7 (local), AC-12, AC-13, AC-14, AC-15. Stage A2: AC-2, AC-3 (run 2), AC-4, AC-7 (readings). Stage B: AC-8 to AC-11.
 
 ### AC-1 · A fictional DOCX gives the specified Markdown, the same in two processes
 
@@ -472,7 +517,10 @@ Added 2026-11-24 with the move to the shared escaping. Stage A1, no model.
   - **Generated-item paragraphs** (*added 2026-11-24*, the Verifier's cases), each a plain run beside one generated item:
     - `x!` and `x ^`, each right before an `https` link and right before a picture placement (four paragraphs);
     - `(http://example.invalid)` and `: http://example.invalid`, each right after a picture placement and right after a footnote reference. Each of these comes twice: with the item at the line start, and mid-line after `a ` (eight paragraphs).
-  - **The twin** is the same document with each character of each hostile string, and of the plain runs of the generated-item paragraphs, other than a space, replaced by a letter. The twin keeps the two extra paragraphs (`1` `.` ` x` and `Plan #`) byte for byte, because letters there would change which emphasis markers drop.
+  - **Hostile link targets** (*added 2026-11-24, pre-merge review*). Each of these is the target of an external hyperlink relationship. Each is used twice: an `https` link with text `l` alone in a paragraph, and the same link in the first cell of a two-column table body row whose second cell is `z`.
+    - Hostile: `https://example.invalid/a|b`, `https://example.invalid/a\`, `https://example.invalid/%%c%%`, `https://example.invalid/?t==m==`, `` https://example.invalid/a`b ``, `https://example.invalid/?a=1&amp;b=2`, `https://example.invalid/a b(c)<d>`, `https://example.invalid/[[w]]`, `https://example.invalid/^id*e*_u_~~s~~$x$"q"'r'`, `https://example.invalid/<!-- x`, `https://example.invalid/a` U+007F `b` and `https://example.invalid/?a=1&#X41;b`. The `&amp;` and the `&#X41;` are literal text in the target, written `&amp;amp;` and `&amp;#X41;` in the relationship's XML.
+    - Valid: `https://example.invalid/p?q=a%20b&lang=en#sec-2`, `mailto:a@example.invalid?subject=x%2Fy`, `http://[::1]/p`, `https://example.invalid/?a=1&b=2;c=3`, `https://example.invalid/?t=abc=` and `https://example.invalid/~user/a_b`.
+  - **The twin** is the same document with each character of each hostile string, and of the plain runs of the generated-item paragraphs, other than a space, replaced by a letter. Every link target, hostile or valid, is `https://example.invalid/x` in the twin. The twin keeps the two extra paragraphs (`1` `.` ` x` and `Plan #`) byte for byte, because letters there would change which emphasis markers drop.
 - **Passes when:**
   - Both outcomes are `done`, and `converter` is `mammoth 1.13.0; mdfy-docx 2`.
   - Each place's rendered text, between the generated text around it, equals the place's function from the table in "Escaping" applied to the string: `escape_block(string)` or `escape_inline(string)`, byte for byte. In the bold run that text lies inside the markers. The three-run paragraph renders as `1\. x`.
@@ -491,6 +539,69 @@ Added 2026-11-24 with the move to the shared escaping. Stage A1, no model.
   - Every cell of the hostile table is in its own column: each row has as many unescaped `|` as the twin's.
   - Spans cover the body contiguously, on UTF-8 boundaries, and every placement lies inside a non-eligible span.
   - The heading `Plan #` renders as `## Plan \#`, and its heading text unescapes to `Plan #`.
+  - *Added 2026-11-24 (pre-merge review).* Each hostile and valid link, in its paragraph and in its cell, parses to exactly one `link_open`. Its written destination equals the target encoded by the four steps of "Link targets", byte for byte. For example, `https://example.invalid/a%7Cb`, `https://example.invalid/a%5C`, `https://example.invalid/%25%25c%25%25`, `https://example.invalid/?t%3D%3Dm%3D%3D`, `https://example.invalid/?a=1%26amp;b=2` and `https://example.invalid/?a=1%26#X41;b`. Each valid target is written unchanged, except `https://example.invalid/~user/a_b`, which is written `https://example.invalid/%7Euser/a%5Fb`. No written destination contains `%%`, `==`, `\`, `|` or `` ` ``. The token-type check above covers these paragraphs and rows too, and so does the pipe count of each row. Under the rule before this amendment, the `|`, `\`, U+007F, `%%` and `==` targets fail.
+- **Trace:** as AC-1; no new event.
+
+### AC-13 · Tables, repeated pictures and oversized bodies are bounded before the work multiplies
+
+Added 2026-11-24 after the pre-merge review. Stage A1, no model.
+
+- **Verified by:** `scenarios/docx_fixtures.py NEW_DIR` also writes these invented fixtures with their expected outcomes. `read_host_docx.py` runs on each with no model role, with time and peak memory read by `/usr/bin/time -l`:
+  1. **span table over the limit:** 5,000 rows, each one cell with `w:gridSpan` 1,000 (5,000,000 slots; about 3 KB);
+  2. **span table at the limit:** 1,000 such rows (exactly 1,000,000 slots);
+  3. **padding table over the limit:** one row of 1,000 empty cells, then 1,000 rows of one cell (1,001,000 slots);
+  4. **three tables over the limit together:** each of 500 rows of one cell spanning 1,000 columns (500,000 slots each);
+  5. **a wide merge covering later rows:** a first-row cell spanning 1,000 columns with `w:vMerge` restart, then 998 rows whose first cell continues the merge with span 1 and whose second cell holds `b`;
+  6. **one picture part placed many times:** a text paragraph `Invented pictures`, then one invented 20 MiB picture part (a small PNG followed by incompressible bytes), placed 10,000 times through one relationship, 50 placements per paragraph;
+  7. **one picture reference too many:** the same with 10,001 placements;
+  8. **a body over the note limit:** paragraphs of escapable characters (`*`, `_`, `[`, `]`, `` ` ``, `\`, `$`, `~`, `|` in random order, so the archive ratio guard passes), about 15 MiB of text, whose escaped body passes 16 MiB;
+  9. **a broken picture part placed many times:** fixture 6 with the part's CRC-32 in the archive changed, so reading it fails after the part is decompressed.
+
+  A module test of the native layer counts the opens and reads of each picture part on fixtures 6 and 9. Mammoth computes row spans from the rows that exist, so no package reaches past the last row. A module test of the renderer therefore exercises clipping: a `rowspan="5"` cell in the first row of a two-row table gives a table of two rows, the second row's first slot empty, and counts 2 rows of slots.
+- **Passes when:**
+  - Fixtures 1, 3 and 4 give `docx_xml_limit` with check `table` at stage `render`, each within 2 s and under 200 MB peak, with no markdown. Before the amendment, fixture 1 ran for many minutes: 1,001 rows alone took 35.7 s.
+  - Fixture 2 is `done` within 5 s and under 400 MB peak. Its table has 1,000 columns and 1,000 rows, with the cell text in the first slot of each row. Before the amendment it took over 30 s.
+  - Fixture 5 is `done`. Each later row renders the covered first 1,000 slots empty and `b` in column 1,001. The table has 1,001 columns and 999 rows, within the slot limit.
+  - Fixture 6 is `done` within 5 s and under 600 MB peak, with one picture of 10,000 placements, and the part is read from the archive exactly once. Before the amendment: 84.3 s.
+  - Fixture 7 gives `docx_xml_limit` with check `pictures` at stage `inspect`, after `CENSUS_COUNTED` and before mammoth runs, within 2 s.
+  - Fixture 9 is `done` within 5 s, with the text paragraph and no placement and no picture. The part is opened and read once. Before the amendment the failed read was not remembered: 10,000 placements took 32 s, measured by the Verifier.
+  - Fixture 8 gives `markdown_limit` at stage `render`, under 1.5 GB peak. The bound is an estimate, to be measured at acceptance: before the amendment a 15 MiB version peaked at 280 MB. No `NATIVE_LAYER_RENDERED` event precedes the `FAILED` event. Before the amendment the whole body was built, `NATIVE_LAYER_RENDERED` was emitted and the limit was found only when the note was written.
+  - AC-1's body is unchanged, and AC-6's fixture 5 still meets its bounds.
+- **Trace:** `FAILED stage=render reason=docx_xml_limit error_class=DocxRefusal check=table`; `FAILED stage=inspect reason=docx_xml_limit error_class=DocxRefusal check=pictures` right after `CENSUS_COUNTED`, with no `FIELDS_UNWRAPPED` before it; `FAILED stage=render reason=markdown_limit` with no `NATIVE_LAYER_RENDERED` before it; `PICTURE_FOUND picture=1 … placements=10000`.
+
+### AC-14 · Every DOCX trace key, value and reason is known to the host vocabulary
+
+Added 2026-11-24 after the pre-merge review. Stage A1, no model.
+
+- **Verified by:**
+  - `tests/test_host_vocabulary.py`'s static scan. Its name sets are extended so that it also reads DOCX's trace calls, `event(…)` with a block name, and DOCX's reasons: the first argument of `DocxRefusal(…)` and of the picture loop's `refuse(…)`. That scan is test code shared by every format; the extension is made once there, and the other formats keep their own names.
+  - The session-wide runtime collector in `tests/conftest.py`, over every DOCX test.
+  - Three runs through `read_host_docx`:
+    1. a fixture whose `a:blip r:embed` names an `.svg` part directly, with no PNG fallback;
+    2. a fixture of 65 distinct small pictures, with a test double of the picture input that admits each one and inspects it as 10×10;
+    3. a fixture whose picture parts carry the content types `IMAGE/PNG` and `image/png; x=1`, and one 70-character subtype. It also holds a text paragraph `Invented pictures`, so it ends `done`.
+- **Passes when:**
+  - `tests/fixtures/host_vocabulary.json` has a form `media_type` with the pattern `(?:[a-z0-9][a-z0-9.+-]{0,60}/[a-z0-9][a-z0-9.+-]{0,60}|other)` and the sample `image/svg+xml`. The key `media_type` uses that form. It is the pattern of `docx.py`'s check, plus `other`.
+  - Run 1 emits `PICTURE_FOUND … media_type=image/svg+xml`, and the collector accepts the line. Under the `model` form before the amendment, `+` fails it. With no page role the picture is unread `model_not_configured`.
+  - Run 2: picture 65 is unread `picture_budget`, and the outcome is `done`. `picture_budget` is listed in `trace_only_reasons` and not in `reasons`. A second test with the inspection clock moved past 120 s finds the next picture unread `picture_budget` as well.
+  - Run 3: `media_type` is `image/png` for the first part and `other` for the other two, in the trace and in the JSON `pictures[].media_type` alike.
+  - The extended static scan finds only listed keys and reasons. It sees DOCX's names: among them the keys `placements` and `fields`, and the reasons `picture_budget` and `docx_xml_limit`.
+- **Trace:** `PICTURE_FOUND picture=1 media_type=image/svg+xml bytes=… placements=1`; `PICTURE_UNREAD picture=65 reason=picture_budget`.
+
+### AC-15 · Breaks in link text, footnotes, nested lists and self-closing fields render as stated
+
+Added 2026-11-24 after the pre-merge review. Stage A1, no model.
+
+- **Verified by:** the renderer's module tests on HTML of mammoth's shape, each with the exact expected body below, written by hand. Two fixtures also run through `read_host_docx`: the field fixture, and one footnote fixture that holds the collision case.
+- **Passes when:**
+  - `<p><a href="https://e.invalid/">one<br />two</a> after</p>` gives `[one two](https://e.invalid/) after`. With `a<br />#tag` as the link text, the text is `a \#tag`.
+  - **Footnote labels.** The body references footnote 1 only. Footnote 1's definition references footnote 3, and footnote 2 is referenced by nothing. The body is `a[^1]`, then the definitions `[^1]: n1[^2]`, `[^2]: n3` and `[^3]: unref`, each separated by an empty line. No label is defined twice. Before the amendment `[^2]:` was defined twice.
+  - **A definition with a paragraph, a two-item bullet list and a one-row table** gives `[^1]: n`, an empty line, `    - i1` and `    - i2`, an empty line, then `    | c1 | c2 |` and `    | --- | --- |`. Before the amendment: `    i1i2` and `    c1c2`. A definition holding only that list gives `[^1]:`, an empty line, `    - i1` and `    - i2`.
+  - **Worklist order.** The body references only footnote 2. Footnote 1 is unreferenced, and its definition references footnote 3, which nothing else names. The labels are footnote 2 → `[^1]`, footnote 1 → `[^2]`, footnote 3 → `[^3]`. The definitions are written in that order, and footnote 1's is `[^2]: …[^3]`.
+  - `<ol><li>x</li><li><ul><li>p</li></ul></li><li>y</li></ol>` gives `1. x`, `   - p`, `2. y`. `<ul><li><ul><li>p</li></ul></li><li>y</li></ul>` still gives `- p`, `- y`. `<ul><li><ul><li>a</li></ul></li><li><ul><li>b</li></ul></li></ul>` gives `- a`, `- b`: no earlier item has a marker. The module test that expected `- a`, `- b` for `<ul><li>a</li><li><ul><li>b</li></ul></li></ul>` now expects `- a`, `  - b`.
+  - **The field fixture**, a paragraph of `Before` and a self-closing `w:fldSimple` as its last child, then a paragraph `After`, is `done` with the body `Before`, an empty line and `After`. Before the amendment: `docx_malformed` check `reader`.
+  - The body of a conversion is assembled once. A module test counts the calls to the assembly per conversion: one for `read_host_docx` and one for `reverify_docx`. `body_bytes` in `NATIVE_LAYER_RENDERED` still equals the byte length of the body without readings.
+  - AC-1's expected body is unchanged.
 - **Trace:** as AC-1; no new event.
 
 ## Scope of change
@@ -506,6 +617,15 @@ Added 2026-11-24 with the move to the shared escaping. Stage A1, no model.
   - `scenarios/docx_fixtures.py` also writes the AC-12 hostile fixture and its twin, the AC-2 JPEG, and AC-1's expected body for version 2;
   - the DOCX tests and the trace sample follow;
   - the shared module's two rules of 2026-11-24, in `src/memory_os/markdown_escape.py`, `tests/markdown_escape_reference.py` and `tests/test_markdown_escape.py`, as SPEC-014's "Amended 2026-11-24: two more shared rules" states. The module is the same file, byte for byte, in every format that carries it.
+- *Amended 2026-11-24 (pre-merge review):*
+  - `docx_render.py`: the link-target encoding, a break inside link text as a space, the table shape pass with the slot limit, the body-size stop, the footnote labels, lists and tables inside definitions, and the attachment of a textless item's nested list;
+  - `docx.py`: each picture part read once, the sanitized `media_type` in the trace and the JSON, and the body assembled once;
+  - `docx_archive.py`: the picture-reference cap in the guard pass, and the self-closing field judged by its own tag;
+  - `scenarios/docx_fixtures.py`: the AC-12 link targets, the AC-13 fixtures and the AC-14 and AC-15 fixtures;
+  - `tests/fixtures/host_vocabulary.json`: the form `media_type`, the key `media_type` moved to it, and `picture_budget` under `trace_only_reasons`. The host's own sets learn them in the deferred host step that every format shares;
+  - `tests/test_host_vocabulary.py`: the static scan's name sets. This is shared test code, extended once for every format (AC-14);
+  - the test double `docx_picture_stub.py` moves from `src/memory_os/` to `tests/`, because only tests use it;
+  - the DOCX tests and the trace sample follow.
 
 DOCX imports, and does not edit, the names listed above from `reader.py`, `notes.MAX_MARKDOWN_BYTES` and SPEC-014's `visual_input.py`.
 
@@ -538,3 +658,45 @@ The shared writer, reader, `eligible_runs` and the record fields `unsupported` a
 
   Measured in scratch: all 28 strings in 7 simulated places give the twin's token types under the patched module. Status stays `draft` until one reading of what changed.
 - Confirmation read 2026-11-24 by the same Verifier (Opus), of the changed lines only, against `docx_render.py`, `docx.py` and `markdown_escape.py` with SPEC-014's two shared rules applied in scratch. All 8 answers hold. Measured: `Plan #` gives `## Plan \#` and its heading text decodes to `Plan #`; `C#`, `a # b` and a mid-line `## y` are unchanged; the twelve generated-item paragraphs parse to no image, definition or extra link; a reading holding `<!-- x`, `# h` and `**End of picture 1**`, placed with `escape_block`, leaves every later block in place; AC-1's version-2 line is unchanged by the new rules. AC-2's and AC-12's new checks fail on the version-1 placement. No new finding. Status set to `ready`.
+- [non-blocking] **For the owner.** A document past the table limit (1,000,000 slots) or the picture-reference limit (10,000) is refused whole, not partly converted. Both limits lie far above the measured realistic cases, a 63-column by 2,000-row table and a heavily illustrated manual. The second is an assumption, not measured on owner material. Recommendation: refuse for the first release, and revisit only if a real document hits a limit. Partial conversion would need a census count for what was left out.
+- **Amended 2026-11-24 (pre-merge review)** by the Architect, after a two-reviewer review of the built code and the Orchestrator's decisions on its findings. Status set back to `draft` until one Verifier reading of what changed. The numbers were measured on invented packages, with the shape pass, the read-once callback and the link encoding prototyped in scratch.
+  - **B1, table limits.**
+    - Changed: spans 1–1,000 and row spans within the table; a one-pass shape with per-column counts; at most 1,000,000 slots per conversion, refused as `docx_xml_limit` check `table` at stage `render`; rendering stops when the body passes 16 MiB, with `markdown_limit` before `NATIVE_LAYER_RENDERED`.
+    - Criterion: new AC-13, fixtures 1–5 and 8.
+  - **B2, repeated pictures.**
+    - Changed: each picture part is read once, keyed by its entry name; more than 10,000 picture references in body parts are refused at admission as `docx_xml_limit` check `pictures`; the 64-picture and 120-second budget is unchanged.
+    - Criterion: AC-13, fixtures 6 and 7.
+  - **B3, link targets.**
+    - Changed: the four encoding steps under "Link targets" replace the old encoding of five characters, and the Inline rule refers to them.
+    - Criterion: AC-12 gains hostile and valid targets in a paragraph and in a table cell.
+    - Departure from the review: the review asked to percent-encode `&`, `%` and `=` always. That would break valid URLs: a query's `&` and `=`, and every `%20`. So `%` is encoded only when it starts no valid escape, `&` only before a character-reference shape, and `=` only in runs of two or more. Each was checked with markdown-it. The brackets of an IPv6 host stay.
+  - **B4, `media_type`.**
+    - Changed: its own vocabulary form, the pattern of `docx.py`'s check plus `other`; the content type is lower-cased before the check; the JSON carries the same value.
+    - Criterion: AC-14.
+  - **Non-blocking items, answered in the text.**
+    - `picture_budget` listed and tested (AC-14), and the static vocabulary scan reads DOCX's names, a shared extension (AC-14).
+    - A break in link text becomes a space of the source (AC-15).
+    - Footnote labels can no longer collide (AC-15).
+    - Lists and tables inside a definition (AC-15).
+    - A textless item's nested list attaches to the previous item (AC-15).
+    - `ol start`: mammoth writes none, so there is nothing to read; adjacent same-kind lists merging is part of the numbering limit.
+    - The stub moves to `tests/`.
+    - The body is assembled once (AC-15).
+    - `pictures[].media_type` is sanitized (AC-14).
+  - **The self-closing field was a bug, not only a wrong comment.** The review listed it as a wrong code comment. Measured, it is a defect: a self-closing `w:fldSimple` as its paragraph's last child removed the paragraph's end tag and failed the conversion with `docx_malformed` (check `reader`). The text now states the rule, and AC-15 tests it.
+  - The renderer version stays 2, as the registration table explains.
+- **The pre-merge amendment was read on 2026-11-24 by a Verifier,** once. It raised 2 blocking and 11 non-blocking findings. The Architect answered all 13 in the text on the same day. Status stays `draft` until the confirmation.
+  - **B-a:** step 3 of "Link targets" now also covers `#X`, and markdown-it decodes `&#X7C;` too. AC-12 gains the hostile target `https://example.invalid/?a=1&#X41;b`, written `…?a=1%26#X41;b`. Checked with markdown-it.
+  - **B-b:** a failed open or read is remembered by entry name, and later placements are dropped without reading. AC-13 gains fixture 9: the part's CRC is broken, and the run must be `done`, the part read once, within 5 s.
+  - **N1:** "keeps its meaning in practice", with the `?a&b;c` → `?a%26b;c` exception stated. AC-12 gains the valid target `https://example.invalid/~user/a_b`, written `https://example.invalid/%7Euser/a%5Fb`.
+  - **N2:** footnote numbering is stated as a worklist. Unreferenced notes are numbered in source order, each written when it is numbered. A note named only by such a definition takes the next number then. AC-15 gains the case.
+  - **N3:** a definition whose first block is a list or a table is written as its label alone, an empty line and the indented block. Tested in AC-15.
+  - **N4:** a textless item attaches to the nearest earlier item of its list that has a marker. If there is none, it is written at its own indentation. Tested in AC-15.
+  - **N5:** row spans lose the 1,000 cap and are only clipped to the table. The column-span cap stays.
+  - **N6:** AC-13 fixture 6 and AC-14 run 3 hold the text paragraph `Invented pictures`, so they end `done`.
+  - **N7:** AC-13 fixture 5 is renamed "a wide merge covering later rows". Mammoth cannot produce a span past the last row, so a renderer module test exercises clipping.
+  - **N8:** the `pictures` cap is checked after `CENSUS_COUNTED`. `XML_GUARDED` and `CENSUS_COUNTED` precede the refusal, and `FIELDS_UNWRAPPED` does not.
+  - **N9:** `picture_budget` never ends a conversion, so it goes under `trace_only_reasons`, as `visual_unit_not_authorized` does by the contract round's ruling.
+  - **N10:** the registration table states that saved output of earlier stage-A runs fails `--reverify` with `docx_note_invalid` (check `note`).
+  - **N11:** AC-13 fixture 8's 1.5 GB bound is marked as an estimate, to be measured at acceptance.
+- Confirmation read 2026-11-24 by the same Verifier (Opus), of the corrected lines only. Both blocking answers hold: step 3 covers `#X`, and `?a=1&#X41;b` encodes to `?a=1%26#X41;b`; a failed open or read is remembered by entry name, and AC-13 fixture 9 tests it. All 11 non-blocking answers hold, and the worklist examples in AC-15 follow the three numbered steps. The pre-merge amendment was corrected by 13 findings (2 blocking). One editorial fix is left for an in-place correction: the "Before the amendment…" sentence under **Labels** appears twice. Status set to `ready`.
