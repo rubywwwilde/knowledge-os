@@ -92,9 +92,14 @@ def declare_size(data, name, declared):
 # -- XML pieces ----------------------------------------------------------------------------
 
 
+def xml_text(text):
+    """Escape text for an element, writing a carriage return as a character reference so a parser keeps it."""
+    return escape(text).replace("\r", "&#13;")
+
+
 def run(text, bold=False):
     properties = '<a:rPr b="1"/>' if bold else ""
-    return f"<a:r>{properties}<a:t>{escape(text)}</a:t></a:r>"
+    return f"<a:r>{properties}<a:t>{xml_text(text)}</a:t></a:r>"
 
 
 def paragraph(text="", level=None, bullet=None, bold=False):
@@ -208,7 +213,7 @@ def content_types(overrides, defaults=None):
 
 
 def _cache(kind, values, count):
-    points = "".join(f'<c:pt idx="{i}"><c:v>{escape(v)}</c:v></c:pt>' for i, v in values.items())
+    points = "".join(f'<c:pt idx="{i}"><c:v>{xml_text(v)}</c:v></c:pt>' for i, v in values.items())
     return f'<c:{kind}Cache><c:ptCount val="{count}"/>{points}</c:{kind}Cache>' if kind != "num" else (
         f'<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="{count}"/>{points}</c:numCache>')
 
@@ -218,14 +223,15 @@ def _ref(kind, values, count):
 
 
 def _title(text):
-    return f"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>{escape(text)}</a:t></a:r></a:p></c:rich></c:tx></c:title>"
+    return f"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>{xml_text(text)}</a:t></a:r></a:p></c:rich></c:tx></c:title>"
 
 
-def column_chart_xml():
+def column_chart_xml(descending=False):
     months = {0: "Наурыз", 1: "Сәуір", 2: "Мамыр", 3: "Маусым"}
     years = {0: "2025", 2: "2026"}  # an outer label is stored only at the first point of its group
+    order = (lambda level: list(reversed(level.items()))) if descending else (lambda level: list(level.items()))
     levels = "".join(
-        "<c:lvl>" + "".join(f'<c:pt idx="{i}"><c:v>{escape(v)}</c:v></c:pt>' for i, v in level.items()) + "</c:lvl>"
+        "<c:lvl>" + "".join(f'<c:pt idx="{i}"><c:v>{escape(v)}</c:v></c:pt>' for i, v in order(level)) + "</c:lvl>"
         for level in (months, years))
     categories = ('<c:multiLvlStrRef><c:f>Sheet1!A2:B5</c:f><c:multiLvlStrCache><c:ptCount val="4"/>'
                   f"{levels}</c:multiLvlStrCache></c:multiLvlStrRef>")
@@ -270,16 +276,20 @@ def hostile_deck(value):
     """
     deck = DeckBuilder()
     deck.standard_layouts()
-    series = (f'<c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>{escape(value)}</c:v></c:tx>'
-              f'<c:cat>{_ref("str", {0: value}, 1)}</c:cat><c:val>{_ref("num", {0: "1"}, 1)}</c:val></c:ser>')
+    series = (f'<c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>{xml_text(value)}</c:v></c:tx>'
+              f'<c:cat>{_ref("str", {0: value}, 1)}</c:cat><c:val>{_ref("num", {0: value}, 1)}</c:val></c:ser>')
+    scatter = (f'<c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>R</c:v></c:tx>'
+               f'<c:xVal>{_ref("num", {0: value}, 1)}</c:xVal><c:yVal>{_ref("num", {0: value}, 1)}</c:yVal></c:ser>')
     chart = (XML_HEAD + f'<c:chartSpace xmlns:c="{NS_C}" xmlns:a="{NS_A}"><c:chart>{_title(value)}<c:plotArea>'
              f'<c:barChart><c:barDir val="col"/>{series}</c:barChart><c:catAx>{_title(value)}</c:catAx></c:plotArea>'
              "</c:chart></c:chartSpace>").encode()
-    node = (f'<dgm:pt modelId="n"><dgm:t><a:bodyPr/><a:p><a:r><a:t>{escape(value)}</a:t></a:r></a:p></dgm:t></dgm:pt>')
+    node = (f'<dgm:pt modelId="n"><dgm:t><a:bodyPr/><a:p><a:r><a:t>{xml_text(value)}</a:t></a:r></a:p></dgm:t></dgm:pt>')
     data = (XML_HEAD + f'<dgm:dataModel xmlns:dgm="{NS_DGM}" xmlns:a="{NS_A}"><dgm:ptLst><dgm:pt modelId="doc" type="doc"/>'
             f'{node}</dgm:ptLst><dgm:cxnLst><dgm:cxn modelId="1" srcId="doc" destId="n" srcOrd="0"/></dgm:cxnLst>'
             "</dgm:dataModel>").encode()
     deck.part("ppt/charts/chart1.xml", chart, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml")
+    deck.part("ppt/charts/chart2.xml", chart_space(f"<c:scatterChart>{scatter}</c:scatterChart>"),
+              "application/vnd.openxmlformats-officedocument.drawingml.chart+xml")
     deck.part("ppt/diagrams/data1.xml", data, "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml")
     deck.part("ppt/media/image1.png", digits_png("12"))
     shapes = (
@@ -288,17 +298,27 @@ def hostile_deck(value):
         + shape(4, "List", [paragraph("lead", bullet=BU_CHAR), paragraph(value, bullet=BU_CHAR)], box=True)
         + table([[cell(value)]], 5)
         + graphic(6, "http://schemas.openxmlformats.org/drawingml/2006/chart", f'<c:chart xmlns:c="{NS_C}" r:id="rIdChart"/>')
+        + graphic(9, "http://schemas.openxmlformats.org/drawingml/2006/chart", f'<c:chart xmlns:c="{NS_C}" r:id="rIdScatter"/>')
         + shape(10, "From", [paragraph(value)]) + shape(11, "To", [paragraph(value)]) + connector(12, 10, 11, tail=True)
         + graphic(7, "http://schemas.openxmlformats.org/drawingml/2006/diagram",
                   f'<dgm:relIds xmlns:dgm="{NS_DGM}" r:dm="rIdData"/>')
         + picture(8, "rIdImg", alt=value))
     deck.slide(shapes, notes=[paragraph(value)], relationships=[
         ("rIdChart", f"{REL}/chart", "../charts/chart1.xml", False),
+        ("rIdScatter", f"{REL}/chart", "../charts/chart2.xml", False),
         ("rIdData", f"{REL}/diagramData", "../diagrams/data1.xml", False),
         ("rIdImg", f"{REL}/image", "../media/image1.png", False)])
     deck.slide(title(2, "After the hostile slide") + shape(3, "Closing", [paragraph("closing words")], box=True))
     return deck.build()
 
+
+def chart_space(plot):
+    return (XML_HEAD + f'<c:chartSpace xmlns:c="{NS_C}" xmlns:a="{NS_A}"><c:chart><c:plotArea>{plot}'
+            "</c:plotArea></c:chart></c:chartSpace>").encode()
+
+
+# Strings that break a line, for the single-line places (the parser keeps a carriage return only as a reference).
+LINE_BREAK_STRINGS = ["7\n# head\n- item", "7\r\n> quote", "7\r1. item", "7\tb"]
 
 HOSTILE_STRINGS = ["<!-- open", "<div>", "```", "~~~", "> quote", "# head", "---", "===", "1. item", "2) item",
                    "- item", "+ item", "    text", "\ttext", "[link](http://example.invalid)", "[[wiki]]",
@@ -754,6 +774,238 @@ def macro_deck():
               "application/vnd.ms-office.vbaProject")
     return deck.build()
 
+
+
+# -- bounded charts, SmartArt, wrapped shapes and the anchor prefix (AC-12, AC-13, AC-15) ----
+
+CHART_TYPE = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
+DATA_TYPE = "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml"
+URI_CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+URI_DIAGRAM = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+
+
+def chart_deck(chart, *, frames=1, slides=1):
+    """One chart part placed in `frames` frames on each of `slides` slides, with a closing slide."""
+    deck = DeckBuilder()
+    deck.standard_layouts()
+    deck.part("ppt/charts/chart1.xml", chart, CHART_TYPE)
+    for index in range(slides):
+        frames_xml = "".join(graphic(10 + i, URI_CHART, f'<c:chart xmlns:c="{NS_C}" r:id="rIdChart"/>')
+                             for i in range(frames))
+        deck.slide(title(2, f"Chart slide {index + 1}") + frames_xml,
+                   relationships=[("rIdChart", f"{REL}/chart", "../charts/chart1.xml", False)])
+    deck.slide(title(2, "After the charts"))
+    return deck.build()
+
+
+def column_series(count, *, points=1, point_count=None, empty=0):
+    """`count` series of `points` cached values each (declared `point_count`), then `empty` bare `c:ser`."""
+    rows = "".join(
+        f'<c:ser><c:idx val="{i}"/><c:order val="{i}"/><c:tx><c:v>S{i}</c:v></c:tx>'
+        f'<c:val>{_ref("num", {k: str(k + 1) for k in range(points)}, point_count if point_count is not None else points)}'
+        "</c:val></c:ser>" for i in range(count))
+    return rows + "<c:ser/>" * empty
+
+
+def column_chart(series, categories=None, *, with_levels=None):
+    """A column chart whose first series carries `categories` (a dict, or a ready `c:cat` body)."""
+    cat = ""
+    if isinstance(categories, dict):
+        cat = f"<c:cat>{_ref('str', categories, len(categories))}</c:cat>"
+    elif categories:
+        cat = f"<c:cat>{categories}</c:cat>"
+    if cat:
+        series = series.replace("<c:val>", cat + "<c:val>", 1)
+    return chart_space(f'<c:barChart><c:barDir val="col"/>{series}</c:barChart>')
+
+
+def multilevel(levels, count):
+    """A `c:multiLvlStrRef` of `levels` (each a dict idx -> text, inner level first) over `count` categories."""
+    body = "".join("<c:lvl>" + "".join(f'<c:pt idx="{i}"><c:v>{escape(v)}</c:v></c:pt>' for i, v in level.items())
+                   + "</c:lvl>" for level in levels)
+    return (f'<c:multiLvlStrRef><c:f>Sheet1!A2:B3</c:f><c:multiLvlStrCache><c:ptCount val="{count}"/>{body}'
+            "</c:multiLvlStrCache></c:multiLvlStrRef>")
+
+
+def empty_series_chart_deck(series=30_000, categories=2000):
+    """AC-12 deck 1: one series with one point (declared count 0), then `series` bare `c:ser`, over `categories`
+    categories. The declared counts add up to 2,000, so the earlier cost rule let it through."""
+    first = (f'<c:ser><c:idx val="0"/><c:order val="0"/><c:cat><c:strRef><c:f>A</c:f><c:strCache>'
+             f'<c:ptCount val="{categories}"/><c:pt idx="0"><c:v>a</c:v></c:pt></c:strCache></c:strRef></c:cat>'
+             f'<c:val>{_ref("num", {0: "1"}, 0)}</c:val></c:ser>')  # a point, declared count 0: costs nothing before
+    return chart_deck(column_chart(first + "<c:ser/>" * series))
+
+
+def many_series_chart_deck(count):
+    """AC-12 deck 2: a chart of `count` series with one point each over 7 categories."""
+    return chart_deck(column_chart(column_series(count), {i: f"c{i}" for i in range(7)}))
+
+
+def gap_series_chart_deck():
+    """AC-12 deck 3: three series, the second with a `c:val` cache that has no `c:pt`."""
+    series = (column_series(1) + '<c:ser><c:idx val="1"/><c:order val="1"/><c:tx><c:v>Hollow</c:v></c:tx>'
+              f'<c:val>{_ref("num", {}, 1)}</c:val></c:ser>' + column_series(1).replace("S0", "S2"))
+    return chart_deck(column_chart(series, {0: "Only"}))
+
+
+def wide_chart_deck():
+    """AC-12 deck 4: 60 series of one point (`ptCount` 1) over 100 categories: cost 160, 6,000 value cells."""
+    return chart_deck(column_chart(column_series(60), {i: f"c{i}" for i in range(100)}))
+
+
+def huge_levels_chart_deck(*, frames=20, per_level=80_000, count=1_999):
+    """AC-12 deck 5: two category levels of `per_level` points each, `ptCount` `count`, in `frames` frames."""
+    levels = [{i: f"L{k}-{i}" for i in range(per_level)} for k in range(2)]
+    return chart_deck(column_chart(column_series(1, point_count=1), multilevel(levels, count)), frames=frames)
+
+
+def level_count_chart_deck(levels):
+    """AC-12 deck 6: a multi-level category cache of `levels` levels over 3 categories."""
+    body = [{0: f"L{k}", 2: f"M{k}"} for k in range(levels)]
+    return chart_deck(column_chart(column_series(1, point_count=3), multilevel(body, 3)))
+
+
+def descending_levels_deck():
+    """AC-12 deck 7: AC-1's column chart with the `c:pt` of its levels in descending `idx` order."""
+    return chart_deck(column_chart_xml(descending=True))
+
+
+def shared_chart_part_deck():
+    """AC-12 deck 8: AC-1's column chart part in three frames on two slides."""
+    deck = DeckBuilder()
+    deck.standard_layouts()
+    deck.part("ppt/charts/chart1.xml", column_chart_xml(), CHART_TYPE)
+    frame = lambda i: graphic(10 + i, URI_CHART, f'<c:chart xmlns:c="{NS_C}" r:id="rIdChart"/>')
+    rel = [("rIdChart", f"{REL}/chart", "../charts/chart1.xml", False)]
+    deck.slide(title(2, "First") + frame(0) + frame(1), relationships=rel)
+    deck.slide(title(2, "Second") + frame(0), relationships=rel)
+    return deck.build()
+
+
+def smartart_deck(nodes, parent_of=None, *, text="x", texts=None):
+    """A SmartArt data part of `nodes` nodes; by default one chain of `parOf` connections (`parent_of(i)`
+    names a node's parent). `texts` gives each node's text, else `text`. Returns (deck, data part size)."""
+    parent_of = parent_of or (lambda i: i - 1)
+    texts = texts or [text] * nodes
+    points = '<dgm:pt modelId="doc" type="doc"/>' + "".join(
+        f'<dgm:pt modelId="n{i}"><dgm:t><a:bodyPr/><a:p><a:r><a:t>{escape(texts[i])}</a:t></a:r></a:p></dgm:t></dgm:pt>'
+        for i in range(nodes))
+    links = "".join(
+        f'<dgm:cxn modelId="c{i}" srcId="{"doc" if parent_of(i) < 0 else f"n{parent_of(i)}"}" destId="n{i}" srcOrd="0"/>'
+        for i in range(nodes))
+    data = (XML_HEAD + f'<dgm:dataModel xmlns:dgm="{NS_DGM}" xmlns:a="{NS_A}"><dgm:ptLst>{points}</dgm:ptLst>'
+            f"<dgm:cxnLst>{links}</dgm:cxnLst></dgm:dataModel>").encode()
+    deck = DeckBuilder()
+    deck.standard_layouts()
+    deck.part("ppt/diagrams/data1.xml", data, DATA_TYPE)
+    deck.slide(title(2, "Smart") + graphic(7, URI_DIAGRAM, f'<dgm:relIds xmlns:dgm="{NS_DGM}" r:dm="rIdData"/>'),
+               relationships=[("rIdData", f"{REL}/diagramData", "../diagrams/data1.xml", False)])
+    return deck.build(), len(data)
+
+
+def smartart_chain_deck(nodes):
+    """AC-12 decks 9 and 10: a chain of `nodes` nodes, each the child of the one before."""
+    return smartart_deck(nodes)[0]
+
+
+def smartart_text_deck(total=2_000_001, nodes=4):
+    """AC-12 deck 11: node texts that total `total` characters in a data part under 8 MiB. The text is a
+    stream of hex digests, so the part passes the ratio check."""
+    stream = "".join(hashlib.sha256(str(i).encode()).hexdigest() for i in range(total // 64 + 1))[:total]
+    each, extra = divmod(total, nodes)
+    cuts = [0]
+    for i in range(nodes):
+        cuts.append(cuts[-1] + each + (1 if i < extra else 0))
+    return smartart_deck(nodes, lambda i: -1, texts=[stream[cuts[i]:cuts[i + 1]] for i in range(nodes)])[0]
+
+
+def long_label_chart_deck(label=50_000, categories=1_999):
+    """AC-12 deck 12: two category levels of one point each at idx 0 (a long outer label, the inner `q`)."""
+    levels = [{0: "q"}, {0: "A" * label}]
+    return chart_deck(column_chart(column_series(1, point_count=1), multilevel(levels, categories)))
+
+
+def wrapped_text_deck(wrappers):
+    """AC-12 deck 13: a text box wrapped in `wrappers` nested `mc:AlternateContent`, each Choice holding a
+    text box and the next wrapper."""
+    inner = shape(100, "Box 0", [paragraph("box 0")], box=True)
+    for level in range(1, wrappers + 1):
+        inner = (f'<mc:AlternateContent><mc:Choice Requires="p14">{shape(100 + level, f"Box {level}", [paragraph(f"box {level}")], box=True)}'
+                 f"{inner}</mc:Choice></mc:AlternateContent>")
+    deck = DeckBuilder()
+    deck.standard_layouts()
+    deck.slide(title(2, "Wrapped") + inner)
+    return deck.build()
+
+
+def prefix_token_deck(characters=1_840_000):
+    """AC-13 deck 1: one text box of whole tokens `mdfy-pptx-0- mdfy-pptx-1- ...`. Returns (deck, last number)."""
+    words, total, number = [], 0, 0
+    while total < characters:
+        word = f"mdfy-pptx-{number}- "
+        words.append(word)
+        total += len(word)
+        number += 1
+    chunks = ["".join(words[i:i + 1000]) for i in range(0, len(words), 1000)]
+    deck = DeckBuilder()
+    deck.standard_layouts()
+    deck.slide(title(2, "Prefix") + shape(3, "Box", [paragraph(c, bullet=BU_NONE) for c in chunks], box=True))
+    return deck.build(), number - 1
+
+
+def near_prefix_deck():
+    """AC-13 deck 2: text holding `xmdfy-pptx-0-`, `mdfy-pptx-01-` and `mdfy-pptx-2-`."""
+    deck = DeckBuilder()
+    deck.slide(title(2, "Near") + shape(3, "Box", [paragraph("xmdfy-pptx-0- mdfy-pptx-01- mdfy-pptx-2-", bullet=BU_NONE)],
+                                         box=True), layout=False)
+    return deck.build()
+
+
+def inherited_deck():
+    """AC-15 deck: numbered runs, a plain paragraph before a deep item, an empty table, a wrapped Choice, a
+    SmartArt frame with no `r:dm`, an inherited placeholder, a nested numbered list that starts at 3, and
+    out-of-range `startAt` values."""
+    deck = DeckBuilder()
+    # a layout whose untyped placeholder idx 1 has no size and no list style, over a master whose `body`
+    # placeholder is 20 x 20 pt and bulleted at level 1, while the master's body style says no bullet
+    layout_slot = shape(2, "Content", [paragraph("Click to edit")], ph='idx="1"')
+    layout = (XML_HEAD + f'<p:sldLayout {ROOT_NS}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/>'
+              f"<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{layout_slot}</p:spTree></p:cSld></p:sldLayout>")
+    master_body = shape(2, "Body", [paragraph("Edit")], ph='type="body"', size=(20 * 12700, 20 * 12700),
+                        list_style=f"<a:lvl1pPr>{BU_CHAR}</a:lvl1pPr>")
+    styles = (f"<p:txStyles><p:titleStyle><a:lvl1pPr>{BU_NONE}</a:lvl1pPr></p:titleStyle>"
+              f"<p:bodyStyle><a:lvl1pPr>{BU_NONE}</a:lvl1pPr></p:bodyStyle></p:txStyles>")
+    master = (XML_HEAD + f'<p:sldMaster {ROOT_NS}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/>'
+              f"<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{master_body}</p:spTree></p:cSld>{styles}</p:sldMaster>")
+    deck.part("ppt/slideLayouts/slideLayout1.xml", layout,
+              "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml")
+    deck.part("ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+              rels_xml([("rId1", f"{REL}/slideMaster", "../slideMasters/slideMaster1.xml", False)]))
+    deck.part("ppt/slideMasters/slideMaster1.xml", master,
+              "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml")
+    deck.part("ppt/media/image1.png", digits_png("12"))
+    nested = shape(3, "Nested", [paragraph("Nine", 0, bu_number(9)), paragraph("child one", 1, BU_CHAR),
+                                 paragraph("Ten", 0, bu_number(9)), paragraph("child two", 1, BU_CHAR),
+                                 paragraph("Eleven", 0, bu_number(9))], box=True)
+    deep = shape(4, "Deep", [paragraph("A plain paragraph", bullet=BU_NONE), paragraph("Deep item", 2, BU_CHAR)], box=True)
+    empty_table = graphic(5, "http://schemas.openxmlformats.org/drawingml/2006/table",
+                          '<a:tbl><a:tblPr/><a:tblGrid/><a:tr h="100"/><a:tr h="100"/></a:tbl>', "Table")
+    wrapped = alternate(
+        shape(6, "Choice words", [paragraph("Choice words")], box=True)
+        + shape(7, "More words", [paragraph("More words")], box=True)
+        + '<x1:odd xmlns:x1="urn:example:one"/><x2:odd xmlns:x2="urn:example:two"/>',
+        shape(8, "Fallback", [paragraph("Fallback words")], box=True), "p14")
+    smart = graphic(9, URI_DIAGRAM, f'<dgm:relIds xmlns:dgm="{NS_DGM}"/>', "Diagram")
+    lead = shape(10, "Lead", [paragraph("Lead", 0, BU_CHAR), paragraph("Third", 1, bu_number(3)),
+                              paragraph("Fourth", 1, bu_number(3))], box=True)
+    zero = shape(11, "Zero", [paragraph("Zero start", 0, bu_number(0))], box=True)
+    huge = shape(12, "Huge", [paragraph("Huge start", 0, bu_number(1_000_000_000_000))], box=True)
+    deck.slide(title(2, "Lists") + nested + deep + empty_table + wrapped + smart + lead + zero + huge)
+    # a picture that fills the inherited placeholder (decorative by the master's 20 x 20 pt size), and a paragraph
+    deck.slide(title(2, "Inherited picture") + picture(3, "rId1", ph='idx="1"', size=None),
+               relationships=[("rId1", f"{REL}/image", "../media/image1.png", False)])
+    deck.slide(title(2, "Inherited text") + shape(3, "Body", [paragraph("Inherited item")], ph='idx="1"'))
+    return deck.build()
 
 HOSTILE = {
     "declared_size": declared_size_deck, "ratio": ratio_deck, "members": members_deck,

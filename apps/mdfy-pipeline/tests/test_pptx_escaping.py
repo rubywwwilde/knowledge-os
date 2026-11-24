@@ -131,8 +131,32 @@ def test_ac11_hostile_text_cannot_add_markdown_structure(tmp_path, value):
             f"- {stripped}",
             f"**Speaker notes**\n\n{value.strip()}",
             f"| {single} |",
-            f"· column\n{single}\n{single}\n\n| Series | {single} |\n| --- | --- |\n| {single} | 1 |",
+            f"· column\n{single}\n{single}\n\n| Series | {single} |\n| --- | --- |\n| {single} | {single} |",
+            f"**Chart 2** · scatter\n\n| Series | Points (x, y) |\n| --- | --- |\n| R | ({single}, {single}) |",
             f"- {single} → {single}",
             f"Alt text: {single}"):
         assert expected in text, expected
     assert text.count(f"- {single}\n") >= 1  # the SmartArt node
+
+
+@pytest.mark.parametrize("value", fixtures.LINE_BREAK_STRINGS, ids=["lf", "crlf", "cr", "tab"])
+def test_ac11_a_line_break_in_a_single_line_place_cannot_add_structure(tmp_path, value):
+    """A value with a line feed, a carriage return (written as a reference) or a tab stays on its line."""
+    result, _, _ = convert(tmp_path, fixtures.hostile_deck(value), roles=ModelRoles())
+    assert result.reason is None
+    body = split_note(result.markdown)[1]
+    plain = split_note(convert(tmp_path, fixtures.hostile_deck("plainletters"), roles=ModelRoles())[0].markdown)[1]
+    assert_inert(result, headings=2)
+    assert structure(body) == structure(plain)
+    assert "## Slide 2 · After the hostile slide" in body
+    single = " ".join(value.split())
+    text = unescape(body)
+    for expected in (f"## Slide 1 · {single} <a id=", f"| {single} |",
+                     f"| Series | {single} |\n| --- | --- |\n| {single} | {single} |",
+                     f"| R | ({single}, {single}) |", f"- {single} → {single}", f"Alt text: {single}"):
+        assert expected in text, expected
+    table_rows = lambda note: [line for line in note.splitlines() if line.startswith("|")]
+    assert len(table_rows(body)) == len(table_rows(plain))
+    for line in body.splitlines():  # the single-line places that are lines of their own: headings and table rows
+        if line.startswith(("|", "## ")):
+            assert "\r" not in line and "\t" not in line

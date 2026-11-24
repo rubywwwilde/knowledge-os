@@ -58,6 +58,8 @@ def read_host_pptx(path, expected_sha256: str, *, roles: ModelRoles | None = Non
     sha256 = None
     reader = None
     stage = "validation"
+    slides_read = False   # the deck's slides were read: a re-derivation owes one PPTX_REVERIFIED line
+    reverified = False
 
     def event(importance: int, block: str, **facts) -> None:
         details = " ".join(f"{key}={value}" for key, value in facts.items())
@@ -122,10 +124,16 @@ def read_host_pptx(path, expected_sha256: str, *, roles: ModelRoles | None = Non
                 tables=slide.counts["tables"], charts=slide.counts["charts"],
                 relations=slide.counts["relations"], smartart=slide.counts["smartart"],
                 notes=slide.counts["notes"]))
+            slides_read = True
 
             if saved is not None:
                 stage = "reverify"
-                readings, unread = _saved_readings(saved)
+                try:
+                    readings, unread = _saved_readings(saved)
+                except pptx.NoteInvalid:
+                    reverified = True
+                    event(9, "PPTX_REVERIFIED", outcome="mismatch", spans=0)
+                    raise
             else:
                 stage = "pictures"
                 readings, unread = _read_pictures(native, deck.package, roles, sha256, visual, event)
@@ -134,6 +142,7 @@ def read_host_pptx(path, expected_sha256: str, *, roles: ModelRoles | None = Non
             try:
                 rendered = pptx.render(native, readings, unread)
             except pptx.NoteInvalid:
+                reverified = True
                 event(9, "PPTX_REVERIFIED", outcome="mismatch", spans=0)
                 raise
             body_bytes = len(rendered.body.encode("utf-8"))
@@ -148,6 +157,7 @@ def read_host_pptx(path, expected_sha256: str, *, roles: ModelRoles | None = Non
             if saved is not None:
                 stage = "reverify"
                 match = _matches(saved, markdown, rendered, provenance, sha256, readings)
+                reverified = True
                 event(9, "PPTX_REVERIFIED", outcome="match" if match else "mismatch", spans=len(rendered.spans))
                 if not match:
                     raise pptx.NoteInvalid()
@@ -178,6 +188,8 @@ def read_host_pptx(path, expected_sha256: str, *, roles: ModelRoles | None = Non
             reason = "invalid_path"
         else:
             reason = "unexpected_error"
+        if saved is not None and slides_read and not reverified:
+            event(9, "PPTX_REVERIFIED", outcome="mismatch", spans=0)
         event(10, "FAILED", stage=stage, reason=reason, error_class=type(error).__name__, **extra)
         event(7, "FINISHED", outcome="failed", reason=reason, duration_ms=int((monotonic() - start) * 1000))
         return PptxResult(operation_id, sha256, reader, None, reason)

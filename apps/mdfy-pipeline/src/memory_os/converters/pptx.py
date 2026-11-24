@@ -20,7 +20,12 @@ MAX_SLIDES = 2000
 MAX_SHAPES = 10_000
 MAX_DEPTH = 16
 MAX_TABLE_CELLS = 100_000
-MAX_CHART_VALUES = 2000
+MAX_CHART_COST = 2000
+MAX_CHART_SERIES = 255
+MAX_CHART_LEVELS = 16
+MAX_CHART_CELLS = 2000
+MAX_START_AT = 32_767
+MAX_SMARTART_DEPTH = 16
 MAX_CHARACTERS = 2_000_000
 DECORATIVE_PT = 24
 DECORATIVE_AREA = 0.01
@@ -110,7 +115,7 @@ def find_bullet(properties):
             return "char"
         if child.tag == A + "buAutoNum":
             start = to_int(child.get("startAt"))
-            return start if start is not None and start >= 0 else 1
+            return min(max(start, 1), MAX_START_AT) if start is not None else 1
     return None
 
 
@@ -151,12 +156,19 @@ def block_text(rich, layers=()) -> str:
     """Render the non-empty paragraphs, each by its resolved bullet.
 
     A paragraph's own bullet wins, then the first of `layers` (each a nine-level tuple) that names one.
-    A bullet gives an item `- `, automatic numbering an item `N. `, both indented two spaces per level;
-    anything else is a plain paragraph. Numbering counts per level: a deeper paragraph does not
-    interrupt it, a shallower or an unnumbered paragraph at that level restarts it.
+    A bullet gives an item `- `, automatic numbering an item `N. `; anything else is a plain paragraph.
+    Numbering counts per level: a deeper paragraph does not interrupt it, a shallower or an unnumbered
+    paragraph at that level restarts it.
+
+    Consecutive items form a run, which a plain paragraph ends. An item is indented to the content column
+    of the nearest earlier item of its run whose level is lower (its indentation plus its marker's width),
+    and not at all when it has none. An indented numbered item that opens a nested list and does not
+    start at 1 gets a blank line before it, since CommonMark lets only a list starting at 1 interrupt a
+    paragraph.
     """
     counters: dict[int, int] = {}
-    entries = []
+    entries = []  # (listed, text, blank line before)
+    stack: list[tuple[int, int]] = []  # (level, content column) of the open items of the run
     for level, text, own in rich:
         if not text.strip():
             continue
@@ -167,25 +179,35 @@ def block_text(rich, layers=()) -> str:
             bullet = layer[level]
         for deeper in [key for key in counters if key > level]:
             del counters[deeper]
-        pad = "  " * level
+        number = None
         marker = None
         if isinstance(bullet, int):
             counters[level] = counters[level] + 1 if level in counters else bullet
-            marker = f"{counters[level]}. "
+            number = counters[level]
+            marker = f"{number}. "
         else:
             counters.pop(level, None)
             if bullet == "char":
                 marker = "- "
         text = escape_block(text)
         if marker is None:
-            entries.append((False, text))
-        else:
-            first, *rest = text.split("\n")
-            entries.append((True, pad + marker + first + "".join(f"\n{pad}{' ' * len(marker)}{line}" for line in rest)))
+            stack.clear()
+            entries.append((False, text, False))
+            continue
+        while stack and stack[-1][0] > level:
+            stack.pop()
+        opens = not stack or stack[-1][0] < level
+        if stack and stack[-1][0] == level:
+            stack.pop()
+        pad = " " * (stack[-1][1] if stack else 0)
+        stack.append((level, len(pad) + len(marker)))
+        first, *rest = text.split("\n")
+        item = pad + marker + first + "".join(f"\n{pad}{' ' * len(marker)}{line}" for line in rest)
+        entries.append((True, item, bool(pad) and opens and number is not None and number != 1))
     out = ""
-    for index, (listed, text) in enumerate(entries):
+    for index, (listed, text, blank) in enumerate(entries):
         if index:
-            out += "\n" if listed and entries[index - 1][0] else "\n\n"
+            out += "\n" if listed and entries[index - 1][0] and not blank else "\n\n"
         out += text
     return out
 
@@ -283,6 +305,7 @@ def inspect(package: Package):
 # -- the walker ----------------------------------------------------------------------------
 
 
+_PREFIX_TOKEN = re.compile(r"mdfy-pptx-([0-9]+)-")
 _ESCAPE_MARK = re.compile(r"\\([!-/:-@\[-`{-~])")
 
 
@@ -299,6 +322,8 @@ class _Shared:
         self.characters = 0
         self.layouts: dict[str, tuple[list, str | None, dict]] = {}
         self.default_bullets = NO_BULLETS
+        self.chart_parts: dict[str, "ChartRead | None"] = {}  # each chart part is read once per deck
+        self.smartart_parts: dict[str, str] = {}  # likewise each SmartArt data part: its list text
 
     def spend(self, text: str) -> None:
         """Count native characters: the source text, not the backslashes the escaping added."""
@@ -339,6 +364,9 @@ class _Shared:
         return self.layouts[part]
 
 
+SHAPE_TAGS = (P + "sp", P + "pic", P + "graphicFrame", P + "grpSp", P + "cxnSp")
+
+
 def _ext(properties):
     if properties is None:
         return None
@@ -347,6 +375,22 @@ def _ext(properties):
         return None
     width, height = to_int(extent.get("cx")), to_int(extent.get("cy"))
     return (width, height) if width is not None and height is not None else None
+
+
+MASTER_TYPES = {"ctrTitle": "title", "obj": "body", "subTitle": "body", "body": "body",
+                "dt": "dt", "ftr": "ftr", "sldNum": "sldNum", "title": "title"}
+
+
+def master_type(kind):
+    """The type a master placeholder has for a slide or layout placeholder of this type, or None."""
+    return MASTER_TYPES.get(kind or "obj")
+
+
+def master_match(entries, kind):
+    wanted = master_type(kind)
+    if wanted is None:
+        return None
+    return next((e for e in entries if master_type(e[1]) == wanted), None)
 
 
 class _SlideWalker:
@@ -365,28 +409,35 @@ class _SlideWalker:
 
     def walk(self, container, depth=0, scales=((1.0, 1.0),)):
         for element in container:
-            tag = element.tag
-            if tag in (P + "sp", P + "pic", P + "graphicFrame", P + "grpSp", P + "cxnSp"):
-                self.shapes += 1
-                if self.shapes > MAX_SHAPES:
-                    raise over_limit("shapes")
-            if tag == P + "sp":
-                self.shape(element)
-            elif tag == P + "pic":
-                self.picture(element, scales)
-            elif tag == P + "graphicFrame":
-                self.frame(element)
-            elif tag == P + "grpSp":
-                if depth + 1 > MAX_DEPTH:
-                    raise over_limit("depth")
-                self.register(element, None)
-                self.walk(element, depth + 1, scales + (_group_scale(element),))
-            elif tag == P + "cxnSp":
-                self.connector(element)
-            elif tag == MC + "AlternateContent":
-                self.alternate(element, depth, scales)
-            elif tag == P + "contentPart":
-                self.counts["ink"] += 1
+            self.dispatch(element, depth, scales)
+
+    def count_shape(self):
+        self.shapes += 1
+        if self.shapes > MAX_SHAPES:
+            raise over_limit("shapes")
+
+    def dispatch(self, element, depth, scales):
+        """Read one element of a container at group level `depth`."""
+        tag = element.tag
+        if tag in SHAPE_TAGS:
+            self.count_shape()
+        if tag == P + "sp":
+            self.shape(element)
+        elif tag == P + "pic":
+            self.picture(element, scales)
+        elif tag == P + "graphicFrame":
+            self.frame(element)
+        elif tag == P + "grpSp":
+            if depth + 1 > MAX_DEPTH:
+                raise over_limit("depth")
+            self.register(element, None)
+            self.walk(element, depth + 1, scales + (_group_scale(element),))
+        elif tag == P + "cxnSp":
+            self.connector(element)
+        elif tag == MC + "AlternateContent":
+            self.alternate(element, depth, scales)
+        elif tag == P + "contentPart":
+            self.counts["ink"] += 1
 
     def register(self, element, text):
         node = element.find(f"./*/{P}cNvPr")
@@ -469,33 +520,53 @@ class _SlideWalker:
     # -- alternate content ---------------------------------------------------------------
 
     def alternate(self, element, depth, scales):
+        """Decide each direct child of the Choice by its own kind; the Fallback is never read.
+
+        Children that are ordinary shapes are walked one group level below, so a Choice counts toward
+        the group limit like a group does."""
         choice = element.find(MC + "Choice")
-        if choice is None:
+        unknown = choice is None
+        for child in choice if choice is not None else ():
+            tag = child.tag
+            if tag == P + "sp":
+                body = child.find(P + "txBody")
+                found = sum(1 for _ in body.iter(A14 + "m")) if body is not None else 0
+                if found:
+                    self.count_shape()
+                    self.counts["equations"] += found
+                    self.shape(child, equation=True)
+                    self.note("Equation")
+                else:
+                    self.walk_choice_child(child, depth, scales)
+            elif tag == P + "graphicFrame":
+                data = child.find(f"{A}graphic/{A}graphicData")
+                uri = data.get("uri") if data is not None else None
+                if uri == _CX or (data is not None and any(node.tag.startswith(f"{{{_CX}}}") for node in data)):
+                    self.count_shape()
+                    self.register(child, None)
+                    self.counts["charts_unread"] += 1
+                    self.note("Chart")
+                elif uri == URI_OLE or (data is not None and data.find(P + "oleObj") is not None):
+                    self.count_shape()
+                    self.register(child, None)
+                    self.counts["objects"] += 1
+                    self.note("Embedded object")
+                else:
+                    self.walk_choice_child(child, depth, scales)
+            elif tag == P + "contentPart" or tag.startswith(f"{{{_INK}}}"):
+                self.counts["ink"] += 1
+            elif tag in SHAPE_TAGS or tag == MC + "AlternateContent":
+                self.walk_choice_child(child, depth, scales)
+            else:
+                unknown = True
+        if unknown or (choice is not None and len(choice) == 0):
             self.counts["other_unread"] += 1
             self.note("Content")
-            return
-        shape = choice.find(P + "sp")
-        if shape is not None and any(True for _ in shape.iter(A14 + "m")):
-            self.counts["equations"] += sum(1 for _ in shape.iter(A14 + "m"))
-            self.shape(shape, equation=True)
-            self.note("Equation")
-            return
-        tags = {node.tag for node in choice.iter()}
-        uris = {node.get("uri") for node in choice.iter(A + "graphicData")}
-        if _CX in uris or any(tag.startswith(f"{{{_CX}}}") for tag in tags):
-            self.counts["charts_unread"] += 1
-            self.note("Chart")
-        elif P + "contentPart" in tags or any(tag.startswith(f"{{{_INK}}}") for tag in tags):
-            self.counts["ink"] += 1
-        elif P14 + "media" in tags or A + "videoFile" in tags or A + "audioFile" in tags:
-            self.counts["media"] += 1
-            self.note("Audio" if A + "audioFile" in tags and A + "videoFile" not in tags else "Video")
-        elif P + "oleObj" in tags or URI_OLE in uris:
-            self.counts["objects"] += 1
-            self.note("Embedded object")
-        else:
-            self.counts["other_unread"] += 1
-            self.note("Content")
+
+    def walk_choice_child(self, child, depth, scales):
+        if depth + 1 > MAX_DEPTH:
+            raise over_limit("depth")
+        self.dispatch(child, depth + 1, scales)
 
     # -- frames --------------------------------------------------------------------------
 
@@ -532,9 +603,9 @@ class _SlideWalker:
                 cells.append("" if covered else escape_cell(single_line(
                     text for _, text in paragraphs(cell.find(A + "txBody")))))
             rows.append(cells)
-        if not rows:
+        width = max((len(row) for row in rows), default=0)
+        if not width:  # no rows, or rows with no cell: nothing to read, nothing to disclose
             return
-        width = max(len(row) for row in rows)
         rows = [row + [""] * (width - len(row)) for row in rows]
         lines = ["| " + " | ".join(rows[0]) + " |", "|" + " --- |" * width]
         lines.extend("| " + " | ".join(row) + " |" for row in rows[1:])
@@ -551,32 +622,45 @@ class _SlideWalker:
         self.slide.items.append(("deferred", lambda: self.read_chart(rel)))
 
     def read_chart(self, rel):
-        root = self.shared.package.xml(rel.target)
-        block = chart_block(root, self.shared.chart_number + 1)
-        del root
-        if block is None:
+        shared = self.shared
+        if rel.target not in shared.chart_parts:
+            root = shared.package.xml(rel.target)
+            shared.chart_parts[rel.target] = read_chart_part(root, MAX_CHARACTERS - shared.characters)
+            del root
+        outcome = shared.chart_parts[rel.target]
+        if outcome is None:
             self.counts["charts_unread"] += 1
             self.note("Chart")
             return
-        self.shared.chart_number += 1
+        shared.chart_number += 1
         self.counts["charts"] += 1
-        self.add("text", block)
+        self.add("text", outcome.block(shared.chart_number))
 
     def smartart(self, data):
         ids = data.find(DGM + "relIds")
         rel = self.rels.get(ids.get(R + "dm")) if ids is not None else None
         if rel is None or rel.external:
             self.counts["other_unread"] += 1
+            self.note("SmartArt")
             return
         self.slide.items.append(("deferred", lambda: self.read_smartart(rel)))
 
     def read_smartart(self, rel):
-        root = self.shared.package.xml(rel.target)
-        lines = smartart_lines(root)
-        del root
-        if lines:
+        shared = self.shared
+        if rel.target in shared.smartart_parts:
+            text = shared.smartart_parts[rel.target]
+            if text:
+                self.add("text", text)  # a later placement is charged its whole text at once
+        else:
+            root = shared.package.xml(rel.target)
+            lines = smartart_lines(root, shared.spend)  # each line is charged as it is built
+            del root
+            text = "\n".join(lines)
+            shared.smartart_parts[rel.target] = text
+            if text:
+                self.slide.items.append(("text", text))
+        if text:
             self.counts["smartart"] += 1
-            self.add("text", "\n".join(lines))
 
     # -- pictures ------------------------------------------------------------------------
 
@@ -663,7 +747,7 @@ class _SlideWalker:
                 layers.append(match[3])
             if master:
                 entries, _, styles = self.shared.layout_entries(master)
-                found = next((e for e in entries if e[1] == (match[1] if match else wanted)), None)
+                found = master_match(entries, match[1] if match else wanted)
                 if found:
                     layers.append(found[3])
                 group = ("title" if kind in ("title", "ctrTitle") else
@@ -678,8 +762,7 @@ class _SlideWalker:
             return match[2]
         if master:
             entries, _, _ = self.shared.layout_entries(master)
-            wanted = match[1] if match else kind
-            found = next((e for e in entries if e[1] == wanted), None)
+            found = master_match(entries, match[1] if match else kind)
             if found and found[2]:
                 return found[2]
         return None
@@ -710,21 +793,35 @@ def _group_scale(group):
 # -- charts and SmartArt -------------------------------------------------------------------
 
 
-def _points(cache):
-    """Return (count, {index: text}) from a cache or literal; (0, {}) when it has no points."""
+def _scan(cache):
+    """Return (count, number of `c:pt`, [(idx, text)]) of a cache or literal, building no string.
+
+    The count is `c:ptCount`, or one more than the highest index when that is absent. Only points with
+    an index and a value are listed; a negative index is never read."""
     if cache is None:
-        return 0, {}
-    values = {}
+        return 0, 0, []
+    items = []
+    total = 0
     for point in cache.findall(C + "pt"):
+        total += 1
         index = to_int(point.get("idx"))
         node = point.find(C + "v")
-        if index is not None and node is not None:
-            values[index] = node.text or ""
+        if index is not None and index >= 0 and node is not None:
+            items.append((index, node))
     declared = cache.find(C + "ptCount")
     count = to_int(declared.get("val")) if declared is not None else None
     if count is None or count < 0:
-        count = max(values) + 1 if values else 0
-    return count, values
+        count = max((index for index, _ in items), default=-1) + 1
+    return count, total, items
+
+
+def _values(count, items, *, line=True):
+    """The points below `count` as {index: text}; the last point of an index wins."""
+    found = {}
+    for index, node in items:
+        if index < count:
+            found[index] = node.text or ""
+    return {index: single_line([text]) for index, text in found.items()} if line else found
 
 
 def _data(reference):
@@ -742,37 +839,54 @@ def _series_name(series, number):
     if reference is not None:
         cache = _data(reference)
         if cache is not None:
-            _, values = _points(cache)
-            return values.get(0, "")
+            found = None
+            for point in cache.findall(C + "pt"):
+                node = point.find(C + "v")
+                if to_int(point.get("idx")) == 0 and node is not None:
+                    found = node.text or ""
+            return found or ""
         node = reference.find(C + "v")
         if node is not None:
             return node.text or ""
     return f"Series {number}"
 
 
-def _categories(cache):
-    if cache is None:
-        return 0, {}
-    if cache.tag == C + "multiLvlStrCache":
-        levels = [_points(level) for level in cache.findall(C + "lvl")]
-        declared = cache.find(C + "ptCount")
-        count = to_int(declared.get("val")) if declared is not None else None
-        count = count if count is not None and count >= 0 else max((c for c, _ in levels), default=0)
-        merged = {}
-        for index in range(min(count, MAX_CHART_VALUES + 1)):
-            names = []
-            for _, values in reversed(levels):  # outer level first; a label holds until the next one
-                earlier = [position for position in values if position <= index]
-                label = values[max(earlier)] if earlier else ""
-                if label:
-                    names.append(label)
-            merged[index] = " / ".join(names)
-        return count, merged
-    return _points(cache)
+@dataclass
+class ChartRead:
+    """What one chart part gives: its plot type names, title lines and table, placed once per frame."""
+
+    labels: list[str]
+    titles: list[str]
+    table: str
+
+    def block(self, number: int) -> str:
+        return "\n".join([f"**Chart {number}** · {', '.join(self.labels)}", *self.titles]) + "\n\n" + self.table
 
 
-def chart_block(root, number: int) -> str | None:
-    """Render a chart part as a label, title lines and a table, or None when it cannot be read."""
+def _category_labels(levels, count):
+    """The labels of a multi-level cache, each level forward-filled in one sorted pass.
+
+    `levels` run inner to outer as stored; a label holds from its point until the next one of its level.
+    Returns the per-level lists of single-line labels, outer level first, each `count` long."""
+    filled = []
+    for level in reversed(levels):
+        points = sorted(_values(count, level).items())
+        labels, cursor, current = [], 0, ""
+        for index in range(count):
+            while cursor < len(points) and points[cursor][0] <= index:
+                current = points[cursor][1]
+                cursor += 1
+            labels.append(current)
+        filled.append(labels)
+    return filled
+
+
+def read_chart_part(root, remaining: int) -> ChartRead | None:
+    """Read a chart part into a label, title lines and a table, or None when it cannot be read.
+
+    Every check runs before any row, joined label or table text is built: at most 255 series, a cost
+    budget of 2,000 charged as each cache is read, at most 16 category levels, at most 2,000 value
+    cells, and category labels that fit the characters the deck has left (`remaining`)."""
     chart = root.find(C + "chart")
     plot = chart.find(C + "plotArea") if chart is not None else None
     if plot is None:
@@ -782,6 +896,81 @@ def chart_block(root, number: int) -> str | None:
     category = [n in CATEGORY_PLOTS for n in names]
     if not plots or not (all(category) or not any(category) and all(n in XY_PLOTS for n in names)):
         return None
+    series = [item for plot_node in plots for item in plot_node.findall(C + "ser")]
+    if len(series) > MAX_CHART_SERIES:
+        return None
+    spent = 0
+    rows = []
+    if all(category):
+        levels = None      # the levels of a multi-level category cache, as stored
+        categories = []
+        cat_count = 0
+        have_categories = False
+        for ordinal, item in enumerate(series, 1):
+            count, total, items = _scan(_data(item.find(C + "val")))
+            spent += max(1, count, total)
+            if spent > MAX_CHART_COST:
+                return None
+            if not have_categories and item.find(C + "cat") is not None:
+                have_categories = True
+                cache = _data(item.find(C + "cat"))
+                if cache is not None and cache.tag == C + "multiLvlStrCache":
+                    scanned = [_scan(level) for level in cache.findall(C + "lvl")]
+                    if len(scanned) > MAX_CHART_LEVELS:
+                        return None
+                    node = cache.find(C + "ptCount")
+                    declared = to_int(node.get("val")) if node is not None else None
+                    cat_count = declared if declared is not None and declared >= 0 else max((c for c, _, _ in scanned), default=0)
+                    spent += max(cat_count, sum(t for _, t, _ in scanned))
+                    levels = [found for _, _, found in scanned]
+                else:
+                    cat_count, total_cat, cat_items = _scan(cache)
+                    spent += max(cat_count, total_cat)
+                    categories = cat_items
+                if spent > MAX_CHART_COST:
+                    return None
+            values = _values(count, items)
+            if values:
+                rows.append((_series_name(item, ordinal), values, count))
+        if not rows:
+            return None
+        width = max([cat_count] + [count for _, _, count in rows])
+        if len(rows) * width > MAX_CHART_CELLS:
+            return None
+        if levels is not None:
+            filled = _category_labels(levels, cat_count)
+            length = 0
+            for index in range(cat_count):
+                present = [labels[index] for labels in filled if labels[index]]
+                length += sum(len(label) for label in present) + 3 * max(len(present) - 1, 0)
+            if length > remaining:
+                return None
+            headers = {}
+            for index in range(cat_count):
+                headers[index] = " / ".join(labels[index] for labels in filled if labels[index])
+        else:
+            headers = _values(cat_count, categories)
+        header = [escape_cell(headers.get(i, "") if have_categories else str(i + 1)) for i in range(width)]
+        table = ["| " + " | ".join(["Series", *header]) + " |", "|" + " --- |" * (width + 1)]
+        for name, values, _ in rows:
+            cells = [escape_cell(values.get(i, "")) for i in range(width)]
+            table.append("| " + " | ".join([escape_cell(single_line([name])), *cells]) + " |")
+    else:
+        for ordinal, item in enumerate(series, 1):
+            x_count, x_total, x_items = _scan(_data(item.find(C + "xVal")))
+            y_count, y_total, y_items = _scan(_data(item.find(C + "yVal")))
+            spent += max(1, x_count + y_count, x_total + y_total)
+            if spent > MAX_CHART_COST:
+                return None
+            xs, ys = _values(x_count, x_items), _values(y_count, y_items)
+            if xs or ys:
+                pairs = [f"({xs.get(i, '')}, {ys.get(i, '')})" for i in range(max(x_count, y_count))
+                         if xs.get(i) or ys.get(i)]
+                rows.append((_series_name(item, ordinal), "; ".join(pairs)))
+        if not rows:
+            return None
+        table = ["| Series | Points (x, y) |", "| --- | --- |"]
+        table.extend(f"| {escape_cell(single_line([name]))} | {escape_cell(pairs)} |" for name, pairs in rows)
     labels = []
     for name, node in zip(names, plots):
         label = name[:-len("Chart")]
@@ -791,53 +980,19 @@ def chart_block(root, number: int) -> str | None:
                 label = "column" + label[len("bar"):]
         if label not in labels:
             labels.append(label)
-    lines = [f"**Chart {number}** · {', '.join(labels)}"]
-    lines.extend(rich_lines(chart.find(C + "title")))
+    titles = list(rich_lines(chart.find(C + "title")))
     for axis in plot:
         if axis.tag in AXES:
-            lines.extend(rich_lines(axis.find(C + "title")))
-    series = [(index, item) for plot_node in plots for index, item in enumerate(plot_node.findall(C + "ser"), 1)]
-    values_seen = 0
-    if all(category):
-        categories, rows, width = {}, [], 0
-        have_categories = False
-        for ordinal, (_, item) in enumerate(series, 1):
-            count, values = _points(_data(item.find(C + "val")))
-            values_seen += count
-            if not have_categories and item.find(C + "cat") is not None:
-                cat_count, categories = _categories(_data(item.find(C + "cat")))
-                values_seen += cat_count
-                have_categories = True
-                width = max(width, cat_count)
-            width = max(width, count)
-            rows.append((_series_name(item, ordinal), values, count))
-        if values_seen > MAX_CHART_VALUES or not any(row[1] for row in rows):
-            return None
-        header = [escape_cell(single_line([categories.get(i, "")]) if have_categories else str(i + 1)) for i in range(width)]
-        table = ["| " + " | ".join(["Series", *header]) + " |", "|" + " --- |" * (width + 1)]
-        for name, values, _ in rows:
-            cells = [escape_cell(values.get(i, "")) for i in range(width)]
-            table.append("| " + " | ".join([escape_cell(single_line([name])), *cells]) + " |")
-    else:
-        rows = []
-        for ordinal, (_, item) in enumerate(series, 1):
-            x_count, xs = _points(_data(item.find(C + "xVal")))
-            y_count, ys = _points(_data(item.find(C + "yVal")))
-            values_seen += x_count + y_count
-            if values_seen > MAX_CHART_VALUES:
-                return None
-            pairs = [f"({xs.get(i, '')}, {ys.get(i, '')})" for i in range(max(x_count, y_count))
-                     if xs.get(i) or ys.get(i)]
-            rows.append((_series_name(item, ordinal), "; ".join(pairs), bool(ys)))
-        if not any(row[2] for row in rows):
-            return None
-        table = ["| Series | Points (x, y) |", "| --- | --- |"]
-        table.extend(f"| {escape_cell(single_line([name]))} | {escape_cell(pairs)} |" for name, pairs, _ in rows)
-    return "\n".join(lines) + "\n\n" + "\n".join(table)
+            titles.extend(rich_lines(axis.find(C + "title")))
+    return ChartRead(labels, titles, "\n".join(table))
 
 
-def smartart_lines(root) -> list[str]:
-    """List the text of the data part's node points, nested by `parOf` connections when they form a tree."""
+def smartart_lines(root, spend=None) -> list[str]:
+    """List the text of the data part's node points, nested by `parOf` connections when they form a tree.
+
+    The list is nested only when the connections form a tree at most 16 levels deep, which a first pass
+    over them decides before any line is built; otherwise it is flat in `srcOrd` order. `spend(line)`
+    charges each line to the deck's character budget as it is built."""
     points = root.find(DGM + "ptLst")
     connections = root.find(DGM + "cxnLst")
     nodes: dict[str, tuple[int, str]] = {}
@@ -865,23 +1020,40 @@ def smartart_lines(root) -> list[str]:
             parent[target] = source
             children.setdefault(source, []).append((order, nodes[target][0], target))
     flat = sorted(nodes, key=lambda key: (sequence.get(key, 1 << 30), nodes[key][0]))
-    if tree:
+    roots = []
+    if tree:  # the first pass: a tree reached from its roots, within the depth limit, no line built
         roots = sorted((key for key in nodes if key not in parent), key=lambda key: (sequence.get(key, 1 << 30), nodes[key][0]))
-        lines, seen = [], set()
-        stack = [(key, 0) for key in reversed(roots)]
-        while stack:
-            key, depth = stack.pop()
+        seen, deepest = set(), 0
+        walk = [(key, 0) for key in roots]
+        while walk and tree:
+            key, depth = walk.pop()
             if key in seen:
                 tree = False
                 break
             seen.add(key)
+            deepest = max(deepest, depth)
+            walk.extend((child, depth + (1 if nodes[key][1] else 0)) for _, _, child in children.get(key, ()))
+        tree = tree and len(seen) == len(nodes) and deepest < MAX_SMARTART_DEPTH
+    lines = []
+
+    def add(line):
+        if spend is not None:
+            spend(line)
+        lines.append(line)
+
+    if tree:
+        stack = [(key, 0) for key in reversed(roots)]
+        while stack:
+            key, depth = stack.pop()
             text = nodes[key][1]
             if text:
-                lines.append("  " * depth + f"- {escape_block(text)}")
+                add("  " * depth + f"- {escape_block(text)}")
             stack.extend((child, depth + (1 if text else 0)) for _, _, child in sorted(children.get(key, []), reverse=True))
-        if tree and len(seen) == len(nodes):
-            return lines
-    return [f"- {escape_block(nodes[key][1])}" for key in flat if nodes[key][1]]
+        return lines
+    for key in flat:
+        if nodes[key][1]:
+            add(f"- {escape_block(nodes[key][1])}")
+    return lines
 
 
 # -- reading a deck ------------------------------------------------------------------------
@@ -1036,10 +1208,14 @@ def render(native: Native, readings: dict[int, str], unread: dict[int, str]) -> 
                 strings.append(payload)
             elif kind == "pic" and payload.alt:
                 strings.append(payload.alt)
+    used = set()  # one scan of every string for the numbers its `mdfy-pptx-N-` tokens hold
+    for text in strings:
+        used.update(_PREFIX_TOKEN.findall(text))
     prefix_number = 0
-    while any(f"mdfy-pptx-{prefix_number}-" in text for text in strings):
+    while str(prefix_number) in used:
         prefix_number += 1
     prefix = f"mdfy-pptx-{prefix_number}-"
+    placed = {number: escape_block(text) for number, text in readings.items()}  # model text is placed inert
 
     content = any(s.title or any(k == "text" or (k == "pic" and p.alt) for k, p in s.items) for s in native.slides)
 
@@ -1065,7 +1241,7 @@ def render(native: Native, readings: dict[int, str], unread: dict[int, str]) -> 
                 put("\n\n", False, number)
                 put(payload, False, number)
             else:
-                _place_picture(payload, decisions[payload.number], readings, first, prefix, put)
+                _place_picture(payload, decisions[payload.number], placed, first, prefix, put)
     put("\n", False, len(native.slides))
 
     body_parts, spans, ranges = [], [], {}
@@ -1094,13 +1270,13 @@ def render(native: Native, readings: dict[int, str], unread: dict[int, str]) -> 
     return Rendered("".join(body_parts), spans, summary, decisions, ranges, prefix)
 
 
-def _place_picture(picture, decision, readings, first, prefix, put):
+def _place_picture(picture, decision, placed, first, prefix, put):
     slide, kind = picture.slide, decision[0]
     number = picture.number
     if kind == "read":
         put("\n\n", False, slide)
         put(f"### Picture {number} (slide {slide})\n\n<!--{prefix}picture-{number}-->\n", False, slide)
-        put(readings[number], False, slide, number)
+        put(placed[number], False, slide, number)
         put(f"\n<!--{prefix}picture-{number}-end-->", False, slide)
     elif kind == "unread":
         put("\n\n", False, slide)

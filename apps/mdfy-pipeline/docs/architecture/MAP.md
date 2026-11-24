@@ -107,6 +107,10 @@ roots: src, tests
 | `tests/test_pptx_refusals.py` | Encrypted, legacy, malformed, Strict and non-presentation sources refuse with their reasons | pytest | Invented packages |
 | `tests/test_pptx_trace.py` | Trace keys of every PPTX event against `tests/fixtures/trace_samples/pptx.txt` | pytest | Trace sample |
 | `tests/pptx_support.py` | Builds the invented decks and reads trace events for the PPTX tests | Imported by the PPTX tests | `scenarios/pptx_fixtures.py` |
+| `tests/test_pptx_bounds.py`, `tests/pptx_measure.py` | Hostile decks, bounded charts and SmartArt, wrapped shapes and the anchor prefix, each read in a child process whose time and peak memory (bytes on every platform, above 16 MiB and below 400 MiB) are asserted (SPEC-016 AC-7, AC-12, AC-13) | pytest | `scenarios/pptx_fixtures.py` |
+| `tests/test_pptx_amended.py` | Numbered-list nesting, inherited placeholders, empty tables, wrapped shapes, the trace of a failed re-derivation, the `reader` key and hostile picture readings placed inert (SPEC-016 AC-1, AC-2, AC-14, AC-15) | pytest | markdown-it |
+| `src/memory_os/converters/pptx.py`, `src/memory_os/converters/pptx_package.py`, `src/memory_os/pptx_reader.py` | Read a PPTX deck from its XML into one Markdown part per slide: the guarded package, the walker, charts and SmartArt read once per part under cost bounds, the note, spans and re-derivation; the reader verifies the bytes, reads pictures through the shared picture input and traces each step (SPEC-016) | Python library | `markdown_escape.py`, `reader.py` |
+| `scenarios/read_host_pptx.py`, `scenarios/pptx_fixtures.py` | Drive the reader on a deck (with `--reverify` to re-derive a saved result); write the invented decks, hostile packages and bounded-chart builders of the PPTX tests | Python script | SPEC-016 |
 | `tests/test_markdown_escape.py` | Pin `markdown_escape.py` to an independent reference | pytest | `markdown_escape_reference.py` |
 | `tests/markdown_escape_reference.py` | The independent reference of the characters Markdown reads as syntax | Imported by `test_markdown_escape.py` | Python standard library |
 

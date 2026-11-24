@@ -44,7 +44,7 @@ def test_text_follows_the_shape_tree_and_tables_and_charts_match(tmp_path, deck)
     body = split_note(run(tmp_path, deck)[0].markdown)[1]
     assert "- Piers\n  - North pier\n  - South pier\n- Boats\n\nClosing remark" in body  # bullets from the master
     assert "Status: green\n\nNext review in May" in body and "- Status" not in body
-    assert "3. First step\n4. Second step\n  - a detail\n5. Third step" in body
+    assert "3. First step\n4. Second step\n   - a detail\n5. Third step" in body
     assert "| Gull |  | a\\|b |" in body and "| Heron second | 4 | back\\\\slash |" in body
     assert "| North pier | 14 | 22 |  | 31 |" in body
     assert "| Series | 2025 / Наурыз | 2025 / Сәуір | 2026 / Мамыр | 2026 / Маусым |" in body
@@ -207,7 +207,7 @@ def test_a_text_box_keeps_line_breaks_and_lists_indent_by_level(tmp_path):
                                            fixtures.paragraph("b\nc", 2, fixtures.BU_CHAR)]))
     deck.slide(shapes, layout=False)
     body = split_note(run(tmp_path, deck.build())[0].markdown)[1]
-    assert "line\nnext" in body and "- a\n    - b\n      c" in body
+    assert "line\nnext" in body and "- a\n  - b\n    c" in body
 
 
 def test_the_bullet_is_resolved_paragraph_then_shape_then_placeholder_then_defaults(tmp_path):
@@ -238,7 +238,7 @@ def test_automatic_numbering_counts_per_level_and_restarts():
     from memory_os.converters.pptx import block_text
     rich = [(0, "a", 3), (0, "b", 3), (1, "deeper", "char"), (0, "c", 3), (0, "plain", None),
             (0, "d", 7), (1, "x", 1), (1, "y", 1), (0, "e", 7)]
-    assert block_text(rich) == "3. a\n4. b\n  - deeper\n5. c\n\nplain\n\n7. d\n  1. x\n  2. y\n8. e"
+    assert block_text(rich) == "3. a\n4. b\n   - deeper\n5. c\n\nplain\n\n7. d\n   1. x\n   2. y\n8. e"
 
 
 def test_bar_charts_are_named_by_their_direction(tmp_path):

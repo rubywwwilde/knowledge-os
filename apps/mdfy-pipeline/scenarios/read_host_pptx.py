@@ -32,6 +32,8 @@ def main() -> int:
                 saved = json.load(handle)
         except (OSError, ValueError):
             saved = {}
+        if not isinstance(saved, dict):
+            saved = {}  # not an object: a re-derivation that finds no provenance
     result = read_host_pptx(arguments.absolute_path, arguments.sha256, saved=saved)
     print(json.dumps(asdict(result), ensure_ascii=False))
     return int(result.reason is not None)

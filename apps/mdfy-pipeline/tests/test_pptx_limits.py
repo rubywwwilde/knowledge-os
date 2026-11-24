@@ -15,7 +15,7 @@ data = f.big_text_deck({unit!r}, {characters})
 open({path!r}, "wb").write(data)
 result = read_host_pptx({path!r}, hashlib.sha256(data).hexdigest(), roles=ModelRoles())
 peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-print(result.reason, peak // (1 if sys.platform == "darwin" else 1024))
+print(result.reason, peak * (1 if sys.platform == "darwin" else 1024))  # bytes: KiB on Linux
 """
 
 
@@ -29,7 +29,7 @@ def test_a_native_text_run_at_the_limit_stays_within_400_mib(tmp_path, unit, cha
     done = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True, timeout=120)
     outcome, peak = done.stdout.split()
     assert outcome == reason, done.stderr[-500:]
-    assert int(peak) < 400 * 1024 * 1024
+    assert 16 * 1024 * 1024 < int(peak) < 400 * 1024 * 1024
 
 
 @pytest.mark.parametrize("characters,reason", [(1_999_000, "None"), (2_001_000, "pptx_limit")])
@@ -42,4 +42,4 @@ def test_the_native_character_limit_counts_source_characters(tmp_path, character
     done = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True, timeout=120)
     outcome, peak = done.stdout.split()
     assert outcome == reason, done.stderr[-500:]
-    assert int(peak) < 400 * 1024 * 1024
+    assert 16 * 1024 * 1024 < int(peak) < 400 * 1024 * 1024
