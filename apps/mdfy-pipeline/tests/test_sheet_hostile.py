@@ -79,10 +79,10 @@ def test_a_macro_part_is_never_inflated_and_a_macro_sheet_never_parsed(tmp_path)
 
 
 def test_long_texts_are_cut_and_their_remainders_are_kept(tmp_path, monkeypatch):
-    def forbidden(root, number):
-        raise AssertionError("chart_block must not be called for a chart over its text limit")
+    def forbidden(root, remaining):
+        raise AssertionError("read_chart_part must not be called for a chart over its text limit")
 
-    monkeypatch.setattr(pptx, "chart_block", forbidden)
+    monkeypatch.setattr(pptx, "read_chart_part", forbidden)
     result, events, _ = convert(tmp_path, fixtures.long_text_workbook(), "xlsx", roles=ModelRoles())
     assert result.outcome == "done", result.reason
     assert result.summary["texts_cut"] == 4  # shared, inline, text box, alt text

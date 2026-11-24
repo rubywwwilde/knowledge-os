@@ -8,7 +8,7 @@ from pptx_support import Loopback, answers_by_picture, normalized_table
 from pptx_fixtures import docx_bytes
 
 from memory_os.model_roles import ModelRoles, Role
-from sheet_support import convert, failure, sample
+from sheet_support import convert, failure, functions, sample
 
 FORBIDDEN = ("Мониторинг", "Қазақстан", "example.test", "HIDDENSENTINEL", "VERYSENTINEL", "Merged top", "Gauge shows",
              "Tide gauge", "/var/", "/tmp/", "file.xlsx", "file.csv", "page-model", "Айгүл", "SECRETCOMMENT")
@@ -72,7 +72,10 @@ def check(kind, runs):
             keys = set(event.facts) - {"operation_id", "sha256", "reader"}
             assert required <= keys <= required | optional, (key, keys)
             assert {"operation_id", "sha256", "reader"} <= set(event.facts)
-            assert event.function in (f"read_host_{kind}", f"reverify_{kind}")
+            if functions[key] == "read_picture":   # the shared emitter's own lines name it, not the reader
+                assert event.function == "read_picture"
+            else:
+                assert event.function in (f"read_host_{kind}", f"reverify_{kind}")
             used.add(key)
         assert {e.facts["operation_id"] for e in events} == {result.operation_id}
         assert events[0].block == "STARTED" and events[-1].block == "FINISHED"

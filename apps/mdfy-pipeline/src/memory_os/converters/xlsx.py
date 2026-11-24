@@ -64,6 +64,7 @@ MAX_HYPERLINKS = 100_000
 MAX_PICTURES = 10_000
 MAX_DRAWING_OBJECTS = 20_000
 MAX_CHARTS = 1000
+MAX_CHART_BLOCK = 60_000
 MAX_GROUP_DEPTH = 16
 MAX_FILL_CELLS = 2000
 MAX_NUMFMTS = 4096
@@ -1541,8 +1542,9 @@ def _chart(book: Book, part: str, number: int) -> str | None:
                 return None
     if total > 50_000:
         return None
-    block = pptx.chart_block(root, number)
-    if block is None or len(block) > 60_000 or any(len(line) > 2000 for line in block.split("\n")):
+    read = pptx.read_chart_part(root, MAX_CHART_BLOCK)
+    block = read.block(number) if read is not None else None
+    if block is None or len(block) > MAX_CHART_BLOCK or any(len(line) > 2000 for line in block.split("\n")):
         return None
     if filled:
         book.ctx.counts["charts_from_cells"] += 1

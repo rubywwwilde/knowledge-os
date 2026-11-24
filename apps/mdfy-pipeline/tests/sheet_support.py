@@ -57,9 +57,13 @@ def failure(events):
     return next((e for e in events if e.block == "FAILED"), None)
 
 
+functions: dict = {}
+
+
 def sample(kind):
-    """Parse a trace sample into {(importance, function-free block): (required, optional)}."""
+    """Parse a trace sample into {(importance, block): (required, optional)}; `functions` names each one's function."""
     table = {}
+    functions.clear()
     for line in (SAMPLES / f"{kind}.txt").read_text().splitlines():
         if not line.startswith("[IMP:"):
             continue
@@ -67,6 +71,7 @@ def sample(kind):
         required, optional = set(), set()
         for token in found.group(4).split():
             (optional if token.startswith("?") else required).add(token.lstrip("?").rstrip("="))
+        functions[(int(found.group(1)), found.group(3))] = found.group(2)
         table[(int(found.group(1)), found.group(3))] = (required, optional)
     return table
 
