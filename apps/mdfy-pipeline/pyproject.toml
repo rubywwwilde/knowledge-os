@@ -10,6 +10,7 @@ dependencies = [
     "numpy==2.5.4",
     "pywhispercpp==1.5.1",
     "webrtcvad-wheels==2.0.14.post1",
+    "mammoth==1.13.0",
     "Pillow==13.0.0",
     "pillow-heif==1.8.1",
 ]
