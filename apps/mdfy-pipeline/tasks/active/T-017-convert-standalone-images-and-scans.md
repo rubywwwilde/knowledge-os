@@ -46,6 +46,14 @@ Amendment for picture kinds ([Q-024](../../OWNER.md), [DEC-018](../../docs/decis
 Amendment: model text is placed inert (one shared escaping, `markdown_escape.py`).
 
 - [x] AC-21
+- [ ] AC-22 (added 2026-11-24 by the review before integration)
+- [ ] AC-23 (added 2026-11-24 by the review before integration)
+- [ ] AC-24 (added 2026-11-24 by the review before integration)
+- [ ] AC-25 (added 2026-11-24 by the review before integration)
+- [ ] AC-26 (added 2026-11-24 by the review before integration)
+- [ ] AC-27 (added 2026-11-24 by the review before integration)
+- [ ] AC-28 (added 2026-11-24 by the review before integration)
+- [ ] AC-29 (added 2026-11-24 by the review before integration)
 
 Stage B, after the SPEC-013 slices land:
 
