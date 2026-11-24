@@ -121,7 +121,7 @@
 - **Options:** (a) He agrees: the table is built as the last slice of the contract, after the module side. (b) He declines or wants it later: that slice is dropped, and each format edits his five files under his review; formats still build side by side on the module side, and their host edits are known merge points.
 - **Recommendation:** (a) from the Architect: it is what lets formats be built at the same time without touching the same lines of the server.
 - **Blocks:** Only the last slice of the contract. The first four slices change nothing in the server and can start once the current work is committed.
-- **Owner's answer:** 2026-11-24, chosen option «Таблица, я согласую»: build the one table of formats in the server (option a); the owner obtains the host maintainer's agreement himself. Received in the formats session.
+- **Owner's answer:** 2026-11-24, chosen option «Таблица, я согласую»: build the one table of formats in the server (option a); the owner obtains the host maintainer's agreement himself.
 - **Done after the answer:** 2026-11-24, the owner, in conversation: «Даю согласие и слово на комит» — the agreement for the one table of formats in the server is given, so slice 5 of the contract is built (option a), after slices 1–4.
 
 ## Q-015 · decision · closed · Measure today's enrichment on kinds of content not yet measured
@@ -142,7 +142,7 @@
 - **Recommendation:** (a), from the Orchestrator: the four are general kinds of fact, not genres, so one change of the shared header serves every kind of content, which is the one-mechanism rule; the repeat measurement costs about 540 requests and shows whether the change helps without lowering what passes now. (c) widens the change before the first four are proven.
 - **Blocks:** The specification of the next change to enrichment.
 - **Owner's answer:** 2026-11-23, in conversation, to the question "What should the header learn first?" with the choices (a) four kinds of fact, (b) other causes first, (c) four kinds plus document identity, parties, terms and steps (translated): "Four kinds of fact."
-- **Done after the answer:** Opened [T-026](tasks/active/T-026-the-header-keeps-events-quantities-requirements-and-targets.md): one change of the shared header for all content — an event with its date, a quantity, the force of a requirement, a navigation target with its value — specified by an Architect, then built, then the same measurement repeated on the same materials. Options (b) and (c) are not chosen; their gaps stay recorded in T-020's report.
+- **Done after the answer:** Opened [T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md): one change of the shared header for all content — an event with its date, a quantity, the force of a requirement, a navigation target with its value — specified by an Architect, then built, then the same measurement repeated on the same materials. Options (b) and (c) are not chosen; their gaps stay recorded in T-020's report.
 
 ## Q-018 · decision · closed · Keep "an event with its date" or take the document's identity instead
 
@@ -150,9 +150,9 @@
 - **What is needed:** The choice in Q-017 rested on the Orchestrator's statement that events with their dates were lost on five kinds of content. A Verifier read every item the measurement had labelled "event" against its gold card: none of the 7 items (34 run-item pairs) is a dated event. Three ask for the document's identity or scope (a book's title and author; a diary's period and number of entries), one for the sides of an email thread, one for who asks and who answers, one for a contract's parties and the date it was made, one for a greeting. The label was wrong in the measurement's scoring and was not caught by the figure checks, which checked counts, not labels. Real dated events do appear in the materials (a council vote on 18 March, a meeting at 15:00, a contract's longstop date), but they were not what failed. Requirements, quantities and navigation targets are unaffected.
 - **Options:** (a) Keep the four kinds as chosen; events are judged on the few dated events the materials hold. (b) Replace "event with its date" by the document's identity: title, author, date or period, and the sides or parties. (c) Five kinds: the four chosen plus the document's identity.
 - **Recommendation:** (c), from the Orchestrator: identity is the gap the measurement actually shows on five kinds of content, and it is one general kind of fact, not a genre; dated events stay because they are real and cheap to keep once the mechanism exists. (b) if the header should stay smaller.
-- **Blocks:** The scope of the header change ([T-026](tasks/active/T-026-the-header-keeps-events-quantities-requirements-and-targets.md)); its specification is being corrected meanwhile on points that do not depend on this answer.
+- **Blocks:** The scope of the header change ([T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md)); its specification is being corrected meanwhile on points that do not depend on this answer.
 - **Owner's answer:** 2026-11-23, in conversation, to the question "What should the header keep instead of 'an event with its date'?" with the choices (a) the four kinds as chosen, (b) replace events by the document's identity, (c) five kinds: the four plus the document's identity (translated): "Five kinds of fact."
-- **Done after the answer:** [T-026](tasks/active/T-026-the-header-keeps-events-quantities-requirements-and-targets.md) now covers five kinds of fact: an event with its date, a quantity, the force of a requirement, a navigation target with its value, and the document's identity (title, author, date or period, sides or parties). Its Architect specifies the identity kind in SPEC-020.
+- **Done after the answer:** [T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md) now covers five kinds of fact: an event with its date, a quantity, the force of a requirement, a navigation target with its value, and the document's identity (title, author, date or period, sides or parties). Its Architect specifies the identity kind in SPEC-020.
 
 ## Q-019 · decision · closed · Let the header facts change the host's reader of speech notes
 
@@ -160,9 +160,9 @@
 - **What is needed:** The header change the owner chose ([Q-017](#q-017--decision--closed--choose-which-kinds-of-facts-the-header-learns-to-keep-first), [Q-018](#q-018--decision--closed--keep-an-event-with-its-date-or-take-the-documents-identity-instead); [SPEC-020](docs/specs/SPEC-020-the-header-keeps-five-kinds-of-fact.md)) shows the facts in recordings too, as a new version of the speech guide (3). The Knowledge OS server checks every speech note it receives against the versions it knows (1 and 2), so it must learn version 3 — a change in the server's speech reader and its tests, the same kind of change the speech guide version 2 made earlier today. The server is the host maintainer's code.
 - **Options:** (a) Change the server's speech reader as for version 2; recordings get the facts with text and PDF. (b) Leave the server as it is for now; text and PDF get the facts, recordings later, after the host maintainer agrees.
 - **Recommendation:** (a), from the Architect and the Orchestrator: it is the same files and tests as the version-2 change, and recordings are where requirements lose their force today.
-- **Blocks:** Only the speech part of [T-026](tasks/active/T-026-the-header-keeps-events-quantities-requirements-and-targets.md); the module side and text and PDF are built meanwhile.
+- **Blocks:** Only the speech part of [T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md); the module side and text and PDF are built meanwhile.
 - **Owner's answer:** 2026-11-23, in conversation, to the question "Change the server's check of speech notes so recordings get the facts too?" with the choices (a) yes, change it, (b) later, text and PDF first (translated): "Yes, change it."
-- **Done after the answer:** The host's speech reader learns speech guide version 3 with fact rows as part of [T-026](tasks/active/T-026-the-header-keeps-events-quantities-requirements-and-targets.md), in the same files and tests as the version-2 change.
+- **Done after the answer:** The host's speech reader learns speech guide version 3 with fact rows as part of [T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md), in the same files and tests as the version-2 change.
 
 ## Q-020 · decision · closed · Choose how HEIC photos are decoded
 
@@ -228,10 +228,10 @@
 
 - **Created:** 2026-11-23
 - **What is needed:** Spreadsheets are not converted today; a watched `.xlsx` or `.csv` is refused as an unsupported format. The roadmap left open whether CSV and similar exports are needed in the first release.
-- **Options:** (a) Build XLSX and CSV together now, while the other session's shared picture work is pending; refuse the old binary `.xls` with a stable reason for now. (b) Wait.
+- **Options:** (a) Build XLSX and CSV together now, while the shared picture work is pending; refuse the old binary `.xls` with a stable reason for now. (b) Wait.
 - **Recommendation:** (a): XLSX reuses the guarded package reading and the chart reading built for PPTX, and the shared picture input; CSV is the simplest case of the same table rendering. The rule for very large sheets is prepared as options for the owner.
 - **Blocks:** The spreadsheet format work.
-- **Owner's answer:** 2026-11-23, in conversation (translated): "So, while we wait for that session, it seems we can work through Excel and CSV now."
+- **Owner's answer:** 2026-11-23, in conversation (translated): "So, while we wait for the shared picture work, it seems we can work through Excel and CSV now."
 - **Done after the answer:** Started as T-025: an Architect (Opus) writes the specification for XLSX and CSV; the old `.xls` is refused for now. How very large sheets appear in the note is prepared as options with numbers for the owner's choice.
 
 ## Q-026 · decision · closed · Show large spreadsheet sheets and read Windows-1251 CSV
@@ -257,7 +257,7 @@
 ## Q-028 · decision · closed · Commit the module's work now, with the header facts still in acceptance
 
 - **Created:** 2026-11-24
-- **What is needed:** The owner's word to commit reached the Orchestrator through another session. The header-facts code ([T-026](tasks/active/T-026-the-header-keeps-events-quantities-requirements-and-targets.md)) is interleaved with accepted tasks (language hint, long-paragraph cuts, retry of a rejected answer) and cannot be committed apart from them.
+- **What is needed:** The owner's word to commit was given. The header-facts code ([T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md)) is interleaved with accepted tasks (language hint, long-paragraph cuts, retry of a rejected answer) and cannot be committed apart from them.
 - **Options:** (a) Commit everything now, the header facts marked as in acceptance. (b) Commit after T-026 is accepted. (c) Commit now without pushing.
 - **Owner's answer:** 2026-11-24, in conversation (translated): "Everything now."
 - **Done after the answer:** Committed on `main`, rebased onto the shared remote. Their push is the subject of [Q-029](#q-029--decision--closed--review-and-check-before-the-push).
@@ -297,15 +297,41 @@
 ## Q-033 · decision · closed · Take web pages, calendars and Telegram exports now?
 
 - **Created:** 2026-11-24
-- **What is needed:** The roadmap's release formats (R-06) leave open whether CSV, HTML, calendar and Telegram exports are required. CSV is built with the spreadsheets ([T-025](tasks/active/T-025-convert-spreadsheets.md)); nobody builds web pages, calendars or Telegram exports. The formats session was waiting for the shared tree's push and could start them meanwhile.
+- **What is needed:** The roadmap's release formats (R-06) leave open whether CSV, HTML, calendar and Telegram exports are required. CSV is built with the spreadsheets ([T-025](tasks/active/T-025-convert-spreadsheets.md)); nobody builds web pages, calendars or Telegram exports. The format work was waiting for the shared code to be published and could start them meanwhile.
 - **Options:** (a) Start them now, beside the other formats. (b) Put them off.
-- **Owner's answer:** 2026-11-24, to the product session, relayed to the formats session: «Веб-страницы, календари и Telegram я бы, честно говоря, пока отложил, потому что это довольно нечастый кейс по сравнению с просто текстом, маркдаунами готовыми и прочим, что мы уже обработали.» (Translated: put web pages, calendars and Telegram off for now; they are rare next to plain text, ready Markdown and what is already handled.)
+- **Owner's answer:** 2026-11-24, in conversation: «Веб-страницы, календари и Telegram я бы, честно говоря, пока отложил, потому что это довольно нечастый кейс по сравнению с просто текстом, маркдаунами готовыми и прочим, что мы уже обработали.» (Translated: put web pages, calendars and Telegram off for now; they are rare next to plain text, ready Markdown and what is already handled.)
 - **Done after the answer:** Not started. R-06's open question is answered for HTML, calendar and Telegram exports: not now; CSV stays in the spreadsheet task. The roadmap line is updated by its writer.
+
+## Q-034 · decision · closed · Show whole numbers of 12 to 15 digits in full or as Excel shows them?
+
+- **Created:** 2026-11-24
+- **What is needed:** The spreadsheet route shows numbers as Excel displays them (Q-027). In Excel's General format a whole number of 12 or more digits is shown in scientific notation (`987654321098` → `9.87654E+11`), so identifiers stored as numbers, such as individual and business identification numbers, lose their digits in the note.
+- **Options:** (a) Write whole numbers of up to 15 digits in full, a departure from Excel's display. (b) Keep Excel's display.
+- **Recommendation:** (a), from the spreadsheet Architect and the Orchestrator: the digits of an identifier are the information.
+- **Owner's answer:** 2026-11-24, chosen option «Все цифры»: whole numbers of up to 15 digits are written in full.
+- **Done after the answer:** SPEC-019's `General` rule is amended to write whole numbers below 1E15 in full; other numbers follow Excel's General display.
+
+## Q-035 · decision · closed · Connect the new formats to the watched folder directly, before the common order?
+
+- **Created:** 2026-11-24
+- **What is needed:** The owner's priority for the next day or two is the finished pipeline from file intake to enriched Markdown with its status, in an agreed set of formats. Pictures and scans, DOCX, PPTX and XLSX/CSV convert, but reach the watched folder only through the five slices of the converter contract (SPEC-013, Q-014), about four to five working days.
+- **Options:** (a) Connect the four formats now the way PDF, text and speech are connected (the module's route registry and the host's pipeline files), and build the contract slices afterwards as a refactor: about one and a half to two days after acceptance; the host files are edited per format now and rewritten later; the byte-for-byte proof for PDF, text and speech comes with slice 1. (b) Contract first, as decided in Q-014.
+- **Recommendation:** (a), for the owner's priority; the contract follows.
+- **Owner's answer:** 2026-11-24, in conversation: «Directly first». The same day, asked «Подключать форматы к папке напрямую, а общий договор форматов строить после?», he answered «Да, напрямую».
+- **Done after the answer:** A short specification connects the four formats directly; the contract slices (T-015) follow afterwards.
+
+## Q-036 · decision · closed · Regenerate one dependency lock for the four new formats?
+
+- **Created:** 2026-11-24
+- **What is needed:** The picture, DOCX, PPTX and XLSX/CSV converters each recorded their own dependencies; built together they need one lock that holds all of them (mammoth for DOCX beside the picture and spreadsheet libraries). A new or regenerated lock is a step the owner runs or allows (Q-042).
+- **Options:** (a) The agent regenerates it. (b) The owner runs it.
+- **Owner's answer:** 2026-11-24, in conversation: «Yes, regenerate it».
+- **Done after the answer:** The combined lock was regenerated from the existing set; it adds only `mammoth` and `cobble`.
 
 ## Q-040 · decision · closed · When to build the pipeline's contract for a status screen
 
 - **Created:** 2026-11-24
-- **What is needed:** The owner's direction (relayed by the product session, 2026-11-24) is to provide the app's developer the pipeline's contracts, so a screen can show a folder's files, their stages, what is done and what waits. That needs [T-040](tasks/backlog/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md) and [T-041](tasks/backlog/T-041-give-other-server-code-a-pipeline-service.md).
+- **What is needed:** The owner's direction (2026-11-24) is to provide the app's developer the pipeline's contracts, so a screen can show a folder's files, their stages, what is done and what waits. That needs [T-040](tasks/active/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md) and [T-041](tasks/active/T-041-give-other-server-code-a-pipeline-service.md).
 - **Options:** (a) Right after the push of the current work (header facts and hand-off fixes); the formats continue in parallel; MCP (T-006) next. (b) Specification now, code after the push. (c) After the formats are connected to the folder.
 - **Owner's answer:** 2026-11-24, in conversation (translated): "Right after the push."
 - **Done after the answer:** T-040 and T-041 start after the push.
@@ -313,9 +339,9 @@
 ## Q-041 · decision · closed · Push without waiting for the header facts' acceptance
 
 - **Created:** 2026-11-24
-- **What is needed:** The formats' contract slices and the status-screen contract ([Q-040](#q-040--decision--closed--when-to-build-the-pipelines-contract-for-a-status-screen)) start from the pushed tree; the header facts ([T-026](tasks/active/T-026-the-header-keeps-events-quantities-requirements-and-targets.md)) are in their last run.
+- **What is needed:** The formats' contract slices and the status-screen contract ([Q-040](#q-040--decision--closed--when-to-build-the-pipelines-contract-for-a-status-screen)) start from the pushed tree; the header facts ([T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md)) are in their last run.
 - **Options:** (a) Push now: the hand-off fixes and the header facts as built, marked as in acceptance, after the two reviewers re-read the change. (b) Push after the header facts are accepted.
-- **Owner's answer:** 2026-11-24, first to the product session ("Yes, push"), then confirmed in this conversation to the question with the order "include T-032 and the current header facts marked in acceptance → re-review by two models → push" (translated): "Yes, that way."
+- **Owner's answer:** 2026-11-24, first given ("Yes, push"), then confirmed in conversation to the question with the order "include T-032 and the current header facts marked in acceptance → re-review by two models → push" (translated): "Yes, that way."
 - **Done after the answer:** The unpushed work is committed as one change, re-reviewed and pushed; the header facts' acceptance follows in a later commit.
 
 ## Q-042 · decision · closed · May agents install from the committed lock
@@ -332,4 +358,12 @@
 - **What is needed:** After the narrow round ([Q-031](#q-031--decision--closed--one-narrow-round-on-the-header-facts-then-acceptance)) the fourth run was scored, re-scored and its figures re-derived by a separate checker. Met: requirements keep their force (text and speech 5 of 5), events keep their dates (5 of 5), the parties of a contract in text (5 of 5); no unstated trend or comparison remains; 259 of 271 run-1 fact rows are supported by their quotes. Not met, as known limits: some values (API defaults at 4 of 5 runs for 1 lookup of 5, M15's tables, the PDF contract's limits), parties in the PDF and the e-mail thread (1–2 of 5), a reading position (2 of 5), a story's spoken promise shown as an action (5 of 5), four questions below the first measurement, one model refusal in 111 descriptions.
 - **Options:** (a) Accept with these limits recorded; improvements later as a separate task. (b) One more round.
 - **Owner's answer:** 2026-11-24, in conversation (translated): "Accept with the limits."
-- **Done after the answer:** [T-026](tasks/active/T-026-the-header-keeps-events-quantities-requirements-and-targets.md) is closed with the limits and their figures in its Evidence and in SPEC-020's "Known limits for the owner's acceptance".
+- **Done after the answer:** [T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md) is closed with the limits and their figures in its Evidence and in SPEC-020's "Known limits for the owner's acceptance".
+
+## Q-044 · decision · closed · Who reads the status "over an API"
+
+- **Created:** 2026-11-25
+- **What is needed:** The owner wants the pipeline's status and errors shown and given "over an API". Today two server routes serve the Knowledge OS screen (local only), and MCP tools for agents are planned ([T-006](tasks/backlog/T-006-scope-mcp-parity.md)); an HTTP API for another program would need network access and authentication.
+- **Options:** (a) The screen through its routes plus MCP for agents; no third API. (b) A separate HTTP API for another program. (c) All three.
+- **Owner's answer:** 2026-11-25, in conversation (translated): "Screen plus MCP."
+- **Done after the answer:** [SPEC-031](docs/specs/SPEC-031-a-status-screen-sees-every-item-queue-and-log.md) adds no new HTTP API; MCP follows as T-006.

@@ -254,7 +254,7 @@ PDF mixed pages keep their own rule; `pdf_text.py` is not changed. When SPEC-013
 The shared picture reading now receives a **language code** computed by code, never free text and never a model call. Where the code is computed and how it reaches the request follow the provisional ruling of SPEC-013's Architect (under reading, 2026-11-23):
 - A shared, code-only `language_hint(text) -> str | None` in a new `memory_os/language.py` returns a code from a fixed list (drafted: `ru`, `kk`, `en`) or nothing.
 - Each `read(ordinal, png, mixed, *, language=None)` call of the reader that `page_reader(digest)` returns, and the shared picture reading, pass the code on. The factory takes no code, so one session keeps one 16-call budget while its transcription and description take different codes. With a code, one fixed sentence is appended to the prompt; without one, the request is byte-identical to today.
-- This lands as a small task of the session that owns `model_roles.py`, before SPEC-013 slice 1, and fixes PDF's wordless figures too.
+- This lands as a small task on `model_roles.py` (T-022), before SPEC-013 slice 1, and fixes PDF's wordless figures too.
 - No prompt copy is made in `visual_input.py`.
 
 The function, its list and its rule belong to that task. The architect of this specification handed it this measured proposal for the rule:

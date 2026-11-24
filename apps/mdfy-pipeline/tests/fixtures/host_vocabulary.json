@@ -381,17 +381,33 @@
   "visual_unread"
  ],
  "trace_only_reasons": [
+  "answer_truncated",
   "bind_failed",
   "described",
+  "fact_shape",
+  "fragment_count",
+  "fragment_fields",
   "instance_in_use",
   "invalid_digest",
   "invalid_fault_config",
   "invalid_instance",
+  "invalid_page_answer",
   "invalid_path",
   "invalid_token",
   "lock_failed",
+  "model_abstained",
+  "model_error",
+  "model_output_limit",
+  "native_text_repeated",
   "none",
+  "not_converted",
+  "not_described",
+  "page_call_limit",
+  "png_limit",
+  "render_bounds",
+  "render_failed",
   "unsupported_source",
   "work_aborted"
- ]
+ ],
+ "comment_trace_only_reasons": "Reasons that appear in trace lines or as a status word of a snapshot, never as a failure reason the host must accept: startup refusals, page-level and discovery-rejection reasons (Rejection codes), and the describe-stage words not_described and not_converted (door.py _note: the service replies with them while a stage has not run; the host reads them as status in checkedSnapshot, not through serviceReason, so the host test keeps them out of the accepted set)."
 }

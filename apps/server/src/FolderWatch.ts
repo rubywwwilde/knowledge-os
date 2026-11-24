@@ -55,11 +55,45 @@ import { WatchedFolders } from "./WatchedFolders.ts"
 
 export const mediaSuffix = /\.(?:ogg|oga|opus|wav|mp3|m4a|aac|flac|mp4|m4v|mov|mkv|webm)$/
 
+// The hand-off predicate (SPEC-030): which placements the pipeline is offered by their names. The folder watch, the
+// reconciliation and the view of the pipeline all ask it, so the three agree. A name that is neither a text nor a
+// recording is offered only if the bytes start like a PDF, which the dispatcher reads (`hasPdfPrefix`). The rules are an
+// value so that a test can hand its own rules to the three callers.
+export interface HandOffRules {
+  readonly text: ReadonlyArray<string>
+  readonly media: RegExp
+}
+export const handOffRules: HandOffRules = { text: [".txt", ".md"], media: mediaSuffix }
+
+export const placementOf = (path: string, rules: HandOffRules = handOffRules) => {
+  const lower = path.toLowerCase()
+  return {
+    textCandidate: rules.text.some((suffix) => lower.endsWith(suffix)),
+    mediaCandidate: rules.media.test(lower)
+  }
+}
+
+/** The hand-off of one version of a file, as the pipeline is asked to take it. */
+export const registrationFor = (
+  fileId: string, run: string, contentId: string, path: string, rules: HandOffRules = handOffRules
+): Registration => ({ fileId, run, contentId, ...placementOf(path, rules) })
+
 // The normal server installs a pipeline sink. Isolated watches can run without a worker.
 export const PipelineHandoff = Context.Reference<(registration: Registration) => Effect.Effect<void>>(
   "knowledge-os/server/PipelineHandoff",
   { defaultValue: () => () => Effect.void }
 )
+
+// How many passes have started their step of Lake changes and hand-offs, and how many have ended it (also by failing or
+// being interrupted): process-wide, in memory, written by the folder watch and read by the pipeline's view.
+export interface PassCountersState {
+  passesStarted: number
+  passesHandedOff: number
+}
+// The default counts nothing anyone reads; the server's composition (`Pipeline.layer`) provides the instance the view reads.
+export const PassCounters = Context.Reference<PassCountersState>("knowledge-os/server/PassCounters", {
+  defaultValue: () => ({ passesStarted: 0, passesHandedOff: 0 })
+})
 
 // What one pass found and did.
 export interface PassResult {
@@ -215,31 +249,37 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
   const pathOf = new Map(files.map((file) => [file.id, file.path]))
   const done = { Record: 0, NewPlacement: 0, NewVersion: 0, MarkGone: 0 }
   const changes = Reconcile.plan(files, entries, hidden)
-  for (const next of changes) {
-    yield* change(folderId, next).pipe(
-      Effect.provideService(Caller, caller),
-      Effect.matchEffect({
-        onSuccess: (outcome) => {
-          done[next._tag] += 1
-          if (next._tag === "NewPlacement") pathOf.set(next.id, next.path)
-          if (!outcome?.versionStarted || !("version" in next)) return Effect.void
-          const path = (next._tag === "Record" ? next.path : pathOf.get(next.id))?.toLowerCase() ?? ""
-          return handoff({
-            fileId: outcome.object.id,
-            run: caller.run,
-            contentId: next.version.contentId,
-            textCandidate: path.endsWith(".txt") || path.endsWith(".md"),
-            mediaCandidate: mediaSuffix.test(path)
+  // The step of a pass in which its Lake changes are made and each started version is handed to the pipeline. The
+  // view of the pipeline reads these two counters (SPEC-030): while a pass has started and not handed off, a version it
+  // committed may not have reached the pipeline's intake yet. The second counter rises however the step ends.
+  const counters = yield* PassCounters
+  // Raising the first counter and registering the release that raises the second are one uninterruptible step, so the
+  // first is never raised without the second.
+  yield* Effect.acquireUseRelease(
+    Effect.sync(() => { counters.passesStarted += 1 }),
+    () => Effect.gen(function*() {
+    for (const next of changes) {
+      yield* change(folderId, next).pipe(
+        Effect.provideService(Caller, caller),
+        Effect.matchEffect({
+          onSuccess: (outcome) => {
+            done[next._tag] += 1
+            if (next._tag === "NewPlacement") pathOf.set(next.id, next.path)
+            if (!outcome?.versionStarted || !("version" in next)) return Effect.void
+            const path = next._tag === "Record" ? next.path : pathOf.get(next.id) ?? ""
+            return handoff(registrationFor(outcome.object.id, caller.run, next.version.contentId, path))
+          },
+          // An operation refused, for example a name it doesn't take. The file is listed, not skipped.
+          onFailure: (refusal) => Effect.sync(() => {
+            const path = "path" in next ? next.path : pathOf.get(next.id) ?? next.id
+            notRead.push({ path, reason: refusal.message, directory: false })
           })
-        },
-        // An operation refused, for example a name it doesn't take. The file is listed, not skipped.
-        onFailure: (refusal) => Effect.sync(() => {
-          const path = "path" in next ? next.path : pathOf.get(next.id) ?? next.id
-          notRead.push({ path, reason: refusal.message, directory: false })
         })
-      })
-    )
-  }
+      )
+    }
+    }),
+    () => Effect.sync(() => { counters.passesHandedOff += 1 })
+  )
 
   // After the changes, so the server never remembers a file the Lake doesn't have: a row is
   // written for a file the Lake now has at its path with the content found there, and removed

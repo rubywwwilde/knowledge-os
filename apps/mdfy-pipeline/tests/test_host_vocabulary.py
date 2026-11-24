@@ -15,8 +15,8 @@ from host_vocabulary import load
 
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "memory_os"
 TRACE_NAMES = {"trace", "_trace", "_trace_guide", "emit", "_emit"}
-REASON_CALLS = {"ModelError": 0, "SourceError": 0, "SourceRefusal": 0, "TextConversionError": 0,
-                "DoorError": 1, "StepResult": 1}
+REASON_CALLS = {"ModelError": 0, "SourceError": 0, "SourceRefusal": 0, "TextConversionError": 0, "PdfReadError": 0,
+                "SectionMapError": 0, "Rejection": 0, "_rejected": 0, "DoorError": 1, "StepResult": 1}
 # Keys that belong to a call's own signature, not to the trace line.
 NOT_FACTS = {"importance", "function", "block", "operation"}
 PAIR = re.compile(r"(?<![\w%])([a-z_][a-z0-9_]*)=%[sdr]")
@@ -52,20 +52,61 @@ def keys_in_source():
     return found
 
 
-def reasons_in_source():
+BUILTINS = {"ValueError", "RuntimeError", "TypeError", "KeyError", "IndexError", "AttributeError", "OSError", "Exception",
+            "AssertionError", "NotImplementedError", "StopIteration", "RecursionError", "UnicodeError", "LookupError"}
+SNAKE = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+")
+
+
+# Strings that look like reasons but are names of fields.
+NOT_REASONS = {"describe_reason"}
+
+
+def reasons_in_source(root=SOURCE):
+    """Every reason the code can state: literals handed to a failure class, to a stage result or a trace's `reason=`,
+    and any snake-case string assigned to a name that says `reason` (a reason passed on through a variable)."""
     found = {}
-    for path in sorted(SOURCE.rglob("*.py")):
-        for node in calls(path):
-            name = name_of(node)
-            if name in REASON_CALLS and len(node.args) > REASON_CALLS[name]:
-                arg = node.args[REASON_CALLS[name]]
-                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                    found.setdefault(arg.value, f"{path.name}:{node.lineno}")
-            if name in TRACE_NAMES and block_literal(node):
-                for keyword in node.keywords:
-                    if keyword.arg == "reason" and isinstance(keyword.value, ast.Constant) \
-                            and isinstance(keyword.value.value, str):
-                        found.setdefault(keyword.value.value, f"{path.name}:{node.lineno}")
+
+    def add(value, path, node):
+        if isinstance(value, str) and SNAKE.fullmatch(value) and value not in NOT_REASONS:
+            found.setdefault(value, f"{path.name}:{node.lineno}")
+
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                name = name_of(node)
+                if name in REASON_CALLS and len(node.args) > REASON_CALLS[name]:
+                    arg = node.args[REASON_CALLS[name]]
+                    if isinstance(arg, ast.Constant):
+                        add(arg.value, path, node)
+                elif name is not None and name not in BUILTINS and name.endswith(("Error", "Refusal", "Failure")) and node.args:
+                    # Any other failure class of the module: its first argument is its stable code.
+                    first = node.args[0]
+                    if isinstance(first, ast.Constant):
+                        add(first.value, path, node)
+                if name in TRACE_NAMES and block_literal(node):
+                    for keyword in node.keywords:
+                        if keyword.arg == "reason" and isinstance(keyword.value, ast.Constant):
+                            add(keyword.value.value, path, node)
+            # A (status, "code") pair, as `refusal = (409, "epoch_not_final")` or a returned refusal.
+            if isinstance(node, ast.Tuple) and len(node.elts) == 2 and isinstance(node.elts[0], ast.Constant) \
+                    and type(node.elts[0].value) is int and node.elts[0].value >= 100 and isinstance(node.elts[1], ast.Constant):
+                add(node.elts[1].value, path, node)
+            # A `{"reason": "code"}` value.
+            if isinstance(node, ast.Dict):
+                for key, value in zip(node.keys, node.values):
+                    if isinstance(key, ast.Constant) and key.value == "reason" and isinstance(value, ast.Constant):
+                        add(value.value, path, node)
+            targets = []
+            if isinstance(node, ast.Assign):
+                targets, value = node.targets, node.value
+            elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+                targets, value = [node.target], node.value
+            for target in targets:
+                if isinstance(target, ast.Name) and "reason" in target.id.lower():
+                    for part in ast.walk(value):
+                        if isinstance(part, ast.Constant):
+                            add(part.value, path, part)
     return found
 
 
@@ -95,3 +136,45 @@ def test_the_static_scan_finds_only_listed_reasons():
 @pytest.mark.parametrize("key", ["raw_bytes", "frontmatter_unclosed", "mode", "role", "recipient", "key_sent"])
 def test_keys_added_for_the_host_are_listed(key):
     assert key in load()[0]["keys"]
+
+
+def test_the_scan_sees_a_reason_that_is_passed_on_through_a_variable_or_a_module_failure_class(tmp_path):
+    """The blind spot of the first scan: `PdfReadError("x")`, `visual_reason = "y"` and a reason chosen by a conditional."""
+    (tmp_path / "pages.py").write_text(
+        "class PdfReadError(Exception):\n    pass\n\n"
+        "def read(error, calls):\n"
+        "    if calls:\n        raise PdfReadError('invalid_page_answer')\n"
+        "    visual_reason = 'page_call_limit'\n"
+        "    visual_reason = error.args[0] if error.args else 'model_error'\n"
+        "    stable_reason = None or 'native_text_repeated'\n"
+        "    raise SomethingFailure('model_abstained')\n"
+        "    raise ValueError('not_a_reason_at_all')\n"
+    )
+    found = reasons_in_source(tmp_path)
+    assert {"invalid_page_answer", "page_call_limit", "model_error", "native_text_repeated", "model_abstained"} <= set(found)
+    assert "not_a_reason_at_all" not in found
+
+
+def test_every_reason_the_pdf_code_emits_is_listed():
+    data, _ = load()
+    listed = {*data["reasons"], *data["trace_only_reasons"]}
+    for reason in ("model_abstained", "model_output_limit", "invalid_page_answer", "model_error", "native_text_repeated"):
+        assert reason in listed and reason in reasons_in_source()
+
+
+def test_the_scan_sees_reasons_in_rejections_tuples_and_dicts(tmp_path):
+    (tmp_path / "more.py").write_text(
+        "def a(window):\n"
+        "    raise Rejection('model_timeout_x', 0, 'answer', 'timeout')\n"
+        "def b():\n"
+        "    return _rejected('window_incomplete', 1)\n"
+        "def c():\n"
+        "    refusal = (409, 'epoch_not_final_x')\n"
+        "    return (422, 'step_not_supported_x')\n"
+        "def d():\n"
+        "    return {'reason': 'budget_spent_x', 'ok': False}\n"
+        "pair = (1, 'not_a_status_pair')\n"
+    )
+    found = reasons_in_source(tmp_path)
+    assert {"model_timeout_x", "window_incomplete", "epoch_not_final_x", "step_not_supported_x", "budget_spent_x"} <= set(found)
+    assert "not_a_status_pair" not in found

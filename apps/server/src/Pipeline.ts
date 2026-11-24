@@ -1,18 +1,21 @@
 import * as Queries from "@knowledge-os/lake/queries"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
-import { Config, Effect, FiberSet, Layer } from "effect"
+import { Config, Context, Effect, FiberSet, Layer } from "effect"
 import { randomUUID } from "node:crypto"
 import { channel } from "node:diagnostics_channel"
 import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
-import { mediaSuffix, PipelineHandoff } from "./FolderWatch.ts"
+import { PassCounters, PipelineHandoff, registrationFor, type PassCountersState } from "./FolderWatch.ts"
 import { pipelineTrace, startPipelineProcess } from "./PipelineProcess.ts"
-import { makePipelineQueue, type Registration } from "./PipelineQueue.ts"
+import { hasPdfPrefix, makePipelineQueue, type Registration } from "./PipelineQueue.ts"
+import { PipelineView, type Availability } from "./PipelineView.ts"
+import { makePipelineViewService } from "./PipelineViewLive.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
 
 const driver = channel("knowledge-os.pipeline.driver")
 
-export const layer = Layer.effect(PipelineHandoff, Effect.gen(function*() {
+// One construction gives both services, so they share one queue and one supervisor (SPEC-030).
+export const layer = Layer.effectContext(Effect.gen(function*() {
   const blobs = yield* BlobStore
   const dataDir = yield* DataDir.ensured
   const folders = yield* WatchedFolders
@@ -30,6 +33,8 @@ export const layer = Layer.effect(PipelineHandoff, Effect.gen(function*() {
   // this set, so it ends with the layer's scope and is never a floating promise.
   const fibers = yield* FiberSet.make()
   const runFork = yield* FiberSet.runtime(fibers)<never>()
+  // The same set runs the view's own effects too, so nothing here runs on the default runtime.
+  const runPromise = yield* FiberSet.runtimePromise(fibers)<never>()
 
   // Every current version of every file in the folders the server watches now.
   const currentVersions = Effect.gen(function*() {
@@ -39,19 +44,17 @@ export const layer = Layer.effect(PipelineHandoff, Effect.gen(function*() {
     for (const folder of watched) {
       for (const file of store.run(Queries.filesIn, folder.folderId)) {
         if (file.gone || file.version === null || file.path === null) continue
-        const path = file.path.toLowerCase()
-        found.push({
-          fileId: file.id, run, contentId: file.version.contentId,
-          textCandidate: path.endsWith(".txt") || path.endsWith(".md"),
-          mediaCandidate: mediaSuffix.test(path)
-        })
+        found.push(registrationFor(file.id, run, file.version.contentId, file.path))
       }
     }
     return found
   })
 
+  // The view forgets what it kept for a digest the moment the queue admits it.
+  const forgetting = { forget: (_digest: string) => {} }
   const queue = makePipelineQueue(blobs.pathOf, Boolean(pageModel && pageEndpoint || textModel && textEndpoint), {
-    reconcile: () => reconcileNow()
+    reconcile: () => reconcileNow(),
+    admitted: (digest) => forgetting.forget(digest)
   })
   const reconcileEffect = currentVersions.pipe(
     Effect.flatMap((registrations) => Effect.promise((signal) => queue.reconcile(registrations, signal))),
@@ -69,12 +72,40 @@ export const layer = Layer.effect(PipelineHandoff, Effect.gen(function*() {
     ready: (ready) => {
       queue.ready(ready)
       // The private in-process acceptance harness subscribes before launching main.
-      if (driver.hasSubscribers) driver.publish({ ...ready, again: queue.again, recover: queue.recover, recoverWatch: queue.recoverWatch })
+      if (driver.hasSubscribers) {
+        driver.publish({
+          ...ready, again: queue.again, recover: queue.recover, recoverWatch: queue.recoverWatch,
+          // For the live check only: the same service, as promise-returning functions.
+          view: {
+            availability: () => runPromise(view.service.availability),
+            states: (versions: ReadonlyArray<{ readonly fileId: string; readonly contentId: string }>) => runPromise(view.service.states(versions)),
+            note: (contentId: string) => runPromise(view.service.note(contentId))
+          }
+        })
+      }
       // Every worker start: what the Lake has as current is asked of the service, so nothing a restart dropped is lost.
       reconcileNow()
     },
     exited: queue.exited
   })
+
+  const availability = (): Availability => child.phase()
+
+  // The folder watch writes these and the view reads them: one instance, provided in the context this layer returns.
+  const counters: PassCountersState = { passesStarted: 0, passesHandedOff: 0 }
+  const view = makePipelineViewService({
+    availability,
+    passes: () => ({ started: counters.passesStarted, handedOff: counters.passesHandedOff }),
+    queue,
+    fileOf: (fileId) => store.run(Queries.file, fileId),
+    watchedFolders: () => runPromise(folders.list.pipe(
+      Effect.map((list) => list.filter((folder) => folder.asked === true).map((folder) => folder.folderId))
+    )),
+    blobPath: blobs.pathOf,
+    hasBlob: (contentId) => runPromise(blobs.has(contentId)),
+    hasPdfPrefix
+  })
+  forgetting.forget = view.forget
 
   const stop = () => {
     queue.close("host_shutdown")
@@ -92,5 +123,8 @@ export const layer = Layer.effect(PipelineHandoff, Effect.gen(function*() {
   }))
 
   // The hand-off the watch calls after each commit: in memory, at once, with no wait and no failure.
-  return (registration: Registration) => Effect.sync(() => queue.enqueue(registration))
+  const handoff = (registration: Registration) => Effect.sync(() => queue.enqueue(registration))
+  return Context.make(PipelineHandoff, handoff).pipe(
+    Context.add(PassCounters, counters), Context.add(PipelineView, PipelineView.of(view.service))
+  )
 }))

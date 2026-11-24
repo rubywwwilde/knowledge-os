@@ -194,6 +194,13 @@ export function pipelineStderr(token: string, write: typeof pipelineTrace = pipe
   }
 }
 
+/** Whether the pipeline can be asked: what the supervisor is doing now, kept in memory (SPEC-030, N1). */
+export type Phase =
+  | { readonly state: "starting" }
+  | { readonly state: "ready" }
+  | { readonly state: "down"; readonly reason: string }
+  | { readonly state: "stopping" }
+
 export interface ReadyPipeline {
   readonly origin: string
   readonly token: string
@@ -301,6 +308,9 @@ export function startPipelineProcess(options: {
   const live = new Set<number>()
   let stopping = false
   let starts = 0
+  // `starting` until the first start ends and again from a ready worker's exit; `down` with the latest failed
+  // start's reason through the waits and retries until a start reaches `ready`.
+  let phase: Phase = { state: "starting" }
   let syncDetail: string | undefined
 
   // Stop one process group the way the host always has: SIGTERM, ten seconds of grace, then SIGKILL.
@@ -462,12 +472,17 @@ export function startPipelineProcess(options: {
       }
       ready = true
       readyAt = performance.now()
+      if (!stopping) phase = { state: "ready" }
       options.ready(origin)
       reason = await exited
-      if (!stopping) options.exited(reason)
+      if (!stopping) {
+        phase = { state: "starting" }
+        options.exited(reason)
+      }
     } catch {
       if (startup.aborted && !stop.signal.aborted) reason = "startup_timeout"
       if (!stopping) {
+        phase = { state: "down", reason }
         trace("STARTUP_FAILED", { reason, launcher_pid: group, worker_pid: workerPid }, 10)
         options.exited(reason)
       }
@@ -490,6 +505,7 @@ export function startPipelineProcess(options: {
       let readyFor: number | undefined
       if (failed === undefined) readyFor = await startService()
       else if (!stopping) {
+        phase = { state: "down", reason: failed }
         trace("STARTUP_FAILED", { reason: failed, detail: syncDetail }, 10)
         options.exited(failed)
       }
@@ -507,8 +523,11 @@ export function startPipelineProcess(options: {
   const running = supervise().catch(() => trace("SUPERVISOR_FAILED", { reason: "unexpected" }, 10))
 
   return {
+    /** The supervisor's phase, from memory. */
+    phase: (): Phase => phase,
     async close() {
       stopping = true
+      phase = { state: "stopping" }
       stop.abort()
       await Promise.all([...live].map((group) => terminate(group)))
       await running

@@ -49,7 +49,7 @@ Criteria: a deterministic native layer for re-derivation; bounded time and memor
 
 **Reuse of the PPTX code.**
 1. **Import it as is (chosen).** `pptx_package.Package`, `classify_container` and `PptxError`, and `pptx.chart_block`, are imported unchanged; PPTX's reasons are translated to XLSX's at the call. XLSX is built on top of PPTX and merges after it. Nothing in a PPTX file changes.
-2. **Move the generic parts into a shared OOXML module now.** Cleaner names, but it edits PPTX's accepted files and its trace while that branch waits for its watched-folder stage. It is recorded as an optional later clean-up with no change of behaviour. It lost for now.
+2. **Move the generic parts into a shared OOXML module now.** Cleaner names, but it edits PPTX's accepted files and its trace while PPTX waits for its watched-folder stage. It is recorded as an optional later clean-up with no change of behaviour. It lost for now.
 3. **Copy them.** Two copies of a security boundary drift apart. It lost.
 
 ## Decision

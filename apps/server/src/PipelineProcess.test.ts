@@ -207,6 +207,56 @@ describe("the worker's lifecycle", () => {
   })
 })
 
+describe("availability, from memory (SPEC-030, N1)", () => {
+  it("follows the supervisor: starting, down with the latest reason through the waits, ready, starting after an exit, stopping", async () => {
+    const counter = join(directory, "starts")
+    writeFileSync(counter, "0")
+    // Start 1: the sync fails. Start 2: the sync passes and the service never says it is ready. Start 3 and later: it runs for a moment.
+    const syncScript = `const fs = require("node:fs"); const n = Number(fs.readFileSync(${JSON.stringify(counter)}, "utf8")) + 1; fs.writeFileSync(${JSON.stringify(counter)}, String(n)); process.exit(n === 1 ? 1 : 0)`
+    const chooser = join(directory, "choose.mjs")
+    writeFileSync(chooser, `
+import { readFileSync } from "node:fs"
+import { pathToFileURL } from "node:url"
+const n = Number(readFileSync(${JSON.stringify(counter)}, "utf8"))
+if (n === 2) setTimeout(() => {}, 30000)
+else {
+  process.argv = [process.argv[0], ${JSON.stringify(script)}, "exit", "150", "1"]
+  await import(pathToFileURL(${JSON.stringify(script)}).href)
+}`)
+    const seen: Array<{ at: string; phase: unknown }> = []
+    let child!: ReturnType<typeof startPipelineProcess>
+    let waits = 0
+    const sleep = (_ms: number, signal: AbortSignal) => {
+      waits += 1
+      seen.push({ at: `wait ${waits}`, phase: child.phase() })
+      if (waits >= 4) return new Promise<void>((_, reject) => signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true }))
+      return Promise.resolve()
+    }
+    child = startPipelineProcess({
+      dataDir: join(directory, "data"), blobDir: join(directory, "blobs"), modelNames: new Set(),
+      ready: () => seen.push({ at: "ready", phase: child.phase() }),
+      exited: () => seen.push({ at: "exited", phase: child.phase() }),
+      launch: launch({ sync: ["node", "-e", syncScript], serve: () => ["node", chooser], startupMs: 400 }),
+      backoff: defaultBackoff, sleep
+    })
+    // Before the first start completes.
+    expect(child.phase()).toEqual({ state: "starting" })
+    await wait(() => waits >= 4, "four waits")
+    expect(seen[0]).toEqual({ at: "exited", phase: { state: "down", reason: "environment_sync_failed" } })
+    expect(seen[1]).toEqual({ at: "wait 1", phase: { state: "down", reason: "environment_sync_failed" } })
+    // Still down through the next start; a start that fails another way gives its own reason.
+    const second = seen.find((entry) => entry.at === "wait 2")!
+    expect(second.phase).toEqual({ state: "down", reason: "startup_timeout" })
+    // The third start reaches ready; the worker's exit is `starting`, not `down`, through the wait and the restart.
+    const ready = seen.filter((entry) => entry.at === "ready")
+    expect(ready.length).toBeGreaterThanOrEqual(2)
+    expect(ready.every((entry) => (entry.phase as { state: string }).state === "ready")).toBe(true)
+    expect(seen.find((entry) => entry.at === "wait 3")!.phase).toEqual({ state: "starting" })
+    await child.close()
+    expect(child.phase()).toEqual({ state: "stopping" })
+  })
+})
+
 describe("relayed lines that are dropped", () => {
   const token = "a".repeat(64)
   const stamp = "2026-11-20 00:00:00,000"

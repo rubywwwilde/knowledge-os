@@ -31,7 +31,7 @@ Agree with the host maintainer where a user opens the note and how another modul
 
 ### R-06 · The first release covers the agreed visual and office formats
 
-The owner set the order of the first formats ([Q-013](../OWNER.md)): standalone images and scans, then DOCX and PPTX. Visual evidence from video follows when included in the release. Converters are built in parallel, one working copy per format, against one stated converter contract, apart from the work on enrichment quality. Select the remaining release formats with the owner and the host maintainer. Accept each selected route through a Knowledge OS folder. For input outside the supported list or limits, provide an observable reason. HTML pages, calendars and Telegram exports are not in this release by the owner's word ([Q-033](../OWNER.md)); CSV is built with the spreadsheets ([T-025](../tasks/active/T-025-convert-spreadsheets.md)).
+The owner set the order of the first formats ([Q-013](../OWNER.md)): standalone images and scans, then DOCX and PPTX. Visual evidence from video follows when included in the release. Converters are built in parallel, one build per format, against one stated converter contract, apart from the work on enrichment quality. Select the remaining release formats with the owner and the host maintainer. Accept each selected route through a Knowledge OS folder. For input outside the supported list or limits, provide an observable reason. HTML pages, calendars and Telegram exports are not in this release by the owner's word ([Q-033](../OWNER.md)); CSV is built with the spreadsheets ([T-025](../tasks/active/T-025-convert-spreadsheets.md)).
 
 ### R-07 · The next pipeline can consume a verified note by version
 

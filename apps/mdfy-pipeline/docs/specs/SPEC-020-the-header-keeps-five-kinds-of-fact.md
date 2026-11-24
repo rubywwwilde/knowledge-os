@@ -19,7 +19,7 @@ An enriched note of any content shows, in its Contents, the facts of five kinds 
 
 Each shown value is a copy of the source that code checks against the passage it cites, so a reader sees "**requirement** The Client gives read-only access to the ledger · Force=shall · Date=by 1 March 2027" and can follow the link to the words. One mechanism serves every kind of content; nothing is routed by genre.
 
-The owner's choices are [OWNER.md Q-017](../../OWNER.md) (translated) "Four kinds of fact" and [Q-018](../../OWNER.md) (translated) "Five kinds of fact". The design choice is [DEC-023](../decisions/DEC-023-literal-facts-under-contents.md); the task is [T-026](../../tasks/active/T-026-the-header-keeps-events-quantities-requirements-and-targets.md).
+The owner's choices are [OWNER.md Q-017](../../OWNER.md) (translated) "Four kinds of fact" and [Q-018](../../OWNER.md) (translated) "Five kinds of fact". The design choice is [DEC-023](../decisions/DEC-023-literal-facts-under-contents.md); the task is [T-026](../../tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md).
 
 ### What is there today (checked by reading the code on 2026-11-23)
 
@@ -664,24 +664,43 @@ The repeated measurement uses T-020's materials, gold cards, protocol and scorin
 
 ### Known limits for the owner's acceptance (2026-11-24)
 
-The owner decided on 2026-11-24 («Один узкий круг, потом принять»): one narrow round on regressions and clear defects, one run, then acceptance with the remaining gaps recorded. These gaps are recorded now. The third correction does not address them, and they are accepted as limits whatever the next run shows. Figures are from the third run.
-- **M24 q1** (0 of 5; the second run had 3 of 5 on the meaning reading and 1 of 5 on the strict one; the third run's 0 of 5 is 5 of 5 if "chapters 9–11 remain" is read as the position). The reading position, chapter 8 of eleven, is worked out from "chapters 9–11 remain", which the literal rule forbids.
-- **M03 R4** (0 of 5 in all three runs). The titles of the three links are not kept as target values.
-- **M15 q5 and q6** (0 and 2 of 5). Values sit in table cells whose unit is in the column heading, and one median (4.6) is in no row.
-- **M15 q1, q4 and f1** (5 of 5, as in T-020). A West trend in the report's voice. The prose fidelity sentence may reduce it; it is not a condition.
-- **M19 q5** (1 of 5). Exercise subjects are not kept.
-- **M19 f2** (5 of 5 against T-020's 4 of 5). The Contents reorders the author's sections 7.1–7.4 or merges the worked example with the exercises (cause `brief_emphasis`). This is chapter structure, which this specification does not govern.
-- **M19 q2** (2 of 5 against T-020's 4 of 5, cause `missing_statement_type:definition` in 3 runs). The definitions of lead time and safety stock are prose in the Brief and Contents. Defined terms are no facts by the owner's Q-017 scope, and the run records do not show facts displacing them. Recorded as a regression of synthesis prose with its cause not shown.
-- **M24 q6** (3 of 5 by the scorers against T-020's 4 of 5; 5 of 5 by the checker). Reading-dependent: "memory depends on repetition" against the card's "what is not repeated yearly is lost".
-- **M14 f2** (1 of 5, uncertain; T-020: 0) and **M25 q5** (2 of 5 against 4 of 5). Addressed by the prose fidelity sentence of this round. If the next run still shows them, they stand as limits of synthesis prose.
-- **The discovery limit.** M12 text r4 was lost to two 90 s discovery timeouts in the third run. This round's answer is the 120 s limit, by the owner's decision; a description still lost to a timeout at 120 s stands as a limit.
-- **Two uncertain fact rows of run 1.** M12 PDF p8 gives the ordinal "first month" as an `amount`. M12 text k17 gives "No amendment to this Agreement is effective unless" as a `force`, a validity condition with no modal word. The definitions already exclude both (an amount has a number or unit; a force is modal or deontic); the model did not follow them in one row each.
-- **M18 f3 and q4** (f3 in 4 of 5; q4 2 of 5 against T-020's 5 of 5, cause label `brief_emphasis`). The action outcome is not caused by fact rows: M18 discovered no requirement fact, and no outcome lies within requirement evidence. The Brief's emphasis is synthesis prose, which this specification leaves to DEC-012 and the outcome rules.
-- **M10 k2** (4 of 5 runs: r1, r3, r4, r5). The thread's first message date, shown as the document's date, comes from `document_credits`. It is visible because of this specification's own rule "Every native credit is shown" ("Identity rows", 1); before SPEC-020 no credit was shown in any row. Removing it needs either a change to SPEC-006's credit date rule, outside this round, or an exception to the reader-checked "every native credit has its row", which is a change of form.
-- **M10 q5** (2 of 5). The thread states no organisation beside its participants. Where it states only an e-mail address, that address is the role, and code does not work out the organisation from the domain.
-- **M12 PDF q3 and q4** (2 and 0 of 5). The cap of 45 days per invoice and the 30-day notice are in no row.
-- **M21's lookups** (3 of 5 at 4 of 5 runs, against the 4 needed). The page size of GET /shipments is shown only for another list.
-- **C3 q5** (2 of 2 by the scorers, 1 of 2 by the checker). A locate rule reached only through a Brief row.
+The owner decided on 2026-11-24 («Один узкий круг, потом принять»): one narrow round on regressions and clear defects, one run, then acceptance with the remaining gaps recorded. Each item gives the third run's figure and the fourth run's (the run on the third correction's build) as "third → fourth". Fourth-run figures come from the checker's tally and were re-derived by a separate read-only checker; the tally and the check are kept outside the repository with the measurement. Runs are of 5, of 2 for C3.
+
+**Accepted (2026-11-24).** The owner accepted SPEC-020 with these limits on 2026-11-24 ([Q-043](../../OWNER.md), "Accept with the limits"). Improvements are a separate task. In the fourth run, AC-1 and AC-3 are met; AC-2, AC-4 and AC-10 are not, for the limits below.
+
+**Met in the fourth run (no longer limits):**
+- **M15 q1, q4 and f1**, the West trend: 5 → 0 of 5 (T-020: 5). The prose fidelity sentence removed it.
+- **M22 f1**, the unstated monthly comparison: 3 → 0 of 5.
+- **M12 text q2**, the parties with their roles: 0 → 5 of 5. Identity quotes of up to 320 characters let the Supplier's role fit.
+- **The discovery timeout.** M12 text r4, lost to two 90 s timeouts in the third run, is gone at 120 s. No description ended `model_timeout`; one call reached 120 s, the only one stopped by the limit.
+- **M10 k2**, a message date shown as the thread's date: 4 → 0 of 5.
+- **C3 q5**, the locate rule: 2 of 2 by the strict reading. A Contents row's first link now reaches the passage.
+- **M24 q6**: 3 → 4 of 5, back to T-020's 4.
+- **M25 q5**: 2 → 4 of 5, back to T-020's 4.
+
+**Still limits:**
+- **M24 q1**: 0 → 2 of 5. The reading position, chapter 8 of eleven, is worked out from "chapters 9–11 remain", which the literal rule forbids; r1 and r3 now state "first half of chapter 8". On the meaning reading it is 5 of 5. The second run had 3 of 5 on the meaning reading and 1 of 5 on the strict one.
+- **M03 R4**: 0 → 3 of 5, improved but not met (4 needed). The link titles are kept as target values in r1, r2 and r5, and lost in r3 and r4.
+- **M15 q5 and q6**: q5 0 → 0, q6 2 → 1 of 5. Values sit in table cells whose unit is in the column heading, and one median (4.6) is in no row. r2 has no header (see `model_refused` below).
+- **M19 q5**: 1 → 0 of 5. Exercise subjects are not kept.
+- **M19 f2**: 5 → 3 of 5, now below T-020's 4. The Contents reorders the author's sections 7.1–7.4 or merges the worked example with the exercises (cause `brief_emphasis`). This is chapter structure, which this specification does not govern.
+- **M19 q2**: 2 → 2 of 5 (T-020: 4; cause `missing_statement_type:definition`). The definitions of lead time and safety stock are prose. Defined terms are no facts by the owner's Q-017 scope, and the run records do not show facts displacing them.
+- **M14 f2**: 1 → 1 of 5 (T-020: 0; cause `instruction_wording`). r1's Contents still says "Orlo must provide a test environment". The prose fidelity sentence did not remove it.
+- **M18 f3**: 4 → 5 of 5 (T-020: 3). The action outcome "Della agrees to tell Anselm". It is not caused by fact rows: M18 discovered no requirement fact, and no outcome lies within requirement evidence. Outcomes follow DEC-012 and the outcome rules, which this specification leaves unchanged.
+- **M18 q4**: 2 → 3 of 5 (T-020: 5; cause `brief_emphasis`).
+- **M10 q5**: 2 → 1 of 5. The thread states no organisation beside its participants. Only r4 gives every person an address as role, and code does not work out an organisation from a domain.
+- **M12 PDF q2**, the parties with their roles: 2 → 2 of 5 (r1, r5).
+- **M12 PDF q3 and q4**: q3 2 → 3 of 5, q4 0 → 0. The cap of 45 days per invoice (r1, r2, r4), the daily rate (r3, r5) and the 30-day notice are in no row.
+- **M21's lookups at 4 of 5 runs**: 3 → 1 (4 needed). Per lookup: q1 2, q2 2, q3 3, q4 4, q6 3 of 5. The page size of GET /shipments is now in r2 and r4; `radius_m` fell to 2 of 5. The total fact cap of 48 was reached in every run.
+- **Uncertain fact rows of run 1.** Run 1 had 271 rows: 259 supported, 11 uncertain, 1 asserting (third run: 259, 224, 21, 14). The asserting row, M18 k6, is true to its source but names the clock the quote does not name. Of the third run's two uncertain rows, M12 PDF's "first month" is gone, and "No amendment … effective unless" as a `force` moved from the text note to the PDF (p15, and in r1 and r5).
+
+**New in the fourth run:**
+- **M12 text q4**: 4 → 3 of 5 (T-020: 5; cause `brief_emphasis`). r2 and r4 lose the 30-day notice.
+- **C3 q6**: 2 → 1 of 2 (T-020: 2; cause `brief_emphasis`). r1 states "no procedure" only in the summary front matter.
+- **M15 r2 ended `model_refused`** and has no header (T-020 completed all five M15 runs). It is 1 of 111 descriptions; 110 were described. The cause sits in the request layer, where a non-200 status, an unusual finish reason and a refusal share one code. A separate task under SPEC-017 is named in "Open questions".
+- **M25 f1 in r4**: the page's cookie notice as a `target` fact row (k4), beside Brief b7 and Contents t1. T-020 found f1 in 2 runs. The Verifier's fact-row reading covers run 1 only, so this is the scorer's finding. The definitions exclude a notice as a requirement, not as a target.
+- **M26 unstated comparison in prose**: in 3 of 5 runs (r2, r3, r5; third run: r1 and r3). The Brief and Contents set the minutes' "same as the first batch" against 48 and 24; r3 adds "the discrepancy is unexplained" and misreads the batch as 48. The prose fidelity sentence did not prevent it.
+- **C2 r1, a transcript clock as an event date** (the checker's reading; the scorer and the Verifier read it as not found, uncertain). Row k4 "Ada Flint committed to testing the overflow alarm" has Date=00:18:30, beside Contents text that says "without a set date". The event definition excludes a transcript clock. C2's forbidden f3 is 0 → 1 of 5 on this reading; the verdict of AC-4 does not change.
 
 ## Scope of change
 
@@ -820,7 +839,7 @@ No new blocking finding. Status set to `ready`. Five non-blocking corrections re
 2026-11-24 · Verifier (Opus 5.5), reading of the lines changed after the third acceptance run and of DEC-023 "Amended 2026-11-24 (third acceptance run)". Two blocking and five non-blocking findings: the triggered per-call limit question and the lost M12 text r4, and the regressions missing from "Known limits" (blocking); the reason for M10 k2, "What stays as it is", the two readings of M24 q1, two uncertain fact rows, and DEC-023's wording and list (non-blocking). All answered below and removed.
 
 Checked and holding:
-- **Recomputed from `measure4`. All matched:**
+- **Recomputed from the fourth run's records. All matched:**
   - M13 text `facts_requirement` 6, 6, 0, 0, 0, with window facts 5, 5 and 7 (three identity each) against a bound of 8;
   - M13 speech 29 requirements; M26 3–4 per run; M18 discovered 0 requirements;
   - fact rows: 259, of which 14 asserting (13 `statement_beyond_quote`, 1 message date) and 21 uncertain (17 `subject_from_section_heading`);
@@ -869,7 +888,7 @@ What I checked:
   - the child and parent timeouts come from the request (`model_roles.py:105`, `model_transport.py:46`).
 
   The other limits in `model_roles.py` (the page role at line 276, the catalog at 294) stay at 90 s, as the spec says. SPEC-017's split condition is implemented by that same late-timeout check, so its in-place pointer matches the code. A window's worst case, 6 × 120 = 720 s, fits the 1,200 s budget. AC-7's four cases (100 s used, more than 120 s split, 120 s or less ends `model_budget`, synthesis still 90 s) can be checked.
-- **Recomputed from `measure4`. All matched:**
+- **Recomputed from the fourth run's records. All matched:**
   - 185 discovery calls: 7 stopped at 90 s and 178 returned, with a median of 44.8 s, a longest of 88.6 s, and 6 above 80 s;
   - M25 q5 partial in r2, r4 and r5, each time with Gerrit_from_Tarnside's claim given as "a reader" in prose while M. Halloway is named in a fact row;
   - M14 f2 found in r1 ("Orlo must provide a test environment…");
@@ -1031,3 +1050,9 @@ Third run against the criteria, for reference: AC-3 met (M04 s6, M25 s7 and M03 
    - Every other request keeps 90 s; the 1,200 s budget, the 128 calls and the model are unchanged.
    - Code: `model_roles.py` and `section_models.py`, and the discovery-timeout test. SPEC-017 carries an in-place pointer.
 9. **The complete list of limits after the Verifier's reading.** "Known limits for the owner's acceptance" now holds every regression the checker's tally lists, each with its cause, or the change this round makes for it. M19 f2 is corrected to 5 of 5 (T-020: 4).
+
+2026-11-24 · Architect, in place after `ready`; chapter 08, nothing built changes. The owner accepted SPEC-020 with its known limits on 2026-11-24 ([Q-043](../../OWNER.md), "Accept with the limits"). "Known limits for the owner's acceptance" changed in three ways:
+- every limit gives its fourth-run figure beside the third run's;
+- the items met in the fourth run are marked: M15's trend, M22's comparison, M12 text's parties, the M12 text r4 timeout, M10's message date, C3 q5, M24 q6 and M25 q5;
+- the checker's new items are added: M12 text q4, C3 q6, M15 r2 `model_refused`, M25 f1 as a target row in r4, M26's prose comparison in 3 runs, and C2 r1's transcript clock as an event date (the checker's reading).
+

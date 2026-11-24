@@ -1,6 +1,6 @@
 # The hand-off loses no version and never blocks the folder
 
-The independent Verifier drives the ordinary Knowledge OS server (`node src/main.ts`) and the web app (Vite) from the worktree, with the installed Chrome driven by the web app's Playwright, against a **new, empty data directory and blob store** per run. The model is only the local `scenarios/slow_model_stub.py` (an `http` loopback endpoint that answers 503 after a fixed delay; no key, no cloud model), or no model role at all. Files are invented. The server's environment is built from scratch: no `OPENAI_API_KEY`, no `MEMORY_OS_*` variable except what a run names. The host's trace is the server's stderr; the service's state is read from `DATA_DIR/mdfy-pipeline/door.sqlite3` read-only.
+The independent Verifier drives the ordinary Knowledge OS server (`node src/main.ts`) and the web app (Vite) from the tree, with the installed Chrome driven by the web app's Playwright, against a **new, empty data directory and blob store** per run. The model is only the local `scenarios/slow_model_stub.py` (an `http` loopback endpoint that answers 503 after a fixed delay; no key, no cloud model), or no model role at all. Files are invented. The server's environment is built from scratch: no `OPENAI_API_KEY`, no `MEMORY_OS_*` variable except what a run names. The host's trace is the server's stderr; the service's state is read from `DATA_DIR/mdfy-pipeline/door.sqlite3` read-only.
 
 ## Set up one run
 

@@ -30,6 +30,17 @@ const longestRetryMs = 30_000
 /** Observation limits, one per lane (SPEC-013), counted from the start of the service's work. */
 export const limits = { media: 55 * 60_000, model: 42 * 60_000, plain: 120_000 }
 const otherFailureTries = 3
+/**
+ * The most digests the queue's memory for the view tracks (admission counts, drop records). The oldest goes first:
+ * a digest that falls out reads as never admitted and not dropped, which at worst shows a version nobody holds as
+ * `dropped not_offered` once, as for any version nobody offered.
+ */
+const trackedLimit = 100_000
+function remember<K, V>(map: Map<K, V>, key: K, value: V, limit = trackedLimit) {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > limit) map.delete(map.keys().next().value as K)
+}
 const retryable = new Set(["transport_failed", "request_timeout", "door_busy", "queue_full", "stopping"])
 
 export interface Registration {
@@ -62,6 +73,21 @@ export interface QueueDeps {
   readonly makeClient?: (connection: { readonly origin: string; readonly token: string }, quiet: boolean) => PipelineClientLike
   /** Called when an intake that overflowed has drained: the versions it did not keep are found by a reconciliation. */
   readonly reconcile?: () => void
+  /** The most digests the admission counts and drop records track; a test lowers it. */
+  readonly trackedLimit?: number
+  /** The most entries the intake keeps; a test lowers it. */
+  readonly intakeLimit?: number
+  /** Called by every admission, for either lane, before `admit` returns: the view drops what it kept for the digest. */
+  readonly admitted?: (digest: string) => void
+}
+
+/** Why the host let a candidate go before the service had it (kept in memory, per key; nothing here acts on it). */
+export type DropReason = "dispatch_failed" | "lookup_failed" | "overflow"
+
+/** What the queue holds for a key now, as the view of the pipeline reads it. */
+export interface Held {
+  readonly where: "intake" | "retry_wait" | "submitting" | "given"
+  readonly refusal?: string
 }
 
 interface Entry {
@@ -86,6 +112,8 @@ interface Job {
   baseline?: number | undefined
   workStartedAt?: number
   cancelRetry?: (() => void) | undefined
+  /** The reason of the last refusal that put the job into its wait. */
+  lastRefusal?: string
 }
 
 const beforeSubmit = channel("knowledge-os.pipeline.before-submit")
@@ -104,7 +132,7 @@ function abortable<A>(task: Promise<A>, signal: AbortSignal): Promise<A> {
   })
 }
 
-async function hasPdfPrefix(path: string) {
+export async function hasPdfPrefix(path: string) {
   // Avoid blocking on a FIFO if an archived file is replaced by something other than a file.
   const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
   try {
@@ -172,6 +200,10 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   let generation = 0
   let generationEnded = new AbortController()
   let overflowed = false
+  // For the view of the pipeline (SPEC-030): read-only to it, and nothing the queue does depends on them.
+  const admissionCount = new Map<string, number>()
+  const drops = new Map<string, DropReason>()
+  let reconciledGeneration = -1
   let submitting = 0
   // What this server process has handled (enqueued, submitted, observed) by digest, and what it has reported by
   // digest and epoch (`?` when the failure named no epoch). Nothing is kept on disk: see DEC-024.
@@ -300,6 +332,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
 
   function retryAfter(job: Job, reason: string) {
     job.attempt += 1
+    job.lastRefusal = reason
     const delayMs = Math.min(firstRetryMs * 2 ** (job.attempt - 1), longestRetryMs)
     job.state = "delayed"
     delayed.add(job)
@@ -370,6 +403,8 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     } catch (error) {
       if (stateOf(job) === "ended" || job.controller.signal.aborted) return
       jobTrace("DISPATCH_FAILED", job, { error_class: errorClassOf(error) }, 10)
+      // Only a hand-off the host let go of is a drop; a failed `again` or `recover` is answered to its caller.
+      if (job.entries[0]!.request.kind === "watch") remember(drops, job.key, "dispatch_failed", deps.trackedLimit)
       return endJob(job, failure(job, "dispatch_failed", true))
     } finally {
       submitting -= 1
@@ -456,6 +491,12 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     }
     if (closed !== undefined) return rejected(closed, true)
     if (digest === undefined || path === undefined) return rejected("invalid_content_id", false)
+    // Every admission, in either lane: the digest counts it, forgets that it was let go, and the view forgets what it
+    // kept for it, all before this call returns.
+    remember(admissionCount, digest, (admissionCount.get(digest) ?? 0) + 1, deps.trackedLimit)
+    drops.delete(digest)
+    drops.delete(digest + ":media")
+    deps.admitted?.(digest)
     const mediaCandidate = "registration" in request && request.registration?.mediaCandidate === true
     const key = mediaCandidate ? digest + ":media" : digest
     const other = jobs.get(mediaCandidate ? digest : digest + ":media")
@@ -467,9 +508,10 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       duplicate.entries.push(entry)
       return undefined
     }
-    if (request.kind === "watch" && waiting() >= intakeLimit) {
+    if (request.kind === "watch" && waiting() >= (deps.intakeLimit ?? intakeLimit)) {
       // The version is not kept; the next drain of the intake runs a reconciliation, which finds it from the Lake.
       overflowed = true
+      remember(drops, key, "overflow", deps.trackedLimit)
       trace("HANDOFF_OVERFLOW", identity, { intake: waiting(), limit: intakeLimit, origin }, 10)
       return undefined
     }
@@ -516,6 +558,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         // cannot decode, is no sign that waiting helps: it gets a few tries, then counts as a lookup that failed.
         if (!retryable.has(reason) && attempt + 1 >= otherFailureTries) {
           pipelineTrace("PipelineQueue", "LOOKUP_GAVE_UP", { digest, attempt: attempt + 1, reason }, 10)
+          remember(drops, registration.mediaCandidate ? digest + ":media" : digest, "lookup_failed", deps.trackedLimit)
           return undefined
         }
         const delayMs = Math.min(firstRetryMs * 2 ** attempt, longestRetryMs)
@@ -546,6 +589,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
    */
   async function reconcile(registrations: ReadonlyArray<Registration>, outer: AbortSignal): Promise<ReconcileSummary> {
     const started = performance.now()
+    const startedGeneration = generation
     const signal = AbortSignal.any([outer, generationEnded.signal])
     const lanes = new Map<string, Registration>()
     let skipped = 0
@@ -582,6 +626,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
           counts.lookup_failed += 1
           continue
         }
+        drops.delete(key)
         if (jobs.has(key)) {
           // The hand-off, or another reconciliation, took the digest while it was being looked up: no second report.
           counts.observed += 1
@@ -613,6 +658,9 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       }
     }
     await Promise.all(Array.from({ length: Math.min(lookupsAtOnce, todo.length) }, one))
+    // Reconciliation offers every current candidate: once it has passed them all under this worker, a candidate that
+    // nobody holds and the service does not know was never offered.
+    if (!signal.aborted && startedGeneration === generation && client !== undefined) reconciledGeneration = generation
     const summary: ReconcileSummary = { versions: todo.length, ...counts, skipped }
     pipelineTrace("PipelineQueue", "RECONCILED", {
       ...summary, aborted: signal.aborted, elapsed_ms: Math.round(performance.now() - started)
@@ -635,6 +683,26 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       return await admit(registration.contentId, { kind: "recover", registration }, "explicit")
     },
     reconcile,
+    /** What the queue holds for the key (the digest, or `digest:media`), without changing anything. */
+    held(key: string): Held | undefined {
+      const job = jobs.get(key)
+      if (job === undefined || job.state === "ended") return undefined
+      switch (job.state) {
+        case "intake": return { where: "intake" }
+        case "delayed": return { where: "retry_wait", ...(job.lastRefusal === undefined ? {} : { refusal: job.lastRefusal }) }
+        case "submitting": return { where: "submitting" }
+        default: return { where: "given" }
+      }
+    },
+    /** How many times the digest has been admitted by this process, in either lane. */
+    admissions: (digest: string) => admissionCount.get(digest) ?? 0,
+    dropRecord: (key: string): DropReason | undefined => drops.get(key),
+    generation: () => generation,
+    /** The current worker's reconciliation has finished. */
+    reconciledThisWorker: () => client !== undefined && reconciledGeneration === generation,
+    /** The quiet client of the current worker, with its generation; none while there is no ready worker. */
+    reader: (): { readonly client: PipelineClientLike; readonly generation: number } | undefined =>
+      lookupClient === undefined || closed !== undefined ? undefined : { client: lookupClient, generation },
     ready(connection: { readonly origin: string; readonly token: string; readonly startedAt?: string | undefined }) {
       if (closed !== undefined) return
       workerStartedAt = connection.startedAt

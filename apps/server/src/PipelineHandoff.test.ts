@@ -54,12 +54,17 @@ it.live("returns from a pass of 40 started versions with all 40 recorded and enq
       const queue = makePipelineQueue(blobs.pathOf, false, { makeClient: () => silentClient(submitted) })
       queue.ready({ origin: "http://127.0.0.1:1", token: "t" })
       for (let n = 0; n < 40; n++) yield* fs.writeFileString(`${root}/note-${n}.txt`, `Fictional text number ${n}.`)
+      const counters = yield* FolderWatch.PassCounters
+      const before = { ...counters }
       const pass = yield* FolderWatch.pass(root, Duration.zero).pipe(
         Effect.provideService(FolderWatch.PipelineHandoff, (registration) => Effect.sync(() => queue.enqueue(registration)))
       )
       // Every Lake change of the pass is committed, and every started version is in the intake, though the
       // service has answered nothing: the pass did not wait for it.
       assert.equal(pass.recorded, 40)
+      // The pass raised both of its counters: it began its hand-off step and ended it.
+      assert.equal(counters.passesStarted, before.passesStarted + 1)
+      assert.equal(counters.passesHandedOff, before.passesHandedOff + 1)
       assert.equal(records.filter((record) => record.block === "HANDOFF_ENQUEUED").length, 40)
       assert.equal(records.filter((record) => record.block === "OUTCOME").length, 0)
       assert.isAtMost(submitted.length, 4)

@@ -41,6 +41,13 @@ export const Snapshot = Schema.Struct({
   state: Schema.Literals(["waiting", "done", "failed"]),
   stage: Schema.Literals(["convert", "describe"]),
   reason: Schema.String,
+  // The service's worker: `step` and `item` name the unit that runs, when one does.
+  workers: Schema.optionalKey(Schema.Array(Schema.Struct({
+    state: Schema.String,
+    item: Schema.optionalKey(Schema.String),
+    unit: Schema.optionalKey(Schema.String),
+    step: Schema.optionalKey(Schema.Literals(["convert", "describe"]))
+  }))),
   stages: Schema.Struct({
     convert: Schema.Struct({...stage, pages: Schema.optionalKey(pages)}),
     describe: Schema.Struct(stage)

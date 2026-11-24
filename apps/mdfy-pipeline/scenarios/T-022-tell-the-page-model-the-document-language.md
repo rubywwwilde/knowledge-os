@@ -44,7 +44,7 @@ Extra, not part of AC-8: with Russian native text set in white (eligible, invisi
 
 ## Tree state
 
-Module `src/` digest (`cd src; find memory_os -type f ! -path '*__pycache__*' | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256`) was `0617f64d…` (44 files) when the runs started and `195f585f…` (44 files) at the end. Only `text_source_review.py` and `text_fragments.py` changed, at one moment during the runs, by another session; neither is on the PDF page path. The full module suite gave 639 passed (the brief's 623 predates the other session's added tests); it ran in the window in which that change landed, so it is not tied to one digest.
+Module `src/` digest (`cd src; find memory_os -type f ! -path '*__pycache__*' | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256`) was `0617f64d…` (44 files) when the runs started and `195f585f…` (44 files) at the end. Only `text_source_review.py` and `text_fragments.py` changed, at one moment during the runs, by other work; neither is on the PDF page path. The full module suite gave 639 passed (the brief's 623 predates the added tests of other work); it ran in the window in which that change landed, so it is not tied to one digest.
 
 ## Rerun after the host fix (accepted)
 

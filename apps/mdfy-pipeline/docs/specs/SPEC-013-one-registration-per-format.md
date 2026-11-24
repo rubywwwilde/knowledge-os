@@ -9,7 +9,7 @@ updated: 2026-11-23
 
 ## What we build
 
-A user sees nothing new: a watched PDF, TXT/Markdown or recording gives the same note, result, reasons, event feed and logs, byte for byte. What changes is how a format plugs in. Today the kind literals `pdf`, `text` and `media` are tested in about twelve shared files, and `routes.py`'s two-function `FormatRoute` covers only PDF and text. Afterwards a format is its own files plus **one line in the module's format list and one line in the host's format table**, so that images and scans, DOCX and PPTX can be built at the same time in separate working copies ([T-015](../../tasks/active/T-015-one-contract-for-format-converters.md), design choice [DEC-013](../decisions/DEC-013-a-format-is-a-registration.md)). No new format is built here. The code was read as of 2026-11-23, with the uncommitted work of T-012 and T-014. Lines not listed were not checked.
+A user sees nothing new: a watched PDF, TXT/Markdown or recording gives the same note, result, reasons, event feed and logs, byte for byte. What changes is how a format plugs in. Today the kind literals `pdf`, `text` and `media` are tested in about twelve shared files, and `routes.py`'s two-function `FormatRoute` covers only PDF and text. Afterwards a format is its own files plus **one line in the module's format list and one line in the host's format table**, so that images and scans, DOCX and PPTX can be built side by side ([T-015](../../tasks/active/T-015-one-contract-for-format-converters.md), design choice [DEC-013](../decisions/DEC-013-a-format-is-a-registration.md)). No new format is built here. The code was read as of 2026-11-23, with the work of T-012 and T-014 then in progress. Lines not listed were not checked.
 
 **Order.** Slice 1 starts only after three things: the T-012 and T-014 work is committed, T-021 ([SPEC-017](SPEC-017-absorb-a-rejected-discovery-answer.md)) is accepted, and the language hint (below, AC-8, its own task) is accepted. The goldens are taken on that code state, identified by its source-tree digest recorded in the task, so they include SPEC-017's retry and split behaviour and the hint.
 
@@ -320,7 +320,7 @@ The recordings are checked in under `tests/fixtures/replay/`, one file per fixtu
 
 If the maintainer declines, slice 5 is dropped. AC-4 then proves the module side only: submissions go through the HTTP API, and each probe's edits to host files are counted and listed as merge points.
 
-**Merge points.** These stay shared: `pyproject.toml`, `uv.lock`, `pnpm-lock.yaml`, `docs/architecture/MAP.md`, the two registration lists, and the project records. Working copies merge in order of acceptance. Each list holds one line per format in alphabetical order; two copies that insert at the same place conflict on those lines only, and both lines are kept. A lockfile is never merged by hand: the later copy regenerates it from the merged `pyproject.toml`, then reruns the regressions and AC-1. Each format adds MAP rows in its own block. `STATE.md`, `ROADMAP.md` and `OWNER.md` are written by the Orchestrator alone.
+**Merge points.** These stay shared: `pyproject.toml`, `uv.lock`, `pnpm-lock.yaml`, `docs/architecture/MAP.md`, the two registration lists, and the project records. Formats merge in order of acceptance. Each list holds one line per format in alphabetical order; two copies that insert at the same place conflict on those lines only, and both lines are kept. A lockfile is never merged by hand: the later copy regenerates it from the merged `pyproject.toml`, then reruns the regressions and AC-1. Each format adds MAP rows in its own block. `STATE.md`, `ROADMAP.md` and `OWNER.md` are written by the Orchestrator alone.
 
 ## Acceptance criteria
 
@@ -342,9 +342,9 @@ If the maintainer declines, slice 5 is dropped. AC-4 then proves the module side
 - **Passes when:** the normalized sequences equal the goldens, and 0 service lines are dropped by the host.
 - **Trace:** no event is added, removed or renamed.
 
-### AC-4 · Two formats built in separate working copies merge with only their list lines in common
+### AC-4 · Two formats built side by side merge with only their list lines in common
 
-- **Verified by:** two scratch working copies from the same code state (a commit or a recorded source-tree digest), never committed. Each adds a fictional probe format whose name sorts at the same list position. One is a container format without a signature that uses `inspect`; the other has a signature. Both use the `fragments` adapter. The copies are merged, and each probe file is placed with no role, then with a text role served by the replay provider. Bytes are changed between conversion and description.
+- **Verified by:** two scratch copies of the same code state (a commit or a recorded source-tree digest), never committed. Each adds a fictional probe format whose name sorts at the same list position. One is a container format without a signature that uses `inspect`; the other has a signature. Both use the `fragments` adapter. The copies are merged, and each probe file is placed with no role, then with a text role served by the replay provider. Bytes are changed between conversion and description.
 - **Passes when:** each copy's `git diff --stat` shows only new files plus one line in each list. The merge conflicts only on those list lines and is resolved by keeping both. Both probe notes are published, and described with a v3 guide. Changed bytes fail with `section_map_invalid` or `source_changed`. A container file that `inspect` refuses gets the probe's reason. AC-1 and AC-2 pass on the merged copy.
 - **Trace:** `CANDIDATE_SELECTED kind=<probe>`, `RECEIPT_COMMITTED kind=<probe>`, `RESULT_COMMITTED step=describe outcome=done`.
 
@@ -394,7 +394,7 @@ If the maintainer declines, slice 5 is dropped. AC-4 then proves the module side
 
 ### AC-9 · A caller-selected `describe` request carries only the same unit's own reading and leaves `scan` and `mixed` unchanged
 
-- **Verified by:** no watched route for pictures exists before slice 5, and no image reader exists in this tree. So the acceptance is a real run of `scenarios/check_describe_request.py`, which this task builds as acceptance tooling. SPEC-014's driver may repeat the run once that work is merged.
+- **Verified by:** no watched route for pictures exists before slice 5, and no image reader exists in this repository. So the acceptance is a real run of `scenarios/check_describe_request.py`, which this task builds as acceptance tooling. SPEC-014's driver may repeat the run once that work is merged.
   - The script generates a fictional box-and-arrow PNG in code: boxes, arrows and invented labels drawn with the standard library only. Only invented pictures go to the model.
   - It calls `ModelRoles.from_env().page_reader(digest)` on that PNG, then `read(1, png, "scan")`, then `read(1, png, "describe")`, against the real page model through `scenarios/counting_proxy.py`.
   - It prints the outcomes and the proxy's counts and digests.
@@ -536,13 +536,13 @@ Existing regressions and watched-folder scenarios still pass.
   - AC-9 now requires only a closed-list kind, and its run rule is stated.
 
   Finding 41 blocks. Status stays `draft`.
-- 2026-11-23 · Architect: answered Findings 41–42. AC-9 runs an acceptance script in this tree. The amendment of SPEC-014's Interfaces paragraph is stated as a dependency. Status stays `draft`.
+- 2026-11-23 · Architect: answered Findings 41–42. AC-9 runs an acceptance script in this repository. The amendment of SPEC-014's Interfaces paragraph is stated as a dependency. Status stays `draft`.
 - [non-blocking] **Finding 43 · Three wordings in place.**
   - (a) The standard library has `zlib` and `struct`, enough to write a PNG, but no font. The lock holds neither Pillow nor any font package; it holds `pypdfium2`. Say how the labels are drawn: a small bitmap font defined in the script and scaled up until the letters are legible (for example 5×7 glyphs at ×4 or more), or a page rendered with `pypdfium2` from a generated PDF in a base font, as the PDF fixtures are built.
   - (b) In AC-9's "Verified by", the module calls and AC-8's PDF comparison sit in the same list as the script's steps. Mark them as separate runs.
   - (c) The sentence "What the request returns … 'Checks.' item 1" has run into the second amendment bullet at the head of the `describe` section. Set it back as its own sentence.
 - Reading of the change 2026-11-23 by the same Verifier (Opus), on the two changed places only. The answers to Findings 41 and 42 hold, and I removed them:
-  - AC-9 is accepted by a real run of `scenarios/check_describe_request.py`, which is in this task's scope and in this tree, as this project's acceptances run their own scenario drivers;
+  - AC-9 is accepted by a real run of `scenarios/check_describe_request.py`, which is in this task's scope and in this repository, as this project's acceptances run their own scenario drivers;
   - the two amendments SPEC-014 must make are stated before either build.
 
   No blocking finding is left. Status set to `ready`.
