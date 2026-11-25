@@ -20,6 +20,7 @@ import { join } from "node:path"
 import { BlobStore, Changed } from "./BlobStore.ts"
 import * as FolderWatch from "./FolderWatch.ts"
 import * as Look from "./Look.ts"
+import type { Registration } from "./PipelineQueue.ts"
 import { eventually } from "./testing.ts"
 import { WatchedFiles } from "./WatchedFiles.ts"
 import { recognise, type Watched, WatchedFolders } from "./WatchedFolders.ts"
@@ -535,6 +536,45 @@ describe("The folder watch", () => {
       // looks now, so the next pass knows its bytes.
       assert.deepStrictEqual(yield* at("film.mp4"), before)
       assert.deepStrictEqual((yield* reading(root, unchanged(passLater(root)))).read, [])
+    }))
+
+  withFolder("offers a file renamed to a known kind while the server was off on the catch-up pass", (root) =>
+    Effect.gen(function*() {
+      yield* write(root, "bell.bin", "fictional recording bytes")
+      yield* pass(root)
+      const oldId = (yield* at("bell.bin"))!.id
+      yield* move(root, "bell.bin", "bell.wav")
+      const offered: Array<Registration> = []
+      const result = yield* FolderWatch.pass(root, Duration.zero, true).pipe(
+        Effect.provideService(FolderWatch.PipelineHandoff, (version) => Effect.sync(() => { offered.push(version) }))
+      )
+      assert.strictEqual(result.moved, 1)
+      assert.strictEqual(result.newVersions, 0)
+      assert.strictEqual((yield* at("bell.wav"))?.id, oldId)
+      assert.deepStrictEqual(offered.map(({ fileId, contentId, mediaCandidate }) => ({ fileId, contentId, mediaCandidate })), [
+        { fileId: oldId, contentId: sha256("fictional recording bytes"), mediaCandidate: true }
+      ])
+    }))
+
+  withFolder("can catch up a renamed file that the first pass left to settle", (root) =>
+    Effect.gen(function*() {
+      yield* write(root, "bell.bin", "fictional recording bytes")
+      yield* pass(root)
+      const oldId = (yield* at("bell.bin"))!.id
+      yield* move(root, "bell.bin", "bell.wav")
+      const offered: Array<Registration> = []
+      const sink = (version: Registration) => Effect.sync(() => { offered.push(version) })
+      const first = yield* FolderWatch.pass(root, Duration.hours(1), true).pipe(Effect.provideService(FolderWatch.PipelineHandoff, sink))
+      assert.deepStrictEqual(first.notSettled.map(({ path }) => path), ["bell.wav"])
+      assert.deepStrictEqual(offered, [])
+      const afterSettle = yield* FolderWatch.pass(root, Duration.zero, new Set(first.notSettled.map(({ path }) => path))).pipe(
+        Effect.provideService(FolderWatch.PipelineHandoff, sink)
+      )
+      assert.strictEqual(afterSettle.moved, 1)
+      assert.strictEqual(afterSettle.newVersions, 0)
+      assert.deepStrictEqual(offered.map(({ fileId, contentId, mediaCandidate }) => ({ fileId, contentId, mediaCandidate })), [
+        { fileId: oldId, contentId: sha256("fictional recording bytes"), mediaCandidate: true }
+      ])
     }))
 
   withFolder("reads a file once more after its permissions change or it moves, and remembers it where it is", (root) =>

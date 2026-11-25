@@ -55,13 +55,14 @@ test("a file of no kind the app reads keeps the pipeline's own answer in the fol
   const files = await openFolder(page, "mystery.bin")
   await expect(files.getByRole("columnheader", { name: /Processing/ })).toBeVisible()
   const cell = rowOf(page, files, "mystery.bin").locator(".kos-processing")
-  await expect(cell).toHaveText(/^(Not supported|Pipeline not running)$/, afterAPass)
+  // With the pipeline switched off the service is never asked, so no kind can be judged: the pipeline's own
+  // state is the one true answer, and "Not supported" would be a verdict nobody gave (SPEC-022, SPEC-051 U2).
+  await expect(cell).toHaveText("Pipeline not running", afterAPass)
 
   await openObject(page, "mystery.bin")
   const note = page.getByRole("region", { name: "Note", exact: true })
   // The panel says one sentence of its own, and not the label before it.
-  await expect(note).toContainText(
-    /Knowledge OS doesn't read this kind of file|The pipeline is switched off on this server\./, afterAPass)
+  await expect(note).toContainText("The pipeline is switched off on this server.", afterAPass)
   await expect(note).not.toContainText("Pipeline not running")
 })
 

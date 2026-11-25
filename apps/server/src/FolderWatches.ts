@@ -104,7 +104,7 @@ export class FolderWatches extends Context.Service<FolderWatches, {
             return was === undefined ? all : new Map(all).set(root, change(was))
           })
 
-        const start = Effect.fnUntraced(function*(root: string, folderId: string) {
+        const start = Effect.fnUntraced(function*(root: string, folderId: string, resumed = false) {
           yield* Ref.update(running, (all) => new Map(all).set(root, { folderId, lastPass: null, problem: null }))
           yield* FiberMap.run(
             watches,
@@ -122,7 +122,7 @@ export class FolderWatches extends Context.Service<FolderWatches, {
                   problem: null
                 })),
               failed: (reason) => put(root, (was) => ({ ...was, problem: reason }))
-            }).pipe(Effect.provideContext(context))
+            }, resumed).pipe(Effect.provideContext(context))
           )
         })
 
@@ -234,7 +234,7 @@ export class FolderWatches extends Context.Service<FolderWatches, {
             yield* Effect.logWarning(`Folder watch: ${entry.path} isn't watched now. ${refusal.value}`)
             continue
           }
-          yield* start(entry.path, entry.folderId)
+          yield* start(entry.path, entry.folderId, true)
         }
 
         return FolderWatches.of({ list, add, stop })

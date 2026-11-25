@@ -123,7 +123,8 @@ if (phase !== undefined) {
       const service = version.service
       return [ref.label, {
         handOff: version.handOff, failure: version.failure,
-        service: service?.known ? { known: true, final: service.final, kind: service.kind, itemId: service.itemId, epoch: service.epoch, note: service.note?.sha256 } : service
+        service: service?.known ? { known: true, final: service.final, kind: service.kind, itemId: service.itemId, epoch: service.epoch, note: service.note?.sha256,
+          convert: service.convert } : service
       }]
     }))
   }
@@ -318,18 +319,31 @@ if (phase !== undefined) {
   }))
   // AC-2
   const ac2 = ["p.png", "png-nameless", "notes"]
-  check("AC-2 each: one HANDOFF_ENQUEUED origin=upload, PREFIX_SKIPPED not_pdf, no SUBMITTED",
+  // Every upload is offered (SPEC-022): a kind the service does not read ends as its own skipped item, and the app
+  // shows "Not supported" from that answer, never from a host verdict.
+  check("AC-2 each: one HANDOFF_ENQUEUED origin=upload and one SUBMITTED to the service",
     ac2.every((name) => count(B.log, "HANDOFF_ENQUEUED", digestOf(refs[name]), (row) => row.origin === "upload") === 1
-      && count(B.log, "PREFIX_SKIPPED", digestOf(refs[name]), (row) => row.reason === "not_pdf") >= 1
-      && [A, B, C].every(({ log }) => count(log, "SUBMITTED", digestOf(refs[name])) === 0)))
-  check("AC-2 each reads not_a_candidate before and after the rename and the restart, and is absent from the service",
+      && count(B.log, "SUBMITTED", digestOf(refs[name])) === 1))
+  check("AC-2 each ends given, known and final: an image by its name, or an item of no kind skipped as unsupported_source",
     ac2.every((name) => [B.result.read[name], B.result.afterRename[name], C.result.all[name]].every((entry) =>
-      entry.handOff.kind === "not_handed_over" && entry.handOff.reason === "not_a_candidate") && itemOf(name).length === 0))
+      entry.handOff.kind === "given" && entry.service?.known === true && entry.service.final === true
+      && (name === "p.png"
+        ? entry.service.kind === "image" && entry.service.convert?.state === "unsupported"
+          && entry.service.convert?.reason === "picture_unsupported"
+        : entry.service.kind === "unknown" && entry.service.convert?.state === "skipped"
+          && entry.service.convert?.reason === "unsupported_source"))))
+  check("AC-2 the service holds one item for each, the same before the rename and after the restart, and the host logged its refusal",
+    ac2.every((name) => itemOf(name).length === 1 && B.result.read[name].service.itemId === C.result.all[name].service.itemId
+      && count(B.log, "OUTCOME", digestOf(refs[name])) === 1
+      && count(B.log, "OUTCOME", digestOf(refs[name]), (row) => row.ok === false
+        && row.reason === (name === "p.png" ? "picture_unsupported" : "unsupported_source")) === 1))
   const lastC = reconciled(C.log)[0]
-  check("AC-2 after the restart RECONCILED counts them in skipped and submits none", lastC !== undefined && lastC.skipped >= 5 && lastC.submitted === 0, JSON.stringify(lastC && { skipped: lastC.skipped, submitted: lastC.submitted }))
+  check("AC-2 after the restart they are final and nothing of them is submitted again",
+    lastC !== undefined && lastC.submitted === 0 && ac2.every((name) => C.result.all[name].service.final === true),
+    JSON.stringify(lastC && { skipped: lastC.skipped, submitted: lastC.submitted }))
   // AC-3
   const firstB = reconciled(B.log).find((row) => row.uploads > 0)
-  check("AC-3 run B: RECONCILED uploads=6 submitted=4 (the three text files, one trashed, and r)", firstB?.uploads === 6 && firstB?.submitted === 4,
+  check("AC-3 run B: RECONCILED uploads=6 submitted=6 (every upload of phase A, offered at the worker's first start)", firstB?.uploads === 6 && firstB?.submitted === 6,
     JSON.stringify(firstB && { uploads: firstB.uploads, submitted: firstB.submitted, skipped: firstB.skipped }))
   check("AC-3 the three text files, the trashed one included, end given known final",
     ["t1.txt", "t2.txt", "t3.txt"].every((name) => B.result.fromA[name].service?.known === true && B.result.fromA[name].service.final === true))
@@ -341,10 +355,11 @@ if (phase !== undefined) {
   // AC-4
   check("AC-4 before take-in all three read held intake", Object.values(A.result.beforeTakeIn).every((entry) => entry.handOff.kind === "held" && entry.handOff.where === "intake"),
     JSON.stringify(Object.values(A.result.beforeTakeIn).map((entry) => entry.handOff)))
-  check("AC-4 r.png is converted as text; s.txt and t.txt read not_a_candidate with no SUBMITTED",
+  check("AC-4 r.png is converted as text; s and t keep the name they were uploaded with, and the service refuses their bytes",
     B.result.fromA.r.service?.kind === "text" && B.result.fromA.r.service.final === true
-    && ["s", "t"].every((name) => B.result.fromA[name].handOff.kind === "not_handed_over" && B.result.fromA[name].handOff.reason === "not_a_candidate"
-      && count(B.log, "SUBMITTED", digestOf(refs[name])) === 0))
+    && ["s", "t"].every((name) => B.result.fromA[name].handOff.kind === "given" && B.result.fromA[name].service?.kind === "unknown"
+      && B.result.fromA[name].service.convert?.reason === "unsupported_source"
+      && count(B.log, "SUBMITTED", digestOf(refs[name])) === 1))
   // AC-5
   const same = (a, b) => a.service?.itemId === b.service?.itemId && a.service?.epoch === b.service?.epoch && a.service?.note === b.service?.note
   check("AC-5 a rename after take-in changes nothing, before and after the restart",
@@ -362,8 +377,9 @@ if (phase !== undefined) {
   const doorE = new DatabaseSync(join(dir, "record", "data", "mdfy-pipeline", "door.sqlite3"), { readOnly: true })
   const inService = doorE.prepare("SELECT count(*) AS n FROM items WHERE sha256 = ?").get(digestOf(refs2.r2)).n
   doorE.close()
-  check("AC-8 with the record deleted: RECONCILED by_current_name=1 skipped=1", e?.by_current_name === 1 && e?.skipped === 1, JSON.stringify(e && { by_current_name: e.by_current_name, skipped: e.skipped }))
-  check("AC-8 r2.png reads not_a_candidate and is absent from the service", E.result.all.r2.handOff.kind === "not_handed_over" && E.result.all.r2.handOff.reason === "not_a_candidate" && inService === 0)
+  check("AC-8 with the record deleted: RECONCILED by_current_name=1, and the host skips nothing of its own", e?.by_current_name === 1 && e?.skipped === 0, JSON.stringify(e && { by_current_name: e.by_current_name, skipped: e.skipped }))
+  check("AC-8 r2.png is decided by its current name, an image, so the record was the truth", E.result.all.r2.handOff.kind === "given"
+    && E.result.all.r2.service?.kind === "image" && inService === 1, JSON.stringify({ kind: E.result.all.r2.service?.kind, items: inService }))
   console.log(`INFO  work directory: ${dir}`)
   rmSync(emptyBin, { recursive: true, force: true })
   process.exit(verdicts.every(Boolean) ? 0 : 1)

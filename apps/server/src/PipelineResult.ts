@@ -533,6 +533,8 @@ export const LookupReply = Schema.Struct({
   rows: Schema.Array(Schema.Unknown)
 })
 
+export const isLookupRefusal = Schema.is(Schema.Struct({ refused: Schema.String, sha256: Schema.optionalKey(Schema.Never) }))
+
 export const QueueReply = Schema.Struct({
   running: Schema.NullOr(Schema.Struct({item_id: Schema.String, sha256: Digest, step: Step, unit: Schema.String, epoch: Counter})),
   taking_in: Schema.NullOr(Schema.Struct({sha256: Digest, hint: Schema.optionalKey(Schema.String), submission_id: Schema.optionalKey(Schema.String),

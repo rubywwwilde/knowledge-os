@@ -73,6 +73,28 @@ const page = (items: readonly unknown[], next_event: number, more_items = false)
 
 afterEach(() => vi.unstubAllGlobals())
 
+describe("reconciliation lookup", () => {
+  it("treats a retained take-in refusal as missing after the lookup confirms it", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({result: null, errors: [{code: "changed_since_submitted"}]}, 409))
+    fetch.mockResolvedValueOnce(response({rows: [{refused: "changed_since_submitted"}]}))
+    expect(await client.lookup(ctx, true)).toBeUndefined()
+    expect(new URL(String(fetch.mock.calls[1]![0])).pathname).toBe("/v1/items/lookup")
+    expect(fetch.mock.calls[1]![1]?.body).toBe(JSON.stringify({sha256: [digest]}))
+  })
+
+  it("does not hide a take-in refusal when reading the note or when the lookup finds an item", async () => {
+    const {client, ctx, fetch} = setup()
+    const refused = () => response({result: null, errors: [{code: "changed_since_submitted"}]}, 409)
+    fetch.mockResolvedValueOnce(refused())
+    await expect(client.lookup(ctx)).rejects.toMatchObject({reason: "changed_since_submitted"})
+    expect(fetch).toHaveBeenCalledTimes(1)
+    fetch.mockResolvedValueOnce(refused())
+    fetch.mockResolvedValueOnce(response({rows: [{sha256: digest, refused: "changed_since_submitted"}]}))
+    await expect(client.lookup(ctx, true)).rejects.toMatchObject({reason: "changed_since_submitted"})
+  })
+})
+
 describe("PipelineClient", () => {
   it("uses zero-wait submission and verifies exact Markdown, body and a paged recovery unit", async () => {
     const {client, ctx, fetch} = setup()

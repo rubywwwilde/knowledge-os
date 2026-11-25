@@ -509,6 +509,112 @@ describe("PipelineQueue reconciliation", () => {
     expect(fake.submits.map((entry) => [entry.digest, entry.format]).sort()).toEqual([[hex(1), "xlsx"], [hex(2), "image"]])
   })
 
+  it("submits a recording whose bytes the service holds as an item of no kind, so its lane promotes it", async () => {
+    const time = new Time()
+    const states: Record<string, Snapshot | undefined> = { [hex(1)]: snapshot({ kind: "unknown", final: true }) }
+    const fake = fakeClient(time, {})
+    fake.client.lookup = async (ctx) => states[ctx.digest]
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    // A file renamed from a name of no kind to a recording's name: the item the service holds is still of no kind.
+    const summary = await queue.reconcile([{ ...registration(1, { textCandidate: false }), mediaCandidate: true }],
+      new AbortController().signal)
+    expect(summary).toMatchObject({ versions: 1, submitted: 1, final: 0 })
+    await time.advance(2_000)
+    expect(fake.submits.map((entry) => [entry.digest, entry.media])).toEqual([[hex(1), true]])
+  })
+
+  it("submits a recording whose bytes the service is still taking in under a name of no kind", async () => {
+    const time = new Time()
+    const states: Record<string, Snapshot | undefined> = {
+      [hex(1)]: snapshot({ item_id: null, epoch: 0, kind: null, final: false, state: "waiting", stage: "convert", reason: "queued" })
+    }
+    const fake = fakeClient(time, {})
+    fake.client.lookup = async (ctx) => states[ctx.digest]
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    // A recording renamed from a name of no kind while the worker was off: the old submission is still being taken
+    // in, and its item will be of no kind unless the recording's own lane is submitted too.
+    const summary = await queue.reconcile([{ ...registration(1, { textCandidate: false }), mediaCandidate: true }],
+      new AbortController().signal)
+    expect(summary).toMatchObject({ versions: 1, submitted: 1, final: 0 })
+    await time.advance(2_000)
+    expect(fake.submits.map((entry) => [entry.digest, entry.media])).toEqual([[hex(1), true]])
+  })
+
+  it("keeps the current name's version behind a job submitted under an older name, and converts it when that job ends", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    // The pass handed the file off under the name it had then; a rename since then gave it a registered name, and a
+    // rename starts no version, so only this reconciliation's registration carries the hint.
+    queue.enqueue(registration(1, { textCandidate: false }))
+    const summary = await queue.reconcile([registration(1, { textCandidate: false, format: "docx" })],
+      new AbortController().signal)
+    expect(summary).toMatchObject({ versions: 1, observed: 1, submitted: 0 })
+    expect(blocks("LINK_DEFERRED")[0]).toMatchObject({ digest: hex(1), hint: "docx" })
+    await time.advance(1_000)
+    expect(fake.submits.map((entry) => entry.format)).toEqual([undefined, "docx"])
+    expect(blocks("HANDOFF_ENQUEUED").map((record) => record.origin)).toEqual(["handoff", "deferred"])
+  })
+
+  it("reports a deferred upload as waiting while the original file's result is observed", async () => {
+    const time = new Time()
+    let finish!: (result: ClientResult) => void
+    const original = new Promise<ClientResult>((resolve) => { finish = resolve })
+    const fake = fakeClient(time, { observation: () => original })
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    queue.enqueue(registration(1, { textCandidate: false }))
+    await time.advance(20)
+    queue.enqueue(registration(1, { fileId: "upload" }), "upload")
+    expect(queue.held(hex(1), "file-1")).toEqual({ where: "given" })
+    expect(queue.held(hex(1), "upload")).toEqual({ where: "intake" })
+    finish({ ok: false, digest: hex(1), reason: "unsupported_source" })
+    await time.settle()
+    expect(queue.held(hex(1), "upload")).toEqual({ where: "submitting" })
+    expect(fake.submits.map((entry) => entry.text)).toEqual([false, true])
+  })
+
+  it("defers a renamed DOCX behind an explicit reprocess of the old item", async () => {
+    const time = new Time()
+    let finish!: (result: ClientResult) => void
+    const original = new Promise<ClientResult>((resolve) => { finish = resolve })
+    const fake = fakeClient(time, {})
+    fake.client.again = async () => () => original
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    const reprocess = queue.again(contentOf(1))
+    await time.settle()
+    const summary = await queue.reconcile([registration(1, { textCandidate: false, format: "docx" })],
+      new AbortController().signal)
+    expect(summary).toMatchObject({ versions: 1, observed: 1 })
+    expect(queue.held(hex(1), "file-1")).toEqual({ where: "intake" })
+    expect(blocks("LINK_DEFERRED")[0]).toMatchObject({ digest: hex(1), hint: "docx", origin: "reconcile" })
+    finish({ ok: false, digest: hex(1), reason: "unsupported_source" })
+    await reprocess
+    await time.advance(1_000)
+    expect(fake.submits.map((entry) => entry.format)).toEqual(["docx"])
+  })
+
+  it("keeps the deferred upload in intake when the worker exits before the original observation ends", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, { observation: () => new Promise<never>(() => {}) })
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    queue.enqueue(registration(1, { textCandidate: false }))
+    await time.advance(20)
+    queue.enqueue(registration(1, { fileId: "upload" }), "upload")
+    queue.exited("child_exited")
+    expect(queue.held(hex(1), "upload")).toEqual({ where: "intake" })
+    expect(fake.submits.map((entry) => entry.text)).toEqual([false])
+    queue.ready(connect)
+    await time.advance(20)
+    expect(fake.submits.map((entry) => entry.text)).toEqual([false, true])
+    queue.close("host_shutdown")
+  })
+
   it("retries a lookup that fails while the worker is ready", async () => {
     const time = new Time()
     let calls = 0

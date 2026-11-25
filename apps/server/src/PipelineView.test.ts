@@ -11,10 +11,12 @@ import { WatchedFolders } from "./WatchedFolders.ts"
 import { handOffRules, registrationFor, type HandOffRules } from "./FolderWatch.ts"
 import * as Pipeline from "./Pipeline.ts"
 import { disabledPipelineProcess } from "./PipelineProcess.ts"
+import type { ClientResult } from "./PipelineClient.ts"
 import { PipelineFailure, type Snapshot } from "./PipelineResult.ts"
 import { makePipelineQueue, noStatusReads, type PipelineClientLike, type Registration } from "./PipelineQueue.ts"
 import { InvalidRequest, NoteUnavailable, PipelineView, type Availability } from "./PipelineView.ts"
 import { makeLimiter, makePipelineViewService } from "./PipelineViewLive.ts"
+import { processingOf } from "./ProcessingState.ts"
 
 // ---- AC-1: the service is exported, and a composition without it does not compile -------------------------------
 
@@ -262,6 +264,81 @@ describe("AC-1 the exports", () => {
 })
 
 describe("AC-3 the hand-off view", () => {
+  it("keeps the old final unknown item pollable for a hinted current name while the worker reconciles", async () => {
+    const h = current
+    h.file({ id: "audio", contentId: contentOf(1), path: "bell.wav" })
+    h.file({ id: "plain", contentId: contentOf(1), path: "bell.bin" })
+    h.script.set(hex(1), finalSnapshot(hex(1), {
+      kind: "unknown", state: "done", stage: "convert", reason: "unsupported_source", note: null,
+      stages: { convert: { state: "skipped", reason: "unsupported_source" }, describe: { state: "skipped", reason: "not_converted" } }
+    }))
+    const early = await h.states(["audio", 1], ["plain", 1])
+    expect(early.versions[0]).toMatchObject({ handOff: { kind: "given" }, awaitingHandoff: true, service: { kind: "unknown", final: true } })
+    expect(early.versions[1]).toMatchObject({ handOff: { kind: "given" }, service: { kind: "unknown", final: true } })
+    expect(early.versions[1]!.awaitingHandoff).toBeUndefined()
+    await h.queue.reconcile([], new AbortController().signal)
+    const after = (await h.states(["audio", 1])).versions[0]!
+    expect(after).toMatchObject({ handOff: { kind: "given" }, service: { kind: "unknown", final: true } })
+    expect(after.awaitingHandoff).toBeUndefined()
+  })
+
+  it("keeps both copies pollable behind one deferred submission after reconciliation", async () => {
+    const h = current
+    const digest = hex(1)
+    const contentId = contentOf(1)
+    h.blob(1, "the same fictional text")
+    h.file({ id: "file-1", contentId, path: "source.bin" })
+    for (const id of ["A", "B"]) {
+      h.file({ id, contentId, path: null, folderId: null })
+      h.rows.set(id, `${id}.txt`)
+    }
+    h.script.set(digest, finalSnapshot(digest, {
+      kind: "unknown", state: "done", stage: "convert", reason: "unsupported_source", note: null,
+      stages: { convert: { state: "skipped", reason: "unsupported_source" }, describe: { state: "skipped", reason: "not_converted" } }
+    }))
+    let startObservation!: () => void
+    const observing = new Promise<void>((resolve) => { startObservation = resolve })
+    let finish!: (result: ClientResult) => void
+    const oldObservation = new Promise<ClientResult>((resolve) => { finish = resolve })
+    const submissions: Array<boolean> = []
+    h.client.submit = async (_path, _ctx, text = false) => {
+      submissions.push(text)
+      if (text) {
+        h.script.set(digest, finalSnapshot(digest, { kind: "text", epoch: 5 }))
+        return () => new Promise<never>(() => {})
+      }
+      return () => { startObservation(); return oldObservation }
+    }
+    const oldRefusal = { ok: false, digest, reason: "unsupported_source" } as const
+    try {
+      h.queue.enqueue(h.registration(1, "source.bin"))
+      await observing
+      const copies = ["A", "B"].map((id) => registrationFor(id, "run", contentId, `${id}.txt`))
+      const reconciliation = await h.queue.reconcile(copies, new AbortController().signal)
+      expect(reconciliation).toMatchObject({ versions: 1, observed: 1, submitted: 0 })
+      expect(h.queue.reconciledThisWorker()).toBe(true)
+      const read = async () => {
+        const { availability, versions } = await h.states(["A", 1], ["B", 1], ["file-1", 1])
+        return versions.map((version) => processingOf(version, availability, undefined, h.time.clock()))
+      }
+      const waiting = await read()
+      expect(waiting.map(({ state, final }) => [state, final])).toEqual([
+        ["queued", false], ["queued", false], ["not_supported", true]
+      ])
+      expect(submissions).toEqual([false])
+      finish(oldRefusal)
+      await h.time.settle()
+      const ready = await read()
+      expect(submissions).toEqual([false, true])
+      expect(ready.slice(0, 2)).toEqual(Array.from({ length: 2 }, () => ({
+        contentId, state: "ready", final: true, note: true, noteSha256: sha(markdown)
+      })))
+    } finally {
+      h.queue.close("host_shutdown")
+      finish(oldRefusal)
+    }
+  })
+
   it("offers every placement of a watched folder, whatever its name or bytes, and reads no blob (SPEC-022)", async () => {
     const h = current
     h.blob(1, "text"); h.file({ id: "a", contentId: contentOf(1), path: "notes/a.txt" })

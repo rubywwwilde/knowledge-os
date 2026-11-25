@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { isDeepStrictEqual } from "node:util"
 import { Schema } from "effect"
 import {
-  checkedSnapshot, Feed, isKnownKind, ItemsReply, LogReply, LookupReply, QueueReply, ItemHistory, Operation, PipelineFailure, serviceReason, Snapshot, verifyNote, type ItemKind,
+  checkedSnapshot, Feed, isKnownKind, isLookupRefusal, ItemsReply, LogReply, LookupReply, QueueReply, ItemHistory, Operation, PipelineFailure, serviceReason, Snapshot, verifyNote, type ItemKind,
   type Receipt, type VerifiedNote
 } from "./PipelineResult.ts"
 import type { FormatHint } from "./FolderWatch.ts"
@@ -404,11 +404,22 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
   }
 
   /** The item's state now, or undefined when the service has no item for the digest. */
-  async function lookup(ctx: PipelineClientContext): Promise<Snapshot | undefined> {
-    return await read(ctx, false).catch((error: unknown) => {
-      if (error instanceof PipelineFailure && error.status === 404 && error.reason === "item_not_found") return undefined
+  async function lookup(ctx: PipelineClientContext, retryRefusedIntake: boolean): Promise<Snapshot | undefined> {
+    try {
+      return await read(ctx, false)
+    } catch (error) {
+      if (error instanceof PipelineFailure) {
+        if (error.status === 404 && error.reason === "item_not_found") return undefined
+        // The note route can return an old refusal even when no item exists. Reconciliation may offer the
+        // current version again only when the lookup route confirms that there is a refusal and no item.
+        if (retryRefusedIntake && error.status !== undefined) {
+          const { rows } = await statusRead(ctx, "/v1/items/lookup", "lookup", LookupReply, {sha256: [ctx.digest]})
+          const [row] = rows
+          if (rows.length === 1 && isLookupRefusal(row) && row.refused === error.reason) return undefined
+        }
+      }
       throw error
-    })
+    }
   }
 
   async function recover(path: string, ctx: PipelineClientContext, baseline?: number, textCandidate = false,
@@ -496,9 +507,9 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
     feed: (ctx: PipelineClientContext, after: number, limit: number) =>
       statusRead(ctx, `/v1/changes?after_event=${after}&limit=${limit}`, "feed", Feed),
     /** Look the digest up: its snapshot, or undefined for a digest the service has no item for. Throws a failure with a code. */
-    lookup: async (ctx: PipelineClientContext): Promise<Snapshot | undefined> => {
+    lookup: async (ctx: PipelineClientContext, retryRefusedIntake = false): Promise<Snapshot | undefined> => {
       try {
-        return await lookup(ctx)
+        return await lookup(ctx, retryRefusedIntake)
       } catch (error) {
         throw error instanceof PipelineFailure ? error : PipelineFailure.withReason("unexpected")
       }

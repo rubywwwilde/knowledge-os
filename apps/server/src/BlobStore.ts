@@ -103,11 +103,12 @@ export class BlobStore extends Context.Service<BlobStore, {
 }>()("knowledge-os/server/BlobStore") {
   // `library` loads the library that clones. The tests give another, to see what the store does
   // where a clone fails and where the library can't be loaded. `publish` puts a ready copy under its
-  // digest; the tests give another, to see what the store does when two copies of one digest arrive together.
+  // digest. The tests hold `publish` and observe `readDigest` to control concurrent arrivals.
   static readonly layer = (
     directory: string,
     library: () => Promise<CloneLibrary> = () => import("@reflink/reflink"),
-    publish: (copy: string, blob: string) => Promise<void> = fs.rename
+    publish: (copy: string, blob: string) => Promise<void> = fs.rename,
+    readDigest: (file: string) => Promise<string> = sha256
   ) =>
     Layer.effect(
       BlobStore,
@@ -185,16 +186,15 @@ export class BlobStore extends Context.Service<BlobStore, {
         // One publication at a time: the check and the rename must not interleave, or two arrivals of one
         // digest would each publish, and the second would take the file a reader has open.
         const publishing = yield* Semaphore.make(1)
-        // Whether the store already holds these bytes. Only a file that is not there is an absence: a store
-        // that can't be read is never taken for one that lacks the blob.
-        const stored = (blob: string) => attempt(() => fs.lstat(blob)).pipe(
+        // An unreadable blob path is an error. Only ENOENT means the file is absent.
+        const lookAt = (blob: string) => attempt(() => fs.lstat(blob, { bigint: true })).pipe(
           Effect.flatMap((entry) => entry.isFile()
-            ? Effect.succeed(true)
+            ? Effect.succeed(Look.of(entry))
             : new Unreadable({
               code: entry.isDirectory() ? "EISDIR" : "EINVAL",
               reason: "The blob path must hold a regular file."
             })),
-          Effect.catch((error) => error.code === "ENOENT" ? Effect.succeed(false) : Effect.fail(error))
+          Effect.catchIf((error) => error.code === "ENOENT", () => Effect.void)
         )
 
         const put = Effect.fnUntraced(function*(source: string, listed: Look.Look) {
@@ -215,18 +215,30 @@ export class BlobStore extends Context.Service<BlobStore, {
           const now = Look.of(yield* attempt(() => fs.lstat(source, { bigint: true })))
           if (!Look.same(listed, now)) return yield* new Changed({ now })
           const { blob, hash, size } = yield* attempt(async () => {
-            const hash = await sha256(copy)
+            const hash = await readDigest(copy)
             const { size } = await fs.stat(copy)
             return { blob: path.join(root, hash), hash, size }
           })
-          // The copy and its digest are made outside the permit, where waiting costs nothing. The check and
-          // the rename are one step inside it, and that step is not interrupted, so the permit goes back only
-          // once the file is in place. A blob already there stays as it is: a reader may have it open (the
-          // pipeline reads it while a conversion runs), and the same bytes arriving under another name — an
-          // upload of a watched file's bytes — must not take that file away (SPEC-021).
-          yield* publishing.withPermits(1)(Effect.uninterruptible(Effect.gen(function*() {
-            if (!(yield* stored(blob))) yield* attempt(() => publish(copy, blob))
-          })))
+          let settled = false
+          while (!settled) {
+            const before = yield* lookAt(blob)
+            let existingDigest: string | void
+            if (before?.size === BigInt(size)) {
+              existingDigest = yield* attempt(() => readDigest(blob)).pipe(
+                Effect.catchIf((error) => error.code === "ENOENT", () => Effect.void)
+              )
+              if (existingDigest === undefined) continue
+            }
+            // Hashing a blob can take time, so only the identity check and publication hold the permit.
+            // If another arrival repaired it in the meantime, check its new bytes outside the permit.
+            // Reusing an intact blob keeps the file a running conversion may still be reading (SPEC-021).
+            settled = yield* publishing.withPermits(1)(Effect.uninterruptible(Effect.gen(function*() {
+              const current = yield* lookAt(blob)
+              if (current !== undefined && (before === undefined || !Look.same(before, current))) return false
+              if (current === undefined || existingDigest !== hash) yield* attempt(() => publish(copy, blob))
+              return true
+            })))
+          }
           return { contentId: contentId(hash), size }
         }, Effect.scoped)
 

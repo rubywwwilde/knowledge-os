@@ -6,12 +6,12 @@ import { contentHash } from "@knowledge-os/lake/File"
 import type { FileFacts } from "@knowledge-os/lake/queries"
 import { Effect, Schema } from "effect"
 import { createHash, randomUUID } from "node:crypto"
-import { placementOf, registrationFor, type HandOffRules } from "./FolderWatch.ts"
+import { hintOfName, registrationFor, type HandOffRules } from "./FolderWatch.ts"
 import { errorClassOf, type PipelineClientContext } from "./PipelineClient.ts"
 import { pipelineTrace, type SupervisorEvent } from "./PipelineProcess.ts"
 import type { Acknowledgement, Held, PipelineClientLike } from "./PipelineQueue.ts"
 import type { Registration } from "./PipelineQueue.ts"
-import { ItemRow as ItemRowSchema, type ItemRow, type Snapshot } from "./PipelineResult.ts"
+import { isLookupRefusal, ItemRow as ItemRowSchema, type ItemRow, type Snapshot } from "./PipelineResult.ts"
 import {
   type Availability, ContentId, type Health, InvalidRequest, type ItemLog, type ItemsPage, NoteUnavailable, type NoteRead,
   PipelineReadError, type PipelineView, type QueueEntry, type QueueView, ReprocessRefused, type ReprocessAccepted,
@@ -34,7 +34,7 @@ const isContentId = Schema.is(ContentId)
 
 /** What the view reads of the host's queue. */
 export interface ViewQueue {
-  readonly held: (key: string) => Held | undefined
+  readonly held: (key: string, fileId?: string, hasHint?: boolean) => Held | undefined
   readonly admissions: (digest: string) => number
   readonly dropRecord: (key: string) => "dispatch_failed" | "lookup_failed" | "overflow" | undefined
   readonly generation: () => number
@@ -87,6 +87,8 @@ interface Decision {
   readonly failure?: { readonly reason: string; readonly retryable: boolean }
   /** The file is an upload. */
   readonly upload?: boolean
+  /** A current version whose name tells its kind can need a submission while the host is catching up. */
+  readonly hinted?: { readonly key: string; readonly admissions: number }
 }
 
 /**
@@ -167,13 +169,17 @@ export function makePipelineViewService(deps: ViewDeps) {
       return { handOff: { kind: "given" }, failure: { reason: "upload_names_unread", retryable: true } }
     }
     const name = upload ? deps.uploads.nameFor(ref.fileId) : file.path!
-    const key = placementOf(name, deps.rules).mediaCandidate ? digest + ":media" : digest
-    const job = queue.held(key)
-    if (job !== undefined) return { handOff: saidBy(job), upload }
+    const hint = hintOfName(name, deps.rules)
+    const key = hint === "media" ? digest + ":media" : digest
+    const hasHint = hint !== undefined && file.version?.contentId === ref.contentId
+    const hinted = hasHint
+      ? { hinted: { key, admissions: queue.admissions(digest) } } : {}
+    const job = queue.held(key, ref.fileId, hasHint)
+    if (job !== undefined) return { handOff: saidBy(job), upload, ...hinted }
     const dropped = queue.dropRecord(key)
     if (dropped !== undefined) return { handOff: { kind: "dropped", reason: dropped }, upload }
     if (verdictValid(digest)) return { handOff: { kind: "dropped", reason: "not_offered" }, upload }
-    return { handOff: { kind: "given" }, upload }
+    return { handOff: { kind: "given" }, upload, ...hinted }
   }
 
   const failureOf = (error: unknown): Failed => {
@@ -288,6 +294,7 @@ export function makePipelineViewService(deps: ViewDeps) {
     // Before the Lake copy is read for this call: a version seen there was committed by a pass that had handed it off by
     // now, unless a pass was in that step at this moment or begins one during the call.
     const passesBefore = deps.passes()
+    const reconciling = !queue.reconciledThisWorker()
     const answer = deps.availability()
     const logged = new Set<string>()
     // Whatever goes wrong with one version (the Lake copy, the blob store) is that version's failure, never the call's.
@@ -317,8 +324,8 @@ export function makePipelineViewService(deps: ViewDeps) {
     if (reading !== undefined && "ok" in reading) {
       reading.value.rows.forEach((raw, index) => {
         if (raw === null) return void byDigest.set(asked[index]!, null)
-        if (raw !== null && typeof raw === "object" && "refused" in raw && typeof (raw as { refused: unknown }).refused === "string" && !("sha256" in raw)) {
-          return void byDigest.set(asked[index]!, { refused: (raw as { refused: string }).refused })
+        if (isLookupRefusal(raw)) {
+          return void byDigest.set(asked[index]!, raw)
         }
         const decoded = decodeRow(raw)
         if (decoded === undefined) unreadableRows.add(asked[index]!)
@@ -343,8 +350,19 @@ export function makePipelineViewService(deps: ViewDeps) {
         return { contentId: ref.contentId, handOff, failure: { reason: "invalid_response", retryable: false } }
       }
       const row = byDigest.get(digest)
+      let awaitingHandoff = false
+      if (handOff.kind === "given" && view.hinted !== undefined && row != null && ("refused" in row || (row.kind === "unknown" && row.final))) {
+        // A restarted worker can answer for the old name while the host finds the current version. A folder pass or
+        // a new admission can also reach the version while the lookup is in flight. Keep those answers pollable.
+        const passesAfter = deps.passes()
+        const holding = queue.held(view.hinted.key, ref.fileId, true)
+        awaitingHandoff = reconciling || view.hinted.admissions !== queue.admissions(digest) || passesBefore.started !== passesAfter.started
+          || passesBefore.started !== passesBefore.handedOff || passesAfter.started !== passesAfter.handedOff
+          || (holding !== undefined && holding.where !== "given")
+      }
+      const waitForHandoff = awaitingHandoff ? { awaitingHandoff: true as const } : {}
       if (row !== null && row !== undefined && "refused" in row) {
-        return { contentId: ref.contentId, handOff, failure: { reason: row.refused, retryable: false } }
+        return { contentId: ref.contentId, handOff, ...waitForHandoff, failure: { reason: row.refused, retryable: false } }
       }
       if (row === null || row === undefined) {
         // A version nobody holds, once the worker's reconciliation has passed it by, was never offered. The three
@@ -359,7 +377,7 @@ export function makePipelineViewService(deps: ViewDeps) {
         }
         return { contentId: ref.contentId, handOff, service: { known: false } }
       }
-      return { contentId: ref.contentId, handOff, service: knownOf(row) }
+      return { contentId: ref.contentId, handOff, ...waitForHandoff, service: knownOf(row) }
     })
     const result: StatesAnswer = { availability: answer, versions: out }
     return result

@@ -86,6 +86,8 @@ export type ReadFailure = typeof ReadFailure.Type
 export const VersionView = Schema.Struct({
   contentId: Schema.String,
   handOff: HandOff,
+  // The worker replied for an older submission while the host was catching up with this version.
+  awaitingHandoff: Schema.optionalKey(Schema.Literal(true)),
   service: Schema.optionalKey(ServiceView),
   failure: Schema.optionalKey(ReadFailure)
 })

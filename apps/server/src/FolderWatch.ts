@@ -190,7 +190,8 @@ const reasons: ReadonlyArray<readonly [Reason | "NoBlob", string]> = [
 // many files the pass read, and why.
 export const pass = Effect.fn("FolderWatch.pass")(function*(
   root: string,
-  settle: Duration.Input
+  settle: Duration.Input,
+  catchUpRenames?: true | ReadonlySet<string>
 ): Effect.fn.Return<
   PassResult,
   Unreadable,
@@ -277,6 +278,8 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
   const pathOf = new Map(files.map((file) => [file.id, file.path]))
   const done = { Record: 0, NewPlacement: 0, NewVersion: 0, MarkGone: 0 }
   const changes = Reconcile.plan(files, entries, hidden)
+  const contents = catchUpRenames ? new Map(files.map((file) => [file.id, file.version?.contentId])) : undefined
+  const newVersions = catchUpRenames ? new Set(changes.flatMap((change) => change._tag === "NewVersion" ? [change.id] : [])) : undefined
   // The step of a pass in which its Lake changes are made and each started version is handed to the pipeline. The
   // view of the pipeline reads these two counters (SPEC-030): while a pass has started and not handed off, a version it
   // committed may not have reached the pipeline's intake yet. The second counter rises however the step ends.
@@ -292,7 +295,20 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
         Effect.matchEffect({
           onSuccess: (outcome) => {
             done[next._tag] += 1
-            if (next._tag === "NewPlacement") pathOf.set(next.id, next.path)
+            if (next._tag === "NewPlacement") {
+              const before = pathOf.get(next.id)
+              pathOf.set(next.id, next.path)
+              const catchingUp = catchUpRenames === true || catchUpRenames?.has(next.path)
+              const contentId = catchingUp ? contents?.get(next.id) : undefined
+              const hint = hintOfName(next.path)
+              // Startup reconciliation may already have seen the Lake's old name. Offer the current name of a
+              // file renamed while the server was off, even if the first pass had to leave it until it settled.
+              // A saved new version has its own hand-off below.
+              if (contentId !== undefined && !newVersions?.has(next.id) && hint !== undefined && hint !== hintOfName(before ?? "")) {
+                return handoff(registrationFor(next.id, caller.run, contentId, next.path))
+              }
+              return Effect.void
+            }
             if (!outcome?.versionStarted || !("version" in next)) return Effect.void
             const path = next._tag === "Record" ? next.path : pathOf.get(next.id) ?? ""
             return handoff(registrationFor(outcome.object.id, caller.run, next.version.contentId, path))
@@ -416,7 +432,7 @@ export const refuseDataInside = Effect.fnUntraced(function*(root: string) {
 
 // Watches the folder at `root`, its real path, until it is interrupted: a pass now, and another
 // after every change in the folder.
-export const watch = (root: string, options: Options = {}, report?: Report) =>
+export const watch = (root: string, options: Options = {}, report?: Report, resumed = false) =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -430,11 +446,18 @@ export const watch = (root: string, options: Options = {}, report?: Report) =>
     // The files the last pass left because they weren't settled: when each was last written to,
     // and whether the log has named it.
     const waiting = yield* Ref.make<ReadonlyMap<string, { readonly writtenAt: number; readonly named: boolean }>>(new Map())
+    // A resumed watch catches up on renames. Keep the paths its first pass had to leave until they settle.
+    const catchUpRenames = yield* Ref.make<true | ReadonlySet<string> | undefined>(resumed ? true : undefined)
     // How long after the last pass the folder watch gives itself a reason for the next, for the
     // files that pass left, or none when it left no file. Only the latest pass's answer counts.
     const again = yield* Queue.sliding<Option.Option<Duration.Duration>>(1)
     const look = Effect.gen(function*() {
-      const result = yield* pass(root, settle)
+      const catchingUp = yield* Ref.get(catchUpRenames)
+      const result = yield* pass(root, settle, catchingUp)
+      if (catchingUp !== undefined) {
+        const remaining = new Set(result.notSettled.map(({ path }) => path).filter((path) => catchingUp === true || catchingUp.has(path)))
+        yield* Ref.set(catchUpRenames, remaining.size === 0 ? undefined : remaining)
+      }
       const notRead = JSON.stringify(result.notRead)
       const before = yield* Ref.getAndSet(reported, notRead)
       if (changed(result) || before !== notRead) {

@@ -9,7 +9,7 @@ import { Effect, Fiber, FileSystem, Layer, Logger, Result, type Scope } from "ef
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { lstat, rename } from "node:fs/promises"
+import { lstat, readFile, rename } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
@@ -21,14 +21,14 @@ type Needs = BlobStore | FileSystem.FileSystem | Scope.Scope
 // A test with an empty blob store and an empty folder for the files it stores. `library` is what
 // the store clones with: left out, it is the server's.
 const withStoreOn = (test: ReturnType<typeof it.live.skipIf>, library?: () => Promise<CloneLibrary>,
-  publish?: (copy: string, blob: string) => Promise<void>) =>
+  publish?: (copy: string, blob: string) => Promise<void>, readDigest?: (file: string) => Promise<string>) =>
 <E>(name: string, body: (folder: string) => Effect.Effect<void, E, Needs>) =>
   test(name, () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const folder = yield* fs.makeTempDirectoryScoped()
       const store = yield* fs.makeTempDirectoryScoped()
-      yield* body(folder).pipe(Effect.provide(BlobStore.layer(store, library, publish)))
+      yield* body(folder).pipe(Effect.provide(BlobStore.layer(store, library, publish, readDigest)))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
 const withStore = withStoreOn(it.live)
@@ -256,6 +256,86 @@ describe("The blob store, taking a file in", () => {
       assert.isTrue((yield* Effect.promise(() => lstat(destination))).isDirectory())
       assert.deepStrictEqual((yield* held).incoming, [])
     }))
+
+  withStore("replaces a file the name holds when it is not these bytes", (folder) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      const source = join(folder, "note.md")
+      yield* fs.writeFileString(source, "the same bytes")
+      const blob = blobs.pathOf(sha256("the same bytes")) ?? ""
+      // A half-restored store, or a file put there by hand: the name promises the bytes, so it is replaced.
+      yield* fs.writeFileString(blob, "other bytes!!!")
+      assert.deepStrictEqual(yield* blobs.put(source, yield* look(source)),
+        { contentId: sha256("the same bytes"), size: 14 })
+      assert.strictEqual(yield* fs.readFileString(blob), "the same bytes")
+      // One of another size goes the same way.
+      yield* fs.writeFileString(blob, "short")
+      yield* blobs.put(source, yield* look(source))
+      assert.strictEqual(yield* fs.readFileString(blob), "the same bytes")
+      assert.deepStrictEqual((yield* held).incoming, [])
+    }))
+
+  const repair = heldPublication()
+  const bothSawDamage = deferred()
+  const checkingRepaired = deferred()
+  const allowCheck = deferred()
+  const repaired = sha256("the same bytes")
+  let damagedPath: string | undefined
+  let damagedReads = 0
+  const readDigest = async (file: string) => {
+    const digest = createHash("sha256").update(await readFile(file)).digest("hex")
+    if (file === damagedPath) {
+      if (contentId(digest) === repaired) {
+        checkingRepaired.resolve()
+        await allowCheck.promise
+      } else if (++damagedReads === 2) {
+        bothSawDamage.resolve()
+      }
+    }
+    return digest
+  }
+  const publishRepair = (copy: string, target: string) =>
+    target === damagedPath ? repair.publish(copy, target) : rename(copy, target)
+  withStoreOn(it.live, undefined, publishRepair, readDigest)(
+    "repairs a file of other bytes once, though two copies of its bytes arrive together",
+    (folder) =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const blobs = yield* BlobStore
+        const one = join(folder, "one.md")
+        const two = join(folder, "two.md")
+        const unrelated = join(folder, "unrelated.md")
+        yield* fs.writeFileString(one, "the same bytes")
+        yield* fs.writeFileString(two, "the same bytes")
+        yield* fs.writeFileString(unrelated, "different bytes")
+        const blob = blobs.pathOf(repaired) ?? ""
+        damagedPath = blob
+        // A damaged store: the name holds other bytes of the same length.
+        yield* fs.writeFileString(blob, "other bytes!!!")
+        const both = Effect.all([blobs.put(one, yield* look(one)), blobs.put(two, yield* look(two))],
+          { concurrency: 2 })
+        const running = yield* Effect.forkScoped(both)
+        yield* Effect.promise(() => repair.entered)
+        // Both copies have seen the damaged file; the first repairs it while the second waits here.
+        yield* Effect.promise(() => bothSawDamage.promise)
+        repair.open()
+        yield* Effect.promise(() => checkingRepaired.promise)
+        // While the second copy hashes the repaired file, a different digest can still be published.
+        const other = yield* blobs.put(unrelated, yield* look(unrelated)).pipe(
+          Effect.timeout("2 seconds"),
+          Effect.ensuring(Effect.sync(allowCheck.resolve))
+        )
+        assert.strictEqual(other.contentId, sha256("different bytes"))
+        const [first, second] = yield* Fiber.join(running)
+        assert.deepStrictEqual(first, second)
+        // One repair: the second copy finds the repaired file and leaves it alone, inode and all.
+        assert.strictEqual(repair.published.length, 1)
+        assert.strictEqual(yield* fs.readFileString(blob), "the same bytes")
+        const stored = yield* Effect.promise(() => lstat(blob, { bigint: true }))
+        assert.strictEqual(stored.ino, repair.published[0]!.ino)
+        assert.deepStrictEqual((yield* held).incoming, [])
+      }))
 
   const publication = heldPublication()
   withStoreOn(it.live, undefined, publication.publish)(

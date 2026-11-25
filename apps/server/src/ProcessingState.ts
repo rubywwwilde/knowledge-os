@@ -80,6 +80,11 @@ export const processingOf = (
     if (handOff.reason === "not_watched") return of(id, "not_watched", false, handOff.reason)
     return of(id, "not_supported", true, handOff.reason)
   }
+  // A pipeline switched off on this server never starts again by itself, so a version it dropped will not be
+  // picked up at the next worker start: the person sees that, not a drop with no start to undo it (SPEC-051, U2).
+  if (handOff.kind === "dropped" && availability.state === "down" && availability.reason === "disabled") {
+    return of(id, "unavailable", false, unavailableBecause(availability))
+  }
   // An unknown version whose read failed goes on to the failure lines: the pipeline's state, then the failure.
   if (handOff.kind === "unknown_version" && view.failure === undefined) return of(id, "unavailable", false, "server_behind")
   if (handOff.kind === "dropped") return of(id, "not_handed_over", false, handOff.reason)
@@ -87,8 +92,14 @@ export const processingOf = (
   if (availability.state !== "ready") return of(id, "unavailable", false, unavailableBecause(availability))
   // 5
   if (handOff.kind === "held" && handOff.where !== "submitting") return of(id, "queued", false, "host_queue")
+  // A version the host is handing over right now: the service may still answer with what it had for these bytes
+  // before this submission — a skipped item for the same digest, final — until it registers the new one, and an
+  // answer taken for final would stop the page asking before the new note exists. Only a stage that is already
+  // running is truer to show than the host's own step (SPEC-051, U2).
+  const handingOver = view.awaitingHandoff === true || (handOff.kind === "held" && handOff.where === "submitting")
   // 6-7
   if (view.failure !== undefined) {
+    if (handingOver && !view.failure.retryable) return of(id, "queued", false, "host_queue")
     return view.failure.retryable
       ? of(id, "unavailable", false, view.failure.reason)
       : of(id, "not_read", true, view.failure.reason)
@@ -101,7 +112,8 @@ export const processingOf = (
       : of(id, "not_handed_over", false, "not_handed_yet")
   }
   if (service === undefined) return unexpected(id)
-  return fromService(id, service)
+  const answer = fromService(id, service)
+  return handingOver && answer.final ? of(id, "queued", false, "host_queue") : answer
 }
 
 // A state the mapping doesn't know may be a step the service has added: it is asked again, not frozen.
@@ -112,15 +124,18 @@ const fromService = (id: string, s: Known): Processing => {
   if (s.itemId === null) return of(id, "queued", false, "pipeline_intake")
   const convert = s.convert
   // 11
+  // A terminal stage is final only while the service says the item is: a repeat submission of the same bytes
+  // (an upload of a watched file's bytes under a name that now has a hint) keeps the old answer while its new
+  // epoch runs, and an answer taken for final would stop the page asking before the new note exists.
   if (
     (convert.state === "skipped" && convert.reason === "unsupported_source") ||
     (convert.state === "unsupported" && convert.reason === "unsupported_format")
   ) {
-    return of(id, "not_supported", true, convert.reason)
+    return of(id, "not_supported", s.final, convert.reason)
   }
   // 12
   if (convert.state === "failed" || convert.state === "unsupported") {
-    return of(id, "not_read", true, convert.reason ?? s.reason)
+    return of(id, "not_read", s.final, convert.reason ?? s.reason)
   }
   // 13-14
   if (convert.state === "waiting") {
@@ -131,9 +146,9 @@ const fromService = (id: string, s: Known): Processing => {
   if (convert.state !== "done") return unexpected(id)
   const describe = s.describe
   // 15-19
-  if (describe.state === "done") return of(id, "ready", true, undefined, s)
+  if (describe.state === "done") return of(id, "ready", s.final, undefined, s)
   if (describe.state === "skipped" || describe.state === "failed") {
-    return of(id, "ready_base", true, describe.reason, s)
+    return of(id, "ready_base", s.final, describe.reason, s)
   }
   if (describe.state === "waiting") {
     return s.final

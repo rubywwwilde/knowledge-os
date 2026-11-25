@@ -60,7 +60,40 @@ const reasonTable: Readonly<Record<string, string>> = {
   media_timeout: "it took too long",
   model_unreachable: "the model couldn't be reached",
   empty_source: "the file is empty",
-  invalid_text_encoding: "the text isn't UTF-8",
+  invalid_text_encoding: "the text's encoding couldn't be read",
+  csv_encoding_unsupported: "the table's encoding couldn't be read",
+  text_setting_invalid: "the server's setting for old text encodings is invalid",
+  csv_setting_invalid: "the server's setting for old text encodings is invalid",
+  not_docx: "the file is not a Word document",
+  docx_encrypted: "the Word document is password-protected",
+  docx_legacy_binary: "the document is in the old Word format",
+  docx_variant_unsupported: "macro-enabled, template and Strict Word files are not read",
+  docx_malformed: "the Word document is damaged",
+  docx_archive_limit: "the Word document's package is too large",
+  docx_xml_limit: "the Word document's content is larger or deeper than the limits",
+  visual_unread: "the document holds only pictures, and none of them could be read",
+  pptx_not_presentation: "the file is not a PowerPoint presentation",
+  pptx_encrypted: "the presentation is password-protected",
+  pptx_legacy_binary: "the presentation is in the old PowerPoint format",
+  pptx_strict_unsupported: "presentations saved as Strict Open XML are not read",
+  pptx_malformed: "the presentation is damaged",
+  pptx_limit: "the presentation is larger than the limits",
+  xlsx_not_workbook: "the file is not an Excel workbook",
+  xlsx_encrypted: "the workbook is password-protected",
+  xlsx_legacy_binary: "the workbook is in the old Excel format",
+  xlsx_binary_unsupported: "binary workbooks (.xlsb) are not read",
+  xlsx_strict_unsupported: "workbooks saved as Strict Open XML are not read",
+  xlsx_malformed: "the workbook is damaged",
+  xlsx_limit: "the workbook is larger than the limits",
+  csv_not_text: "the file is not text",
+  csv_malformed: "the table file is damaged",
+  csv_limit: "the table is larger than the limits",
+  picture_unsupported: "the picture's format is not one Knowledge OS decodes",
+  picture_limit: "the picture is too large to decode",
+  picture_malformed: "the picture file is damaged",
+  markdown_limit: "the converted note would be larger than the limit",
+  unexpected_error: "the converter stopped on an error it does not recognise",
+  source_unreadable: "the file could not be read from disk",
   malformed_pdf: "the PDF is damaged",
   encrypted_pdf: "the PDF is encrypted",
   source_limit: "the file is too large",
@@ -111,6 +144,8 @@ export const unsupportedTitle =
 
 const notEnrichedTitle = (why: string | undefined): string => {
   if (why === "not_described" || why === "model_not_configured") return "No text model is set, so it isn't enriched."
+  // The note is complete as converted; enrichment of these kinds is a later step (SPEC-022's phrase).
+  if (why === "description_not_built") return "Enrichment of this file type is not built yet; the converted note is complete."
   if (why !== undefined && enrichmentFailed.has(why)) {
     return `Enrichment failed (${reasonWords(why)}). The note without enrichment is shown.`
   }

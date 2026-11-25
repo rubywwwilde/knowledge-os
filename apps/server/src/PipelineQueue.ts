@@ -60,6 +60,8 @@ const hintOf = (registration: Registration | undefined): string | undefined =>
   registration === undefined || registration.mediaCandidate ? undefined
   : registration.textCandidate ? "text" : registration.format
 
+const hasKind = (registration: Registration): boolean => registration.mediaCandidate === true || hintOf(registration) !== undefined
+
 type Request =
   | { readonly kind: "watch"; readonly registration: Registration; readonly lookup?: Snapshot }
   | {
@@ -77,7 +79,7 @@ export interface PipelineClientLike {
   readonly again: (ctx: PipelineClientContext, step?: "full" | "describe") => Promise<Prepared>
   readonly recover: (path: string, ctx: PipelineClientContext, baseline?: number, textCandidate?: boolean,
     mediaCandidate?: boolean, format?: FormatHint) => Promise<Prepared>
-  readonly lookup: (ctx: PipelineClientContext) => Promise<Snapshot | undefined>
+  readonly lookup: (ctx: PipelineClientContext, retryRefusedIntake?: boolean) => Promise<Snapshot | undefined>
   readonly observeFrom: (ctx: PipelineClientContext, snapshot: Snapshot) => Promise<Prepared>
   // The body-less reads of a status screen (SPEC-031), one request each.
   readonly listItems: (ctx: PipelineClientContext, after: number, limit: number) => Promise<typeof ItemsReply.Type>
@@ -150,7 +152,7 @@ interface Job {
   /** The reason of the last refusal that put the job into its wait. */
   lastRefusal?: string
   /** Hinted versions of the same bytes that waited for this job to end (SPEC-022): admitted again when it does. */
-  readonly deferred: Array<{ readonly contentId: string; readonly request: Request }>
+  readonly deferred: Array<Extract<Request, { readonly kind: "watch" }>>
 }
 
 /** How long `reprocess` waits for the service to acknowledge a restart before it answers a retryable refusal. */
@@ -320,7 +322,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     observing.delete(job)
     for (const entry of job.entries) entry.finish(result)
     // A hinted version that waited for this job is offered again, now as a request of its own.
-    for (const waiting of job.deferred) admit(waiting.contentId, waiting.request, "deferred")
+    for (const waiting of job.deferred) admit(waiting.registration.contentId, waiting, "deferred")
     pump()
   }
 
@@ -335,6 +337,8 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     for (const entry of job.entries) {
       if (entry.request.kind !== "watch") entry.finish(failure(job, "child_exited", true))
     }
+    // The primary job had reached the service. The deferred versions had not, so keep them in intake across exit.
+    for (const waiting of job.deferred) admit(waiting.registration.contentId, waiting, "deferred")
   }
 
   const limitOf = (job: Job) => job.documentLimit ? documentLimit : job.limitMs
@@ -508,6 +512,17 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     }
   }
 
+  const otherLane = (key: string) => key.endsWith(":media") ? key.slice(0, -":media".length) : key + ":media"
+  const explicit = (job: Job) => job.entries[0]!.request.kind !== "watch"
+  const blockingWatch = (key: string) => {
+    const other = jobs.get(otherLane(key))
+    return other !== undefined && explicit(other) ? other : jobs.get(key)
+  }
+  const needsOwnSubmission = (job: Job, key: string, registration: Registration) => {
+    const primary = job.entries[0]!.request
+    return hasKind(registration) && (job.key !== key || primary.kind !== "watch" || hintOf(registration) !== hintOf(primary.registration))
+  }
+
   /** Puts a request into the intake. A watch gets no answer; another request gets its outcome. */
   function admit(contentId: string, request: Request, origin: "handoff" | "reconcile" | "explicit" | "upload" | "deferred"): Promise<ClientResult> | undefined {
     const digest = contentHash(contentId)
@@ -530,23 +545,24 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     deps.admitted?.(digest)
     const mediaCandidate = "registration" in request && request.registration?.mediaCandidate === true
     const key = mediaCandidate ? digest + ":media" : digest
-    const other = jobs.get(mediaCandidate ? digest : digest + ":media")
-    const duplicate = jobs.get(key)
-    if (other && (request.kind !== "watch" || other.entries[0]!.request.kind !== "watch")) return rejected("digest_busy", true)
-    if (duplicate !== undefined) {
-      if (request.kind !== "watch" || duplicate.entries[0]!.request.kind !== "watch") return rejected("digest_busy", true)
-      // A version with a hint is answered only by a submission with the same hint: an unhinted submission of its
-      // bytes would end as an unsupported item. It waits for the job and is admitted again when the job ends.
-      const hint = hintOf(request.registration)
-      if (hint !== undefined && hint !== hintOf((duplicate.entries[0]!.request as { registration?: Registration }).registration)) {
-        trace("LINK_DEFERRED", identity, { shared_operation_id: duplicate.entries[0]!.operationId, hint, origin })
-        duplicate.deferred.push({ contentId, request })
+    if (request.kind === "watch") {
+      const blocker = blockingWatch(key)
+      if (blocker !== undefined) {
+        // A new hint needs a submission of its own. An explicit restart works on the old item and cannot give it
+        // the new name's kind. When the blocker finishes, the host submits the waiting version.
+        const shared_operation_id = blocker.entries[0]!.operationId
+        if (needsOwnSubmission(blocker, key, request.registration)) {
+          const hint = mediaCandidate ? "media" : hintOf(request.registration)
+          trace("LINK_DEFERRED", identity, { shared_operation_id, hint, origin })
+          blocker.deferred.push(request)
+          return undefined
+        }
+        if (explicit(blocker)) return rejected("digest_busy", true)
+        trace("LINKED", identity, { shared_operation_id, origin })
+        blocker.entries.push(entry)
         return undefined
       }
-      trace("LINKED", identity, { shared_operation_id: duplicate.entries[0]!.operationId, origin })
-      duplicate.entries.push(entry)
-      return undefined
-    }
+    } else if (jobs.has(key) || jobs.has(otherLane(key))) return rejected("digest_busy", true)
     if (request.kind === "watch" && waiting() >= (deps.intakeLimit ?? intakeLimit)) {
       // The version is not kept; the next drain of the intake runs a reconciliation, which finds it from the Lake.
       overflowed = true
@@ -585,7 +601,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         const ctx: PipelineClientContext = {
           digest, operationId: randomUUID(), deadline: Infinity, signal, clock, markBaseline: () => {}
         }
-        return { snapshot: await active.lookup(ctx) }
+        return { snapshot: await active.lookup(ctx, true) }
       } catch (error) {
         const reason = error instanceof Error && "reason" in error ? String(error.reason) : "unexpected"
         if (signal.aborted || closed !== undefined || lookupClient !== active) {
@@ -648,14 +664,28 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       }
     }
     const counts = { final: 0, observed: 0, submitted: 0, lookup_failed: 0, reported: 0 }
+    // What the host already holds for a key. `answered`: the job in hand was submitted with this
+    // registration's hint (or the registration needs none). `other`: the job in hand carries another hint or is an
+    // explicit request on the old item, so the current name's registration needs a submission of its own.
+    const heldFor = (key: string, registration: Registration): "none" | "answered" | "other" => {
+      const held = blockingWatch(key)
+      if (held === undefined) return "none"
+      return needsOwnSubmission(held, key, registration) ? "other" : "answered"
+    }
+    // Keeps a registration with the current name behind a job carrying an older one: admit logs LINK_DEFERRED and
+    // submits it as origin=deferred once that job ends.
+    const deferBehind = (contentId: string, registration: Registration, held: "answered" | "other") => {
+      if (held === "other") admit(contentId, { kind: "watch", registration }, "reconcile")
+      counts.observed += 1
+    }
     const todo = [...lanes.entries()]
     let next = 0
     const one = async () => {
       while (next < todo.length) {
         const [key, registration] = todo[next++]!
-        if (jobs.has(key)) {
-          // The host is already handling it: the hand-off, or an earlier reconciliation.
-          counts.observed += 1
+        const held = heldFor(key, registration)
+        if (held !== "none") {
+          deferBehind(registration.contentId, registration, held)
           continue
         }
         const found = await lookupOnce(registration, signal)
@@ -664,14 +694,20 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
           continue
         }
         drops.delete(key)
-        if (jobs.has(key)) {
+        const taken = heldFor(key, registration)
+        if (taken !== "none") {
           // The hand-off, or another reconciliation, took the digest while it was being looked up: no second report.
-          counts.observed += 1
+          deferBehind(registration.contentId, registration, taken)
           continue
         }
         const { snapshot } = found
-        if (snapshot === undefined || (!registration.mediaCandidate && hintOf(registration) !== undefined && snapshot.item_id !== null &&
-          snapshot.kind === "unknown")) {
+        // A version whose name tells its kind — a format's suffix, or a recording's own lane — is never left on an
+        // item of no kind, nor behind a submission of its bytes made under a name that tells nothing. Such a
+        // submission answers with no item yet while the service takes its bytes in, and the item it creates is of no
+        // kind; the service promotes it at take-in, so the file renamed to a registered name is converted at the
+        // first worker start (SPEC-022, AC-7). A recording's lane is its own, but the item it lands on is the same.
+        const beingTakenIn = snapshot !== undefined && snapshot.item_id === null
+        if (snapshot === undefined || (hasKind(registration) && (beingTakenIn || snapshot.kind === "unknown"))) {
           counts.submitted += 1
           if (snapshot !== undefined) {
             // An item the service holds as unsupported, under a name that now has a hint: it is converted by its kind.
@@ -773,9 +809,16 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       return await admit(registration.contentId, { kind: "recover", registration }, "explicit")
     },
     reconcile,
-    /** What the queue holds for the key (the digest, or `digest:media`), without changing anything. */
-    held(key: string): Held | undefined {
+    /** What the queue holds for the key, including the submission a version with a hint shares. */
+    held(key: string, fileId?: string, hasHint = false): Held | undefined {
       const job = jobs.get(key)
+      // Reconciliation keeps one representative per key. Other current names with a hint in the same lane
+      // receive its result too, so they are also waiting while its submission is deferred.
+      const media = key.endsWith(":media")
+      if (fileId !== undefined && blockingWatch(key)?.deferred.some(({ registration }) =>
+        (registration.mediaCandidate === true) === media && (registration.fileId === fileId || hasHint))) {
+        return { where: "intake" }
+      }
       if (job === undefined || job.state === "ended") return undefined
       switch (job.state) {
         case "intake": return { where: "intake" }

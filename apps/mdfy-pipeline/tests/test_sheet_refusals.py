@@ -85,6 +85,15 @@ def test_csv_limits(tmp_path, monkeypatch):
     big_field = ("a;" + "x" * (csv_table.MAX_FIELD + 1) + "\n").encode()
     result, events, _ = convert(tmp_path, big_field, "csv")
     assert (result.reason, failure(events).facts["limit_kind"]) == ("csv_limit", "field")
+    # A row of white space is no record, and its field is still bounded: the bytes are read all the same.
+    blank = (" " * (csv_table.MAX_FIELD + 1) + ";\n").encode()
+    result, events, _ = convert(tmp_path, blank, "csv")
+    assert (result.reason, failure(events).facts["limit_kind"]) == ("csv_limit", "field")
+    # A semicolon table whose middle field holds more commas than a record may have fields: the comma's trial parse
+    # is not cut off by the record limit, and the right delimiter still wins on the shape of the sample.
+    rich = ("a;b\nc;" + "," * (csv_table.MAX_COLUMNS + 10) + "\nd;e\n").encode()
+    result, events, _ = convert(tmp_path, rich, "csv")
+    assert result.outcome == "done" and result.markdown is not None, (result.reason, failure(events).facts)
     wide = (";".join(["1"] * (csv_table.MAX_COLUMNS + 1)) + "\n").encode()
     result, events, _ = convert(tmp_path, wide, "csv")
     assert (result.reason, failure(events).facts["limit_kind"]) == ("csv_limit", "columns")

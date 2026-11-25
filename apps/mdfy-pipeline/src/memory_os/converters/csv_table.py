@@ -89,9 +89,12 @@ class Dialect(NamedTuple):
     width: int
 
 
-def records(text: str, delimiter: str | None, start: int = 0, strict: bool = True, tally: list | None = None):
+def records(text: str, delimiter: str | None, start: int = 0, strict: bool = True, tally: list | None = None,
+            max_fields: int | None = None):
     """Yield (ordinal, fields, irregular) for each non-empty-line record; empty lines keep their ordinal. With
-    `tally`, its first item ends as the number of records parsed, empty lines included."""
+    `tally`, its first item ends as the number of records parsed, empty lines included. With `max_fields` a record
+    wider than that is refused as it is built; the dialect trials pass none, since their sample is bounded and a
+    wrong delimiter splits one field into many."""
     length = len(text)
     position = start
     ordinal = 0
@@ -139,6 +142,10 @@ def records(text: str, delimiter: str | None, start: int = 0, strict: bool = Tru
                 value = found.group()
                 position = found.end()
             fields.append(value)
+            # The width is bounded as the fields arrive: a record of a million delimiters is refused before its
+            # fields are all held in memory.
+            if max_fields is not None and len(fields) > max_fields:
+                raise CsvError("csv_limit", limit="columns")
             if delimiter and position < length and text[position] == delimiter:
                 position += 1
                 continue
@@ -254,9 +261,15 @@ def read_native(data: bytes, event) -> CsvNative:
     widths: Counter = Counter()
     rows = fields_total = irregular_records = 0
     tally = [0]
-    for _, fields, irregular in records(text, dialect.delimiter, dialect.start, tally=tally):
+    for _, fields, irregular in records(text, dialect.delimiter, dialect.start, tally=tally,
+                                        max_fields=MAX_COLUMNS):
         if len(fields) > MAX_COLUMNS:
             raise CsvError("csv_limit", limit="columns")
+        # A field's length is checked before a row of white space is passed over: such a row is no record, but the
+        # bytes it holds are still read, so the limit must hold for them too.
+        for field in fields:
+            if len(field) > MAX_FIELD:
+                raise CsvError("csv_limit", limit="field")
         if not any(field.strip(" \t\r\n") for field in fields):
             continue
         rows += 1
@@ -266,8 +279,6 @@ def read_native(data: bytes, event) -> CsvNative:
         widths[len(fields)] += 1
         irregular_records += irregular
         for index, field in enumerate(fields, 1):
-            if len(field) > MAX_FIELD:
-                raise CsvError("csv_limit", limit="field")
             if field.strip(" \t\r\n"):
                 columns.add(index)
     if rows == 0:
