@@ -28,7 +28,7 @@ Stage A, native criteria, now, as new files only:
 - [ ] AC-13 (added 2026-11-24 by the pre-integration review)
 - [ ] AC-14 (added 2026-11-24 by the pre-integration review)
 - [ ] AC-15 (added 2026-11-24 by the pre-integration review)
-- [ ] AC-16 (added 2026-11-24: pictures read in the deck's language)
+- [x] AC-16 (added 2026-11-24: pictures read in the deck's language)
 
 Stage A, picture criteria, once the images core of T-017 is beside the PPTX code:
 
@@ -184,3 +184,4 @@ Re-check after D-3 and the escaper rewrite, 2026-11-23, Verifier (Opus), on the 
 - 2026-11-23 · Orchestrator. Chart naming defect fixed in the shared `chart_block` (a column chart was labelled `bar`; now `column`/`column3D` for `barDir` col or absent), SPEC-016 amended to match; 616 tests. The file is copied unchanged into the spreadsheet converter.
 - 2026-11-23 · Orchestrator. The chart-naming fix and the updated PPTX tests (616 tests) are copied identically into the spreadsheet converter.
 - 2026-11-23 · Orchestrator. On the owner's word ("Yes, commit"), the chart-naming fix is closed; its code is not part of this repository yet.
+- 2026-11-24 · Orchestrator. AC-16: Verifier (Sonnet) accepted the document-language rule for pictures on the real page model: Russian documents with a wordless figure give `language=ru` and Russian readings, English `en` with no Cyrillic, Kazakh-in-Cyrillic `kk`; computed once per conversion; requests with no hint and no setting and notes without pictures byte-identical to before; reverify makes no request. Tests 2373 passed.
