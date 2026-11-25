@@ -14,6 +14,7 @@ export const processingStates = [
   "not_read",
   "not_supported",
   "not_handed_over",
+  "not_watched",
   "unavailable"
 ] as const
 
@@ -76,6 +77,7 @@ const reasonTable: Readonly<Record<string, string>> = {
   unreadable_blob: "the server couldn't read the file",
   overflow: "too many files were waiting",
   lookup_failed: "the pipeline couldn't be asked",
+  upload_names_unread: "the server is still reading its list of uploads",
   not_offered: "the server never offered it, for example after a rename"
 }
 
@@ -102,7 +104,10 @@ const enrichmentFailed: ReadonlySet<string> = new Set([
   "unexpected"
 ])
 
-const unsupportedTitle = "Knowledge OS doesn't read this kind of file yet."
+// One sentence for every version not read because of its kind: the host cannot tell a kind the
+// pipeline doesn't read from a kind the name doesn't tell (SPEC-051, U2).
+export const unsupportedTitle =
+  "Knowledge OS doesn't read this kind of file, or can't tell its kind: it goes by the extension of the file's name, and by the content for a PDF. If it is a kind Knowledge OS reads, give the file a name with its extension (an uploaded file: upload it again under that name)."
 
 const notEnrichedTitle = (why: string | undefined): string => {
   if (why === "not_described" || why === "model_not_configured") return "No text model is set, so it isn't enriched."
@@ -115,10 +120,14 @@ const notEnrichedTitle = (why: string | undefined): string => {
 export const describeProcessing = (processing: Processing, pipeline?: Availability): Described => {
   const { state, why } = processing
   switch (state) {
-    case "not_supported": {
-      const title = why === "not_watched" ? "Only files of a watched folder are processed." : unsupportedTitle
-      return { label: "Not supported", title, tone: "muted" }
-    }
+    case "not_supported":
+      return { label: "Not supported", title: unsupportedTitle, tone: "muted" }
+    case "not_watched":
+      return {
+        label: "Not watched",
+        title: "This file isn't in a watched folder now, so it isn't processed.",
+        tone: "muted"
+      }
     case "unavailable": {
       if (why === "server_behind") {
         return { label: "Waiting for the server", title: "The server hasn't got this version yet.", tone: "warn" }
@@ -131,6 +140,9 @@ export const describeProcessing = (processing: Processing, pipeline?: Availabili
       }
       if (why === "pipeline_down") {
         const reason = pipeline?.state === "down" ? pipeline.reason : undefined
+        if (reason === "disabled") {
+          return { label: "Pipeline not running", title: "The pipeline is switched off on this server.", tone: "warn" }
+        }
         return {
           label: "Pipeline not running",
           title: `The pipeline isn't running (${reason ?? "no reason given"}). The server starts it again by itself.`,
@@ -153,7 +165,7 @@ export const describeProcessing = (processing: Processing, pipeline?: Availabili
       }
       return {
         label: "Can't tell now",
-        title: `The pipeline didn't answer (${why ?? "no reason given"}). Asked again shortly.`,
+        title: `The pipeline didn't answer (${reasonWords(why)}). Asked again shortly.`,
         tone: "warn"
       }
     }

@@ -62,3 +62,70 @@ test("an upload that doesn't reach the server says so under the button", async (
   await expect(page.getByRole("link", { name: `Open ${name}`, exact: true })).toBeVisible()
   await expect(page.getByRole("alert")).toHaveCount(0)
 })
+
+// What a row's Processing cell can say (src/processingWords.ts), and what the Note panel says
+// where it has no note. The test servers run with the pipeline switched off, and whether the
+// pipeline layer takes uploads over yet is not what these tests are about.
+const kindSentence = "Knowledge OS doesn't read this kind of file, or can't tell its kind: it goes by the extension of the file's name, and by the content for a PDF. If it is a kind Knowledge OS reads, give the file a name with its extension (an uploaded file: upload it again under that name)."
+const notWatchedSentence = "This file isn't in a watched folder now, so it isn't processed."
+const switchedOffSentence = "The pipeline is switched off on this server."
+const labelDeadline = { timeout: 20_000 }
+
+const uploadAs = async (page: Page, file: { name: string; mimeType: string; buffer: Buffer }) => {
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "Upload file" }).click()
+  ])
+  await chooser.setFiles(file)
+}
+
+const rowOf = (page: Page, fileName: string) =>
+  page.getByRole("row").filter({ has: page.getByRole("link", { name: `Open ${fileName}`, exact: true }) })
+
+test("an uploaded text gets a label from the closed list in its row and a note or a sentence on its page", async ({ open, page }) => {
+  await open("/")
+  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await uploadAs(page, {
+    name: "memo.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("A short memo about the week.\nBuy bread.\nCall Paul.\n")
+  })
+  const cell = rowOf(page, "memo.txt").locator(".kos-processing")
+  // The test servers run with the pipeline switched off. Before the pipeline layer takes uploads
+  // over, an upload is "Not watched"; after, it waits in the server's queue: "Pipeline not running".
+  await expect(cell).toHaveText(/^(Not watched|Pipeline not running)$/, labelDeadline)
+  const sentence = (await cell.innerText()) === "Not watched" ? notWatchedSentence : switchedOffSentence
+  await expect(cell).toHaveAttribute("title", sentence)
+
+  await openObject(page, "memo.txt")
+  const note = page.getByRole("region", { name: "Note", exact: true })
+  // Its note, if the pipeline ran, begins with its header; with it off, the panel says the state.
+  await expect.poll(async () => (await note.innerText()).replace(/^Note\s*/, "").trim(), { timeout: 30_000 })
+    .toMatch(new RegExp(`^(---|${notWatchedSentence.replace(/[.']/g, "\\$&")}|${switchedOffSentence.replace(/\./g, "\\.")})`))
+})
+
+test("an uploaded file of random bytes is not read: its row and page say so with the sentence for it", async ({ open, page }) => {
+  await open("/")
+  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await uploadAs(page, {
+    name: "mystery.bin",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from([0x01, 0x9f, 0x7a, 0x00, 0xc3, 0x28, 0x55, 0xe0, 0x13, 0x8d])
+  })
+  const cell = rowOf(page, "mystery.bin").locator(".kos-processing")
+  // "Not supported" once the pipeline layer takes uploads over (and with the pipeline running);
+  // until then the server says the upload isn't in a watched folder.
+  await expect(cell).toHaveText(/^(Not supported|Not watched|Pipeline not running)$/, labelDeadline)
+  const label = await cell.innerText()
+  const sentence = label === "Not supported"
+    ? kindSentence
+    : label === "Not watched"
+    ? notWatchedSentence
+    : switchedOffSentence
+  await expect(cell).toHaveAttribute("title", sentence)
+
+  await openObject(page, "mystery.bin")
+  const note = page.getByRole("region", { name: "Note", exact: true })
+  await expect(note).toContainText(sentence, labelDeadline)
+  await expect(note.getByLabel("Note", { exact: true })).toHaveCount(0)
+})

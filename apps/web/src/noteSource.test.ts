@@ -34,8 +34,8 @@ describe("a note from the server", () => {
     assert.strictEqual(wantsNote({ state: "ready", note: true, noteSha256: "d1" }, undefined, false), true)
     assert.strictEqual(wantsNote({ state: "ready", note: true, noteSha256: "d1" }, "d1", false), false)
     assert.strictEqual(wantsNote({ state: "enriching", note: true, noteSha256: "d2" }, "d1", false), true)
-    assert.strictEqual(wantsNote({ state: "not_supported", why: "not_watched", note: false }, undefined, false), true)
-    assert.strictEqual(wantsNote({ state: "not_supported", why: "not_watched", note: false }, undefined, true), false)
+    assert.strictEqual(wantsNote({ state: "not_watched", why: "not_watched", note: false }, undefined, false), true)
+    assert.strictEqual(wantsNote({ state: "not_watched", why: "not_watched", note: false }, undefined, true), false)
     // A kind of file the app doesn't read has no note, so nothing is asked.
     assert.strictEqual(wantsNote({ state: "not_supported", why: "not_a_candidate", note: false }, undefined, false), false)
     assert.strictEqual(wantsNote({ state: "not_supported", why: "blob_unreadable", note: false }, undefined, false), false)
@@ -199,7 +199,7 @@ describe("the fetching of a note", () => {
       assert.strictEqual(exists.controller.note()?.sha256, "d1")
 
       const gone = controllerWorld([failing(404)])
-      const unwatched = processing({ state: "not_supported", why: "not_watched", final: false, note: false })
+      const unwatched = processing({ state: "not_watched", why: "not_watched", final: false, note: false })
       gone.controller.update({ contentId, state: unwatched.state, why: "not_watched", final: false, note: false })
       await vi.advanceTimersByTimeAsync(0)
       await vi.advanceTimersByTimeAsync(60_000)
@@ -213,7 +213,7 @@ describe("the fetching of a note", () => {
     vi.useFakeTimers()
     try {
       const gone = controllerWorld([failing(502), noteReply("d1")])
-      gone.controller.update({ contentId, state: "not_supported", why: "not_watched", final: false, note: false })
+      gone.controller.update({ contentId, state: "not_watched", why: "not_watched", final: false, note: false })
       await vi.advanceTimersByTimeAsync(noteRetry + 10)
       assert.strictEqual(gone.asked.length, 2)
       const unread = controllerWorld([noteReply("d1")])
@@ -294,7 +294,7 @@ describe("what the panel shows", () => {
   })
 
   it("keeps a note shown in the states that keep it, and drops it in the others", () => {
-    const keeping = ["enriching", "ready", "ready_base", "not_supported", "unavailable"]
+    const keeping = ["enriching", "ready", "ready_base", "not_watched", "unavailable"]
     for (const state of processingStates) {
       const view = noteViewOf(seenOf({ state, note: true, noteSha256: "d1" }), aNote, undefined)
       assert.strictEqual(view.status === "shown", keeping.includes(state), state)
@@ -329,14 +329,54 @@ describe("what the panel shows", () => {
   })
 
   it("treats a version that isn't watched, with and without a note", () => {
-    const gone = seenOf({ state: "not_supported", why: "not_watched", final: false })
+    const gone = seenOf({ state: "not_watched", why: "not_watched", final: false })
     assert.strictEqual(noteViewOf(gone, aNote, undefined).status, "shown")
     assert.strictEqual(noteViewOf(gone, undefined, undefined).status, "none")
-    assert.strictEqual(noteViewOf(gone, undefined, "error").status, "error")
+    // The last note is an extra: a failed read keeps the state's own sentence.
+    assert.strictEqual(noteViewOf(gone, undefined, "error").status, "none")
   })
 
   it("says \"Can't tell now\" for a version that isn't final while requests fail", () => {
     const view = noteViewOf(seenOf({ state: "queued", final: false }, true), undefined, undefined)
     assert.deepStrictEqual(view, { status: "error", message: "The server didn't answer. Asked again shortly." })
+  })
+})
+
+describe("the last note of a version that isn't watched", () => {
+  const unwatched: Processing = { contentId, state: "not_watched", why: "not_watched", final: false, note: false }
+
+  it("isn't asked for while the pipeline isn't ready, and once when it is", async () => {
+    vi.useFakeTimers()
+    try {
+      const world = controllerWorld([noteReply("d1")])
+      world.controller.update(unwatched, false)
+      await vi.advanceTimersByTimeAsync(30_000)
+      assert.strictEqual(world.asked.length, 0)
+      world.controller.update(unwatched, true)
+      await vi.advanceTimersByTimeAsync(0)
+      assert.strictEqual(world.asked.length, 1)
+      assert.strictEqual(world.controller.note()?.sha256, "d1")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("keeps the state's sentence when the read fails, and shows no error", async () => {
+    vi.useFakeTimers()
+    try {
+      const world = controllerWorld([failing(503)])
+      world.controller.update(unwatched, true)
+      await vi.advanceTimersByTimeAsync(0)
+      assert.strictEqual(world.controller.failure(), "error")
+      const view = noteViewOf(
+        { processing: unwatched, pipeline: { state: "ready" }, failed: false },
+        world.controller.note(),
+        world.controller.failure()
+      )
+      assert.strictEqual(view.status, "none")
+      assert.strictEqual(view.status === "none" && view.processing.label, "Not watched")
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

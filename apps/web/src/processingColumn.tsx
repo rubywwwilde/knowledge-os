@@ -4,17 +4,24 @@
 // (src/dataTable.tsx). Nothing for a file with no version, and nothing before the first answer.
 import type { FileFacts } from "@knowledge-os/lake/queries"
 import { createEffect, type JSX, onCleanup, Show } from "solid-js"
-import { processingStore, useSeen } from "./processing.ts"
+import { processingStore, ruleNameOf, useSeen } from "./processing.ts"
 import { shownOf } from "./processingWords.ts"
 
 export function ProcessingCell(props: { readonly facts: FileFacts }): JSX.Element {
-  const version = () => props.facts.version === null ? undefined : { fileId: props.facts.id, contentId: props.facts.version.contentId }
+  // The name the hand-off rule goes by, read live: the path of a placed file, "" for an upload.
+  // A changed path is a new key in the store, which asks again.
+  const version = () =>
+    props.facts.version === null ? undefined : {
+      fileId: props.facts.id,
+      contentId: props.facts.version.contentId,
+      name: ruleNameOf(props.facts.folderId, props.facts.path)
+    }
   createEffect(() => {
     const current = version()
     if (current === undefined) return
     onCleanup(processingStore().register(current))
   })
-  const seen = useSeen(() => version() ?? { fileId: "", contentId: "" })
+  const seen = useSeen(() => version() ?? { fileId: "", contentId: "", name: "" })
   const shown = () => version() === undefined ? undefined : shownOf(seen())
   return (
     <Show when={shown()}>

@@ -176,6 +176,25 @@ describe("POST /processing", () => {
       )
     })))
 
+  it.live("gives a file that isn't in a watched folder its own state, not final, apart from a kind not read", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      pipeline.views[idOf("a")] = { kind: "not_handed_over", reason: "not_watched" }
+      pipeline.views[idOf("b")] = { kind: "not_handed_over", reason: "not_a_candidate" }
+      const { states } = yield* served(pipeline)
+      const answer = yield* states("a", "b")
+      assert.deepStrictEqual(
+        answer.json.versions.map((v: any) => [v.state, v.why, v.final]),
+        [["not_watched", "not_watched", false], ["not_supported", "not_a_candidate", true]]
+      )
+      const read = answer.lines.find((line) => line.block === "PROCESSING_READ")
+      assert.deepStrictEqual([read?.not_watched, read?.not_supported], [1, 1])
+      assert.deepStrictEqual(
+        answer.lines.filter((line) => line.block === "PROCESSING_CHANGED").map((line) => line.to),
+        ["not_watched", "not_supported"]
+      )
+    })))
+
   it.live("answers 200 for a pipeline that is down, with its state, not a 5xx", () =>
     live(Effect.gen(function*() {
       const pipeline = fake()

@@ -1,8 +1,8 @@
 import { afterEach, assert, beforeEach, describe, it, vi } from "@effect/vitest"
-import { createProcessingStore, type ProcessingDeps } from "./processing.ts"
+import { createProcessingStore, type ProcessingDeps, ruleNameOf } from "./processing.ts"
 
 const sha = (n: number): string => `sha256:${String(n).padStart(64, "0")}`
-const version = (n: number) => ({ fileId: `file-${n}`, contentId: sha(n) })
+const version = (n: number, name = `file-${n}.txt`) => ({ fileId: `file-${n}`, contentId: sha(n), name })
 
 interface Answer {
   readonly state: string
@@ -299,7 +299,7 @@ describe("the processing store", () => {
 
   it("asks a version again at 10 s unless its answer is final, whatever its state", async () => {
     const answers = new Map<string, Answer>([
-      [sha(1), { state: "not_supported", why: "not_watched", final: false }],
+      [sha(1), { state: "not_watched", why: "not_watched", final: false }],
       [sha(2), { state: "unavailable", why: "blob_unreadable", final: false }],
       [sha(3), { state: "not_supported", why: "not_a_candidate", final: true }]
     ])
@@ -329,5 +329,105 @@ describe("the processing store", () => {
     await vi.advanceTimersByTimeAsync(100)
     assert.strictEqual(store.seen(version(1)).processing, undefined)
     assert.strictEqual(store.seen(version(1)).failed, true)
+  })
+
+  describe("a rename", () => {
+    const unsupported: Answer = { state: "not_supported", why: "not_a_candidate", final: true }
+
+    it("takes the path of a placed file and no name for an upload", () => {
+      assert.strictEqual(ruleNameOf("folder", "notes/a.txt"), "notes/a.txt")
+      assert.strictEqual(ruleNameOf(null, null), "")
+      assert.strictEqual(ruleNameOf(null, "ignored.txt"), "")
+    })
+
+    it("asks nothing when an upload is renamed, because it registers the same name", async () => {
+      const world = setup(new Map([[sha(1), unsupported]]))
+      const store = createProcessingStore(world.deps)
+      const leave = store.register(version(1, ruleNameOf(null, null)))
+      await vi.advanceTimersByTimeAsync(100)
+      leave()
+      store.register(version(1, ruleNameOf(null, null)))
+      await vi.advanceTimersByTimeAsync(60_000)
+      assert.strictEqual(world.asked.length, 1)
+    })
+
+    it("causes exactly one request for a version with a final answer, and none while the name stays", async () => {
+      const world = setup(new Map([[sha(1), { state: "ready" }]]))
+      const store = createProcessingStore(world.deps)
+      const leave = store.register(version(1, "a.txt"))
+      await vi.advanceTimersByTimeAsync(100)
+      await vi.advanceTimersByTimeAsync(60_000)
+      assert.strictEqual(world.asked.length, 1)
+      // The same name again, as a cell drawn twice or redrawn: nothing is asked.
+      store.register(version(1, "a.txt"))
+      await vi.advanceTimersByTimeAsync(5000)
+      assert.strictEqual(world.asked.length, 1)
+      leave()
+      // A new name: the old key leaves, the new one is asked once, and the old label stays meanwhile.
+      const renamed = version(1, "b.txt")
+      store.register(renamed)
+      assert.strictEqual(store.seen(renamed).processing?.state, "ready")
+      await vi.advanceTimersByTimeAsync(1100)
+      assert.strictEqual(world.asked.length, 2)
+      await vi.advanceTimersByTimeAsync(60_000)
+      assert.strictEqual(world.asked.length, 2)
+    })
+
+    it("asks a final \"Not supported\" twice more, 2 s and 10 s after it, and then no more", async () => {
+      const world = setup(new Map([[sha(1), unsupported]]))
+      const store = createProcessingStore(world.deps)
+      store.register(version(1, "a.bin"))
+      await vi.advanceTimersByTimeAsync(100)
+      const first = world.asked.length
+      store.register(version(1, "a.txt"))
+      await vi.advanceTimersByTimeAsync(1100)
+      assert.strictEqual(world.asked.length, first + 1)
+      // The first answer came at 1,100 ms; the checks are due 2 s after it, and 10 s after that.
+      await vi.advanceTimersByTimeAsync(1800)
+      assert.strictEqual(world.asked.length, first + 1)
+      await vi.advanceTimersByTimeAsync(200)
+      assert.strictEqual(world.asked.length, first + 2)
+      await vi.advanceTimersByTimeAsync(9700)
+      assert.strictEqual(world.asked.length, first + 2)
+      await vi.advanceTimersByTimeAsync(300)
+      assert.strictEqual(world.asked.length, first + 3)
+      await vi.advanceTimersByTimeAsync(120_000)
+      assert.strictEqual(world.asked.length, first + 3)
+      assert.strictEqual(store.seen(version(1, "a.txt")).processing?.state, "not_supported")
+    })
+
+    it("replaces the answer when a check brings a different one, and then follows the normal cadence", async () => {
+      const answers = new Map<string, Answer>([[sha(1), unsupported]])
+      const world = setup(answers)
+      const store = createProcessingStore(world.deps)
+      store.register(version(1, "a.bin"))
+      await vi.advanceTimersByTimeAsync(100)
+      store.register(version(1, "a.txt"))
+      await vi.advanceTimersByTimeAsync(1100)
+      // Sync has brought the new name to the server: the check finds a stage.
+      answers.set(sha(1), { state: "queued", why: "pipeline_queue", final: false })
+      await vi.advanceTimersByTimeAsync(2000)
+      assert.strictEqual(store.seen(version(1, "a.txt")).processing?.state, "queued")
+      // A progress state is asked every 2 s, not at the 10 s check.
+      const count = world.asked.length
+      await vi.advanceTimersByTimeAsync(2000)
+      assert.strictEqual(world.asked.length, count + 1)
+      answers.set(sha(1), { state: "ready", final: true })
+      await vi.advanceTimersByTimeAsync(2000)
+      assert.strictEqual(store.seen(version(1, "a.txt")).processing?.state, "ready")
+      const done = world.asked.length
+      await vi.advanceTimersByTimeAsync(60_000)
+      assert.strictEqual(world.asked.length, done)
+    })
+
+    it("keeps a first answer that isn't a final \"Not supported\" without checks", async () => {
+      const world = setup(new Map([[sha(1), { state: "ready" }]]))
+      const store = createProcessingStore(world.deps)
+      store.register(version(1, "a.txt"))
+      await vi.advanceTimersByTimeAsync(100)
+      store.register(version(1, "b.txt"))
+      await vi.advanceTimersByTimeAsync(60_000)
+      assert.strictEqual(world.asked.length, 2)
+    })
   })
 })

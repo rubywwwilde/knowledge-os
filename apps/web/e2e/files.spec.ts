@@ -29,6 +29,7 @@ const aLabel = new RegExp(`^(${
     "Not read",
     "Not supported",
     "Not handed over",
+    "Not watched",
     "Waiting for the server",
     "Pipeline starting",
     "Pipeline not running",

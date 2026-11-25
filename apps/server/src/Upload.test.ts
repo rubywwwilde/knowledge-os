@@ -9,13 +9,15 @@ import * as MediaType from "@knowledge-os/lake/MediaType"
 import * as Queries from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Clock, Effect, FileSystem, Layer, Path, Predicate, type Scope } from "effect"
+import { vi } from "vitest"
 import { HttpRouter } from "effect/http"
 import { createHash } from "node:crypto"
 import { BlobStore } from "./BlobStore.ts"
 import { ContentRoutes } from "./Content.ts"
 import * as ServerLake from "./ServerLake.ts"
-import { freshHistory, serverCopy } from "./testing.ts"
+import { eventually, freshHistory, serverCopy } from "./testing.ts"
 import { UploadRoutes, Uploads } from "./Upload.ts"
+import { UploadHandoff } from "./UploadNames.ts"
 
 // Not text: a NUL and a byte that is no UTF-8, which must be kept as they are.
 const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0x0a])
@@ -27,7 +29,11 @@ const name = "Ёжик в тумане.pdf".normalize("NFD")
 // The server as main.ts runs it, without the folder watch: its copy of the Lake, the blob store,
 // and the routes for an upload and for a file's bytes. Among the uploads on their way in is a
 // file that a server which stopped midway left.
-const server = Effect.gen(function*() {
+type Upload = { readonly fileId: string; readonly contentId: string; readonly name: string | undefined }
+type Handoff = (upload: Upload) => Effect.Effect<void>
+
+// `handoff` is what the pipeline layer does with a recorded upload; the default does nothing, as without a pipeline.
+const serverWith = (handoff?: Handoff) => Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const history = yield* freshHistory
@@ -45,7 +51,8 @@ const server = Effect.gen(function*() {
             Uploads.layer(arriving).pipe(Layer.provide(NodeServices.layer)),
             BlobStore.layer(blobDir).pipe(Layer.provide(NodeServices.layer)),
             NodeHttpServer.layerHttpServices,
-            NodeServices.layer
+            NodeServices.layer,
+            ...(handoff === undefined ? [] : [Layer.succeed(UploadHandoff, handoff)])
           ])
         ),
         { disableLogger: true }
@@ -84,6 +91,7 @@ const server = Effect.gen(function*() {
   const blobs = Effect.map(fs.readDirectory(blobDir), (names) => names.filter((each) => each !== "incoming").sort())
   return { ask, upload, files, events, blobs, onTheirWayIn: fs.readDirectory(arriving) }
 })
+const server = serverWith()
 
 const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path | Scope.Scope>) =>
   effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -170,5 +178,140 @@ describe("Upload", () => {
       assert.deepStrictEqual(yield* onTheirWayIn, [])
       // The file that only the Lake refused is in the blob store: nothing is deleted from it.
       assert.deepStrictEqual(yield* blobs, [contentHash(idOf(bytes))])
+    })), 60_000)
+
+  // The log lines the upload route wrote while `run` ran.
+  const logged = <A>(run: Effect.Effect<A>) =>
+    Effect.gen(function*() {
+      const lines: Array<Record<string, any>> = []
+      const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+        for (const line of String(chunk).split("\n")) {
+          try {
+            const record = JSON.parse(line)
+            if (record.function === "Upload") lines.push(record)
+          } catch {
+            // Not one of ours.
+          }
+        }
+        return true
+      })
+      const result = yield* run.pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())))
+      return { result, lines }
+    })
+
+  it.live("tells the pipeline layer of a recorded file once, with the browser's name, after the record and before the answer", () =>
+    live(Effect.gen(function*() {
+      const offers: Array<Upload> = []
+      let recordedThen: Array<string | undefined> = []
+      let idsNow: Effect.Effect<Array<string | undefined>> = Effect.succeed([])
+      const inner = yield* serverWith((upload) =>
+        Effect.gen(function*() {
+          offers.push(upload)
+          recordedThen = yield* idsNow
+        })
+      )
+      idsNow = Effect.map(inner.files, (all) => all.map((file) => file.id))
+      const { lines, result } = yield* logged(inner.upload("?name=memo.TXT", bytes))
+      assert.strictEqual(result.status, 200)
+      assert.deepStrictEqual(offers, [{ fileId: result.json.id, contentId: idOf(bytes), name: "memo.TXT" }])
+      // The file was in the Lake when the pipeline layer was told.
+      assert.deepStrictEqual(recordedThen, [result.json.id])
+      assert.deepStrictEqual(lines.map((line) => line.block), ["UPLOAD_HANDED_OVER"])
+      assert.deepInclude(lines[0], {
+        file_id: result.json.id, digest: contentHash(idOf(bytes)), named: true, importance: 8
+      })
+      assert.deepStrictEqual(
+        Object.keys(lines[0]!).filter((key) => !["timestamp", "importance", "function", "block"].includes(key)).sort(),
+        ["digest", "file_id", "named", "operation_id"]
+      )
+      // Neither the name nor anything of the file is in the log.
+      assert.notInclude(JSON.stringify(lines), "memo")
+    })), 60_000)
+
+  it.live("passes no name when none was sent, once per upload", () =>
+    live(Effect.gen(function*() {
+      const offers: Array<Upload> = []
+      const inner = yield* serverWith((upload) => Effect.sync(() => { offers.push(upload) }))
+      const { lines } = yield* logged(Effect.gen(function*() {
+        yield* inner.upload("", bytes)
+        yield* inner.upload("?name=talk.wav", bytes)
+      }))
+      assert.deepStrictEqual(offers.map((offer) => offer.name), [undefined, "talk.wav"])
+      assert.deepStrictEqual(lines.map((line) => line.named), [false, true])
+    })), 60_000)
+
+  it.live("hands a recorded upload over once even when the request is cut off during the hand-off", () =>
+    live(Effect.gen(function*() {
+      const offers: Array<Upload> = []
+      const finished: Array<string> = []
+      const cut = new AbortController()
+      const inner = yield* serverWith((upload) =>
+        Effect.gen(function*() {
+          offers.push(upload)
+          // The client goes away while the pipeline layer is being told.
+          cut.abort()
+          yield* Effect.sleep("100 millis")
+          finished.push(upload.fileId)
+        })
+      )
+      yield* inner.ask("/files?name=a.txt", { method: "POST", body: bytes, signal: cut.signal }).pipe(Effect.ignore)
+      yield* eventually(Effect.sync(() => finished.length > 0))
+      assert.deepStrictEqual(offers.length, 1)
+      assert.deepStrictEqual(finished, offers.map((offer) => offer.fileId))
+      assert.deepStrictEqual((yield* inner.files).map((file) => file.id), finished)
+    })), 60_000)
+
+  it.live("keeps using the hand-off the route was built with", () =>
+    live(Effect.gen(function*() {
+      const offers: Array<Upload> = []
+      const inner = yield* serverWith((upload) => Effect.sync(() => { offers.push(upload) }))
+      yield* inner.upload("?name=a.txt", bytes)
+      yield* inner.upload("?name=b.txt", bytes)
+      assert.deepStrictEqual(offers.map((offer) => offer.name), ["a.txt", "b.txt"])
+    })), 60_000)
+
+  it.live("answers as without a pipeline when the hand-off does nothing", () =>
+    live(Effect.gen(function*() {
+      const { upload } = yield* server
+      const answer = yield* upload("?name=a.txt", bytes)
+      assert.strictEqual(answer.status, 200)
+      assert.isString(answer.json.id)
+    })), 60_000)
+
+  it.live("still answers { id } when the hand-off dies or fails, and logs it once without the name", () =>
+    live(Effect.gen(function*() {
+      for (const failing of [
+        () => Effect.die(new RangeError("secret-name.txt is broken")),
+        () => Effect.fail("secret-name.txt is broken") as unknown as Effect.Effect<void>,
+        (): Effect.Effect<void> => { throw new TypeError("secret-name.txt is broken") }
+      ] as Array<Handoff>) {
+        const inner = yield* serverWith(failing)
+        const { lines, result } = yield* logged(inner.upload("?name=secret-name.txt", bytes))
+        assert.strictEqual(result.status, 200)
+        assert.deepStrictEqual(Object.keys(result.json), ["id"])
+        assert.deepStrictEqual((yield* inner.files).map((file) => file.id), [result.json.id])
+        assert.deepStrictEqual(lines.map((line) => line.block), ["UPLOAD_HANDOFF_FAILED"])
+        assert.deepInclude(lines[0], {
+          file_id: result.json.id, digest: contentHash(idOf(bytes)), importance: 10
+        })
+        assert.match(lines[0]?.error_class, /^(RangeError|TypeError|Unknown)$/)
+        assert.isString(lines[0]?.operation_id)
+        assert.notInclude(JSON.stringify(lines), "secret")
+      }
+    })), 60_000)
+
+  it.live("tells the pipeline layer of nothing for an upload that is refused, cut off or not recorded", () =>
+    live(Effect.gen(function*() {
+      const offers: Array<Upload> = []
+      const inner = yield* serverWith((upload) => Effect.sync(() => { offers.push(upload) }))
+      const { lines } = yield* logged(Effect.gen(function*() {
+        yield* inner.upload("?name=a.txt&modified=yesterday", bytes)
+        yield* inner.upload("?name=a.txt", bytes, { "content-length": String(bytes.length + 1) })
+        // The Lake refuses the time: the file is not recorded.
+        const far = yield* inner.upload(`?name=a.txt&modified=${Date.UTC(12026, 0, 1)}`, bytes)
+        assert.strictEqual(far.status, 400)
+      }))
+      assert.deepStrictEqual(offers, [])
+      assert.deepStrictEqual(lines, [])
     })), 60_000)
 })

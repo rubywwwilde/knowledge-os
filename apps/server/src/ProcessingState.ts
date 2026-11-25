@@ -15,6 +15,7 @@ export const states = [
   "not_read",
   "not_supported",
   "not_handed_over",
+  "not_watched",
   "unavailable"
 ] as const
 export type State = typeof states[number]
@@ -73,10 +74,11 @@ export const processingOf = (
   const { handOff } = view
   // 1-3: the host's own view, whatever the availability.
   if (handOff.kind === "not_handed_over") {
-    // Only a kind of file the server never hands over is final: an unreadable blob and a folder not
-    // watched yet can change on the next ask.
+    // Only a kind of file the pipeline doesn't read is final. An unreadable blob can change on the next
+    // ask, and so can a file's place: a folder can be watched again (SPEC-051, U2).
     if (handOff.reason === "blob_unreadable") return of(id, "unavailable", false, handOff.reason)
-    return of(id, "not_supported", handOff.reason === "not_a_candidate", handOff.reason)
+    if (handOff.reason === "not_watched") return of(id, "not_watched", false, handOff.reason)
+    return of(id, "not_supported", true, handOff.reason)
   }
   // An unknown version whose read failed goes on to the failure lines: the pipeline's state, then the failure.
   if (handOff.kind === "unknown_version" && view.failure === undefined) return of(id, "unavailable", false, "server_behind")

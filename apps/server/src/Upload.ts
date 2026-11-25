@@ -9,6 +9,12 @@
 // - `modified` is the file's modification time there, in milliseconds since 1970, as a browser
 //   gives it. Left out, it is the time of the upload.
 //
+// Once the file is recorded, and before the answer, the pipeline layer is told of the new version
+// (`UploadHandoff`, UploadNames.ts), in memory: the answer never waits for the pipeline. A hand-off that
+// fails is logged and the answer is still `{ id }`: the file is recorded, and the next reconciliation
+// finds the version. The route does nothing else with the name. The record and the hand-off are one
+// uninterruptible step.
+//
 // The bytes are written to a file of their own as they arrive (`Uploads`), so the server never
 // holds a whole file in memory, and the blob store takes that file in as it takes one from a
 // watched folder. The files on their way in are in `uploads/` in the data directory (DataDir.ts):
@@ -27,7 +33,7 @@
 import { Caller, owner } from "@knowledge-os/lake/Caller"
 import { modifiedAt } from "@knowledge-os/lake/File"
 import { Files, type Lake } from "@knowledge-os/lake/operations"
-import { Context, DateTime, Effect, Layer, Option, Path, Schema, type Scope, Stream } from "effect"
+import { Cause, Context, DateTime, Effect, Layer, Option, Path, Schema, type Scope, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { randomUUID } from "node:crypto"
 import * as fs from "node:fs/promises"
@@ -35,7 +41,9 @@ import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 import * as Look from "./Look.ts"
+import { pipelineTrace } from "./PipelineProcess.ts"
 import { attempt, type Unreadable } from "./Unreadable.ts"
+import { UploadHandoff } from "./UploadNames.ts"
 
 // The files on their way in. A service of its own, so that main.ts has its directory ready
 // before the server listens: a route that waited for the disk while it was attached would leave
@@ -104,6 +112,34 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
   const uploads = yield* Uploads
   const blobs = yield* BlobStore
   const lake = yield* Effect.context<Lake>()
+  const handoff = yield* UploadHandoff
+
+  // Tells the pipeline layer of the recorded version. Nothing here fails the upload.
+  const handOver = (fileId: string, contentId: string, name: string | undefined) => {
+    const operationId = randomUUID()
+    const digest = contentId.slice("sha256:".length)
+    return Effect.suspend(() => handoff({ fileId, contentId, name })).pipe(
+      Effect.tap(() =>
+        Effect.sync(() =>
+          pipelineTrace("Upload", "UPLOAD_HANDED_OVER", {
+            operation_id: operationId, file_id: fileId, digest, named: name !== undefined && name !== ""
+          }, 8)
+        )
+      ),
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          const error = Cause.squash(cause)
+          const named = error instanceof Error ? error.constructor.name : "Unknown"
+          pipelineTrace("Upload", "UPLOAD_HANDOFF_FAILED", {
+            operation_id: operationId,
+            file_id: fileId,
+            digest,
+            error_class: /^[A-Za-z0-9_]{1,40}$/.test(named) ? named : "Error"
+          }, 10)
+        })
+      )
+    )
+  }
 
   yield* router.add(
     "POST",
@@ -123,9 +159,15 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
       if (said !== undefined && Number(said) !== Number(look.size)) return cutOff
 
       const content = yield* blobs.put(file, look)
-      const recorded = yield* Files.record({ name, version: { ...content, modifiedAt: modifiedAt(time.value) } }).pipe(
-        Effect.provideService(Caller, { channel: "ui", client: null, person: owner, run: null }),
-        Effect.provideContext(lake)
+      // The record and the hand-off are one step that nothing interrupts: a request that is cut off after the
+      // file is recorded (the client going away, a shutdown) cannot leave a recorded version the pipeline
+      // layer was never told of. The bytes' arrival and the blob store's part above stay interruptible.
+      const recorded = yield* Effect.uninterruptible(
+        Files.record({ name, version: { ...content, modifiedAt: modifiedAt(time.value) } }).pipe(
+          Effect.provideService(Caller, { channel: "ui", client: null, person: owner, run: null }),
+          Effect.provideContext(lake),
+          Effect.tap((file) => handOver(file.id, content.contentId, name))
+        )
       )
       return HttpServerResponse.jsonUnsafe({ id: recorded.id })
     }).pipe(

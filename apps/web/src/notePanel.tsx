@@ -6,6 +6,7 @@ import type { FileFacts } from "@knowledge-os/lake/queries"
 import * as Queries from "@knowledge-os/lake/queries"
 import { type JSX, Match, Show, Switch } from "solid-js"
 import { live } from "./lake/live.ts"
+import { ruleNameOf } from "./processing.ts"
 import { cutNote, noteOf, type NoteView } from "./noteSource.ts"
 
 const sentence = (view: Extract<NoteView, { processing: unknown }>): string =>
@@ -18,7 +19,7 @@ const remark = (view: Extract<NoteView, { status: "shown" }>): string | undefine
   if (processing === undefined) return undefined
   if (processing.state === "enriching") return "Enriching; this is the note before enrichment."
   if (processing.state === "ready_base") return processing.title
-  if (processing.state === "not_supported" && processing.why === "not_watched") return "This file isn't watched now; this is its last note."
+  if (processing.state === "not_watched") return "This file isn't in a watched folder now; this is its last note."
   if (processing.state === "unavailable") return processing.title
   return undefined
 }
@@ -38,7 +39,11 @@ export function NotePanel(props: { readonly id: string }): JSX.Element {
 
 function NoteOf(props: { readonly file: FileFacts; readonly contentId: string }): JSX.Element {
   // Fixed for this panel: it is keyed by the content ID of the version shown.
-  const view = noteOf(() => props.file.id, () => props.contentId)
+  const view = noteOf(
+    () => props.file.id,
+    () => props.contentId,
+    () => ruleNameOf(props.file.folderId, props.file.path)
+  )
   return (
     <section class="kos-file-content kos-note-panel" aria-labelledby="kos-note-title">
       <div class="kos-file-head">

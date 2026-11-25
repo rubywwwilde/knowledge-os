@@ -23,6 +23,7 @@ const labels = [
   "Not read",
   "Not supported",
   "Not handed over",
+  "Not watched",
   "Waiting for the server",
   "Pipeline starting",
   "Pipeline not running",
@@ -86,8 +87,10 @@ test("a text file shows a state from the closed list, and its note once the pipe
     "Not handed to the pipeline",
     "The server hasn't got this version yet\\.",
     "The pipeline (is starting|is stopping|isn't running)",
+    "The pipeline is switched off on this server\\.",
     "Not read:",
-    "Knowledge OS doesn't read this kind of file yet\\."
+    "Knowledge OS doesn't read this kind of file, or can't tell its kind",
+    "This file isn't in a watched folder now, so it isn't processed\\."
   ]
   await expect.poll(async () => (await note.innerText()).replace(/^Note\s*/, "").trim(), { timeout: 30_000 })
     .toMatch(new RegExp(`^(---|${stands.join("|")})`))

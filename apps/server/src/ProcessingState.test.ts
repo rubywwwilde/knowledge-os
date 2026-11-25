@@ -40,7 +40,7 @@ const rows: Array<Row> = [
   ["1 not_a_candidate", { contentId: id, handOff: { kind: "not_handed_over", reason: "not_a_candidate" } }, ready,
     { state: "not_supported", why: "not_a_candidate", final: true, note: false }],
   ["1 not_watched, whatever the availability", { contentId: id, handOff: { kind: "not_handed_over", reason: "not_watched" } },
-    { state: "stopping" }, { state: "not_supported", why: "not_watched", final: false, note: false }],
+    { state: "stopping" }, { state: "not_watched", why: "not_watched", final: false, note: false }],
   ["1 blob_unreadable", { contentId: id, handOff: { kind: "not_handed_over", reason: "blob_unreadable" } }, ready,
     { state: "unavailable", why: "blob_unreadable", final: false, note: false }],
   ["2 unknown_version", { contentId: id, handOff: { kind: "unknown_version" } }, ready,

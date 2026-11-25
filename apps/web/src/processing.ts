@@ -29,7 +29,16 @@ import {
 export interface VersionKey {
   readonly fileId: string
   readonly contentId: string
+  // The name the hand-off rule goes by: a placed file's path, an upload's object name ("" for
+  // none). The kind of a version rests on it, so a changed name is a new key (SPEC-051, U2a).
+  readonly name: string
 }
+
+// The name the rule goes by: the path of a placed file. An upload (a file with no folder) goes by
+// the name recorded at upload on the server, which the browser never sends, so it registers ""
+// and a rename of it asks nothing (SPEC-051, U2a).
+export const ruleNameOf = (folderId: string | null, path: string | null): string =>
+  folderId === null ? "" : path ?? ""
 
 export interface ProcessingDeps {
   readonly fetch: (input: string, init: RequestInit) => Promise<Response>
@@ -52,7 +61,12 @@ export const slowEvery = 10_000
 // A request that hasn't answered by then has failed.
 export const requestLimit = 10_000
 
-const keyOf = (version: VersionKey): string => `${version.fileId} ${version.contentId}`
+const keyOf = (version: VersionKey): string => JSON.stringify([version.fileId, version.contentId, version.name])
+// The version apart from its name, to show the old answer until the new key's first one comes.
+const versionOf = (version: VersionKey): string => JSON.stringify([version.fileId, version.contentId])
+
+// After a rename a final "Not supported" is checked again this long after each answer, twice.
+export const recheckAfter = [2000, 10_000] as const
 
 // The body of the server's answer; an answer that doesn't decode is a failed request.
 const Answer = Schema.Struct({
@@ -64,6 +78,11 @@ const decodeAnswer = Schema.decodeUnknownOption(Answer)
 export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void = () => {}) => {
   const registered = new Map<string, { readonly version: VersionKey; count: number }>()
   const answers = new Map<string, Processing>()
+  // The latest answer of a version under any name: shown while a renamed key has none.
+  const lastOfVersion = new Map<string, Processing>()
+  // Keys a rename created whose answer was a final "Not supported": how many checks are done and
+  // when the next is due.
+  const suspect = new Map<string, { checks: number; due: number }>()
   let pipeline: Availability | undefined
   let failed = false
   let inFlight = false
@@ -81,9 +100,23 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
     const found: Array<VersionKey> = []
     for (const [key, entry] of registered) {
       const answer = answers.get(key)
-      if (answer === undefined || !isFinal(answer)) found.push(entry.version)
+      const check = suspect.get(key)
+      if (answer === undefined || !isFinal(answer) || (check !== undefined && check.due <= now())) {
+        found.push(entry.version)
+      }
     }
     return found
+  }
+
+  // How long until the next re-check of a renamed key is due, or undefined when none waits.
+  const suspectDelay = (): number | undefined => {
+    let soonest: number | undefined
+    for (const [key, check] of suspect) {
+      if (!registered.has(key) || !Number.isFinite(check.due)) continue
+      const delay = Math.max(0, check.due - now())
+      if (soonest === undefined || delay < soonest) soonest = delay
+    }
+    return soonest
   }
 
   const stopTimer = () => {
@@ -102,7 +135,7 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
   // How long until the next request, or undefined when none is due. 2 s while the pipeline is
   // starting (the server answers from memory) or while a version is in progress on a ready
   // pipeline; 10 s while it is down or stopping, after a failed request, and otherwise.
-  const nextDelay = (): number | undefined => {
+  const cadence = (): number | undefined => {
     const open = pending()
     if (open.length === 0) return undefined
     if (failed) return slowEvery
@@ -110,6 +143,13 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
     const seen = open.map((version) => answers.get(keyOf(version)))
     const ready = pipeline?.state === "ready"
     return ready && seen.some((answer) => answer !== undefined && isProgress(answer.state)) ? progressEvery : slowEvery
+  }
+
+  const nextDelay = (): number | undefined => {
+    const slow = cadence()
+    const check = suspectDelay()
+    if (slow === undefined) return check
+    return check === undefined ? slow : Math.min(slow, check)
   }
 
   // An ask for newer registrations: 100 ms after they arrive, and not before the floor since the
@@ -127,7 +167,7 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
     }
     const delay = nextDelay()
     if (delay === undefined) stopTimer()
-    else if (!deps.hidden()) kick(delay)
+    else if (!deps.hidden()) kick(Math.max(delay, lastStart + startFloor - now()))
   }
 
   // One request, with a limit: a request that doesn't answer in `requestLimit` is a failed one,
@@ -161,7 +201,20 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
         if (abandoned) return false
         pipeline = availability
         versions.forEach((version, index) => {
-          answers.set(keyOf(version), parsed[index]!)
+          const key = keyOf(version)
+          const answer = parsed[index]!
+          answers.set(key, answer)
+          lastOfVersion.set(versionOf(version), answer)
+          // A key a rename created: a final "Not supported" may rest on the old name, so it is
+          // asked again twice before it is kept. Any other answer ends the checking.
+          const check = suspect.get(key)
+          if (check !== undefined) {
+            if (answer.final && answer.state === "not_supported" && check.checks < recheckAfter.length) {
+              suspect.set(key, { checks: check.checks + 1, due: now() + recheckAfter[check.checks]! })
+            } else {
+              suspect.delete(key)
+            }
+          }
         })
         return true
       } catch {
@@ -216,8 +269,13 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
     start()
     const key = keyOf(version)
     const entry = registered.get(key)
-    if (entry === undefined) registered.set(key, { version, count: 1 })
-    else entry.count++
+    if (entry === undefined) {
+      registered.set(key, { version, count: 1 })
+      // The same version under another name has an answer: this key is a rename's.
+      if (!answers.has(key) && lastOfVersion.has(versionOf(version))) {
+        suspect.set(key, { checks: 0, due: Number.POSITIVE_INFINITY })
+      }
+    } else entry.count++
     const answered = answers.get(key)
     if (answered === undefined || !isFinal(answered)) {
       // Joins an ask already armed; a stream of registrations doesn't push it back.
@@ -236,7 +294,7 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
   }
 
   const seen = (version: VersionKey): Seen => ({
-    processing: answers.get(keyOf(version)),
+    processing: answers.get(keyOf(version)) ?? lastOfVersion.get(versionOf(version)),
     pipeline,
     failed
   })

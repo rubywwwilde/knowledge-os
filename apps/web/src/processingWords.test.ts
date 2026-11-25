@@ -43,6 +43,37 @@ describe("the words of a state", () => {
 
   it("keeps a final answer through failed requests, by its `final`", () => {
     const failed = { pipeline: undefined, failed: true }
-    assert.strictEqual(shownOf({ ...failed, processing: { ...base, state: "not_supported", why: "not_watched" } })?.label, "Can't tell now")
+    assert.strictEqual(shownOf({ ...failed, processing: { ...base, state: "not_watched", why: "not_watched" } })?.label, "Can't tell now")
+  })
+
+  it("gives every version not read because of its kind one label and one sentence", () => {
+    const sentence = "Knowledge OS doesn't read this kind of file, or can't tell its kind: it goes by the extension of the file's name, and by the content for a PDF. If it is a kind Knowledge OS reads, give the file a name with its extension (an uploaded file: upload it again under that name)."
+    for (const why of ["not_a_candidate", "unsupported_source", "unsupported_format"]) {
+      const shown = describeProcessing({ ...base, state: "not_supported", final: true, why })
+      assert.strictEqual(shown.label, "Not supported")
+      assert.strictEqual(shown.title, sentence)
+    }
+  })
+
+  it("says \"Not watched\" for a file that isn't in a watched folder now", () => {
+    const shown = describeProcessing({ ...base, state: "not_watched", why: "not_watched" })
+    assert.strictEqual(shown.label, "Not watched")
+    assert.strictEqual(shown.title, "This file isn't in a watched folder now, so it isn't processed.")
+  })
+
+  it("says the pipeline is switched off, not that the server starts it again, when it is disabled", () => {
+    const shown = describeProcessing({ ...base, state: "unavailable", why: "pipeline_down" }, { state: "down", reason: "disabled" })
+    assert.strictEqual(shown.label, "Pipeline not running")
+    assert.strictEqual(shown.title, "The pipeline is switched off on this server.")
+  })
+
+  it("gives a retryable failure's reason in words, and an unknown reason as the code", () => {
+    const known = describeProcessing({ ...base, state: "unavailable", why: "upload_names_unread" })
+    assert.strictEqual(known.label, "Can't tell now")
+    assert.strictEqual(
+      known.title,
+      "The pipeline didn't answer (the server is still reading its list of uploads). Asked again shortly."
+    )
+    assert.include(describeProcessing({ ...base, state: "unavailable", why: "something_new" }).title, "(something_new)")
   })
 })

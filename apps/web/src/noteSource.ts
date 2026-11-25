@@ -28,9 +28,9 @@ export type NoteView =
   | { readonly status: "none"; readonly processing: ProcessingText }
   | { readonly status: "error"; readonly message: string }
 
-export type NoteSource = (fileId: () => string, contentId: () => string) => Accessor<NoteView>
+export type NoteSource = (fileId: () => string, contentId: () => string, name: () => string) => Accessor<NoteView>
 
-export const noteOf: NoteSource = (fileId, contentId) => serverNotes(fileId, contentId)
+export const noteOf: NoteSource = (fileId, contentId, name) => serverNotes(fileId, contentId, name)
 
 export type NoteFetched =
   | { readonly kind: "note"; readonly markdown: string; readonly sha256: string }
@@ -139,12 +139,12 @@ export const wantsNote = (
   settled: boolean
 ): boolean => {
   if (state.note) return state.noteSha256 === undefined ? shownSha256 === undefined : state.noteSha256 !== shownSha256
-  return state.state === "not_supported" && state.why === "not_watched" && !settled
+  return state.state === "not_watched" && !settled
 }
 
 // Which of the states keep a note that is already shown on the page.
 const keepsNote = (state: string): boolean =>
-  state === "enriching" || state === "ready" || state === "ready_base" || state === "not_supported" ||
+  state === "enriching" || state === "ready" || state === "ready_base" || state === "not_watched" ||
   state === "unavailable"
 
 export interface NoteDeps extends NoteTimers {
@@ -155,7 +155,9 @@ export interface NoteDeps extends NoteTimers {
 
 export interface NoteController {
   // The state the store knows now about this version; asks for the note when the rule says so.
-  readonly update: (processing: Processing | undefined) => void
+  // `pipelineReady`: the last answer says the pipeline is ready. The last note of a version that
+  // isn't watched is an extra: it isn't asked for while the pipeline isn't ready.
+  readonly update: (processing: Processing | undefined, pipelineReady?: boolean) => void
   readonly note: () => { readonly markdown: string; readonly sha256: string } | undefined
   // The last fetch failed ("error"), or found no note while the state says one exists ("absent").
   readonly failure: () => "error" | "absent" | undefined
@@ -168,6 +170,7 @@ export interface NoteController {
 // bring in between; a 404 for a version that isn't watched is not retried.
 export const createNoteController = (contentId: string, deps: NoteDeps, onChange: () => void): NoteController => {
   let processing: Processing | undefined
+  let pipelineReady = true
   let shown: { readonly markdown: string; readonly sha256: string } | undefined
   let failure: "error" | "absent" | undefined
   let settled = false
@@ -181,6 +184,7 @@ export const createNoteController = (contentId: string, deps: NoteDeps, onChange
   const consider = () => {
     if (disposed || inFlight || retry !== undefined || processing === undefined) return
     if (!wantsNote(processing, shown?.sha256, settled)) return
+    if (!processing.note && !pipelineReady) return
     void ask(processing)
   }
 
@@ -224,8 +228,9 @@ export const createNoteController = (contentId: string, deps: NoteDeps, onChange
   })
 
   return {
-    update: (next) => {
+    update: (next, ready = true) => {
       processing = next
+      pipelineReady = ready
       consider()
     },
     note: () => shown,
@@ -242,11 +247,11 @@ export const createNoteController = (contentId: string, deps: NoteDeps, onChange
 const notRead = "The note couldn't be read from the server. Asked again shortly."
 const newerNotRead = "The newer note couldn't be read yet; asked again shortly."
 
-export const serverNotes: NoteSource = (fileId, contentId) => {
+export const serverNotes: NoteSource = (fileId, contentId, name) => {
   createEffect(() => {
-    onCleanup(processingStore().register({ fileId: fileId(), contentId: contentId() }))
+    onCleanup(processingStore().register({ fileId: fileId(), contentId: contentId(), name: name() }))
   })
-  const seen = useSeen(() => ({ fileId: fileId(), contentId: contentId() }))
+  const seen = useSeen(() => ({ fileId: fileId(), contentId: contentId(), name: name() }))
   const answer = createMemo(() => seen().processing)
   const [changed, setChanged] = createSignal(0)
   // One controller for the content the panel shows; a new content gets a new one.
@@ -259,7 +264,7 @@ export const serverNotes: NoteSource = (fileId, contentId) => {
     return made
   })
   createEffect(() => {
-    controller().update(answer())
+    controller().update(answer(), seen().pipeline?.state === "ready")
   })
 
   return () => {
@@ -300,7 +305,8 @@ export const noteViewOf = (
     return { status: "error", message: "The server didn't answer. Asked again shortly." }
   }
   if (text === undefined) return { status: "waiting", processing: undefined }
-  if (failure === "error" && (processing.note || processing.state === "not_supported")) {
+  // The last note of a version that isn't watched is an extra: its failure keeps the state's sentence.
+  if (failure === "error" && processing.note) {
     return { status: "error", message: notRead }
   }
   if (processing.note) {
