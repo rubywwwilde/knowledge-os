@@ -1,7 +1,8 @@
 // Every render of the page that comes from the Lake goes through `render`: what a screen command
 // changes (src/screen/CommandBus.ts), and what LiveStore tells its subscribers after any commit,
-// this tab's or one that came from another tab or by sync (runtime.ts passes `render` as
-// LiveStore's `batchUpdates`). Solid draws each render once, in one batch.
+// this tab's or one that came from another tab or by sync (runtime.ts passes LiveStore's
+// `batchUpdates` on to `render`, through pace.ts, which decides whether the live queries run
+// again for it or keep their results for now). Solid draws each render once, in one batch.
 //
 // While a render runs, the page can move or remove the element that has focus, and Chrome then
 // blurs it. Such a blur isn't the person leaving, so editors ignore blurs while `rendering()`

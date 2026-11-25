@@ -24,8 +24,16 @@ const subscribe = <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A
   const store = lake()
   const [value, setValue] = createSignal<unknown>(store.run(query, ...args))
   // LiveStore calls back after every change to the Lake, whether or not the result changed;
-  // sharing makes an unchanged result the same value, which the signal ignores.
-  const stop = store.subscribe(store.live(query, ...args), (next) => setValue((before) => share(before, next)))
+  // sharing makes an unchanged result the same value, which the signal ignores. While the page
+  // rests from synced changes (pace.ts) the query doesn't run, and LiveStore calls back with the
+  // very result it gave last time: there is nothing to compare then, and comparing a long list
+  // with itself after every change would cost what the rest is there to save.
+  let given: unknown
+  const stop = store.subscribe(store.live(query, ...args), (next) => {
+    if (next === given) return
+    given = next
+    setValue((before) => share(before, next))
+  })
   return { value, stop, readers: 0 }
 }
 

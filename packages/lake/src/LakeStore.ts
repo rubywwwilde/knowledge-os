@@ -17,7 +17,8 @@ import {
   type LiveStoreSchema,
   makeShutdownDeferred,
   type ShutdownDeferred,
-  queryDb
+  queryDb,
+  signal
 } from "@livestore/livestore"
 import { trace } from "@opentelemetry/api"
 import { Context, Deferred, Effect, Layer, Schema } from "effect"
@@ -51,9 +52,14 @@ export class LakeStore extends Context.Service<LakeStore, {
   // Runs a query once.
   readonly run: <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A>, ...args: Args) => A
   // A query to subscribe to (`subscribe`). It runs again whenever a table of the Lake changes,
-  // whether this tab, another tab or sync changed it; one live query serves every subscriber to
-  // the same query and arguments.
+  // whether this tab, another tab or sync changed it, unless the app has it keep its result for
+  // now (`Options.keepResults`); one live query serves every subscriber to the same query and
+  // arguments.
   readonly live: <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A>, ...args: Args) => LiveQueryDef<A>
+  // Runs again every live query that kept its last result (`Options.keepResults`), and tells
+  // the subscribers of every live query; does nothing when none kept one. A live query whose
+  // result is current doesn't run.
+  readonly refresh: () => void
   // Reads any live query or client document once.
   readonly read: <A>(query: LiveQueryDef<A>) => A
   // Calls `onUpdate` with the query's result now and every time it runs again, even when the
@@ -122,6 +128,17 @@ const lakeChanged = queryDb({
   schema: Schema.Array(Schema.Struct({ rows: Schema.Int, total: Schema.Int }))
 }, { label: "lakeChanged" })
 
+type LakeChange = ReadonlyArray<{ readonly rows: number; readonly total: number }>
+
+// Whether two results of `lakeChanged` are the same state of the Lake.
+const sameChange = (a: LakeChange, b: LakeChange): boolean =>
+  a.length === b.length && a.every((row, i) => row.rows === b[i]?.rows && row.total === b[i]?.total)
+
+// Moves when the app asks for current results (`LakeStore.refresh`). Every live query depends on
+// it too, so those that kept their last result run again then, and the others see that the Lake
+// hasn't changed since they last ran.
+const refreshed = signal(0, { label: "refreshed" })
+
 // LiveStore hangs its spans on an OpenTelemetry tracer. None is registered, so
 // this is the API's no-op tracer until Knowledge OS exports traces.
 const NoTracer = Layer.succeed(OtelTracer.OtelTracer, trace.getTracer("knowledge-os"))
@@ -142,6 +159,13 @@ export interface Options {
   // Runs the updates LiveStore sends its subscribers after a commit, so a UI
   // framework can coalesce them into one render. Solid passes its `batch`.
   readonly batchUpdates?: ((run: () => void) => void) | undefined
+  // Whether a live query may keep its last result for now instead of running again. Asked each
+  // time the Lake changed and a live query that has a result is about to run; never, by default.
+  // An app whose page reads long lists says yes while changes arrive faster than it can read
+  // them all again (the web app: apps/web/src/lake/pace.ts), and calls `LakeStore.refresh` once
+  // the results should be current. Until then a result that was kept is older than the Lake:
+  // `run`, and a live query that starts meanwhile, read the Lake as it is.
+  readonly keepResults?: (() => boolean) | undefined
 }
 
 // The store and its view for apps, built together, so the store's shutdown is the one apps see.
@@ -162,17 +186,42 @@ const opened = (adapter: Adapter, options: Options) =>
     // Each run reads afresh (Read.ts keeps what it reads for the length of one run).
     const run = <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A>, ...args: Args): A =>
       query.run(makeRead(store), ...args)
-    const live = <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A>, ...args: Args): LiveQueryDef<A> =>
-      computed((get) => {
-        get(lakeChanged)
-        return run(query, ...args)
+    const keepResults = options.keepResults ?? (() => false)
+    // The live queries whose result is older than the Lake, because they kept it.
+    const kept = new Set<object>()
+    const live = <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A>, ...args: Args): LiveQueryDef<A> => {
+      const self = {}
+      // The last result, and the state of the Lake it was read from (`lakeChanged`).
+      let last: { readonly result: A; readonly change: LakeChange } | undefined
+      return computed((get) => {
+        const change = get(lakeChanged)
+        get(refreshed)
+        // A refresh moves `refreshed` for every live query, those whose result is current too:
+        // one that ran since the Lake last changed, as for this tab's own commit, doesn't run.
+        const current = last !== undefined && sameChange(last.change, change)
+        if (last !== undefined && (current || keepResults())) {
+          if (!current) kept.add(self)
+          return last.result
+        }
+        kept.delete(self)
+        last = { result: run(query, ...args), change }
+        return last.result
       }, { label: query.name, deps: [query.key, ...args] })
+    }
     const lakeStore = LakeStore.of({
       clientId: store.clientId,
       sessionId: store.sessionId,
       persisted: store.storageMode === "persisted",
       run,
       live,
+      // Every live query looks at `refreshed`, and only those whose result is older than the
+      // Lake run. A query that ended while it kept its result is still in `kept`, so this can
+      // move `refreshed` with none left to run; each live query then only compares two numbers.
+      refresh: () => {
+        if (kept.size === 0) return
+        kept.clear()
+        store.setSignal(refreshed, (count) => count + 1)
+      },
       read: (query) => store.query(query),
       subscribe: (query, onUpdate) => store.subscribe(query, onUpdate),
       setDocument: (...events) => {

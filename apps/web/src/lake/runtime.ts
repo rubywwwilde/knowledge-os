@@ -16,17 +16,29 @@ import { makePersistedAdapter } from "@livestore/adapter-web"
 import LiveStoreSharedWorker from "@livestore/adapter-web/shared-worker?sharedworker"
 import { type Crypto, Effect, Layer, ManagedRuntime, Predicate } from "effect"
 import { createSignal } from "solid-js"
+import { makePace } from "./pace.ts"
 import { schema } from "./schema.ts"
 import { claimSession } from "./session.ts"
-import { render } from "./updates.ts"
+import { render, rendering } from "./updates.ts"
 import LakeWorker from "./worker.ts?worker"
 
-// The Lake on this tab's own session (session.ts). Whatever LiveStore tells the page after a
-// commit is drawn as one render (updates.ts).
+let opened: LakeStore.LakeStore["Service"] | undefined
+
+// Whatever LiveStore tells the page after a commit is drawn as one render (updates.ts), and the
+// page rests between the changes that come by sync (pace.ts).
+const pace = makePace({
+  now: () => performance.now(),
+  later: (go, ms) => void setTimeout(go, ms),
+  render,
+  rendering,
+  refresh: () => opened?.refresh()
+})
+
+// The Lake on this tab's own session (session.ts).
 const LakeLive = Layer.unwrap(Effect.promise(claimSession).pipe(Effect.map((sessionId) =>
   LakeStore.layer(
     makePersistedAdapter({ storage: { type: "opfs" }, worker: LakeWorker, sharedWorker: LiveStoreSharedWorker, sessionId }),
-    { durability: "local", builtIns: "receive", schema, batchUpdates: render }
+    { durability: "local", builtIns: "receive", schema, batchUpdates: pace.update, keepResults: pace.keeping }
   )
 )))
 
@@ -76,8 +88,6 @@ export const lakeInMemory = (): boolean => {
   const current = state()
   return current.state === "ready" && !current.persisted
 }
-
-let opened: LakeStore.LakeStore["Service"] | undefined
 
 // The open Lake. Call it only once the Lake is ready (Layout draws the pages only then).
 export const lake = (): LakeStore.LakeStore["Service"] => {

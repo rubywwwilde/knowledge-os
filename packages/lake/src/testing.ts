@@ -28,9 +28,13 @@ export const inMemory = <A, E>(effect: Effect.Effect<A, E, Provided>) =>
 
 // A Lake in memory as the web app runs it: an operation returns once its events are in the
 // tables, and the store has the app's client documents (`schema`, from Schema.makeLakeSchema).
-// The web app's screen commands are tested on it; they get Crypto too, as in the browser.
-export const asInBrowser = (schema: LiveStoreSchema) =>
-  LakeStore.layer(makeAdapter({ storage: { type: "in-memory" } }), { durability: "local", schema }).pipe(
+// The web app's screen commands are tested on it; they get Crypto too, as in the browser. `page`
+// is how the app's page takes the updates, when a test is about that.
+export const asInBrowser = (
+  schema: LiveStoreSchema,
+  page: Pick<LakeStore.Options, "batchUpdates" | "keepResults"> = {}
+) =>
+  LakeStore.layer(makeAdapter({ storage: { type: "in-memory" } }), { durability: "local", schema, ...page }).pipe(
     Layer.provideMerge(NodeCrypto.layer),
     Layer.merge(webApp)
   )
