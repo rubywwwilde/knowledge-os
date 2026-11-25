@@ -18,6 +18,7 @@ SENTINELS = [
     "Invented chart", "Invented orchard photograph", "Orchard pictures", "Between pictures", "pear trees",
     "SENTINEL-CONTENT-INVENTED", "Қазақстан", "שלום", "4172",
 ]
+TRACE_IDS = re.compile(r"\b(?:operation_id=[a-f0-9]{32}|sha256=(?:[a-f0-9]{64}|-))(?= |$)")
 
 
 def sample():
@@ -56,7 +57,8 @@ def test_every_event_matches_its_sample_line_and_carries_no_document_content(nam
     for importance, function, block, keys, message in found:
         assert (importance, keys) in table[block], message
         assert "operation_id" in keys and "sha256" in keys
-        assert not any(word in message for word in SENTINELS), message
+        content = TRACE_IDS.sub("", message)
+        assert not any(word in content for word in SENTINELS), message
     assert len({m[4].split("operation_id=")[1].split()[0] for m in found}) == 1
 
 
@@ -110,7 +112,8 @@ def test_reading_runs_match_the_sample_and_carry_no_reading_or_document_text(cap
         found = events(caplog)
         for importance, function, block, keys, message in found:
             assert (importance, keys) in table[block], message
-            assert not any(word in message for word in SENTINELS + list(answers.values())), message
+            content = TRACE_IDS.sub("", message)
+            assert not any(word in content for word in SENTINELS + list(answers.values())), message
         names = [m[2] for m in found]
         assert names.count("PICTURE_NORMALIZED") == 3
         if roles is first:

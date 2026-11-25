@@ -38,6 +38,7 @@ import docx_fixtures
 import image_fixtures
 import pptx_fixtures
 import sheet_fixtures
+from compact_note_reader import read_note
 from counting_proxy import CountingProxy
 from memory_os.image_reader import read_host_image
 from memory_os.converters.docx import read_host_docx
@@ -192,10 +193,19 @@ def convert_done(run, kind, name, data, *, pictures, formatted=None):
     describe = snapshot["stages"]["describe"]
     if run.model:
         assert elapsed < 600
-        assert describe["state"] == "skipped" and describe["reason"] == (
-            "no_eligible_text" if kind == "image" else "description_not_built"), describe
         counts = run.requests(name)
-        assert counts["text"] == 0, counts
+        if kind == "docx" or (kind == "image" and describe["state"] == "done"):
+            assert describe["state"] == "done" and describe["model"] == MODEL, describe
+            decoded = read_note(snapshot["note"]["markdown"])
+            assert decoded["eligible_runs"] and counts["text"] >= 2, counts
+            assert run.trace("PROVENANCE_VERIFIED", sha256=digest)
+            assert run.trace("TEXT_NOTE_PACKAGED", sha256=digest)
+        else:
+            assert describe["state"] == "skipped" and describe["reason"] == (
+                "no_eligible_text" if kind == "image" else "description_not_built"), describe
+            assert counts["text"] == 0, counts
+            if kind == "image":
+                assert int(run.trace("PROVENANCE_VERIFIED", sha256=digest)[-1]["eligible_bytes"]) == 0
         if pictures:
             assert snapshot["stages"]["convert"].get("model") == MODEL, snapshot["stages"]["convert"]
             assert "Visual content" in snapshot["note"]["markdown"] or "picture" in snapshot["note"]["markdown"].lower()
@@ -278,7 +288,9 @@ def altered_workbook():
 def case_image(run):
     pictures = picture_set(run)
     for name, kind_name in (("scene.heic", "scene.heic"), ("three.tif", "three.tif"), ("diagram.png", "diagram.png")):
-        convert_done(run, "image", name, pictures[kind_name], pictures=True)
+        _, _, snapshot = convert_done(run, "image", name, pictures[kind_name], pictures=True)
+        if run.model and name == "three.tif":
+            assert snapshot["stages"]["describe"]["state"] == "done", snapshot["stages"]
 
 
 def case_docx(run):

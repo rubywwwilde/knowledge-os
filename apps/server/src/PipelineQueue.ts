@@ -23,6 +23,8 @@ import type { Feed, ItemsReply, LogReply, LookupReply, QueueReply, Snapshot } fr
 export const intakeLimit = 100_000
 const submissionLimit = 4
 const observerLimit = 4
+// The worker retains a bounded set of receipts. Keep accepted work near an observer and limit its intake burst.
+const pendingObservationLimit = 64
 const lookupsAtOnce = 8
 const firstRetryMs = 1_000
 const longestRetryMs = 30_000
@@ -238,6 +240,8 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   // For the view of the pipeline (SPEC-030): read-only to it, and nothing the queue does depends on them.
   const admissionCount = new Map<string, number>()
   const drops = new Map<string, DropReason>()
+  const submissionIds = new Map<string, { readonly id: string; readonly generation: number }>()
+  const submissionKey = (digest: string, hint: string | undefined) => `${digest}:${hint ?? ""}`
   let reconciledGeneration = -1
   let submitting = 0
   // What this server process has handled (enqueued, submitted, observed) by digest, and what it has reported by
@@ -247,6 +251,8 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   let workerStartedAt: string | undefined
   const jobs = new Map<string, Job>()
   const intake = new Fifo<Job>()
+  // Final reports and explicit operations do not wait behind the background admission window.
+  const priorityIntake = new Fifo<Job>()
   const delayed = new Set<Job>()
   const toObserve = new Fifo<Job>()
   // Versions the service has settled already: their reports do not wait behind versions still to be converted.
@@ -311,7 +317,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   // The state of a job as it is now: it changes while a call is awaited.
   const stateOf = (job: Job): Job["state"] => job.state
 
-  const waiting = () => intake.length + delayed.size
+  const waiting = () => intake.length + priorityIntake.length + delayed.size
 
   function endJob(job: Job, result: ClientResult) {
     if (job.state === "ended") return
@@ -331,9 +337,11 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     if (job.state === "ended") return
     jobTrace("OBSERVATION_SUSPENDED", job, { reason: "child_exited", observed: job.state === "observing" })
     job.controller.abort()
+    job.cancelRetry?.()
     job.state = "ended"
     if (jobs.get(job.key) === job) jobs.delete(job.key)
     observing.delete(job)
+    delayed.delete(job)
     for (const entry of job.entries) {
       if (entry.request.kind !== "watch") entry.finish(failure(job, "child_exited", true))
     }
@@ -385,15 +393,16 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       job.cancelRetry = undefined
       if (job.state !== "delayed") return
       delayed.delete(job)
-      job.state = "intake"
-      intake.push(job)
+      requeue(job)
       pump()
     }, delayMs)
   }
 
   function requeue(job: Job) {
     job.state = "intake"
-    intake.push(job)
+    const request = job.entries[0]!.request
+    const lane = request.kind !== "watch" || request.lookup?.final ? priorityIntake : intake
+    lane.push(job)
   }
 
   async function submitJob(job: Job, active: PipelineClientLike) {
@@ -424,6 +433,9 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         }
         if (pauses.length > 0) await abortable(Promise.all(pauses), signal)
         signal.throwIfAborted()
+        if (job.generation === generation && !registration.mediaCandidate) {
+          remember(submissionIds, submissionKey(job.digest, hintOf(registration)), { id: ctx.operationId, generation }, deps.trackedLimit)
+        }
         prepared = await abortable(active.submit(job.path, ctx, registration.textCandidate, registration.mediaCandidate,
           registration.format), signal)
       } else if (request.kind === "again") {
@@ -444,6 +456,13 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     if (stateOf(job) === "ended") return
     // A worker that has come and gone since the submission started took it with it.
     if (job.generation !== generation || client !== active) {
+      if (request.kind === "watch" && deps.reconcile !== undefined) {
+        // The worker may have committed the receipt before the host got its reply. Reconcile the durable item
+        // on the new worker before sending a fresh request. Deferred registrations are still held by the host.
+        suspend(job)
+        if (client !== undefined) deps.reconcile()
+        return pump()
+      }
       requeue(job)
       return pump()
     }
@@ -493,17 +512,17 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   function pump() {
     const active = client
     if (active === undefined || closed !== undefined) return
-    while (submitting < submissionLimit) {
-      const job = intake.shift()
-      if (job === undefined) break
-      if (job.state !== "intake") continue
-      void submitJob(job, active)
-    }
     while (observing.size < observerLimit) {
       const job = toReport.shift() ?? toObserve.shift()
       if (job === undefined) break
       if (job.state !== "submitted") continue
       observe(job)
+    }
+    while (submitting < submissionLimit) {
+      const job = priorityIntake.shift() ?? (toObserve.length + submitting < pendingObservationLimit ? intake.shift() : undefined)
+      if (job === undefined) break
+      if (job.state !== "intake") continue
+      void submitJob(job, active)
     }
     if (overflowed && waiting() === 0 && submitting === 0) {
       overflowed = false
@@ -577,7 +596,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     }
     jobs.set(key, job)
     handled.add(digest)
-    intake.push(job)
+    requeue(job)
     trace(request.kind === "watch" ? "HANDOFF_ENQUEUED" : "OFFER", identity,
       { intake: waiting(), limit_ms: limitMs, origin, observe_only: request.kind === "watch" && request.lookup !== undefined })
     pump()
@@ -790,10 +809,12 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       const found: Array<{ readonly digest: string; readonly phase: "intake" | "retry_wait" | "submitting"; readonly reason?: string }> = []
       for (const job of jobs.values()) if (job.state === "submitting") found.push({ digest: job.digest, phase: "submitting" })
       const seen = new Set<Job>()
-      for (const job of intake) {
-        if (job.state !== "intake" || seen.has(job)) continue
-        seen.add(job)
-        found.push({ digest: job.digest, phase: "intake" })
+      for (const lane of [priorityIntake, intake]) {
+        for (const job of lane) {
+          if (job.state !== "intake" || seen.has(job)) continue
+          seen.add(job)
+          found.push({ digest: job.digest, phase: "intake" })
+        }
       }
       for (const job of delayed) {
         if (job.state === "delayed") found.push({ digest: job.digest, phase: "retry_wait", ...(job.lastRefusal === undefined ? {} : { reason: job.lastRefusal }) })
@@ -829,6 +850,10 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     },
     /** How many times the digest has been admitted by this process, in either lane. */
     admissions: (digest: string) => admissionCount.get(digest) ?? 0,
+    submissionId(digest: string, hint: string | undefined) {
+      const sent = submissionIds.get(submissionKey(digest, hint))
+      return sent?.generation === generation ? sent.id : undefined
+    },
     dropRecord: (key: string): DropReason | undefined => drops.get(key),
     generation: () => generation,
     /** The current worker's reconciliation has finished. */
@@ -848,8 +873,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         job.cancelRetry?.()
         job.cancelRetry = undefined
         job.attempt = 0
-        job.state = "intake"
-        intake.push(job)
+        requeue(job)
       }
       delayed.clear()
       pump()
@@ -864,7 +888,9 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       generationEnded.abort()
       let suspended = 0
       for (const job of [...jobs.values()]) {
-        if (job.state === "submitted" || job.state === "observing") {
+        const watch = job.entries[0]!.request.kind === "watch"
+        const lostReply = job.lastRefusal === "request_timeout" || job.lastRefusal === "transport_failed"
+        if (job.state === "submitted" || job.state === "observing" || (watch && lostReply && deps.reconcile !== undefined && job.state !== "submitting")) {
           suspend(job)
           suspended += 1
         }
@@ -891,6 +917,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       }
       jobs.clear()
       intake.clear()
+      priorityIntake.clear()
       toObserve.clear()
       toReport.clear()
       delayed.clear()

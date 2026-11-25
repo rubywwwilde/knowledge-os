@@ -79,9 +79,10 @@ def read_host_pdf(path: str | os.PathLike[str], expected_sha256: str, *,
     return _read_source(path, expected_sha256, page_reader=page_reader)
 
 
-def read_eligible_text(path: str | os.PathLike[str], expected_sha256: str) -> ReadResult:
-    """Reverify the host version and collect native pages without dispatching a visual role."""
-    return _read_source(path, expected_sha256, layer_only=True)
+def read_eligible_text(path: str | os.PathLike[str], expected_sha256: str, *,
+                       legacy_hyphens: bool = False) -> ReadResult:
+    """Reverify native pages locally; the old hyphen rendering authenticates pending conversions."""
+    return _read_source(path, expected_sha256, layer_only=True, legacy_hyphens=legacy_hyphens)
 
 
 def read_host_text(path: str | os.PathLike[str], expected_sha256: str) -> ReadResult:
@@ -96,7 +97,7 @@ def read_unrecognized(path: str | os.PathLike[str], expected_sha256: str) -> Rea
 
 def _read_source(path: str | os.PathLike[str], expected_sha256: str, *,
               page_reader: PageReader | None = None, layer_only: bool = False,
-              unrecognized: bool = False, text: bool = False) -> ReadResult:
+              unrecognized: bool = False, text: bool = False, legacy_hyphens: bool = False) -> ReadResult:
     operation_id = uuid4().hex
     start = monotonic()
     sha256 = None
@@ -188,7 +189,8 @@ def _read_source(path: str | os.PathLike[str], expected_sha256: str, *,
                 if page_reader is None and not layer_only:
                     extracted = extract_text(content, event)
                 else:
-                    extracted = extract_text(content, event, page_reader=page_reader, layer_only=layer_only)
+                    extracted = extract_text(content, event, page_reader=page_reader, layer_only=layer_only,
+                                             legacy_hyphens=legacy_hyphens)
             except PdfReadError as error:
                 if error.pages is None:
                     raise

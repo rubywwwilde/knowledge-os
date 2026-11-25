@@ -7,8 +7,8 @@
 // Cadence: a request 100 ms after the registered set gains a version; then (never closer than 1 s after the last request started) every 2 s while a
 // version is in a progress state and the pipeline is ready, every 10 s while one is not handed
 // over or unavailable or the pipeline isn't ready, and not at all when every registered version
-// is terminal or the document is hidden. A terminal answer is that version's fact: it is kept and
-// never asked again. A failed request keeps the answers, shows the versions that aren't terminal
+// is terminal or the document is hidden. A terminal answer is kept until a rename or a note for
+// the same bytes gives the store a reason to check it. A failed request keeps the answers, shows the versions that aren't terminal
 // as "Can't tell now" and is retried after 10 s. A request that hasn't answered in 10 s is a failed one.
 //
 // `createProcessingStore` takes its `fetch`, timers and the document's visibility, so tests run on
@@ -65,7 +65,7 @@ const keyOf = (version: VersionKey): string => JSON.stringify([version.fileId, v
 // The version apart from its name, to show the old answer until the new key's first one comes.
 const versionOf = (version: VersionKey): string => JSON.stringify([version.fileId, version.contentId])
 
-// After a rename a final "Not supported" is checked again this long after each answer, twice.
+// After a rename or a note for the same bytes, recheck a final "Not supported" at most twice more.
 export const recheckAfter = [2000, 10_000] as const
 
 // The body of the server's answer; an answer that doesn't decode is a failed request.
@@ -80,8 +80,9 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
   const answers = new Map<string, Processing>()
   // The latest answer of a version under any name: shown while a renamed key has none.
   const lastOfVersion = new Map<string, Processing>()
-  // Keys a rename created whose answer was a final "Not supported": how many checks are done and
-  // when the next is due.
+  const contentWithNote = new Set<string>()
+  const checkedAgainstNote = new Set<string>()
+  // Keys whose "Not supported" might be stale, and when to ask for them again.
   const suspect = new Map<string, { checks: number; due: number }>()
   let pipeline: Availability | undefined
   let failed = false
@@ -95,6 +96,17 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
   const now = deps.now ?? (() => Date.now())
   let timer: unknown
   let started = false
+
+  const checkAgainstNote = (version: VersionKey): void => {
+    const key = keyOf(version)
+    const answer = answers.get(key)
+    if (answer?.state !== "not_supported" || answer.why !== "unsupported_source" || !answer.final ||
+        !contentWithNote.has(version.contentId) || checkedAgainstNote.has(key)) {
+      return
+    }
+    checkedAgainstNote.add(key)
+    suspect.set(key, { checks: 0, due: now() })
+  }
 
   const pending = (): ReadonlyArray<VersionKey> => {
     const found: Array<VersionKey> = []
@@ -148,6 +160,7 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
   const nextDelay = (): number | undefined => {
     const slow = cadence()
     const check = suspectDelay()
+    if (failed && check !== undefined) return slowEvery
     if (slow === undefined) return check
     return check === undefined ? slow : Math.min(slow, check)
   }
@@ -200,13 +213,17 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
         }
         if (abandoned) return false
         pipeline = availability
+        const noted = new Set<string>()
         versions.forEach((version, index) => {
           const key = keyOf(version)
           const answer = parsed[index]!
           answers.set(key, answer)
           lastOfVersion.set(versionOf(version), answer)
-          // A key a rename created: a final "Not supported" may rest on the old name, so it is
-          // asked again twice before it is kept. Any other answer ends the checking.
+          if (answer.note && !contentWithNote.has(version.contentId)) {
+            contentWithNote.add(version.contentId)
+            noted.add(version.contentId)
+          }
+          // A final "Not supported" may belong to the old name or to the old item kind.
           const check = suspect.get(key)
           if (check !== undefined) {
             if (answer.final && answer.state === "not_supported" && check.checks < recheckAfter.length) {
@@ -216,6 +233,14 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
             }
           }
         })
+        // The successful sibling only tells us the old answer may be stale. Ask about each file
+        // again so the host still decides whether this version was handed over.
+        for (const version of versions) checkAgainstNote(version)
+        if (noted.size > 0) {
+          for (const { version } of registered.values()) {
+            if (noted.has(version.contentId)) checkAgainstNote(version)
+          }
+        }
         return true
       } catch {
         return false
@@ -232,7 +257,7 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
       wanted = true
       return
     }
-    // Only what is registered and not terminal now; a row that has left is not named.
+    // Ask registered open versions or those due for a recheck.
     const open = pending()
     wanted = false
     if (open.length === 0) {
@@ -260,6 +285,7 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
     started = true
     deps.onVisible(() => {
       if (pending().length > 0) askSoon(0)
+      else settle()
     })
   }
 
@@ -277,7 +303,8 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
       }
     } else entry.count++
     const answered = answers.get(key)
-    if (answered === undefined || !isFinal(answered)) {
+    checkAgainstNote(version)
+    if (answered === undefined || !isFinal(answered) || suspect.has(key)) {
       // Joins an ask already armed; a stream of registrations doesn't push it back.
       if (!wanted || timer === undefined) askSoon(batchDelay)
     }

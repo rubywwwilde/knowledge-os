@@ -95,6 +95,62 @@ describe("the processing store", () => {
     assert.strictEqual(world.asked.length, count)
   })
 
+  it.each([true, false])("rechecks an unsupported sibling after a new note (old row drawn: %s)", async (drawn) => {
+    const old = version(1, "scan.bin")
+    const uploaded = { ...version(2, ""), contentId: old.contentId }
+    const answers = new Map<string, Answer>([[old.contentId, { state: "not_supported", why: "unsupported_source" }]])
+    const world = setup(answers)
+    const store = createProcessingStore(world.deps)
+    const leave = store.register(old)
+    await vi.advanceTimersByTimeAsync(100)
+    assert.strictEqual(store.seen(old).processing?.state, "not_supported")
+    if (!drawn) leave()
+
+    answers.set(old.contentId, { state: "ready_base", note: true })
+    store.register(uploaded)
+    await vi.advanceTimersByTimeAsync(1000)
+    assert.strictEqual(store.seen(uploaded).processing?.state, "ready_base")
+    assert.strictEqual(store.seen(old).processing?.state, "not_supported")
+    if (!drawn) store.register(old)
+    await vi.advanceTimersByTimeAsync(1000)
+    assert.strictEqual(store.seen(old).processing?.state, "ready_base")
+    assert.isTrue(store.seen(old).processing?.note)
+    assert.strictEqual(world.asked.length, 3)
+    await vi.advanceTimersByTimeAsync(60_000)
+    assert.strictEqual(world.asked.length, 3)
+  })
+
+  it("resumes a sibling recheck that became due after the tab is shown", async () => {
+    const old = version(1, "scan.bin")
+    const uploaded = { ...version(2, ""), contentId: old.contentId }
+    const unsupported = { state: "not_supported", why: "unsupported_source" }
+    const ready = { state: "ready_base", note: true }
+    const answers = new Map<string, Answer>([[old.contentId, unsupported]])
+    const world = setup(answers)
+    const store = createProcessingStore({
+      ...world.deps,
+      fetch: async (input, init) => {
+        if (world.asked.length === 2) await new Promise((resolve) => globalThis.setTimeout(resolve, 200))
+        return world.deps.fetch(input, init)
+      }
+    })
+    store.register(old)
+    await vi.advanceTimersByTimeAsync(100)
+    answers.set(old.contentId, ready)
+    store.register(uploaded)
+    await vi.advanceTimersByTimeAsync(2000)
+    // The recheck is in flight. Its still-unsupported reply arrives while the tab is hidden.
+    world.control.hidden = true
+    answers.set(old.contentId, unsupported)
+    await vi.advanceTimersByTimeAsync(1200)
+    world.show()
+    assert.strictEqual(store.seen(old).processing?.state, "not_supported")
+    answers.set(old.contentId, ready)
+    await vi.advanceTimersByTimeAsync(1000)
+    assert.strictEqual(store.seen(old).processing?.state, "ready_base")
+    assert.strictEqual(world.asked.length, 4)
+  })
+
   it("keeps a terminal answer through an unavailable pipeline and a failed request", async () => {
     const answers = new Map<string, Answer>([[sha(1), { state: "ready" }], [sha(2), { state: "queued" }]])
     const world = setup(answers)

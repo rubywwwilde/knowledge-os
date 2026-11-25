@@ -1,6 +1,7 @@
 """Exercise request validation and lifecycle at the service's process boundary."""
 
 import http.client
+import hashlib
 import json
 import os
 import select
@@ -10,7 +11,7 @@ import subprocess
 import sys
 from contextlib import contextmanager
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -102,6 +103,9 @@ def test_access_and_route_errors(tmp_path):
     (b'{"path":"\xff"}', "application/json", 400, "usage"),
     (b'{"path":"x","path":"y"}', "application/json", 400, "usage"),
     (b'{"path":"x","extra":1}', "application/json", 400, "usage"),
+    (b'{"path":"x","format":[]}', "application/json", 400, "usage"),
+    (b'{"path":"x","format":{}}', "application/json", 400, "usage"),
+    (b'{"path":"x","format":null}', "application/json", 400, "usage"),
     (json.dumps({"path": "é" * 2049}, ensure_ascii=False).encode(), "application/json", 400, "path_too_long"),
     (b' ' * 65537, "application/json", 413, "request_too_large"),
     (b'{"path":"x"}', 'application/json; charset="utf-8"', 422, "path_not_absolute"),
@@ -121,6 +125,31 @@ def test_chunked_request(tmp_path):
         assert status == 422 and result["errors"][0]["code"] == "path_not_absolute"
         status, result = call(port, "POST", "/v1/notes", body=[b" " * 65537], **headers)
         assert status == 413 and result["errors"][0]["code"] == "request_too_large"
+
+
+def test_document_receipt_is_opt_in_and_uses_the_expected_digest(tmp_path):
+    instance = tmp_path / "instance"
+    instance.mkdir()
+    source = tmp_path / "blob"
+    source.write_bytes(b"fictional notes independent of their suffix")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    ticket = str(uuid4())
+    body = {"path": str(source), "expected_sha256": digest, "submission_id": ticket}
+
+    with running(instance) as (port, _):
+        def submit(fields):
+            return call(port, "POST", "/v1/notes", body=json.dumps(fields), Content_Type="application/json")
+
+        for invalid in ({**body, "submission_id": None}, {**body, "submission_id": []}, {**body, "wait_seconds": 1},
+                        {**body, "format": "media"}, {**body, "format": {}}, {**body, "expected_sha256": None}):
+            status, result = submit(invalid)
+            assert status == 400 and result["errors"][0]["code"] == "usage"
+        status, submitted = submit(body)
+        assert status == 200 and submitted["item_id"] is None
+        assert submitted["submission"] == {"id": ticket, "sha256": digest, "outcome": "queued"}
+        status, settled = call(port, "GET", f"/v1/notes/{digest}?submission_id={ticket}&wait_seconds=2")
+        assert status == 200 and settled["final"] and settled["kind"] == "unknown"
+        assert settled["submission"]["receipt"]["kind"] == "unknown"
 
 
 def test_again_and_query_validation(tmp_path):

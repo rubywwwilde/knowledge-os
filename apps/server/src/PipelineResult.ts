@@ -21,7 +21,7 @@ export const isKnownKind = (kind: string): kind is ItemKind => (knownKinds as Re
 /** The kinds whose description is not built yet (`description_not_built`); a picture's has no eligible text. */
 const undescribedKinds = new Set<string>(["docx", "pptx", "xlsx", "csv"])
 
-export const Receipt = Schema.Struct({item_id: Uuid, epoch: Counter, kind: KnownKind, event: Sequence})
+export const Receipt = Schema.Struct({item_id: Uuid, epoch: Counter, kind: Schema.Literals([...knownKinds, "unknown"]), event: Sequence})
 export type Receipt = typeof Receipt.Type
 
 const modelName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/))
@@ -66,7 +66,7 @@ export const Snapshot = Schema.Struct({
   submission: Schema.optionalKey(Schema.Struct({
     sha256: Digest,
     outcome: Schema.Literals(["queued", "accepted", "seen_again"]),
-    id: Schema.optionalKey(Operation),
+    id: Schema.optionalKey(Uuid),
     receipt: Schema.optionalKey(Receipt)
   })),
   again: Schema.optionalKey(Schema.Struct({
@@ -511,7 +511,7 @@ export const ItemRow = Schema.Struct({
   lost: Counter,
   note: Schema.NullOr(Schema.Struct({sha256: Digest, bytes: Counter})),
   previous_note: Schema.NullOr(Schema.Struct({epoch: Counter, sha256: Digest})),
-  refusal: Schema.NullOr(Schema.Struct({reason: Schema.String, hint: Schema.optionalKey(Schema.String)}))
+  refusal: Schema.NullOr(Schema.Struct({reason: Schema.String, hint: Schema.optionalKey(Schema.String), submission_id: Schema.optionalKey(Uuid)}))
 })
 export type ItemRow = typeof ItemRow.Type
 
@@ -533,7 +533,9 @@ export const LookupReply = Schema.Struct({
   rows: Schema.Array(Schema.Unknown)
 })
 
-export const isLookupRefusal = Schema.is(Schema.Struct({ refused: Schema.String, sha256: Schema.optionalKey(Schema.Never) }))
+const LookupRefusal = Schema.Struct({ refused: Schema.String, sha256: Schema.optionalKey(Schema.Never), submission_id: Schema.optionalKey(Uuid) })
+export type LookupRefusal = typeof LookupRefusal.Type
+export const isLookupRefusal = Schema.is(LookupRefusal)
 
 export const QueueReply = Schema.Struct({
   running: Schema.NullOr(Schema.Struct({item_id: Schema.String, sha256: Digest, step: Step, unit: Schema.String, epoch: Counter})),

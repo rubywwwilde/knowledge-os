@@ -52,11 +52,12 @@ Piece = tuple[str, bool, tuple | None]
 TARGET = ("target",)   # a link's destination
 LABEL = ("label",)     # a note label: `[^N]` or `[^eN]`
 BREAK = ("break",)     # the `<br>` between a cell's paragraphs, read as a space
+AUTHORED = ("authored",)  # text emitted from an authored run, including link captions
 LEFT_OUT = (TARGET, LABEL)
 
 
-def _eligible(text: str) -> list[Piece]:
-    return [(text, True, None)] if text else []
+def _eligible(text: str, tag=None) -> list[Piece]:
+    return [(text, True, tag)] if text else []
 
 
 class Node:
@@ -153,6 +154,10 @@ class Rendered:
     order: list[str]            # picture digests by number
     placements: dict[int, int]  # picture number -> placements
     body_bytes: int = 0         # the body's UTF-8 bytes without readings, counted as the blocks were added
+
+    @property
+    def has_native_text(self) -> bool:
+        return any(tag == AUTHORED for block in self.blocks for _, _, tag in block.pieces)
 
 
 class Renderer:
@@ -336,8 +341,9 @@ class Renderer:
             if kind in ("plain", "emph"):
                 start, end = ranges[index]
                 text = escaped[offsets[start]:offsets[end]]
+                tag = AUTHORED if token[1].strip() else None
                 if kind == "plain":
-                    out.extend(_eligible(text))
+                    out.extend(_eligible(text, tag))
                     continue
                 core = token[1]
                 following = text_of(tokens[index + 1]) if index + 1 < len(tokens) else None
@@ -349,7 +355,7 @@ class Renderer:
                 if before and _is_punctuation(core[0]) and before[-1].isalnum():
                     keep = False
                 marker = "" if not keep else "***" if token[2] and token[3] else "**" if token[2] else "*"
-                out.extend(_eligible(marker + text + marker))
+                out.extend(_eligible(marker + text + marker, tag))
             elif kind == "pic":
                 out.append(self._placement(token[1], token[2]))
             elif kind == "raw":

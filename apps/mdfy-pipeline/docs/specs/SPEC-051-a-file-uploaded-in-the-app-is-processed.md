@@ -4,7 +4,7 @@ title: A file uploaded in the web app is handed to the pipeline, shows its stage
 roadmap: R-05
 status: ready
 created: 2026-11-24
-updated: 2026-11-24
+updated: 2026-11-25
 ---
 
 Task: the task cut from this specification (number reserved with the shared-pipeline session). Decision: [DEC-051](../decisions/DEC-051-an-upload-is-told-by-the-name-it-arrived-with-then-by-the-service.md). Builds on [SPEC-050](SPEC-050-show-processing-and-the-note-in-the-web-app.md) (the column, the panel, the routes, the mapping) and on the pipeline layer's view, [SPEC-030](SPEC-030-a-pipeline-view-for-other-server-code.md), extended by [SPEC-031](SPEC-031-a-status-screen-sees-every-item-queue-and-log.md). Paths are relative to the repository root.
@@ -78,6 +78,8 @@ The kind of a placed file's version depends on its path, so an answer that rests
 ### U3 · Same bytes as an upload and as a file in a folder
 
 One digest is one service item: an upload and a watched file with the same bytes show the same state and the same note (SPEC-050's rule for the same bytes at two paths); the second hand-off is linked or seen again by the queue, so the model runs once. The route's memory is already keyed by file and digest, so the two rows keep separate labels and 60 s marks while their hand-off answers differ (one `held`, the other `given`).
+
+An observed note for a digest makes a cached `unsupported_source` for another file with those bytes eligible for a recheck, even if the old answer was final. The store asks the server about the old file as soon as the request floor allows, or when its row or note panel is drawn again. It keeps the old answer visible until the server answers. If the answer still says final `not_supported`, the same two bounded checks as for a rename apply. An unread digest with no observed note keeps its normal terminal behavior.
 
 ### U4 · Between the upload's answer and the file's arrival by sync
 

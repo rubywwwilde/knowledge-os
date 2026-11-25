@@ -84,6 +84,26 @@ def eligible_start(source):
     return len("\n".join(lines[:end + 1]).encode()) + (end + 1 < len(lines))
 
 
+def eligible_runs(header, source):
+    if "eligible_runs" not in header:
+        need(header["kind"] == "text", "invalid eligible runs")
+        start = eligible_start(source)
+        return [[start, len(source)]] if start < len(source) else []
+
+    runs = header["eligible_runs"]
+    need(isinstance(runs, list), "invalid eligible runs")
+    previous_end = -1
+    for run in runs:
+        need(isinstance(run, list) and len(run) == 2 and all(integer(n) for n in run),
+             "invalid eligible runs")
+        lo, hi = run
+        need(previous_end < lo < hi <= len(source)
+             and source[lo] & 0xc0 != 0x80
+             and (hi == len(source) or source[hi] & 0xc0 != 0x80), "invalid eligible runs")
+        previous_end = hi
+    return runs
+
+
 def plain(encoded):
     def entity(match):
         decoded = chr(int(match[1]))
@@ -253,8 +273,9 @@ def framing(marked, facts):
     return body, fragments, guide, list(records(lines[position + 1:-2]))
 
 
-def fragment_records(rows, fragments, source_start):
+def fragment_records(rows, fragments, runs):
     spans = {}
+    run_starts = [lo for lo, _ in runs]
     position = 0
     for fragment in fragments:
         n = fragment["id"]
@@ -292,9 +313,10 @@ def fragment_records(rows, fragments, source_start):
             need(len(row) == 3 and all(integer(x) for x in row), "span arity or type")
             span, start, end = row
             raw = fragment["source"]
-            need(span == len(spans) + 1 and (start, end) > last and
-                 max(0, source_start - fragment["start"]) <= start < end <= len(raw),
-                 "span order, uniqueness or outside eligible source")
+            need(span == len(spans) + 1 and (start, end) > last and 0 <= start < end <= len(raw),
+                 "span order, uniqueness or outside fragment")
+            run = bisect_right(run_starts, fragment["start"] + start) - 1
+            need(run >= 0 and fragment["start"] + end <= runs[run][1], "invalid eligible runs")
             literal = raw[start:end].decode()
             spans[span] = {"id": span, "fragment": n, "start": start, "end": end, "text": literal}
             last = (start, end)
@@ -315,17 +337,19 @@ def _read(markdown):
     need(content.startswith("---\n") and "\r" not in content, "YAML opening or newline format")
     yaml_block, marked = content[4:].split("\n---\n\n", 1)
     header = yaml.safe_load(yaml_block)
-    need(isinstance(header, dict) and header["kind"] == "text"
+    need(isinstance(header, dict) and isinstance(header["kind"], str) and header["kind"]
          and type(header["section_map_version"]) is int and header["section_map_version"] in (3, 4)
          and type(header["evidence_version"]) is int and header["evidence_version"] == 2,
          "wrong header version or kind")
     facts = header["section_map_version"] == 4
-    need(not ({"section_toc", "fragment_map", "chapters", "synthesis", "document_credits"} & header.keys()),
-         "legacy data in v3 header")
+    legacy_fields = {"section_toc", "fragment_map", "chapters", "synthesis"}
+    if header["kind"] != "image":
+        legacy_fields.add("document_credits")
+    need(not (legacy_fields & header.keys()), "legacy data in v3 header")
     source, fragments, guide, rows = framing(marked, facts)
     need(sha256(source).hexdigest() == header["unmarked_body_sha256"], "unmarked body digest mismatch")
-    start = eligible_start(source)
-    position, spans = fragment_records(rows, fragments, start)
+    runs = eligible_runs(header, source)
+    position, spans = fragment_records(rows, fragments, runs)
     note_id = sha256(raw).hexdigest()
     nodes, edges = {}, []
 
@@ -453,7 +477,8 @@ def _read(markdown):
         check_facts(guide, credits, spans)
     return {"source": source, "header": header, "fragments": fragments, "spans": spans,
             "guide": guide, "credits": credits, "graph": {"nodes": nodes, "edges": edges},
-            "markdown_sha256": note_id, "eligible_start": start}
+            "markdown_sha256": note_id, **({"eligible_runs": runs} if "eligible_runs" in header
+                                          else {"eligible_start": runs[0][0] if runs else len(source)})}
 
 
 def literal(value, ids, spans):

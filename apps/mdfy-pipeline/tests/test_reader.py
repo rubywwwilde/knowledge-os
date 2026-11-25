@@ -75,6 +75,37 @@ def test_extensionless_pdf_is_read_in_place(tmp_path, caplog):
     assert "[IMP:10]" not in caplog.text
 
 
+@pytest.mark.parametrize("hidden", [False, True])
+def test_wrapped_pdf_word_keeps_its_visible_hyphen_and_native_evidence(tmp_path, hidden):
+    from memory_os.reader import read_eligible_text
+
+    # The second Tj starts on the next line. Invisible trailing ink forces the glyph-by-glyph path.
+    text = "work-) Tj 0 -16 Td (shop" + (") Tj 3 Tr (hidden" if hidden else "")
+    path, digest = put_source(tmp_path, pdf(text))
+    converted = read_host_pdf(path, digest)
+    layer = read_eligible_text(path, digest)
+    assert converted.reason is layer.reason is None
+    body = converted.markdown.split("\n---\n\n", 1)[1]
+    assert body == "work-shop\n" and layer.eligible_text == "work-shop"
+    assert layer.native_pages == converted.native_pages
+    assert converted.spans == [
+        {"start_byte": 0, "end_byte": 9, "page": 1, "eligible": True},
+        {"start_byte": 9, "end_byte": 10, "page": 1, "eligible": False},
+    ]
+
+
+def test_pdfium_hyphen_is_distinguished_from_literal_control_codes(tmp_path):
+    # The octal escapes are source character codes. Only the line-ending hyphen is flagged by PDFium.
+    path, digest = put_source(tmp_path, pdf(r"A\002B work-) Tj 0 -16 Td (shop\002end"))
+    result = read_host_pdf(path, digest)
+    assert result.reason is None
+    body = result.markdown.split("\n---\n\n", 1)[1]
+    assert body == "A\x02B work-shop\x02end\n"
+    assert [body[s["start_byte"]:s["end_byte"]] for s in result.spans if s["eligible"]] == [
+        "A", "B work-shop", "end",
+    ]
+
+
 @pytest.mark.parametrize(
     ("content", "reason", "stage"),
     [

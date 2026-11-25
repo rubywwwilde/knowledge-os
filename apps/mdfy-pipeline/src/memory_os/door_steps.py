@@ -11,15 +11,16 @@ from sqlite3 import Row
 import yaml
 
 from .model_roles import ModelError, ModelRoles
-from .notes import MAX_MARKDOWN_BYTES, enrich_note, split_note
+from .notes import MAX_MARKDOWN_BYTES, enrich_note, render_note, split_note
 from .provenance import assemble_body
-from .reader import _identity, SourceError, check_source_identity
+from .reader import _identity, SourceError, check_source_identity, read_eligible_text
 from .routes import FORMATS, convert_format, convert_source, read_source_text, source_reason
 from .facts import finish_pdf
 from .section_evidence import withheld_roles
 from .section_map import SectionMapError, build_section_map, document_credits
 from .section_render import contents_text, render_sections, section_prefix
 from .section_models import SectionModels
+from .section_windows import SectionSource
 from .text_fragments import build_fragments
 from .text_guide import publish_text
 from .text_synthesis import synthesize_text
@@ -117,10 +118,13 @@ def convert(item: Row, roles: ModelRoles, trace, *, checkpoints=None, deadline=N
     if item["kind"] in FORMATS:
         converted = convert_format(item["kind"], item["source"], digest, roles)
         note = _note(converted["markdown"]) if converted["markdown"] is not None else None
+        provenance = converted["provenance"]
+        if item["kind"] in {"image", "docx"} and provenance is not None:
+            provenance = {**provenance, "epoch": item["epoch"]}
         trace(8, "READER_RETURNED", reader_operation=converted["operation_id"], outcome=converted["outcome"],
               reason=converted["reason"] or "-", route=item["kind"])
         return StepResult(converted["outcome"], converted["reason"], note, item["kind"],
-                          model=converted["model"], provenance=converted["provenance"])
+                          model=converted["model"], provenance=provenance)
     result, model = convert_source(item["kind"], item["source"], digest, roles)
     reason = _source_reason(result.reason)
     note = provenance = None
@@ -172,15 +176,33 @@ def _verified_body(item: Row, source, base: dict) -> tuple[str, list[dict], list
                 or not isinstance(value, str) or not value or value.strip() != value or "\r" in value):
             raise ValueError("section_map_invalid")
         answers[page] = value
-    reconstructed, spans = assemble_body(source.native_pages, answers)
-    if reconstructed != body or json.dumps(spans, sort_keys=True) != json.dumps(saved["spans"], sort_keys=True):
-        raise ValueError("section_map_invalid")
     raw = saved.get("visual_evidence", {})
-    claims, credits = visual_records(source.native_pages, answers, raw) if raw != {} else ([], [])
-    header_fields = {k: header[k] for k in ("evidence_version", "document_credits", "page_evidence") if k in header}
-    if header_fields != _page_header(claims, credits):
+    current_body, current_spans = assemble_body(source.native_pages, answers)
+    saved_spans = json.dumps(saved["spans"], sort_keys=True)
+    verified = source
+    if current_body != body or json.dumps(current_spans, sort_keys=True) != saved_spans:
+        # A pending conversion can predate visible line-ending hyphens. Authenticate the entire old
+        # rendering before using the current one. A real control code can occur in either rendering.
+        if "-" not in current_body or not ("\x02" in body or "\ufffe" in body or current_body == body):
+            raise ValueError("section_map_invalid")
+        verified = read_eligible_text(item["source"], item["sha256"], legacy_hyphens=True)
+        if verified.reason:
+            raise ModelError(_source_reason(verified.reason))
+        if verified.identity != source.identity:
+            raise ModelError("source_changed")
+        old_body, old_spans = assemble_body(verified.native_pages, answers)
+        if old_body != body or json.dumps(old_spans, sort_keys=True) != saved_spans:
+            raise ValueError("section_map_invalid")
+
+    claims, credits = visual_records(verified.native_pages, answers, raw) if raw != {} else ([], [])
+    markdown = render_note(body, item["sha256"], verified.identity[2], verified.reader)
+    if additions := _page_header(claims, credits):
+        markdown = enrich_note(markdown, additions)
+    if markdown != base["markdown"]:
         raise ValueError("section_map_invalid")
-    return body, spans, claims, credits
+    if verified is not source and raw:
+        claims, credits = visual_records(source.native_pages, answers, raw)
+    return current_body, current_spans, claims, credits
 
 
 def _verified_text_body(item: Row, source, base: dict) -> str:
@@ -191,6 +213,36 @@ def _verified_text_body(item: Row, source, base: dict) -> str:
             or saved != {"epoch": item["epoch"], "note_sha256": base["sha256"]}):
         raise ValueError("section_map_invalid")
     return split_note(source.markdown)[1]
+
+
+def _read_converted_for_description(item, invalid_reason):
+    base = json.loads(item["note"])
+    saved = json.loads(item["provenance"])
+    # Older conversions wrote epoch zero even after a restart. Their base and spans still have to rederive exactly.
+    if (not isinstance(base, dict) or not isinstance(base.get("markdown"), str)
+            or type(saved) is not dict or type(saved.get("epoch")) is not int
+            or saved["epoch"] not in (0, item["epoch"]) or base != _note(base["markdown"])):
+        raise ValueError(invalid_reason)
+    if item["kind"] == "image":
+        from .image_reader import reverify_image
+
+        return base, reverify_image(item["source"], item["sha256"], base["markdown"], saved)
+    from .converters.docx import reverify_docx
+
+    return base, reverify_docx(item["source"], item["sha256"], {**base, "provenance": saved})
+
+
+def _transcription_spans(body, ranges):
+    spans = []
+    cursor = 0
+    for start, end in ranges:
+        if cursor < start:
+            spans.append({"start_byte": cursor, "end_byte": start, "eligible": False})
+        spans.append({"start_byte": start, "end_byte": end, "eligible": True})
+        cursor = end
+    if cursor < (size := len(body.encode("utf-8"))):
+        spans.append({"start_byte": cursor, "end_byte": size, "eligible": False})
+    return spans
 
 
 def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult:
@@ -235,18 +287,32 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
     if not roles.text:
         trace(9, "DESCRIPTION_SKIPPED", reason="model_not_configured")
         return StepResult("skipped", "model_not_configured")
-    if item["kind"] in FORMATS:
+    docx = item["kind"] == "docx"
+    image = item["kind"] == "image"
+    rederived = docx or image
+    skip_reason = FORMATS.get(item["kind"])
+    if skip_reason:
         # Nothing of these kinds is sent to the text role before SPEC-013's description is built.
-        trace(9, "DESCRIPTION_SKIPPED", reason=FORMATS[item["kind"]])
-        return StepResult("skipped", FORMATS[item["kind"]])
+        trace(9, "DESCRIPTION_SKIPPED", reason=skip_reason)
+        return StepResult("skipped", skip_reason)
     pdf = item["kind"] == "pdf"
     text = item["kind"] == "text"
+    fragments_route = text or rederived
     if pdf and item["provenance"] is None and item["legacy_description"]:
         trace(9, "DESCRIPTION_SKIPPED", reason="section_map_unavailable")
         return StepResult("skipped", "section_map_unavailable")
 
     digest = item["sha256"]
-    source = read_source_text(item["kind"], item["source"], digest)
+    if rederived:
+        invalid_reason = "image_reading_invalid" if image else "docx_note_invalid"
+        try:
+            base, source = _read_converted_for_description(item, invalid_reason)
+        except (ValueError, KeyError, TypeError, yaml.YAMLError) as error:
+            trace(10, "DESCRIPTION_FAILED", phase="provenance", reason=invalid_reason,
+                  error_class=type(error).__name__)
+            return StepResult("failed", invalid_reason)
+    else:
+        source = read_source_text(item["kind"], item["source"], digest)
     reason = _source_reason(source.reason)
     trace(8, "READER_RETURNED", reader_operation=source.operation_id,
           outcome="failed" if reason else "verified", reason=reason or "-")
@@ -261,12 +327,32 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
 
     phase = "provenance"
     try:
-        base = json.loads(item["note"])
+        if not rederived:
+            base = json.loads(item["note"])
+        fragment_source = None
         if pdf:
             body, spans, page_claims, page_credits = _verified_body(item, source, base)
         elif text:
             body = _verified_text_body(item, source, base)
             spans = source.spans
+        elif docx:
+            _, body = split_note(source.markdown)
+            spans = source.spans
+            try:
+                fragment_source = SectionSource(body, spans, paginated=False)
+                for span in spans:
+                    if set(span) != {"start_byte", "end_byte", "eligible"} or (span["eligible"] and any(
+                        span["start_byte"] < end and start < span["end_byte"]
+                        for start, end in source.reading_ranges.values()
+                    )):
+                        raise SectionMapError()
+            except SectionMapError:
+                raise SectionMapError("docx_note_invalid") from None
+        elif image:
+            body = source.body
+            ranges = [(start, end) for number, start, end in source.transcription_ranges
+                      if roles.allowed_digest is None or number in roles.allowed_pages]
+            spans = _transcription_spans(body, ranges)
         else:
             if not source.eligible_text.strip():
                 trace(9, "DESCRIPTION_SKIPPED", reason="no_eligible_text")
@@ -284,23 +370,24 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
               base_note_sha256=base["sha256"],
               **({"pages": len(source.native_pages)} if pdf
                  else {"body_sha256": hashlib.sha256(encoded).hexdigest()}))
-        if source.frontmatter_unclosed:
+        if not rederived and source.frontmatter_unclosed:
             raise SectionMapError("source_frontmatter_unclosed")
-        if not any(value.strip() for value in eligible):
+        has_native_text = source.has_native_text if docx else any(value.strip() for value in eligible)
+        if not has_native_text:
             trace(9, "DESCRIPTION_SKIPPED", reason="no_eligible_text")
             return StepResult("skipped", "no_eligible_text")
 
         models = SectionModels(roles, digest, trace, deadline, check_source=check_source,
                                kind=item["kind"])
         phase = "discovery"
-        if text:
-            fragments, credits = build_fragments(body, spans, models, trace)
+        if fragments_route:
+            fragments, credits = build_fragments(body, spans, models, trace, source=fragment_source)
             models.check_deadline()
             phase = "synthesis"
             fields = synthesize_text(fragments, models, trace, body=body, spans=spans)
             phase = "packaging"
             fields, marked_body = publish_text(body, spans, fragments, credits, fields, trace,
-                                               counts=models.fact_counts)
+                                               counts=models.fact_counts, kind=item["kind"])
         else:
             toc, marked_body = build_section_map(body, spans, models.discover, trace, recover=True, models=models)
             phase = "reduction"
@@ -324,7 +411,7 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
         if markdown_bytes > MAX_MARKDOWN_BYTES:
             raise SectionMapError("section_map_limit")
         note = _note(markdown)
-        if text:
+        if fragments_route:
             guide_heading_line = markdown.count("\n", 0, len(markdown) - len(marked_body)) + 3
             if guide_heading_line > 20:
                 raise SectionMapError("section_map_limit")
@@ -340,9 +427,9 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
     except (ModelError, SectionMapError) as error:
         trace(10, "DESCRIPTION_FAILED", reason=str(error), phase=phase,
               error_class=type(error).__name__, model=roles.text)
-        return StepResult("failed", str(error), model=None if text else roles.text)
+        return StepResult("failed", str(error), model=None if fragments_route else roles.text)
     except (ValueError, TypeError, AttributeError, IndexError, KeyError, yaml.YAMLError) as error:
         trace(10, "DESCRIPTION_FAILED", reason="section_map_invalid", phase=phase,
               error_class=type(error).__name__, model=roles.text)
-        return StepResult("failed", "section_map_invalid", model=None if text else roles.text)
+        return StepResult("failed", "section_map_invalid", model=None if fragments_route else roles.text)
     return StepResult("done", "described", note, model=roles.text)

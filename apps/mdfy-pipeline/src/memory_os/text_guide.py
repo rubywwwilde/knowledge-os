@@ -67,7 +67,7 @@ def _line_cues(line, follows_clock):
     return clock_span, speaker_span, labeled or bool(clock or _UNKNOWN_SPEAKER.match(text)), bool(clock and not text)
 
 
-def _physical_cues(body, starts, eligible_start):
+def _physical_cues(body, starts, eligible_end):
     """Recognize explicit transcript labels in prose and carry them through continuations."""
     cues = defaultdict(set)
     lines = body.split("\n")
@@ -76,6 +76,7 @@ def _physical_cues(body, starts, eligible_start):
         offsets.append(offsets[-1] + len(line.encode("utf-8")) + 1)
     attributed_lines = {}
     follows_clock = False
+    previous_run_end = None
     for block in markdown_blocks(body):
         if block.type != "paragraph_open":
             follows_clock = False
@@ -87,8 +88,17 @@ def _physical_cues(body, starts, eligible_start):
         for line_number in range(first, last):
             line = lines[line_number]
             start = offsets[line_number]
-            if start < eligible_start:
+            run_end = eligible_end(start)
+            if run_end != previous_run_end:
+                speaker = None
+                follows_clock = False
+            previous_run_end = run_end
+            if run_end is None:
                 continue
+            line_end = offsets[line_number + 1] - 1 if line_number + 1 < len(offsets) else start + len(line.encode())
+            if run_end < line_end:
+                # An inline placement ends the eligible prefix of this physical line.
+                line = line.encode()[:run_end - start].decode()
             number = bisect_right(starts, start)
             clock, label, new_turn, follows_clock = _line_cues(line, follows_clock)
 
@@ -102,7 +112,7 @@ def _physical_cues(body, starts, eligible_start):
                 speaker = coordinates(label) if label else None
             if speaker:
                 cues[number].add(("speaker", speaker))
-                attributed_lines[start] = speaker
+                attributed_lines[start] = (speaker, run_end)
     return cues, offsets, attributed_lines
 
 
@@ -111,20 +121,39 @@ def _evidence_list(evidence):
 
 
 class _Evidence:
-    def __init__(self, body, spans, fragments):
+    def __init__(self, body, spans, fragments, kind="text"):
         if "\r" in body:
             raise SectionMapError()
         self.raw = body.encode("utf-8")
-        source = SectionSource(body, spans, paginated=False)
-        boundary = _frontmatter_end(body)
-        if boundary is None:
+        if kind == "text":
+            source = SectionSource(body, spans, paginated=False)
+            boundary = _frontmatter_end(body)
+            if boundary is None:
+                raise SectionMapError()
+            start = len(body[:boundary].encode("utf-8"))
+            expected = [(0, start, False)] if start else []
+            if start < len(self.raw):
+                expected.append((start, len(self.raw), True))
+            if expected != [(s["start_byte"], s["end_byte"], s["eligible"]) for s in source.spans]:
+                raise SectionMapError()
+        self.runs = []
+        cursor = 0
+        for span in spans:
+            lo, hi, eligible = span["start_byte"], span["end_byte"], span["eligible"]
+            if (type(lo) is not int or type(hi) is not int or type(eligible) is not bool
+                    or lo != cursor or not lo < hi <= len(self.raw)
+                    or (hi < len(self.raw) and self.raw[hi] & 0xc0 == 0x80)):
+                raise SectionMapError()
+            if eligible:
+                if self.runs and self.runs[-1][1] == lo:
+                    self.runs[-1][1] = hi
+                else:
+                    self.runs.append([lo, hi])
+            cursor = hi
+        if cursor != len(self.raw):
             raise SectionMapError()
-        self.eligible_start = len(body[:boundary].encode("utf-8"))
-        expected = ([(0, self.eligible_start, False)] if self.eligible_start else [])
-        if self.eligible_start < len(self.raw):
-            expected.append((self.eligible_start, len(self.raw), True))
-        if expected != [(span["start_byte"], span["end_byte"], span["eligible"]) for span in source.spans]:
-            raise SectionMapError()
+        self.run_starts = [lo for lo, _ in self.runs]
+        self.eligible_bytes = sum(hi - lo for lo, hi in self.runs)
         self.numbers = {key: number for number, key in enumerate(fragments, 1)}
         self.ranges = []
         cursor = 0
@@ -139,9 +168,16 @@ class _Evidence:
             raise SectionMapError()
         self.registry = set()
 
+    def eligible_end(self, offset):
+        run = bisect_right(self.run_starts, offset) - 1
+        if run >= 0 and offset < self.runs[run][1]:
+            return self.runs[run][1]
+        return None
+
     def register(self, number, lo, hi, *, store=True):
         start, end = self.ranges[number - 1]
-        if (type(lo) is not int or type(hi) is not int or not max(start, self.eligible_start) <= lo < hi <= end):
+        if (type(lo) is not int or type(hi) is not int or not start <= lo < hi <= end
+                or hi > (self.eligible_end(lo) or 0)):
             raise SectionMapError()
         self.raw[lo:hi].decode("utf-8")
         span = number, lo, hi
@@ -289,16 +325,19 @@ def _encode_annotations(annotations, ids):
         yield field, [[ordinal, *encoded[key]] for ordinal, key in enumerate(sorted(encoded), 1)]
 
 
-def publish_text(body, spans, fragments, credits, fields, trace, counts=None):
+def publish_text(body, spans, fragments, credits, fields, trace, counts=None, *, kind="text"):
     """Validate references, allocate shared IDs, and render one byte-exact publishable body."""
     fragment_store = fragments
-    index = _Evidence(body, spans, fragments)
+    index = _Evidence(body, spans, fragments, kind)
     physical, offsets, attributed_lines = _physical_cues(
-        body, [lo for lo, _ in index.ranges], index.eligible_start,
+        body, [lo for lo, _ in index.ranges], index.eligible_end,
     )
 
     def speakers_at(offset):
-        return attributed_lines.get(offsets[bisect_right(offsets, offset) - 1])
+        entry = attributed_lines.get(offsets[bisect_right(offsets, offset) - 1])
+        if entry and offset < entry[1]:
+            return entry[0]
+        return None
 
     annotations = [_local_annotations(number, fragment, index, physical[number], speakers_at)
                    for number, fragment in enumerate(fragments.values(), 1)]
@@ -306,9 +345,9 @@ def publish_text(body, spans, fragments, credits, fields, trace, counts=None):
     credits = list(_credits(credits, index))
     brief_rows, topic_rows, outcome_rows = _guide_rows(fields, index)
     counts = Counter() if counts is None else counts
-    cap = header_facts.cap_for(len(index.raw) - index.eligible_start)
+    cap = header_facts.cap_for(index.eligible_bytes)
     identity, nested = header_facts.plan_rows(fields["chapters"], fragment_store, document_credits,
-                                              len(index.raw) - index.eligible_start, counts)
+                                              index.eligible_bytes, counts)
     header_facts.register([*identity, *(row for rows in nested for row in rows)], index)
     ids = {ref: span_id for span_id, ref in enumerate(sorted(index.registry), 1)}
     identity, nested = header_facts.sequence(identity, nested, ids)
@@ -337,7 +376,7 @@ def publish_text(body, spans, fragments, credits, fields, trace, counts=None):
     references = 0
     for group in groups:
         display_group = []
-        for row_id, kind, display, support, *rest in group:
+        for row_id, row_kind, display, support, *rest in group:
             bindings = {}
             fragments = set()
             for name, refs in support.items():
@@ -347,18 +386,19 @@ def publish_text(body, spans, fragments, credits, fields, trace, counts=None):
                 references += sum(map(len, bindings[name]))
                 if name != "keywords":
                     bindings[name] = bindings[name][0]
-            display_group.append((row_id, kind, display, sorted(fragments), *rest))
-            records.extend(guide_records(row_id, kind, bindings))
+            display_group.append((row_id, row_kind, display, sorted(fragments), *rest))
+            records.extend(guide_records(row_id, row_kind, bindings))
         display_groups.append(display_group)
     digest = sha256(index.raw).hexdigest()
     marked = render_wire(prefix_for(body), index.raw, index.ranges, display_groups, records)
-    header_facts.published_event(trace, "text", counts, identity, nested, cap, fragment_store)
+    header_facts.published_event(trace, kind, counts, identity, nested, cap, fragment_store)
     if trace:
         trace(9, "TEXT_GUIDE_VERIFIED", fragments=len(index.ranges), anchors=len(index.ranges),
               chapters=len(topic_rows), overview=len(brief_rows), outcomes=len(outcome_rows),
               facts=sum(map(len, nested)), identity_rows=len(identity),
-              body_bytes=len(index.raw), eligible_bytes=len(index.raw) - index.eligible_start,
+              body_bytes=len(index.raw), eligible_bytes=index.eligible_bytes,
               unique_spans=len(ids), field_references=references, index_lines=len(records),
               unmarked_body_sha256=digest)
     return {**{key: fields[key] for key in _CATALOG_FIELDS if key in fields},
-            "section_map_version": 4, "evidence_version": 2, "unmarked_body_sha256": digest}, marked
+            "section_map_version": 4, "evidence_version": 2, "unmarked_body_sha256": digest,
+            **({"eligible_runs": index.runs} if kind != "text" else {})}, marked

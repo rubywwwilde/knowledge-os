@@ -4,12 +4,16 @@ title: Read mixed PDF pages and describe the original text
 roadmap: R-02
 status: ready
 created: 2026-11-20
-updated: 2026-11-20
+updated: 2026-11-25
 ---
 
 # Read mixed PDF pages and describe the original text
 
 ## What we build
+
+**Selectable line-ending hyphens (2026-11-25 amendment).** When PDFium marks a character as a hyphen with `FPDFText_IsHyphen`, render its extraction marker (U+0002 or U+FFFE) as the visible ASCII hyphen before aligning the page's native evidence. This applies to bounded text on a fully visible page and glyph-by-glyph text on a page with hidden ink. Preserve a literal U+0002 glyph, its original visibility and its eligibility decision. On a synthetic PDF printing `work-` followed by `shop` on the next line, conversion and the fresh description read both yield `work-shop`, including its hyphen in the exact native byte range. The same result is required with invisible trailing text. A full reprocess regenerates the base and evidence of earlier conversions containing the extraction marker.
+
+**Resume across this renderer change.** A worker that finds a completed conversion and pending description in the same epoch reads the digest-verified native pages. If the current body or spans differ in a way consistent with the hyphen change, it reads the legacy native layer locally, with the same SHA-256 and file identity. Saved page-model answers are reused for assembly. The epoch, complete previous base Markdown, digest, spans and visual evidence must verify against the previous renderer. Discovery then uses the current native body and eligibility, and visual evidence uses its current byte offsets. The conversion event and old note remain available until the description publishes successfully in its original epoch. A changed source, mismatching base or mismatching provenance prevents model dispatch. A failed description keeps the previous base. A synthetic regression stops after the old mixed-page conversion, reopens the same SQLite store, and checks both successful publication and these refusals.
 
 A single watched or explicitly submitted PDF can contain selectable text, illustrations, diagrams and scans. The worker reads each page through the route its contents call for, combines the results in source order and returns the Markdown for the verified host version. An independently configured text model can add a validated description to the YAML header. A page model or text model failure keeps the text obtained by code, with an observable outcome. Existing HTTP routes, the read-only pathname boundary, and the worker and host lifecycle apply.
 
@@ -94,3 +98,7 @@ Python verified PDF reader, conversion route and worker, SQLite migration, HTTP 
 ## Open questions
 
 Independently read on 2026-11-20. Corrected four findings covering vector classification, the model budget and host observation, recovery without a model, and the authorized real-material acceptance and egress boundary. The mixed-page acceptance also now checks native text preservation and duplicate paragraph rejection.
+
+2026-11-25 · Independent Verifier reviewed the selectable hyphen amendment against PDFium's character flags, the renderer and native evidence alignment. An in-memory synthetic PDF with a multibyte prefix and an unflagged U+0002 retained the literal control outside eligible evidence. The restored hyphen fell inside the same exact UTF-8 range after conversion and independent native-layer rereading, both with and without hidden trailing ink. Amendment ready.
+
+2026-11-25 · Independent Verifier reviewed recovery across the hyphen renderer change. The amendment binds the saved conversion to its epoch, source identity, Markdown and provenance before any model call. Its SQLite regression covers reopening the old conversion, rejecting altered data and keeping the base on a failed description. The acceptance criteria distinguish saved visual evidence from the new offsets used for publication. Amendment ready.

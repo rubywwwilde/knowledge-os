@@ -87,11 +87,35 @@ def test_base_rejects_noncanonical_geometry_and_controls():
     ({"MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256": "a" * 64 + ",INVALID"}, "failed", "speech_authorization_invalid"),
     ({"MEMORY_OS_SPEECH_TEXT_MODEL": ""}, "failed", "speech_authorization_invalid"),
     ({"MEMORY_OS_SPEECH_TEXT_ENDPOINT": ROLE.endpoint + "/other"}, "failed", "speech_recipient_mismatch"),
+    ({"MEMORY_OS_SPEECH_TEXT_AUTO": "1", "MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256": "",
+      "MEMORY_OS_SPEECH_TEXT_ENDPOINT": ROLE.endpoint + "/other"}, "failed", "speech_recipient_mismatch"),
+    ({"MEMORY_OS_SPEECH_TEXT_AUTO": "1", "MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256": "",
+      "MEMORY_OS_SPEECH_TEXT_MODEL": ""}, "failed", "speech_authorization_invalid"),
 ])
 def test_speech_requires_exact_digest_and_recipient(monkeypatch, settings, state, reason):
     monkeypatch.setattr(Role, "ask", lambda *args, **kwargs: pytest.fail("unexpected model dispatch"))
     item, _ = _item([(10, 30, "Fiction.")])
     assert _describe(item, _roles(**settings)) == (state, reason, None, None)
+
+
+def test_automatic_speech_rejects_ambiguous_or_invalid_startup_settings():
+    with pytest.raises(ModelError, match="invalid_model_config"):
+        _roles(MEMORY_OS_SPEECH_TEXT_AUTO="1")
+    with pytest.raises(ModelError, match="invalid_model_config"):
+        _roles(MEMORY_OS_SPEECH_TEXT_AUTO="true", MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256="")
+
+
+def test_automatic_speech_keeps_restricted_source_binding():
+    model = _roles(MEMORY_OS_SPEECH_TEXT_AUTO="1", MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256="",
+                   OPENAI_API_KEY="fixture", MEMORY_OS_TEXT_ENDPOINT="https://api.openai.com/v1",
+                   MEMORY_OS_SPEECH_TEXT_ENDPOINT="https://api.openai.com/v1",
+                   MEMORY_OS_RESTRICT_MODEL_ACCESS="1", MEMORY_OS_ALLOWED_SHA256=DIGEST,
+                   MEMORY_OS_ALLOWED_MODEL=ROLE.name)
+    assert model.authorized_speech_role(DIGEST)[0].name == ROLE.name
+    with pytest.raises(ModelError, match="speech_authorization_invalid"):
+        model.authorized_speech_role("not a digest")
+    with pytest.raises(ModelError, match="source_not_authorized"):
+        model.authorized_speech_role("c" * 64)
 
 
 def test_bound_transport_rejects_redirect_and_never_sends_mismatch():
@@ -111,7 +135,8 @@ def test_bound_transport_rejects_redirect_and_never_sends_mismatch():
         assert server.calls == 1
 
 
-def test_native_pipeline_builds_speech_guide_without_dispatching_generated_framing():
+@pytest.mark.parametrize("automatic", [False, True])
+def test_native_pipeline_builds_speech_guide_without_dispatching_generated_framing(automatic):
     item, base = _item([(2100, 2700, "The café maps a route."), (6100, 6800, "The fictional pier stays open.")])
     heard = "The café maps a route.\nThe fictional pier stays open."
     checked = []
@@ -153,7 +178,9 @@ def test_native_pipeline_builds_speech_guide_without_dispatching_generated_frami
         worker.start()
         try:
             recipient = f"http://127.0.0.1:{server.server_port}/fixture"
-            roles = _roles(MEMORY_OS_TEXT_ENDPOINT=recipient, MEMORY_OS_SPEECH_TEXT_ENDPOINT=recipient)
+            roles = _roles(MEMORY_OS_TEXT_ENDPOINT=recipient, MEMORY_OS_SPEECH_TEXT_ENDPOINT=recipient,
+                           MEMORY_OS_SPEECH_TEXT_AUTO="1" if automatic else "0",
+                           MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256="" if automatic else DIGEST)
             state, reason, enriched, model = _describe(item, roles, lambda: checked.append(True))
         finally:
             server.shutdown()

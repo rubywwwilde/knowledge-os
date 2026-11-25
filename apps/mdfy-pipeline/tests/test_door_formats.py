@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 from threading import Event
+from uuid import uuid4
 
 import pytest
 
@@ -50,8 +51,9 @@ def blocks(caplog, block):
 
 def test_the_registry_names_the_five_kinds_with_the_reason_of_their_description():
     assert set(routes.FORMATS) == {"image", "docx", "pptx", "xlsx", "csv"}
-    assert routes.FORMATS["image"] == "no_eligible_text"
-    assert {routes.FORMATS[kind] for kind in ("docx", "pptx", "xlsx", "csv")} == {"description_not_built"}
+    assert routes.FORMATS["image"] is None
+    assert routes.FORMATS["docx"] is None
+    assert {routes.FORMATS[kind] for kind in ("pptx", "xlsx", "csv")} == {"description_not_built"}
     assert routes.HINTS == {"text", "media", *routes.FORMATS}
     assert routes.PROMOTABLE == {"text", "pdf", "media", *routes.FORMATS}
 
@@ -203,6 +205,92 @@ def test_a_hinted_refusal_is_not_hidden_behind_an_unsupported_item_of_the_same_b
         assert (error.value.status, error.value.code) == (409, "changed_since_submitted")
 
 
+def test_receipted_document_acknowledges_without_reading_and_replays_one_intent(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    instance = tmp_path / "instance"
+    instance.mkdir()
+    path, digest = place(tmp_path, "blob", PLAIN)
+    gate = Gate()
+    gate.open.clear()
+    ticket = str(uuid4())
+
+    with running(instance, DoorHooks(pre_take=gate)) as door:
+        first = door.submit(str(path), 0, "first", expected_sha256=digest, submission_id=ticket)
+        assert gate.entered.wait(5)
+        assert first["item_id"] is None and first["submission"] == {"id": ticket, "sha256": digest, "outcome": "queued"}
+        assert door.submit(str(path), 0, "replay", expected_sha256=digest, submission_id=ticket) == first
+        assert not blocks(caplog, "SOURCE_READ") and not door.store.has_item(digest)
+        with pytest.raises(DoorError) as error:
+            door.submit(str(path), 0, "reuse", format="text", expected_sha256=digest, submission_id=ticket)
+        assert (error.value.status, error.value.code) == (400, "usage")
+
+        gate.open.set()
+        settled = door.get(digest, 10, "read", submission_id=ticket)
+        result = settled["submission"]
+        assert settled["final"] and result["outcome"] == "accepted" and result["receipt"]["kind"] == "unknown"
+        assert len(blocks(caplog, "SOURCE_READ")) == 1
+        assert door.submit(str(path), 0, "replay_ended", expected_sha256=digest, submission_id=ticket) == first
+        assert door.get(digest, 0, "read_again", submission_id=ticket)["submission"] == result
+        assert len(blocks(caplog, "RECEIPT_COMMITTED")) == 1
+
+
+def test_receipts_keep_a_refused_submission_and_a_seen_again_txt_distinct(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    instance = tmp_path / "instance"
+    instance.mkdir()
+    valid, digest = place(tmp_path, "old", PLAIN)
+    changed, changed_digest = place(tmp_path, "other", b"bytes with a different digest")
+    first, second = str(uuid4()), str(uuid4())
+
+    with running(instance) as door:
+        prior = door.submit(str(valid), 10, "legacy")
+        assert prior["kind"] == "unknown" and prior["final"]
+        door.submit(str(changed), 0, "refused", format="text", expected_sha256=digest, submission_id=first)
+        with pytest.raises(DoorError) as error:
+            door.get(digest, 10, "first_read", submission_id=first)
+        assert (error.value.status, error.value.code) == (409, "changed_since_submitted")
+        with pytest.raises(DoorError) as error:
+            door.get(digest, 0, "digest_read")
+        assert (error.value.status, error.value.code) == (409, "changed_since_submitted")
+        assert door.lookup([digest], "status")["rows"][0]["refusal"]["submission_id"] == first
+        assert door.get(prior["item_id"], 0, "item_read")["kind"] == "unknown"
+        assert not door.store.has_item(changed_digest)
+
+        door.submit(str(valid), 0, "accepted", format="text", expected_sha256=digest, submission_id=second)
+        accepted = door.get(digest, 10, "second_read", submission_id=second)
+        assert accepted["final"] and accepted["item_id"] == prior["item_id"] and accepted["epoch"] == prior["epoch"]
+        assert accepted["submission"]["id"] == second and accepted["submission"]["outcome"] == "seen_again"
+        assert accepted["submission"]["receipt"]["kind"] == "unknown"
+        assert len(blocks(caplog, "RECEIPT_COMMITTED")) == 2
+        with pytest.raises(DoorError) as error:
+            door.get(digest, 0, "old_read", submission_id=first)
+        assert (error.value.status, error.value.code) == (409, "changed_since_submitted")
+        assert door.get(digest, 0, "general_read")["kind"] == "unknown"
+
+
+def test_repaired_docx_promotes_the_same_item_after_a_scoped_refusal(tmp_path):
+    instance = tmp_path / "instance"
+    instance.mkdir()
+    data = docx_bytes(tmp_path)
+    path, digest = place(tmp_path, "blob", data)
+    first, repaired = str(uuid4()), str(uuid4())
+    with running(instance) as door:
+        old = door.submit(str(path), 10, "legacy")
+        path.write_bytes(b"this blob no longer matches")
+        door.submit(str(path), 0, "bad", format="docx", expected_sha256=digest, submission_id=first)
+        with pytest.raises(DoorError) as error:
+            door.get(digest, 10, "receipt", submission_id=first)
+        assert error.value.code == "changed_since_submitted"
+        assert door.get(old["item_id"], 0, "old_item")["kind"] == "unknown"
+
+        path.write_bytes(data)
+        door.submit(str(path), 0, "repaired", format="docx", expected_sha256=digest, submission_id=repaired)
+        result = door.get(digest, 10, "receipt", submission_id=repaired)
+        assert result["final"] and result["item_id"] == old["item_id"] and result["epoch"] > old["epoch"]
+        assert result["kind"] == "docx" and result["note"] is not None
+        assert result["submission"]["outcome"] == "seen_again"
+
+
 def test_the_http_door_accepts_every_hint_and_refuses_another(tmp_path):
     instance = tmp_path / "instance"
     instance.mkdir()
@@ -220,13 +308,12 @@ def test_the_four_events_of_a_format_carry_the_keys_of_their_sample(tmp_path, ca
     caplog.set_level(logging.INFO)
     instance = tmp_path / "instance"
     instance.mkdir()
-    data = docx_bytes(tmp_path)
-    path, digest = place(tmp_path, "a.docx", data)
+    path, digest = place(tmp_path, "a.csv", b"Name,Count\nBeacon,3\n")
     plain, plain_digest = place(tmp_path, "b.zip", PLAIN)
     roles = ModelRoles(text_role=Role("fictional.text", "http://127.0.0.1:9", ""))
     with running(instance) as door:
         door.roles = roles
-        settle(door, door.submit(str(path), 60, "docx", format="docx", expected_sha256=digest)["sha256"])
+        settle(door, door.submit(str(path), 60, "csv", format="csv", expected_sha256=digest)["sha256"])
         settle(door, door.submit(str(plain), 60, "zip")["sha256"])
     sample = {}
     for line in (SAMPLES / "door_formats.txt").read_text().splitlines():

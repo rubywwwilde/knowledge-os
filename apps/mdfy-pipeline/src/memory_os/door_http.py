@@ -322,12 +322,16 @@ class DoorHandler(BaseHTTPRequestHandler):
         door = self.server.door
         if route == "submit":
             self._query(query, set())
-            body = self._body({"path", "wait_seconds", "format", "expected_sha256"}, required=True)
-            if ("format" in body or "expected_sha256" in body) and body.get("format") not in HINTS:
+            body = self._body({"path", "wait_seconds", "format", "expected_sha256", "submission_id"}, required=True)
+            hint = body.get("format")
+            submission_id = body.get("submission_id")
+            if ("submission_id" in body and not isinstance(submission_id, str)
+                    or ("format" in body or "expected_sha256" in body and submission_id is None)
+                    and (not isinstance(hint, str) or hint not in HINTS)):
                 raise DoorError(400, "usage")
             return door.submit(_path(body.get("path")), _wait(body.get("wait_seconds", 0)),
-                               operation, self._disconnected, format=body.get("format"),
-                               expected_sha256=body.get("expected_sha256"))
+                               operation, self._disconnected, format=hint,
+                               expected_sha256=body.get("expected_sha256"), submission_id=submission_id)
         if route == "read":
             fields = self._query(query, {"wait_seconds", "submission_id"})
             ref = validate_ref(arguments[0])

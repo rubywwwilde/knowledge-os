@@ -40,8 +40,8 @@ export const AvailabilityAnswer = Schema.Union([
 
 export type Availability = typeof AvailabilityAnswer["Type"]
 
-// A version is terminal by its answer's `final`, not by its state: a terminal answer is that
-// version's fact and is never asked again; the others are asked again.
+// A version is terminal by its answer's `final`, not by its state. The store can recheck it
+// when a rename or a note for the same bytes makes that answer stale.
 export const isFinal = (processing: Processing): boolean => processing.final
 
 // The states of work going on, which the store polls every 2 seconds while the pipeline is ready.

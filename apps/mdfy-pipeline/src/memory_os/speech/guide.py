@@ -91,21 +91,8 @@ class _SpeechSource(SectionSource):
 
 class _SpeechEvidence:
     def __init__(self, body, fragments, segments):
-        self.native = _Evidence.__new__(_Evidence)
-        self.native.raw = body.encode("utf-8")
-        self.native.eligible_start = 0
-        self.native.numbers = {key: n for n, key in enumerate(fragments, 1)}
-        self.native.ranges = []
-        cursor = 0
-        for entry in fragments.values():
-            lo, hi = entry["start_byte"], entry["end_byte"]
-            if type(lo) is not int or type(hi) is not int or lo != cursor or not lo < hi <= len(self.native.raw):
-                raise SectionMapError()
-            self.native.raw[lo:hi].decode("utf-8")
-            self.native.ranges.append((lo, hi))
-            cursor = hi
-        if cursor != len(self.native.raw):
-            raise SectionMapError()
+        spans = [{"start_byte": 0, "end_byte": len(body.encode("utf-8")), "eligible": True}] if body else []
+        self.native = _Evidence(body, spans, fragments, kind="media")
         self.segments = segments
         self.ends = [segment.end_byte for segment in segments]
         self.registry = set()

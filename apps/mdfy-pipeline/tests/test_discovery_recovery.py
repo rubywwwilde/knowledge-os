@@ -358,6 +358,52 @@ def test_pdf_discovery_retries_then_splits_with_the_window_number_kept(monkeypat
     assert provider.named("SECTION_WINDOW_VALIDATED")[-1]["part"] == 2
 
 
+def test_pdf_wrapped_claim_keeps_its_literal_evidence_in_one_request(monkeypatch):
+    body = "Écho records a\n  high tide.\n"
+    spans = [{"start_byte": 0, "end_byte": len(body.encode()), "page": 1, "eligible": True}]
+    quote = "records a\n  high tide."
+    class Wrapped(Provider):
+        def ask(self, *args):
+            answer = super().ask(*args)
+            answer["sections"][0]["claims"] = [{
+                "subject": "Écho\tstation", "relation": "records\r\n  changes",
+                "object": "a high\u2028tide", "attribution": "station\u2029reading", "quote": quote,
+            }]
+            return answer
+
+    provider = Wrapped(monkeypatch, [], kind="pdf")
+    toc, _ = build_section_map(body, spans, provider.models.discover, recover=True, models=provider.models)
+    section, = toc.values()
+    claim, = section["claims"]
+    evidence = claim.pop("evidence")
+    assert claim == {"subject": "Écho station", "relation": "records changes",
+                     "object": "a high tide", "attribution": "station reading"}
+    assert evidence["quote"] == body.encode()[evidence["start_byte"]:evidence["end_byte"]].decode() == quote
+    assert provider.dispatches == 1
+
+
+@pytest.mark.parametrize(("field", "value", "rule"), [
+    ("object", "high\n\x07tide", "control"), ("quote", "high\x07tide", "control"),
+    ("subject", "a" * 159 + "\r\nb", "length"), ("relation", 3, "type"),
+])
+def test_pdf_malformed_claim_still_rejects_the_answer(monkeypatch, field, value, rule):
+    class Invalid(Provider):
+        def ask(self, *args):
+            answer = super().ask(*args)
+            claim = dict(subject="Tide", relation="covers\na", object="bank", attribution="Observer",
+                         quote="Alpha one.")
+            claim[field] = value
+            answer["sections"][0]["claims"] = [claim]
+            return answer
+
+    provider = Invalid(monkeypatch, [], kind="pdf")
+    with pytest.raises(SectionMapError, match="section_map_invalid"):
+        pdf(provider)
+    rejected = provider.named("SECTION_RECORD_REJECTED")
+    assert all((r["check"], r["field"], r["rule"]) == ("evidence_fields", "claims", rule) for r in rejected)
+    assert len(rejected) == provider.dispatches == 4
+
+
 def test_pdf_discovery_keeps_nothing_of_a_rejected_answer(monkeypatch):
     class Late(Provider):
         def ask(self, role, system, user, schema, timeout):
@@ -372,6 +418,77 @@ def test_pdf_discovery_keeps_nothing_of_a_rejected_answer(monkeypatch):
     rejected, = provider.named("SECTION_RECORD_REJECTED")
     assert (rejected["check"], rejected["field"], rejected["rule"], rejected["record"]) == (
         "keyword_grounding", "keywords", "grounding", 2)
+
+
+class PdfKeywords(Provider):
+    def __init__(self, monkeypatch, keywords, script=()):
+        super().__init__(monkeypatch, script, kind="pdf")
+        self.keywords = keywords
+
+    def ask(self, *args):
+        answer = super().ask(*args)
+        answer["sections"][0]["keywords"] = self.keywords
+        return answer
+
+
+def test_pdf_keeps_good_keyword_siblings_without_a_retry(monkeypatch):
+    provider = PdfKeywords(monkeypatch, ["Gamma", "unknown term", "wrong\nline", "Alpha"])
+    toc, _ = pdf(provider)
+    section, = toc.values()
+    assert section["keywords"] == ["Gamma", "Alpha"] and provider.dispatches == 1
+    assert not provider.named("SECTION_RECORD_REJECTED")
+
+
+def test_pdf_keyword_recovery_uses_only_its_own_native_runs(monkeypatch):
+    prefix, middle, suffix = "École reports.\n\n", "Hidden observation.\n\n", "Gamma rises.\n"
+    body = prefix + middle + suffix
+    lo = len(prefix.encode())
+    hi = lo + len(middle.encode())
+    spans = [{"start_byte": 0, "end_byte": lo, "page": 1, "eligible": True},
+             {"start_byte": lo, "end_byte": hi, "page": 1, "eligible": False},
+             {"start_byte": hi, "end_byte": len(body.encode()), "page": 1, "eligible": True}]
+    class TwoSections(PdfKeywords):
+        def ask(self, *args):
+            answer = super().ask(*args)
+            answer["sections"].append({**answer["sections"][0], "start": 2, "keywords": ["École"]})
+            return answer
+
+    provider = TwoSections(monkeypatch, ["Hidden"])
+    toc, _ = build_section_map(body, spans, provider.models.discover, recover=True, models=provider.models)
+    left, right = toc.values()
+    assert left["keywords"] == ["École", "reports"] and right["keywords"] == ["Gamma", "rises"]
+    assert provider.dispatches == 2 and provider.requests[0][1] == provider.requests[1][1]
+
+
+def test_pdf_split_parts_can_select_local_keywords_on_the_first_answer(monkeypatch):
+    provider = PdfKeywords(monkeypatch, ["broken\nkeyword"], ["bad", "bad"])
+    toc, _ = pdf(provider)
+    left, right = toc.values()
+    assert provider.dispatches == 4 and len(provider.named("SECTION_WINDOW_SPLIT")) == 1
+    for section in (left, right):
+        native = PDF_BODY[section["start_byte"]:section["end_byte"]]
+        assert 1 <= len(section["keywords"]) <= 3 and all(term in native for term in section["keywords"])
+
+
+def test_pdf_without_a_source_keyword_option_ends_after_its_retry(monkeypatch):
+    provider = PdfKeywords(monkeypatch, ["missing"])
+    body = "x.\n"
+    spans = [{"start_byte": 0, "end_byte": len(body), "page": 1, "eligible": True}]
+    with pytest.raises(SectionMapError, match="section_map_invalid"):
+        build_section_map(body, spans, provider.models.discover, recover=True, models=provider.models)
+    assert provider.dispatches == 2
+
+
+@pytest.mark.parametrize(("keywords", "rule"), [
+    (["Alpha", 3], "type"), (["Alpha", ""], "blank"), (["Alpha", "x" * 81], "length"),
+    (["Alpha", "Alpha"], "format"), ([], "count"), (["word"] * 9, "count"),
+])
+def test_pdf_keyword_recovery_preserves_shape_checks(monkeypatch, keywords, rule):
+    provider = PdfKeywords(monkeypatch, keywords)
+    with pytest.raises(SectionMapError, match="section_map_invalid"):
+        pdf(provider)
+    assert provider.dispatches == 4
+    assert all(event["rule"] == rule for event in provider.named("SECTION_RECORD_REJECTED"))
 
 
 def test_pdf_discovery_truncated_answer_splits_at_once_and_unparseable_gets_its_check(monkeypatch):

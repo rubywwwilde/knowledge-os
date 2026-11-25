@@ -86,6 +86,14 @@ def check_media_source(path: str, instance: Path) -> int:
     return info.st_size
 
 
+def check_document_source(path: str, instance: Path) -> int:
+    """Check a document placement without reading its bytes."""
+    info = _source_info(path, instance)
+    if info.st_size > MAX_NON_MEDIA_BYTES:
+        raise SourceRefusal("source_limit")
+    return info.st_size
+
+
 class MediaHashLane:
     """Keep the worker responsive even if a regular-file read stalls in the kernel."""
 
@@ -162,7 +170,7 @@ def hash_source(path: str, instance: Path, event, *, expected_sha256: str | None
             verified, signature = lane.hash(fd, opened.st_size, media_deadline, cancelled)
             remaining, trailing, candidate = 0, b"", None
         else:
-            verified, signature, remaining, trailing, candidate = _hash_document_fd(fd, opened.st_size, recognize_text)
+            verified, signature, remaining, trailing, candidate = _hash_document_fd(fd, opened.st_size, recognize_text, cancelled)
         check_deadline()
         event(8, "SOURCE_READ", bytes_read=opened.st_size - remaining)
         try:
@@ -174,7 +182,7 @@ def hash_source(path: str, instance: Path, event, *, expected_sha256: str | None
         check_deadline()
         event(9, "SOURCE_VERIFIED", sha256=verified)
         kind = classify(signature)
-        if expected_sha256 is None or verified != expected_sha256 or kind == "pdf":
+        if expected_sha256 is None or verified != expected_sha256 or kind == "pdf" or hint is None:
             return verified, kind
         if media_deadline is not None:
             return verified, "media"
@@ -205,7 +213,7 @@ def hash_source(path: str, instance: Path, event, *, expected_sha256: str | None
         os.close(fd)
 
 
-def _hash_document_fd(fd: int, size: int, recognize_text: bool):
+def _hash_document_fd(fd: int, size: int, recognize_text: bool, cancelled: Callable[[], bool]):
     digest = hashlib.sha256()
     remaining = size
     signature = b""
@@ -213,6 +221,8 @@ def _hash_document_fd(fd: int, size: int, recognize_text: bool):
     candidate = bytearray() if recognize_text and remaining <= MAX_SOURCE_BYTES else None
     with os.fdopen(fd, "rb", closefd=False) as source:
         while remaining:
+            if cancelled():
+                raise SourceRefusal("stopping")
             chunk = source.read(min(remaining, 1024 * 1024))
             if not chunk:
                 break

@@ -1,8 +1,8 @@
 """Build a source-grounded section map over a converted document body."""
 
-from collections.abc import Callable
-
+import re
 from collections import Counter
+from collections.abc import Callable
 
 from .facts import (
     collapse_facts, discovery_counts, fact_bound, ground, number as number_facts, read_lists, shape_fault,
@@ -11,12 +11,49 @@ from .section_evidence import (
     _find_quote, document_credits, evidence_fault, reference_heading, text_fault, validate_evidence,
 )
 from .section_render import render_sections, section_prefix
-from .section_models import absorb_discovery
+from .section_models import _keyword_options, absorb_discovery
 from .section_windows import Rejection, SectionMapError, SectionSource, Window
 
 
 MAX_SECTIONS = 2_048
 Discovery = Callable[..., list[dict]]
+_CLAIM_WRAP = re.compile(r" *[\r\n\t\u2028\u2029][ \r\n\t\u2028\u2029]*")
+
+
+def _single_line_claims(claims):
+    """Fold line wrapping in generated prose while preserving literal quotes and field limits."""
+    normalized = []
+    for row in claims:
+        if type(row) is dict:
+            row = row.copy()
+            for key, limit in (("subject", 160), ("relation", 160), ("object", 400), ("attribution", 240)):
+                value = row.get(key)
+                if text_fault(value, limit) == "control":
+                    row[key] = _CLAIM_WRAP.sub(" ", value).strip(" ")
+        normalized.append(row)
+    return normalized
+
+
+def _section_keywords(proposed, pieces, index, tags, reject, omitted):
+    """Keep exact one-line copies from this section; recovery may select local literals."""
+    kept = []
+    controlled = False
+    for keyword in proposed:
+        if text_fault(keyword, 80) == "control":
+            controlled = True
+        elif any(keyword in piece for piece in pieces):
+            kept.append(keyword)
+    if len(kept) == len(proposed):
+        return kept
+    if not kept and ("attempt" in tags or "part" in tags):
+        options = _keyword_options("\n\n".join(pieces), 8)
+        kept = [term for term in options if not text_fault(term, 80)
+                and any(term in piece for piece in pieces)][:3]
+    if not kept:
+        check, rule = ("keywords", "control") if controlled else ("keyword_grounding", "grounding")
+        reject(check, index, "keywords", rule)
+    omitted("keyword_grounding")
+    return kept
 
 
 def _validated_sections(result, source: SectionSource, window: Window, number, trace, references, tags=None):
@@ -30,6 +67,7 @@ def _validated_sections(result, source: SectionSource, window: Window, number, t
     if not result:
         reject("empty", 0, "answer", "count")
     previous = 0
+    claims_by_section = []
     for index, entry in enumerate(result):
         if type(entry) is not dict:
             reject("fields", index + 1, "answer", "type")
@@ -49,28 +87,33 @@ def _validated_sections(result, source: SectionSource, window: Window, number, t
         if not 1 <= len(keywords) <= 8:
             reject("keywords", index + 1, "keywords", "count")
         for keyword in keywords:
-            if rule := text_fault(keyword, 80):
+            if (rule := text_fault(keyword, 80)) and rule != "control":
                 reject("keywords", index + 1, "keywords", rule)
         if len(set(keywords)) != len(keywords):
             reject("keywords", index + 1, "keywords", "format")
-        if fault := evidence_fault(entry["credits"], entry["claims"]):
+        claims = entry["claims"]
+        fault = evidence_fault(entry["credits"], claims)
+        if fault == ("claims", "control"):
+            claims = _single_line_claims(claims)
+            fault = evidence_fault(entry["credits"], claims)
+        if fault:
             reject("evidence_fields", index + 1, *fault)
+        claims_by_section.append(claims)
         previous = start
     starts = [window.positions[entry["start"] - 1] for entry in result]
     for index, (entry, start, end) in enumerate(zip(result, starts, (*starts[1:], window.end), strict=True), 1):
         pieces = tuple(source.source_parts(start, end))
-        if not all(any(keyword in piece for piece in pieces) for keyword in entry["keywords"]):
-            reject("keyword_grounding", index, "keywords", "grounding")
         def reject_evidence(check):
             if trace:
                 trace(9, "SECTION_EVIDENCE_REJECTED", phase="discovery", window=number,
                       record=index, check=check, **tags)
 
+        keywords = _section_keywords(entry["keywords"], pieces, index, tags, reject, reject_evidence)
         credits, claims = validate_evidence(
-            source, start, end, entry["credits"], entry["claims"], reject_evidence, references,
+            source, start, end, entry["credits"], claims_by_section[index - 1], reject_evidence, references,
         )
         yield source.byte_at(start), {
-            "title": entry["title"], "summary": entry["summary"], "keywords": entry["keywords"],
+            "title": entry["title"], "summary": entry["summary"], "keywords": keywords,
             "credits": credits, "claims": claims,
         }
 

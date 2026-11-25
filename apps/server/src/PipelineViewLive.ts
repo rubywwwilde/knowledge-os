@@ -11,7 +11,7 @@ import { errorClassOf, type PipelineClientContext } from "./PipelineClient.ts"
 import { pipelineTrace, type SupervisorEvent } from "./PipelineProcess.ts"
 import type { Acknowledgement, Held, PipelineClientLike } from "./PipelineQueue.ts"
 import type { Registration } from "./PipelineQueue.ts"
-import { isLookupRefusal, ItemRow as ItemRowSchema, type ItemRow, type Snapshot } from "./PipelineResult.ts"
+import { isLookupRefusal, ItemRow as ItemRowSchema, type ItemRow, type LookupRefusal, type Snapshot } from "./PipelineResult.ts"
 import {
   type Availability, ContentId, type Health, InvalidRequest, type ItemLog, type ItemsPage, NoteUnavailable, type NoteRead,
   PipelineReadError, type PipelineView, type QueueEntry, type QueueView, ReprocessRefused, type ReprocessAccepted,
@@ -36,6 +36,7 @@ const isContentId = Schema.is(ContentId)
 export interface ViewQueue {
   readonly held: (key: string, fileId?: string, hasHint?: boolean) => Held | undefined
   readonly admissions: (digest: string) => number
+  readonly submissionId: (digest: string, hint: string | undefined) => string | undefined
   readonly dropRecord: (key: string) => "dispatch_failed" | "lookup_failed" | "overflow" | undefined
   readonly generation: () => number
   readonly reconciledThisWorker: () => boolean
@@ -89,6 +90,8 @@ interface Decision {
   readonly upload?: boolean
   /** A current version whose name tells its kind can need a submission while the host is catching up. */
   readonly hinted?: { readonly key: string; readonly admissions: number }
+  /** Which submission for this current version can supply a refusal. Null is a submission with no hint. */
+  readonly submissionHint?: string | null
 }
 
 /**
@@ -171,15 +174,17 @@ export function makePipelineViewService(deps: ViewDeps) {
     const name = upload ? deps.uploads.nameFor(ref.fileId) : file.path!
     const hint = hintOfName(name, deps.rules)
     const key = hint === "media" ? digest + ":media" : digest
-    const hasHint = hint !== undefined && file.version?.contentId === ref.contentId
+    const current = file.version?.contentId === ref.contentId
+    const submission = current ? { submissionHint: hint ?? null } : {}
+    const hasHint = hint !== undefined && current
     const hinted = hasHint
       ? { hinted: { key, admissions: queue.admissions(digest) } } : {}
     const job = queue.held(key, ref.fileId, hasHint)
-    if (job !== undefined) return { handOff: saidBy(job), upload, ...hinted }
+    if (job !== undefined) return { handOff: saidBy(job), upload, ...hinted, ...submission }
     const dropped = queue.dropRecord(key)
     if (dropped !== undefined) return { handOff: { kind: "dropped", reason: dropped }, upload }
     if (verdictValid(digest)) return { handOff: { kind: "dropped", reason: "not_offered" }, upload }
-    return { handOff: { kind: "given" }, upload, ...hinted }
+    return { handOff: { kind: "given" }, upload, ...hinted, ...submission }
   }
 
   const failureOf = (error: unknown): Failed => {
@@ -319,7 +324,7 @@ export function makePipelineViewService(deps: ViewDeps) {
       : []
     const eligible = new Map(asked.map((digest) => [digest, neverOffered(digest) && passesBefore.started === passesBefore.handedOff]))
     const reading = asked.length === 0 ? undefined : yield* Effect.promise(() => statusRead((client) => client.lookupMany(contextFor(asked[0]!), asked)))
-    const byDigest = new Map<string, ItemRow | null | { readonly refused: string }>()
+    const byDigest = new Map<string, ItemRow | null | LookupRefusal>()
     const unreadableRows = new Set<string>()
     if (reading !== undefined && "ok" in reading) {
       reading.value.rows.forEach((raw, index) => {
@@ -349,7 +354,9 @@ export function makePipelineViewService(deps: ViewDeps) {
       if (unreadableRows.has(digest)) {
         return { contentId: ref.contentId, handOff, failure: { reason: "invalid_response", retryable: false } }
       }
-      const row = byDigest.get(digest)
+      const found = byDigest.get(digest)
+      const submissionId = view.submissionHint === undefined ? undefined : queue.submissionId(digest, view.submissionHint ?? undefined)
+      const row = found != null && "refused" in found && found.submission_id !== undefined && found.submission_id !== submissionId ? null : found
       let awaitingHandoff = false
       if (handOff.kind === "given" && view.hinted !== undefined && row != null && ("refused" in row || (row.kind === "unknown" && row.final))) {
         // A restarted worker can answer for the old name while the host finds the current version. A folder pass or
@@ -376,6 +383,9 @@ export function makePipelineViewService(deps: ViewDeps) {
           return { contentId: ref.contentId, handOff: { kind: "dropped", reason: "not_offered" } }
         }
         return { contentId: ref.contentId, handOff, service: { known: false } }
+      }
+      if (row.kind === "unknown" && row.final && submissionId !== undefined && row.refusal?.submission_id === submissionId) {
+        return { contentId: ref.contentId, handOff, ...waitForHandoff, failure: { reason: row.refusal.reason, retryable: false } }
       }
       return { contentId: ref.contentId, handOff, ...waitForHandoff, service: knownOf(row) }
     })

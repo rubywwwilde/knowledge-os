@@ -4,7 +4,7 @@ title: Standalone pictures and scans become notes read by the page model, throug
 roadmap: R-06
 status: ready
 created: 2026-11-23
-updated: 2026-11-24
+updated: 2026-11-25
 ---
 
 ## What we build
@@ -198,7 +198,7 @@ The binding is **`rederive`**. The native layer is `inspect_picture` on freshly 
 
 `stored_reading` was rejected. It is for a local reading that cannot be repeated, whereas here the native layer is cheap and deterministic and gives the stronger check (DEC-013 asks a new format to justify it).
 
-**Nothing is eligible for the text role.** The page model's readings are withheld from text-model calls, as for PDF scans ([SPEC-006](SPEC-006-grounded-document-evidence.md): "Keep all visual text and claims out of text-model calls"). With a text role configured, description is skipped with `no_eligible_text` and makes zero text requests. A Pillow upgrade that changes EXIF parsing makes `reverify` fail before description; with nothing eligible, that has no effect today.
+**Standalone OCR is eligible for the text role (owner decision, 2026-11-25).** After re-verifying the stored conversion, the shared TXT and Markdown route reads the visible transcription bytes. Only those bytes and records derived from them may reach the text role. Visual descriptions, framing, conversion claims and image metadata stay out of its requests. A restricted instance may use only the picture ordinals allowed for that source digest. The note keeps its image header and converted body, with a Brief and Contents in front. `eligible_runs` locates the permitted OCR ranges in the unmarked body. With no eligible transcription text the description is skipped with `no_eligible_text`. Without a text role conversion can still succeed, and description is skipped with `model_not_configured`. A failed re-verification keeps the converted note and makes no text request. Embedded picture readings in PDF and DOCX follow their own specifications.
 
 ### Stage A: entry point
 
@@ -786,7 +786,7 @@ After SPEC-013 slices 2–4, the record is:
 - `kind` `image`; no `signatures`; `hint` `image`; `inspect` is `inspect_picture` accepting; no `promote`; `lane` `document`;
 - `media_type` as detected; `converter` `pillow`, written by `render_image_note`;
 - `binding` `rederive` with reason `image_reading_invalid`; `span_keys` `picture`;
-- `adapter` `fragments`, never reached while nothing is eligible;
+- `adapter` `fragments` for eligible standalone transcriptions;
 - `describe_always` no; `failure_names_model` no; `egress_unit` `picture`;
 - the reasons named in this specification, and the limits above.
 
@@ -1203,14 +1203,14 @@ Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 to AC-29 and AC-14's stub part; AC-14
 
 ### AC-10 · A picture placed in a watched folder becomes the same note through Knowledge OS
 
-- **Verified by:** `scenarios/check_watched_image.py NEW_DIRECTORY`, which places the AC-5 HEIC, TIFF and PNG one at a time in a host's watched folder, first with no role, then with the real page role and a text role. Each note is read through the service API and the host.
+- **Verified by:** `scenarios/check_watched_formats.py NEW_DIRECTORY image --run B` places the HEIC, TIFF and PNG in a watched folder with real page and text roles. For the no-role and reprocessing checks, use a separate new directory and run `scenarios/check_watched_formats.py NEW_DIRECTORY image docx pptx xlsx unsupported again --run A`. Each note is read through the service API and the host. The synthetic `tests/test_image_enrich.py` checks the outgoing text requests and exact published ranges, including a TIFF with only one permitted picture ordinal.
 - **Passes when:**
   - Each note is final, and the host and service note hashes agree.
   - With no role, the note equals the stage-A note for the same bytes.
-  - With roles, description is skipped with `no_eligible_text` and the text endpoint receives 0 requests.
+  - With roles, verified transcriptions preserved in the note produce a Brief and Contents. Source passages in text requests come only from the permitted transcription ranges. Without such text the description is skipped with `no_eligible_text` and the text endpoint receives 0 requests.
   - `again` on a no-role item reproduces its note hash.
-  - Every emitted event matches `tests/fixtures/trace_samples/image.txt`, and the host drops 0 service lines.
-- **Trace:** `CANDIDATE_SELECTED kind=image`, `RECEIPT_COMMITTED kind=image`, `READER_RETURNED outcome=done route=pillow`, `DESCRIPTION_SKIPPED reason=no_eligible_text`.
+  - The image reader's events follow `tests/fixtures/trace_samples/image.txt`, and the host drops 0 service lines across conversion and description.
+- **Trace:** `CANDIDATE_SELECTED kind=image`, `RECEIPT_COMMITTED kind=image`, `READER_RETURNED outcome=done route=image`, `TEXT_NOTE_PACKAGED` or `DESCRIPTION_SKIPPED reason=no_eligible_text` with a configured text role.
 
 ### AC-11 · Admission by suffix and inspection keeps today's outcomes
 
@@ -1241,7 +1241,7 @@ Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 to AC-29 and AC-14's stub part; AC-14
 - the record line in `routes.py`'s list;
 - the MAP rows;
 - the host entry and its line;
-- `scenarios/check_watched_image.py`.
+- `scenarios/check_watched_formats.py`.
 
 **Must not change in stage A:**
 - `door*.py`, `routes.py`, `reader.py`, `model_roles.py`, `notes.py`, `provenance.py`, `visual_evidence.py` and `converters/pdf_*.py`;
@@ -1283,7 +1283,7 @@ It must not change prompts, schemas, budgets, egress rules or the bytes of any r
 
 - [non-blocking] **For the owner, restricted runs (SPEC-013's question).** In a restricted private run, `MEMORY_OS_ALLOWED_PAGES` also selects which pictures of an image file, and which DOCX or PPTX pictures, may go to the page model, as picture ordinals. Recommendation: yes. It is one list, read per unit; it holds at most 16 numbers up to 9,999 (`model_roles.py`).
 - [non-blocking] **For the owner, metadata kept.** The note keeps the capture date and offset. Location, camera make and model, serials and names are dropped and never sent. Recommendation: keep it so; location can be added later as an explicit setting.
-- [non-blocking] **For the owner, eligibility.** The page model's readings of pictures (and of PDF scans) are not offered to the text role, so an image note gets no Brief or keywords. Recommendation: keep it so in this specification, and decide later for PDF scans and pictures together.
+- **Resolved 2026-11-25, standalone OCR eligibility.** The owner authorized the standalone transcription route described above. The decision covers standalone pictures and scans.
 - [non-blocking] **For the owner, local recognition.** Apple Vision OCR (pyobjc) read 60 of 60 lines of an invented clean English page exactly, the same in two runs, in 0.5 s. The donor engine measured that it has no Kazakh and fails table and noisy scans (evidence about the donor only). Recommendation: not now. Add it later as one local reading route for PDF scans and pictures, when the customer's local mode is specified.
 - [non-blocking] **Cost.** Two requests per picture means a file reads at most 16 transcriptions and, for short files, their descriptions. Recommendation: accept for the first release; the per-conversion budget is SPEC-013's.
 - The owner's question on HEIC decoding was answered on 2026-11-23 ([Q-020](../../OWNER.md)): pillow-heif. It is removed from this list.
@@ -1320,3 +1320,4 @@ It must not change prompts, schemas, budgets, egress rules or the bytes of any r
 
   Status stays `draft` until the Verifier confirms the corrected lines.
 - Amendment "Amended 2026-11-24 (review before integration)", the inline lines it names, AC-22 to AC-29 and the amended AC-1, AC-4, AC-6, AC-7, AC-12, AC-14 and AC-21 read 2026-11-24 by a Verifier (Opus), once, against the built code of the shared picture input, `model_roles.page_reader`, `visual_evidence.read_describe`, `scenarios/check_describe_request.py`, `tests/trace_support.py`, `tests/fixtures/host_vocabulary.json` and SPEC-013's describe block and AC-9. Measured in scratch on invented inputs: the CR patterns give every stated case, with an exact map, equal chunked output and paragraphs only on 3,000 random texts; the linear legend search gives the built search's block on 24,000 random cases (letter numbers, case variants and duplicate rows included) in 0.008 s at 32,000 characters; the boolean-mode defect reproduces (`invalid_mode`, `requests` 2 against 1 dispatch); `setrlimit` refuses `RLIMIT_AS` and `RLIMIT_DATA` on macOS arm64. It was corrected by 13 findings, 2 of them blocking: `read_describe`'s `accept` and what it returns (SPEC-013 AC-9's driver keeps working and is run again), and a single emitter that takes an outcome instead of a block name. The confirmation read the corrected lines only. SPEC-013 needs no amendment. Two non-blocking notes stay for the Implementer: `admit`'s `decoded=True` also covers an ordinal whose decode the caller holds as a refusal, so that unit keeps its own reason; a DOCX or PPTX picture that could be reused after the 16 decodes are spent is refused with `model_budget`, which is accepted as safe. Line 731's "AC-21's SVG render checks it" now means AC-21's SVG render. Status set to `ready`.
+- 2026-11-25 · Independent Verifier reviewed the standalone OCR amendment, the image authorization path, the compact header and its regression fixtures. The image-specific serializer preserves multiline conversion evidence in one physical YAML line. The TIFF fixture retains both pictures in the recovered body and checks that only the permitted ordinal supplies text requests and guide evidence. Specification ready. Live acceptance is recorded separately.

@@ -106,6 +106,26 @@ const outcomesOf = () => {
 const connect = { origin: "http://127.0.0.1:1", token: "t" }
 
 describe("PipelineQueue hand-off", () => {
+  it("bounds the submission backlog until an observer is available and still admits an explicit request", async () => {
+    const time = new Time()
+    let release!: () => void
+    const holding = new Promise<void>((resolve) => { release = resolve })
+    const fake = fakeClient(time, { observation: async (ctx) => { await holding; return ok(ctx.digest) } })
+    fake.client.again = vi.fn(async (ctx) => async () => ok(ctx.digest))
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    for (let n = 1; n <= 100; n++) queue.enqueue(registration(n))
+    await time.advance(1_000)
+    expect(fake.submits).toHaveLength(68)
+    const explicit = queue.again(contentOf(101))
+    await time.advance(100)
+    expect(fake.client.again).toHaveBeenCalledOnce()
+    release()
+    await time.advance(1_000)
+    expect(fake.submits).toHaveLength(100)
+    expect(await explicit).toMatchObject({ ok: true, digest: hex(101) })
+  })
+
   it("takes 40 versions in memory at once and submits them with at most 4 in flight, in order", async () => {
     const time = new Time()
     const fake = fakeClient(time, {})
@@ -345,6 +365,35 @@ describe("PipelineQueue hand-off", () => {
 })
 
 describe("PipelineQueue worker lifecycle", () => {
+  it("reconciles the durable item on a replacement worker when the original acknowledgement was lost", async () => {
+    const time = new Time()
+    const placed = registration(1)
+    const old = fakeClient(time, { submit: (_path, { digest }) => Object.assign(async () => ok(digest), {
+      refused: { ok: false as const, digest, reason: "request_timeout", retryable: true }
+    }) })
+    const current = fakeClient(time, {})
+    current.client.lookup = vi.fn(async () => ({
+      sha256: hex(1), epoch: 0, kind: "text", item_id: "item", final: true,
+      stages: { convert: { state: "done" }, describe: { state: "waiting" } }
+    }) as Snapshot)
+    const queue = makePipelineQueue(() => "/fictional/blob", false, {
+      clock: time.clock, timer: time.timer, makeClient: ({ token }) => token === connect.token ? old.client : current.client,
+      reconcile: () => { void queue.reconcile([placed], new AbortController().signal) }
+    })
+    queue.ready(connect)
+    queue.enqueue(placed)
+    await time.advance(200)
+    expect(queue.held(hex(1))?.where).toBe("retry_wait")
+    queue.exited("child_exited")
+    queue.ready({ ...connect, token: "next" })
+    await queue.reconcile([placed], new AbortController().signal)
+    await time.advance(1_000)
+    expect(old.submits).toHaveLength(1)
+    expect(current.client.lookup).toHaveBeenCalledOnce()
+    expect(current.submits).toHaveLength(0)
+    expect(blocks("OUTCOME")).toMatchObject([{ ok: true, digest: hex(1) }])
+  })
+
   it("suspends observations when the worker exits, keeps the intake, and submits it to the next worker", async () => {
     const time = new Time()
     const generations: Array<number> = []

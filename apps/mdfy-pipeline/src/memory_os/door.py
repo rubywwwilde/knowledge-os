@@ -16,7 +16,8 @@ from time import monotonic
 from uuid import UUID, uuid7
 
 from . import door_steps
-from .door_source import TAKE_MEDIA_SECONDS, MediaHashLane, SourceRefusal, check_media_source, hash_source
+from .door_source import (TAKE_MEDIA_SECONDS, MediaHashLane, SourceRefusal, check_document_source,
+                          check_media_source, hash_source)
 from .routes import HINTS
 from .door_store import MAX_ATTEMPTS, SCHEMA_VERSION, DoorStore, pending, timestamp
 from .model_roles import ModelError, ModelRoles
@@ -27,6 +28,7 @@ CONTRACT = "memory-os-door/2"
 QUEUE_LIMIT = 10_000
 ENDED_LIMIT = 10_000
 DIGEST = re.compile(r"[0-9a-f]{64}")
+SUBMISSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 Barrier = Callable[[Event], None]
 Cancellation = Callable[[], bool]
 logger = logging.getLogger(__name__)
@@ -90,6 +92,7 @@ class Submission:
     operation: str
     hint: str | None = None
     id: str | None = None
+    request_id: str | None = None
     outcome: str = "queued"
     refusal: tuple[int, str] | None = None
     receipt: dict | None = None
@@ -143,8 +146,8 @@ class Door:
         self.store: DoorStore
         self.started_at: str
         self.queue: deque[Submission | Restart] = deque()
-        self.submissions: dict[tuple[str, str, str | None], Submission] = {}
-        self.media_submissions: dict[str, Submission] = {}
+        self.submissions: dict[tuple[str, str, str | None, str | None], Submission] = {}
+        self.receipted_submissions: dict[str, Submission] = {}
         self.media_hash_lane = MediaHashLane()
         self.pending_digests: Counter[str] = Counter()
         self.restarts: dict[str, Restart] = {}
@@ -238,9 +241,15 @@ class Door:
 
     def submit(self, path: str, wait_seconds: int, operation: str,
                cancelled: Cancellation | None = None, *, format: str | None = None,
-               expected_sha256: str | None = None) -> dict:
+               expected_sha256: str | None = None, submission_id: str | None = None) -> dict:
+        if submission_id is not None:
+            if (not isinstance(submission_id, str) or not SUBMISSION_ID.fullmatch(submission_id) or wait_seconds != 0
+                    or format == "media" or format is not None and (not isinstance(format, str) or format not in HINTS)
+                    or not isinstance(expected_sha256, str) or not DIGEST.fullmatch(expected_sha256)):
+                raise DoorError(400, "usage")
+            return self._submit_document(path, expected_sha256, format, submission_id, operation)
         hinted = format is not None or expected_sha256 is not None
-        if hinted and (format not in HINTS or not isinstance(expected_sha256, str)
+        if hinted and (not isinstance(format, str) or format not in HINTS or not isinstance(expected_sha256, str)
                           or not DIGEST.fullmatch(expected_sha256)):
             raise DoorError(400, "usage")
         with self.changed:
@@ -263,22 +272,7 @@ class Door:
                format=format or "-")
         with self.changed:
             self._admitting()
-            key = (path, digest, format)
-            entry = self.submissions.get(key)
-            if entry is None:
-                self._capacity()
-                entry = Submission(path, digest, operation, format, str(uuid7()) if format == "media" else None)
-                self.submissions[key] = entry
-                if entry.id is not None:
-                    self.media_submissions[entry.id] = entry
-                self.pending_digests[digest] += 1
-                self.queue.append(entry)
-                self.changed.notify_all()
-                block = "QUEUED"
-            else:
-                block = "JOINED"
-            _trace(9, "submit", block, operation, sha256=digest, queued=len(self.queue),
-                   queued_operation=entry.operation, submission_id=entry.id or "-")
+            entry = self._enqueue_submission(path, digest, format, operation)
 
             if format == "media":
                 return self._submission_note(entry)
@@ -291,6 +285,61 @@ class Door:
                 return result
 
             return self._wait(snapshot, wait_seconds, operation, cancelled)
+
+    def _submit_document(self, path: str, digest: str, hint: str | None, request_id: str, operation: str) -> dict:
+        def acknowledged(entry):
+            return {**self._waiting_note(entry.digest),
+                    "submission": {"id": request_id, "sha256": entry.digest, "outcome": "queued"}}
+
+        with self.changed:
+            self._admitting()
+            entry = self._document_replay(path, digest, hint, request_id, operation)
+            if entry is not None:
+                return acknowledged(entry)
+        try:
+            size = check_document_source(path, self.instance)
+        except SourceRefusal as error:
+            _trace(10, "submit", "SOURCE_REFUSED", operation, sha256=digest, stage="submit",
+                   reason=str(error), error_class=type(error).__name__)
+            raise DoorError(422, str(error)) from None
+        _trace(8, "submit", "SOURCE_CHECKED", operation, size_bytes=size, sha256=digest, format=hint or "-")
+        with self.changed:
+            self._admitting()
+            entry = self._document_replay(path, digest, hint, request_id, operation)
+            return acknowledged(entry if entry is not None else self._enqueue_submission(path, digest, hint, operation, request_id))
+
+    def _document_replay(self, path: str, digest: str, hint: str | None, request_id: str, operation: str):
+        entry = self.receipted_submissions.get(request_id)
+        if entry is None:
+            return None
+        if (entry.path, entry.digest, entry.hint, entry.request_id) != (path, digest, hint, request_id):
+            raise DoorError(400, "usage")
+        self._submission_trace("JOINED", operation, entry)
+        return entry
+
+    def _submission_trace(self, block: str, operation: str, entry: Submission) -> None:
+        _trace(9, "submit", block, operation, sha256=entry.digest, queued=len(self.queue),
+               queued_operation=entry.operation, submission_id=entry.id or "-")
+
+    def _enqueue_submission(self, path: str, digest: str, hint: str | None, operation: str,
+                            request_id: str | None = None) -> Submission:
+        key = (path, digest, hint, request_id)
+        entry = self.submissions.get(key)
+        if entry is not None:
+            self._submission_trace("JOINED", operation, entry)
+            return entry
+        self._capacity()
+        entry = Submission(path, digest, operation, hint,
+                           id=request_id if request_id is not None else str(uuid7()) if hint == "media" else None,
+                           request_id=request_id)
+        self.submissions[key] = entry
+        if entry.id is not None:
+            self.receipted_submissions[entry.id] = entry
+        self.pending_digests[digest] += 1
+        self.queue.append(entry)
+        self.changed.notify_all()
+        self._submission_trace("QUEUED", operation, entry)
+        return entry
 
     def _submission_note(self, entry: Submission) -> dict:
         if entry.refusal:
@@ -309,7 +358,7 @@ class Door:
             self._admitting()
             canonical = _ref(ref)
             if submission_id is not None:
-                entry = self.media_submissions.get(submission_id)
+                entry = self.receipted_submissions.get(submission_id)
                 if entry is None or entry.digest != canonical:
                     raise DoorError(404, "submission_not_found")
                 return self._wait(lambda: self._submission_note(entry), wait_seconds, operation, cancelled)
@@ -538,7 +587,8 @@ class Door:
         kept = self._kept_refusal(digest)
         if kept is None:
             return None
-        return {"reason": kept.refusal[1], **({"hint": kept.hint} if kept.hint else {})}
+        return {"reason": kept.refusal[1], **({"hint": kept.hint} if kept.hint else {}),
+                **({"submission_id": kept.request_id} if kept.request_id else {})}
 
     def _kept_refusal(self, digest: str | None) -> Submission | None:
         """The digest's last take-in when it was refused (a later receipt replaced it), for the status routes."""
@@ -664,7 +714,8 @@ class Door:
                     position = next((p for p, e in ctx.entries if isinstance(e, Submission) and e.digest == digest), None)
                     answers.append(self._row(None, ctx, digest=digest, position=position))
                 elif (kept := self._kept_refusal(digest)) is not None:
-                    answers.append({"refused": kept.refusal[1]})
+                    answers.append({"refused": kept.refusal[1],
+                                    **({"submission_id": kept.request_id} if kept.request_id else {})})
                 else:
                     answers.append(None)
             _trace(8, "lookup", "ITEMS_LOOKED_UP", operation, count=len(digests))
@@ -868,7 +919,7 @@ class Door:
             recognize_text = entry.hint == "text" and previous is not None and previous["kind"] == "unknown"
             digest, kind = self._hash(
                 entry.path, entry.operation, "take",
-                expected_sha256=entry.digest if entry.hint else None, recognize_text=recognize_text,
+                expected_sha256=entry.digest, recognize_text=recognize_text,
                 hint=entry.hint, media_deadline=media_deadline,
             )
             if digest != entry.digest:
@@ -879,6 +930,9 @@ class Door:
                     _trace(10, "take", "MEDIA_BOUNDARY_FAILED", entry.operation, stage="take",
                            sha256=entry.digest, verified=digest, submission_id=entry.id,
                            reason=refusal[1], error_class="DigestMismatch")
+            elif entry.request_id is not None:
+                _trace(9, "take", "ROUTE_SELECTED", entry.operation, sha256=digest, kind=kind,
+                       text_hint=entry.hint == "text", format=entry.hint or "-")
         except DoorError as error:
             refusal = (error.status, error.code)
         except Exception as error:
@@ -912,7 +966,7 @@ class Door:
                        submission_id=entry.id or "-")
             else:
                 entry.refusal = refusal
-                if entry.id is None:
+                if entry.id is None or (entry.request_id is not None and (previous is None or previous["kind"] == "unknown")):
                     self.last_refusals[entry.digest] = entry
                 _trace(10 if failure_class else 9, "take", "RECEIPT_REFUSED", entry.operation,
                        sha256=entry.digest, reason=refusal[1], submission_id=entry.id or "-",
@@ -925,10 +979,10 @@ class Door:
                 if self.last_ended.get(old.digest) is old:
                     del self.last_ended[old.digest]
                 if old.id is not None:
-                    del self.media_submissions[old.id]
+                    del self.receipted_submissions[old.id]
                 if self.last_refusals.get(old.digest) is old:
                     del self.last_refusals[old.digest]
-            del self.submissions[(entry.path, entry.digest, entry.hint)]
+            del self.submissions[(entry.path, entry.digest, entry.hint, entry.request_id)]
             self.pending_digests[entry.digest] -= 1
             if self.pending_digests[entry.digest] == 0:
                 del self.pending_digests[entry.digest]
@@ -1011,7 +1065,7 @@ class Door:
                 if result.outcome == "done" and monotonic() >= started + door_steps.DESCRIBE_SECONDS:
                     trace(10, "PUBLICATION_REFUSED", reason="model_budget")
                     result = door_steps.StepResult(
-                        "failed", "model_budget", model=None if item["kind"] in ("text", "media") else result.model,
+                        "failed", "model_budget", model=None if item["kind"] in ("text", "docx", "image", "media") else result.model,
                     )
                 model = result.model
                 if media and result.outcome != "done" and self.store.describe_only(item):

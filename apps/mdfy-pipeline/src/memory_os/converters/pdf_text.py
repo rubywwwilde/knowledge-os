@@ -33,6 +33,7 @@ MAX_VISIBILITY_CHECKS = 1_000_000
 PageReader = Callable[[int, bytes, str], str | dict]
 # Every PDFium call, including handle cleanup, stays under this lock.
 _pdfium_lock = Lock()
+_HYPHEN_MARKER = re.compile("[\x02\ufffe]")
 
 
 class PdfReadError(Exception):
@@ -70,16 +71,24 @@ class PageLayer:
     fragments: tuple[tuple[str, bool, bool], ...] = ()
 
 
-def _visible_text(text, count: int, objects) -> tuple[str, int, int, tuple[tuple[str, bool, bool], ...]]:
+def _visible_text(text, count: int, objects, *,
+                  legacy_hyphens: bool) -> tuple[str, int, int, tuple[tuple[str, bool, bool], ...]]:
     modes = {}
     visible = hidden = checks = 0
     units: list[str] = []
     inspected: list[tuple[str, bool, bool]] = []
+    hyphens = []
     interrupted = False
     left, right, bottom, top = (c_double() for _ in range(4))
     for index in range(count):
         unit = raw.FPDFText_GetUnicode(text, index)
         char = chr(unit) if 0 < unit <= 0x10ffff else "\ufffd"
+        if not legacy_hyphens and unit in (0x02, 0xfffe):
+            # PDFium marks a visible line-end hyphen when joining the following word.
+            is_hyphen = raw.FPDFText_IsHyphen(text, index) == 1
+            hyphens.append(is_hyphen)
+            if is_hyphen:
+                char = "-"
         generated = raw.FPDFText_IsGenerated(text, index) == 1
         if char.isspace():
             units.append(char)
@@ -124,13 +133,16 @@ def _visible_text(text, count: int, objects) -> tuple[str, int, int, tuple[tuple
     else:
         # Preserve PDFium's existing extraction, including its Unicode and spacing handling.
         body = text.get_text_bounded(errors="replace").strip()
+        if any(hyphens) and len(_HYPHEN_MARKER.findall(body)) == len(hyphens):
+            flags = iter(hyphens)
+            body = _HYPHEN_MARKER.sub(lambda match: "-" if next(flags) else match[0], body)
     return body, visible, hidden, native_fragments(body, inspected)
 
 
-def _inspect(page, text, count: int) -> PageLayer:
+def _inspect(page, text, count: int, *, legacy_hyphens: bool) -> PageLayer:
     try:
         objects = page_objects(page)
-        body, visible, hidden, fragments = _visible_text(text, count, objects)
+        body, visible, hidden, fragments = _visible_text(text, count, objects, legacy_hyphens=legacy_hyphens)
     except InspectionLimit as error:
         return PageLayer("", "unread", 0, 0, 0, 0, 0, 0, error.args[0])
     denominator = area(objects.crop)
@@ -207,7 +219,7 @@ def _visual_answer(answer: str, body: str) -> str:
 
 
 def extract_text(source: bytes, event, *, page_reader: PageReader | None = None,
-                 layer_only: bool = False) -> Extracted:
+                 layer_only: bool = False, legacy_hyphens: bool = False) -> Extracted:
     """Collect bounded page outcomes in order, releasing the PDFium lock before dispatch."""
     # Import here so the direct reader has no provider dependency for the disabled route.
     if page_reader is not None:
@@ -241,7 +253,7 @@ def extract_text(source: bytes, event, *, page_reader: PageReader | None = None,
                     characters += count
                     if characters > MAX_CHARACTERS:
                         raise PdfReadError("character_limit", number)
-                    layer = _inspect(page, text, count)
+                    layer = _inspect(page, text, count, legacy_hyphens=legacy_hyphens)
                     native_size += len(layer.body)
                     if native_size > MAX_CHARACTERS:
                         raise PdfReadError("character_limit", number)

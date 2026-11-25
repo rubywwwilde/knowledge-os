@@ -296,7 +296,7 @@ class SectionModels:
 
     def _ask_once(self, system, user, schema, **coverage):
         role = (self.roles.authorized_text_role(self.digest, kind=self.kind)
-                if self.kind == "text" else self.roles.authorized_text_role(self.digest))
+                if self.kind in {"text", "docx", "image"} else self.roles.authorized_text_role(self.digest))
         if self.calls >= TEXT_CALLS:
             raise ModelError("model_budget")
         self.check_deadline()

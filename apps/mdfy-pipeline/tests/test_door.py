@@ -146,6 +146,94 @@ def test_interrupted_unit_resumes_in_same_epoch_and_keeps_committed_result(tmp_p
         assert [event["change"] for event in tail] == ["started_again", "step_started", "failed", "step_finished"]
 
 
+@pytest.mark.parametrize("case", [
+    "resume", "changed_source", "replaced_between_reads", "altered_base", "altered_spans", "wrong_epoch",
+    "model_refused",
+])
+def test_old_pdf_hyphens_resume_only_after_the_stored_conversion_is_verified(tmp_path, monkeypatch, case):
+    from memory_os.converters import pdf_text
+    from test_door_models import TextRole, describe_hold, running as run_pdf
+    from test_pdf_routes import IMAGE, fixture_pdf, text
+
+    class PdfRoles(TextRole):
+        page = "fictional.page"
+
+        def page_reader(self, digest):
+            def read(number, png, mode):
+                page_calls.append((number, mode))
+                return {"text": "The diagram shows a bench.", "credits": [],
+                        "claims": [{"subject": "diagram", "relation": "shows", "object": "a bench",
+                                    "attribution": "illustration", "quote": "shows a bench"}]}
+            return read
+
+    instance = tmp_path / "instance"
+    instance.mkdir()
+    data = fixture_pdf([text(b"work-) Tj 0 -16 Td (shop", y=250) + b" " + IMAGE])
+    source, digest = make_source(tmp_path, content=data)
+    roles, page_calls = PdfRoles(), []
+    hold, hooks = describe_hold()
+    with monkeypatch.context() as previous:
+        previous.setattr(pdf_text.raw, "FPDFText_IsHyphen", lambda *args: 0)
+        with run_pdf(instance, roles, hooks) as old:
+            old.submit(str(source), 0, "submit")
+            assert hold.entered.wait(3)
+            pending = old.get(digest, 0, "pending")
+            base = pending["note"]
+            assert "work\x02shop" in base["markdown"] and not pending["final"]
+            assert page_calls == [(1, "mixed")] and roles.inputs == []
+            row = old.store.item(digest)
+            provenance = json.loads(row["provenance"])
+            if case == "altered_base":
+                # Recompute the hashes too: only a reconstruction of the actual base can expose this edit.
+                base = door.door_steps._note(base["markdown"].replace("kind: pdf", "extra: field\nkind: pdf"))
+                provenance["note_sha256"] = base["sha256"]
+                old.store.db.execute("UPDATE items SET note=?, note_sha256=? WHERE sha256=?",
+                                     (json.dumps(base), base["sha256"], digest))
+            elif case == "altered_spans":
+                provenance["spans"][0]["eligible"] = False
+            elif case == "wrong_epoch":
+                provenance["epoch"] += 1
+            old.store.db.execute("UPDATE items SET provenance=? WHERE sha256=?", (json.dumps(provenance), digest))
+            old.store.db.commit()
+    if case == "changed_source":
+        source.write_bytes(pdf("A different file."))
+    elif case == "replaced_between_reads":
+        read_legacy = door.door_steps.read_eligible_text
+
+        def replace_then_read(*args, **options):
+            replacement = source.with_suffix(".new")
+            replacement.write_bytes(data)
+            replacement.replace(source)
+            return read_legacy(*args, **options)
+
+        monkeypatch.setattr(door.door_steps, "read_eligible_text", replace_then_read)
+    elif case == "model_refused":
+        roles.refusal = "model_refused"
+    with run_pdf(instance, roles) as resumed:
+        final = resumed.get(digest, 5, "complete")
+        assert final["final"] and final["epoch"] == pending["epoch"]
+        assert page_calls == [(1, "mixed")]
+        events = resumed.changes(0, 200, digest, "feed")["items"]
+        assert [e["change"] for e in events].count("converted") == 1
+        writes = [e["note_sha256"] for e in events if e["change"] == "note_written"]
+        if case == "resume":
+            assert final["reason"] == "described" and roles.inputs == [(digest, "work-shop")]
+            assert "work-shop" in final["note"]["markdown"] and "\x02" not in final["note"]["markdown"]
+            assert "The diagram shows a bench." in final["note"]["markdown"]
+            section, = final["note"]["header"]["section_toc"].values()
+            evidence = section["claims"][0]["evidence"]
+            assert evidence["source"] == "page_model" and evidence["quote"] == "shows a bench"
+            current_body = split_note(base["markdown"])[1].replace("work\x02shop", "work-shop").encode()
+            assert current_body[evidence["start_byte"]:evidence["end_byte"]].decode() == evidence["quote"]
+            assert writes == [base["sha256"], final["note"]["sha256"]]
+        else:
+            expected = {"changed_source": "source_changed", "replaced_between_reads": "source_changed",
+                        "model_refused": "model_refused"}.get(case, "section_map_invalid")
+            assert final["reason"] == expected and final["note"] == base and len(writes) == 1
+            assert roles.inputs == ([(digest, "work-shop")] if case == "model_refused" else [])
+            assert roles.reductions == []
+
+
 def test_parent_alias_is_accepted_but_named_link_and_aliased_instance_are_refused(tmp_path):
     instance = tmp_path / "instance"
     instance.mkdir()

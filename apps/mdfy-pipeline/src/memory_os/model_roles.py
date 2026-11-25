@@ -162,6 +162,7 @@ class ModelRoles:
     speech_endpoint: str | None = None
     speech_model: str | None = None
     visual_language: str | None = None
+    speech_automatic: bool = False
 
     def configured(self):
         """Where each configured role's requests go: `(role, recipient, key_sent)`. No host or key is named."""
@@ -191,6 +192,10 @@ class ModelRoles:
             ("speech_endpoint", "MEMORY_OS_SPEECH_TEXT_ENDPOINT"),
             ("speech_model", "MEMORY_OS_SPEECH_TEXT_MODEL"),
         ) if variable in env}
+        speech_auto = env.get("MEMORY_OS_SPEECH_TEXT_AUTO", "0")
+        if speech_auto not in ("0", "1") or (speech_auto == "1" and speech.get("speech_allowlist")):
+            raise ModelError("invalid_model_config")
+        automatic = speech_auto == "1"
         # An instance default for the language of picture descriptions, used when the source gives no hint.
         language = env.get("MEMORY_OS_VISUAL_LANGUAGE")
         if language is not None and language not in LANGUAGES:
@@ -199,7 +204,7 @@ class ModelRoles:
         numbers = env.get("MEMORY_OS_ALLOWED_PAGES")
         restricted = env.get("MEMORY_OS_RESTRICT_MODEL_ACCESS", "0")
         if restricted == "0" and digest is None and numbers is None:
-            return cls(page, text, visual_language=language, **speech)
+            return cls(page, text, visual_language=language, speech_automatic=automatic, **speech)
         if (restricted != "1" or not re.fullmatch(r"[a-f0-9]{64}", digest or "")
                 or (numbers is None and page is not None)
                 or (numbers is not None and not re.fullmatch(r"[1-9][0-9]{0,3}(,[1-9][0-9]{0,3}){0,15}", numbers))):
@@ -210,17 +215,17 @@ class ModelRoles:
                                      for r in (page, text)):
             raise ModelError("invalid_model_config")
         pages = frozenset(map(int, numbers.split(","))) if numbers else frozenset()
-        return cls(page, text, digest, pages, approved_model, visual_language=language, **speech)
+        return cls(page, text, digest, pages, approved_model, visual_language=language, speech_automatic=automatic, **speech)
 
     def authorized_speech_role(self, digest):
-        """Validate every configured digest and bind a listed one to its recipient."""
+        """Authorize the recording by digest or instance setting and bind every dispatch to its recipient."""
         role = self.text_role
         if role is None:
             raise ModelError("model_not_configured")
         entries = [entry for entry in self.speech_allowlist.split(",") if entry]
-        if any(not re.fullmatch(r"[a-f0-9]{64}", entry) for entry in entries):
+        if not re.fullmatch(r"[a-f0-9]{64}", digest) or any(not re.fullmatch(r"[a-f0-9]{64}", entry) for entry in entries):
             raise ModelError("speech_authorization_invalid")
-        if digest not in entries:
+        if not self.speech_automatic and digest not in entries:
             raise ModelError("speech_text_not_authorized")
         try:
             approved = _role({"MEMORY_OS_SPEECH_MODEL": self.speech_model,
@@ -248,7 +253,7 @@ class ModelRoles:
             raise ModelError("model_not_configured")
         if self.allowed_digest is not None and (role.endpoint != OPENAI_BASE or role.name != self.allowed_model):
             raise ModelError("invalid_model_config")
-        if self.allowed_digest is not None and (kind == "pdf") != bool(self.allowed_pages):
+        if self.allowed_digest is not None and (kind in {"pdf", "docx", "image"}) != bool(self.allowed_pages):
             raise ModelError("source_not_authorized")
         return role
 

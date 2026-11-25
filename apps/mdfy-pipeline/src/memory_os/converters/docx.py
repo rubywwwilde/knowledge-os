@@ -58,6 +58,7 @@ class DocxResult:
     provenance: dict | None = None
     reading_ranges: dict[int, list[int]] | None = None
     identity: tuple | None = None
+    has_native_text: bool = False
 
     def to_json(self) -> dict:
         return {
@@ -456,7 +457,8 @@ def reverify_docx(path, expected_sha256: str, saved: dict, *, visual=visual_inpu
             "", sha256, "done", markdown=markdown, counts=census,
             pictures=_picture_report(layer, answers, {}, assembled), spans=assembled.spans,
             provenance=_provenance(markdown, assembled.spans, answers, no_content),
-            reading_ranges={n: list(r) for n, r in assembled.readings.items()})
+            reading_ranges={n: list(r) for n, r in assembled.readings.items()},
+            has_native_text=layer.rendered.has_native_text)
 
     return _run("reverify_docx", path, expected_sha256, work, visual=visual, roles=roles)
 

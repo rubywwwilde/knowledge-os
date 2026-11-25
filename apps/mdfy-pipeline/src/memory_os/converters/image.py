@@ -37,6 +37,7 @@ class Assembled:
     body: str
     spans: list
     reading_ranges: list
+    transcription_ranges: list[tuple[int, int, int]]
 
 
 @dataclass(frozen=True)
@@ -192,7 +193,9 @@ def build_note(info: PictureInfo, sha256: str, size_bytes: int, texts: dict, evi
     fields = evidence_fields(*evidence_records(ranges, raw, shown, maps, evidence, strict=strict))
     if fields:
         markdown = enrich_note(markdown, fields)
-    return Assembled(markdown, body, spans, sorted(ranges.values()))
+    transcriptions = sorted((number, *bounds) for (number, kind), bounds in ranges.items()
+                            if kind == "transcription")
+    return Assembled(markdown, body, spans, sorted(ranges.values()), transcriptions)
 
 
 def convert_picture(content: bytes, sha256: str, roles, event, *, describe_mode: str | None = None) -> Converted:

@@ -116,6 +116,7 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
   const files = new Map<string, FileSpec>()
   const blobs = new Map<string, string>()
   const script = new Map<string, Snapshot | undefined | Error | (() => Promise<Snapshot | undefined>)>()
+  const takeInRefusals = new Map<string, { readonly reason: string; readonly hint: string; readonly submission_id: string }>()
   const requests: Array<string> = []
   let inFlight = 0
   let peak = 0
@@ -142,7 +143,7 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
       activity: snapshot.item_id === null ? "queued" : running !== null ? "running" : snapshot.final ? "idle" : "waiting",
       running, position: null, attempts: { convert: 0, describe: 0 }, lost: 0,
       note: snapshot.note === null ? null : { sha256: snapshot.note.sha256, bytes: Buffer.byteLength(snapshot.note.markdown) },
-      previous_note: null, refusal: null
+      previous_note: null, refusal: takeInRefusals.get(digest) ?? null
     }
   }
   const lookupMany = async (digests: ReadonlyArray<string>) => {
@@ -237,7 +238,8 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
     Effect.runPromise(view.service.states(refs.map(([fileId, n]) => ({ fileId, contentId: contentOf(n) }))))
   const registration = (n: number, path: string): Registration => registrationFor(`file-${n}`, "run", contentOf(n), path)
   return {
-    time, files, blobs, script, passes, rows, read, calls: () => calls, replies, requests, queue, view, blob, file, states, registration, folders,
+    time, files, blobs, script, takeInRefusals, passes, rows, read, calls: () => calls, replies, requests, queue, view, blob, file, states,
+    registration, folders,
     peak: () => peak,
     setDelay: (promise: Promise<void> | undefined) => { delay = promise },
     setAvailability: (value: Availability) => { availability = value },
@@ -264,6 +266,33 @@ describe("AC-1 the exports", () => {
 })
 
 describe("AC-3 the hand-off view", () => {
+  it("shows a receipt's refusal to its hinted version while other versions retain the durable item", async () => {
+    const h = current
+    const digest = hex(1)
+    const contentId = contentOf(1)
+    h.blob(1, "fictional unsupported bytes")
+    h.file({ id: "file-1", contentId, path: "source.docx" })
+    h.file({ id: "plain", contentId, path: "source.bin" })
+    h.script.set(digest, finalSnapshot(digest, {
+      kind: "unknown", state: "done", stage: "convert", reason: "unsupported_source", note: null,
+      stages: { convert: { state: "skipped", reason: "unsupported_source" }, describe: { state: "skipped", reason: "not_converted" } }
+    }))
+    h.client.submit = async () => async () => ({ ok: false, digest, reason: "changed_since_submitted" })
+    await h.queue.reconcile([], new AbortController().signal)
+    h.queue.enqueue(h.registration(1, "source.docx"))
+    await h.time.advance(20)
+    const submissionId = h.queue.submissionId(digest, "docx")!
+    const refusal = { reason: "changed_since_submitted", hint: "docx" }
+    h.takeInRefusals.set(digest, { ...refusal, submission_id: "00000000-0000-7000-8000-000000000099" })
+    expect((await handOffOf(h, "file-1", 1)).failure).toBeUndefined()
+    h.takeInRefusals.set(digest, { ...refusal, submission_id: submissionId })
+    const refused = await h.states(["file-1", 1], ["plain", 1])
+    expect(refused.versions[0]!.failure).toEqual({ reason: refusal.reason, retryable: false })
+    expect(refused.versions[1]).toMatchObject({ service: { kind: "unknown", final: true } })
+    h.script.set(digest, finalSnapshot(digest, { kind: "docx" }))
+    expect((await handOffOf(h, "file-1", 1))).toMatchObject({ service: { kind: "docx", final: true } })
+  })
+
   it("keeps the old final unknown item pollable for a hinted current name while the worker reconciles", async () => {
     const h = current
     h.file({ id: "audio", contentId: contentOf(1), path: "bell.wav" })

@@ -35,10 +35,10 @@ _ROUTES = {
 
 
 # Kinds the host names by hint: each has an adapter that imports its converter on first use and
-# the reason its description is skipped (SPEC-022; SPEC-013's registration replaces this table).
+# the reason its description is skipped, or None when it has a description route.
 FORMATS = {
-    "image": "no_eligible_text",
-    "docx": "description_not_built",
+    "image": None,
+    "docx": None,
     "pptx": "description_not_built",
     "xlsx": "description_not_built",
     "csv": "description_not_built",

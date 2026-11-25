@@ -32,6 +32,7 @@ class ImageResult:
     reading_ranges: list | None = None
     body: str | None = None
     kind: str = "image"
+    transcription_ranges: list[tuple[int, int, int]] | None = None
 
 
 def read_host_image(path, sha256: str, *, roles: ModelRoles | None = None,
@@ -118,7 +119,8 @@ def _run(path, expected_sha256, roles, check, describe_mode=None) -> ImageResult
                 event(9, "FINISHED", outcome="success", duration_ms=int((monotonic() - start) * 1000))
                 return ImageResult(operation_id, sha256, reader, rebuilt.markdown, None, spans=rebuilt.spans,
                                    identity=_identity(initial), outcome="verified",
-                                   reading_ranges=[list(r) for r in rebuilt.reading_ranges], body=rebuilt.body)
+                                   reading_ranges=[list(r) for r in rebuilt.reading_ranges], body=rebuilt.body,
+                                   transcription_ranges=rebuilt.transcription_ranges)
 
             stage = "convert"
             converted = convert_picture(content, sha256, roles, event, describe_mode=describe_mode)
