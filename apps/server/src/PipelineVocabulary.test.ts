@@ -75,6 +75,33 @@ describe("the module's vocabulary of trace keys", () => {
     expect(dropped).toEqual([])
     expect(relayed[0]!.fields).toMatchObject({ raw_bytes: 24, frontmatter_unclosed: 0 })
   })
+
+  it("relays the encoding lines of an older text (SPEC-023): the encoding and basis, and the weighing with `-`", () => {
+    const sha = `sha256=${"0123456789abcdef".repeat(4)} reader=utf8`
+    const normalized = relay(
+      `operation_id=${operation} ${sha} raw_bytes=24 body_bytes=24 local_bytes=0 frontmatter_unclosed=0 encoding=windows-1252 basis=letters`
+    )
+    expect(normalized.dropped).toEqual([])
+    expect(normalized.relayed[0]!.fields).toMatchObject({ encoding: "windows-1252", basis: "letters" })
+    const weighed = relay(
+      `operation_id=${operation} ${sha} words_1251=3 odd_1251=0 words_1252=- odd_1252=- veto_1251=none encoding=windows-1251 basis=letters`
+    )
+    expect(weighed.dropped).toEqual([])
+    expect(weighed.relayed[0]!.fields).toMatchObject({
+      words_1251: 3, odd_1251: 0, words_1252: null, odd_1252: null, veto_1251: "none", encoding: "windows-1251", basis: "letters"
+    })
+    const refused = relay(
+      `operation_id=${operation} ${sha} words_1251=12 odd_1251=1 words_1252=14 odd_1252=9 veto_1251=south_slavic`
+    )
+    expect(refused.dropped).toEqual([])
+    expect(refused.relayed[0]!.fields).toMatchObject({ words_1251: 12, odd_1252: 9, veto_1251: "south_slavic" })
+    expect(relay(`operation_id=${operation} encoding=koi8-r`).dropped).toHaveLength(1)
+  })
+
+  it("accepts the reason of an invalid older-encoding setting", () => {
+    expect(vocabulary.reasons).toContain("text_setting_invalid")
+    expect(serviceReason("text_setting_invalid")).toBe("text_setting_invalid")
+  })
 })
 
 describe("the module's failure reasons", () => {

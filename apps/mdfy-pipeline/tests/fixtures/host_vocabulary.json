@@ -65,7 +65,7 @@
    "sample": "veryHidden"
   },
   "text_encoding": {
-   "pattern": "(?:utf-8|utf-8-bom|utf-16-le|utf-16-be|windows-1251)",
+   "pattern": "(?:utf-8|utf-8-bom|utf-16-le|utf-16-be|windows-1251|windows-1252)",
    "sample": "utf-16-le"
   },
   "media_type": {
@@ -86,6 +86,7 @@
   "available_evidence": "counter",
   "base_note_sha256": "digest",
   "baseline": "counter",
+  "basis": "code",
   "binding": "version",
   "blank": "counter",
   "block_type": "code",
@@ -273,6 +274,8 @@
   "notes": "counter",
   "number_lines_merged": "counter",
   "numbered_paragraphs": "counter",
+  "odd_1251": "nullable_counter",
+  "odd_1252": "nullable_counter",
   "offered_event": "counter",
   "offered_quantity": "counter",
   "offered_requirement": "counter",
@@ -413,6 +416,7 @@
   "vector_ppm": "counter",
   "verified": "digest",
   "version": "counter",
+  "veto_1251": "code",
   "visible_characters": "counter",
   "visual_unread": "counter",
   "voiced": "flag",
@@ -425,6 +429,8 @@
   "withheld_fields": "counter",
   "withheld_outcomes": "counter",
   "withheld_overview": "counter",
+  "words_1251": "nullable_counter",
+  "words_1252": "nullable_counter",
   "worker": "code",
   "worker_operation": "identifier",
   "xml_bytes": "counter"
@@ -526,6 +532,7 @@
   "stopping",
   "submission_not_found",
   "symlink",
+  "text_setting_invalid",
   "unauthorized",
   "unexpected",
   "unexpected_error",

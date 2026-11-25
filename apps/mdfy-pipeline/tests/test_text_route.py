@@ -51,8 +51,11 @@ def test_base_note_preserves_all_normalized_bytes_and_ignores_page_role(tmp_path
 @pytest.mark.parametrize(("raw", "reason", "outcome"), [
     (b"", "empty_source", "unsupported"),
     (b"\xef\xbb\xbf\t\n\r", "empty_source", "unsupported"),
-    (b"x\xff", "invalid_text_encoding", "failed"),
-    ("fiction".encode("utf-16"), "invalid_text_encoding", "failed"),
+    ("fiction".encode("utf-32"), "invalid_text_encoding", "failed"),
+    (b"\xff\xfe" + "fiction".encode("utf-16-le") + b"\x41", "invalid_text_encoding", "failed"),
+    (b"\xc0" * 30 + b"\x98", "invalid_text_encoding", "failed"),
+    ("fiction".encode("utf-16-le"), "unsupported_format", "unsupported"),
+    (b"\xff\xfe\x00\x00\x00", "invalid_text_encoding", "failed"),
     (b"test\x00text", "unsupported_format", "unsupported"),
     ("test\u0085text".encode(), "unsupported_format", "unsupported"),
     (b"\x89PNG\r\n\x1a\n", "unsupported_format", "unsupported"),

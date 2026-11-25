@@ -156,11 +156,12 @@ def _read_source(path: str | os.PathLike[str], expected_sha256: str, *,
                 reader = TEXT_READER
                 event(9, "ROUTE_SELECTED", kind="text")
                 stage = "normalize"
-                converted = convert_text(content, sha256)
+                converted = convert_text(content, sha256, event)
                 body_bytes = len(converted.body.encode("utf-8"))
                 event(9, "TEXT_NORMALIZED", raw_bytes=len(content), body_bytes=body_bytes,
                       local_bytes=converted.eligible_start_byte,
-                      frontmatter_unclosed=int(converted.frontmatter_unclosed))
+                      frontmatter_unclosed=int(converted.frontmatter_unclosed),
+                      encoding=converted.encoding, basis=converted.basis)
                 stage = "final_identity"
                 _confirm_source(path, fd, initial)
                 event(9, "SOURCE_CONFIRMED")
@@ -225,6 +226,8 @@ def _read_source(path: str | os.PathLike[str], expected_sha256: str, *,
             reason = "unexpected_error"
         if isinstance(error, PdfReadError) and error.page is not None:
             failure_details["page"] = error.page
+        if isinstance(error, TextConversionError) and error.check:
+            failure_details["check"] = error.check
         cause = error.__cause__ if isinstance(error, (SourceError, PdfReadError, TextConversionError)) else None
         event(10, "FAILED", stage=stage, reason=reason, error_class=type(cause or error).__name__,
               **failure_details)

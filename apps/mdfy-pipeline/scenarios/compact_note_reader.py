@@ -1,7 +1,9 @@
 """Standalone SPEC-009 / SPEC-020 reader of compact notes, versions 3 and 4. Needs only MarkdownIt, PyYAML and the
 note bytes (and `literal_rule.py`, the one rule for a literal value)."""
 
+from bisect import bisect_right
 from collections import Counter
+from functools import lru_cache
 from hashlib import sha256
 from html.parser import HTMLParser
 import json
@@ -527,3 +529,47 @@ def binding_continuations(rows, position, entry, refs):
     need(len(encode(["guide", entry["id"], entry["kind"], fields]).encode()) > LINE_LIMIT,
          "unnecessary guide continuation")
     return position, fields
+
+
+# -- evidence back to source bytes (SPEC-023, "Evidence and source bytes") ----------------------
+
+
+@lru_cache(maxsize=8)
+def _units(encoding, source):
+    """Parallel offset lists of the source's units: (body byte offsets, source byte offsets), each ending with the
+    total. A unit is one decoded character, or a CR LF pair; a bare CR and a CR LF give the body one LF."""
+    mark = 2 if encoding.startswith("utf-16") else 3 if source.startswith(b"\xef\xbb\xbf") and encoding == "utf-8" else 0
+    codec = {"windows-1251": "cp1251", "windows-1252": "cp1252"}.get(encoding, encoding)
+    text = source[mark:].decode(codec)
+    single = codec in ("cp1251", "cp1252")
+    body, raw = [0], [mark]
+    position = 0
+    while position < len(text):
+        char = text[position]
+        width = 1 if single else len(char.encode(codec))
+        if char == "\r" and text.startswith("\r\n", position):
+            width += 1 if single else len("\n".encode(codec))
+            position += 1
+            char = "\n"
+        elif char == "\r":
+            char = "\n"
+        position += 1
+        body.append(body[-1] + len(char.encode()))
+        raw.append(raw[-1] + width)
+    return body, raw
+
+
+def source_range(header, source, start, end):
+    """The source byte range `(first, stop)` of the body range `[start, end)` (half-open UTF-8 byte offsets in the
+    unmarked normalized body), given the note's header and the source bytes (`sha256` in the header names them).
+
+    The range starts at the first byte of the unit that holds body byte `start` and stops after the unit that holds
+    body byte `end - 1`; an empty range at `start` maps to the first byte of that unit, or to the source end."""
+    encoding = header.get("source_encoding", "utf-8")
+    body, raw = _units(encoding, bytes(source))
+    need(0 <= start <= end <= body[-1], "range outside the body")
+    first = bisect_right(body, start) - 1
+    if start == end:
+        return raw[first], raw[first]
+    last = bisect_right(body, end - 1) - 1
+    return raw[first], raw[last + 1]

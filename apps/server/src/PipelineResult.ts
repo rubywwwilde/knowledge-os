@@ -155,7 +155,7 @@ const serviceReasons = new Set([
   "xlsx_malformed", "xlsx_limit",
   "csv_not_text", "csv_encoding_unsupported", "csv_malformed", "csv_limit", "csv_setting_invalid",
   "image_reading_invalid", "picture_decorative", "docx_note_invalid", "pptx_note_invalid", "xlsx_note_invalid",
-  "csv_note_invalid"
+  "csv_note_invalid", "text_setting_invalid"
 ])
 
 export function serviceReason(reason: string | undefined): string {

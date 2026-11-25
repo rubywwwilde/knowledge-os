@@ -52,6 +52,61 @@ def test_a_windows_1251_file_reads_as_its_utf8_twin_unless_the_setting_is_off(tm
     assert run(tmp_path, text.encode("cp1251"))[0].outcome == "done"
 
 
+def test_a_csv_is_decoded_by_the_same_function_as_a_text_and_says_how(tmp_path, monkeypatch):
+    """SPEC-023, AC-8: Windows-1251 reads as before, `guessed` is only in the trace, a French CSV is not Cyrillic."""
+    import text_encoding_fixtures as texts
+    from memory_os.converters import text_decoding
+
+    assert not hasattr(csv_table, "legacy_setting") and csv_table.decode_text is text_decoding.decode_text
+    old, twin = texts.csv_pairs()["ru-1251.csv"]
+    result, events = run(tmp_path, old)
+    assert body_of(result) == body_of(run(tmp_path, twin)[0])
+    assert next(e for e in events if e.block == "CSV_DECODED").facts["basis"] == "letters"
+    weighed = next(e for e in events if e.block == "ENCODING_WEIGHED").facts
+    assert weighed["odd_1251"] == "0" and weighed["encoding"] == "windows-1251" and weighed["basis"] == "letters"
+    head = result.markdown.split("\n---\n\n", 1)[0]
+    assert "source_encoding: windows-1251" in head and "source_encoding_basis" not in head
+
+    for tiny in ("а;б\n", "а;б\n1;2\n"):
+        result, events = run(tmp_path, tiny.encode("cp1251"))
+        assert "source_encoding: windows-1251" in result.markdown
+        assert next(e for e in events if e.block == "CSV_DECODED").facts["basis"] == "guessed"
+        assert next(e for e in events if e.block == "ENCODING_WEIGHED").facts["basis"] == "guessed"
+
+    french, french_twin = texts.csv_pairs()["fr-1252.csv"]
+    result, events = run(tmp_path, french)
+    assert body_of(result) == body_of(run(tmp_path, french_twin)[0])
+    assert "source_encoding: windows-1252" in result.markdown and "Ã" not in result.markdown
+    assert not re.search("[\u0400-\u04ff]", result.markdown)
+
+    refused, events, _ = convert(tmp_path, b"a;b\n\x98;1\n", "csv")
+    assert (refused.reason, refused.outcome) == ("csv_encoding_unsupported", "unsupported")
+    failed = failure(events)
+    assert failed.facts["check"] == "encoding_unknown"
+    assert [e.block for e in events].index("ENCODING_WEIGHED") < [e.block for e in events].index("FAILED")
+    assert "encoding" not in next(e for e in events if e.block == "ENCODING_WEIGHED").facts
+
+
+def test_the_csv_name_of_the_setting_is_an_alias_and_the_new_name_reaches_csv(tmp_path, monkeypatch):
+    import text_encoding_fixtures as texts
+
+    french, _ = texts.csv_pairs()["fr-1252.csv"]
+    monkeypatch.setenv(csv_table.SETTING, "windows-1251")  # the SPEC-019 meaning: Windows-1251 only
+    assert "source_encoding: windows-1251" in run(tmp_path, french)[0].markdown
+    monkeypatch.delenv(csv_table.SETTING)
+    monkeypatch.setenv("MEMORY_OS_LEGACY_TEXT_ENCODING", "windows-1252")
+    assert "source_encoding: windows-1252" in run(tmp_path, french)[0].markdown
+    monkeypatch.setenv("MEMORY_OS_LEGACY_TEXT_ENCODING", "none")
+    monkeypatch.setenv(csv_table.SETTING, "none")
+    result, events, _ = convert(tmp_path, french, "csv")
+    assert result.reason == "csv_encoding_unsupported" and failure(events).facts["check"] == "legacy_off"
+    monkeypatch.setenv("MEMORY_OS_LEGACY_TEXT_ENCODING", "auto")  # two names that disagree
+    result, events, _ = convert(tmp_path, french, "csv")
+    assert (result.reason, result.outcome) == ("csv_setting_invalid", "failed")
+    assert "CSV_DECODED" not in [e.block for e in events]
+    assert run(tmp_path, "а;б\n1;2\n".encode())[0].outcome == "done"  # a UTF-8 file never reads the setting
+
+
 def test_quotes_irregular_quotes_and_controls(tmp_path):
     data = ('id,note,x\n1,"a,b ""q""\nsecond",2\n2,"b"c,d\n3,say "hi",z\n4,form\x0cfeed,e\n').encode()
     result, _ = run(tmp_path, data)

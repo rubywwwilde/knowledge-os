@@ -134,3 +134,22 @@ def test_queued_promotion_refusal_is_visible_by_digest_with_existing_receipt(tmp
         assert promoted["kind"] == "text"
         assert promoted["epoch"] > original["epoch"]
         assert door.get(digest, 0, "promoted")["epoch"] == promoted["epoch"]
+
+
+def test_an_unknown_item_in_an_older_encoding_is_promoted_to_text_and_one_the_rule_cannot_read_is_not(tmp_path):
+    """SPEC-023: promotion runs the same conversion, so a text the decoding rule reads is promoted."""
+    instance = tmp_path / "instance"
+    instance.mkdir()
+    french = "Le café est très bon. Voilà, à bientôt, élève.\n".encode("cp1252")
+    koi8 = ("Привет, мир. Это длинный русский текст о порте, лодках и тумане над водой. " * 3).encode("koi8_r")
+    readable, readable_digest = make_source(tmp_path, "readable", french)
+    unreadable, unreadable_digest = make_source(tmp_path, "unreadable", koi8)
+    with running(instance) as door:
+        for source, digest in ((readable, readable_digest), (unreadable, unreadable_digest)):
+            assert door.submit(str(source), 5, "legacy")["kind"] == "unknown"
+        promoted = submit_text(door, readable, readable_digest)
+        assert promoted["kind"] == "text"
+        reply = door.get(readable_digest, 5, "promoted")
+        assert reply["kind"] == "text" and reply["note"]["header"]["source_encoding"] == "windows-1252"
+        refused = submit_text(door, unreadable, unreadable_digest)
+        assert refused["kind"] == "unknown" and refused["final"]

@@ -7,7 +7,8 @@
 [IMP:8][read_host_csv][SOURCE_READ] bytes_read=
 [IMP:9][read_host_csv][IDENTITY_VERIFIED]
 [IMP:9][read_host_csv][ROUTE_SELECTED] kind=
-[IMP:9][read_host_csv][CSV_DECODED] encoding= bytes= characters= controls_removed=
+[IMP:9][read_host_csv][ENCODING_WEIGHED] words_1251= odd_1251= words_1252= odd_1252= veto_1251= ?encoding= ?basis=
+[IMP:9][read_host_csv][CSV_DECODED] encoding= bytes= characters= controls_removed= basis=
 [IMP:9][read_host_csv][CSV_DIALECT_CHOSEN] delimiter= sep_line= records_sampled= score= width=
 [IMP:9][read_host_csv][CSV_PARSED] records= rows= columns= cells= ragged_rows= quote_irregular= form=
 [IMP:9][read_host_csv][CSV_KEPT_BUDGET] budget= native_bytes= kept_units= omitted_units=
