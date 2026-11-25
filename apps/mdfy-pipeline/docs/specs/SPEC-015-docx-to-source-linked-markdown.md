@@ -232,7 +232,14 @@ One visual session serves the conversion. Pictures are numbered from 1 in source
 5. `normalize_picture` of the first unit, in the child process: its refusals (`picture_limit`, `picture_malformed`, `visual_image_limit`). A picture that breaks while decoding is an unread picture with that reason, never a failed conversion.
 6. One `read_visual("picture", N, picture, native_text, session, trace, mode="mixed", language=language)`, with the conversion's one code ("Language of the picture readings" below, amended 2026-11-24): its refusals (`model_unreachable`, `model_timeout`, `model_budget`, `model_output_limit`, `model_answer_invalid`, `invalid_page_answer`, `model_abstained`, `native_text_repeated`, and the step-1 reasons, which the request path enforces again).
 
-The DOCX code never imports the picture decoder; SPEC-014's child process does all decoding. The native text is the rendered Markdown of the top-level block that holds the picture's first placement and of the next top-level block, with placements removed, cut at 2,000 characters; the reading thus describes the picture without repeating the document's prose. A picture of text is therefore described, not transcribed.
+7. *Amended 2026-11-25, the owner's decision: keep the text of a scan placed inside a document.* When step 6 ends in the refusal `model_abstained` (the mixed reading found no legible figure in the picture), the same picture is read once more, `read_visual(..., mode="scan", language=language)`, with no native text (a scan has none beside it), inside the same session and so the same budget of 16 requests, 16 decodes and 600 seconds. That second request is the only extra one, and only for a picture whose mixed reading returned nothing: a picture the mixed reading reads is asked once, and the trace shows the two requests as
+   `PAGE_MODEL_STARTED picture=N mode=mixed` and `PAGE_MODEL_STARTED picture=N mode=scan`, with the same language code; no new event and no new key.
+   - If the scan answers text, that is the picture's reading, placed as any reading (below), and the census counts the picture in `pictures_read`. Its language is the conversion's one code, as for every reading.
+   - If the scan ends `model_abstained` too, or answers with nothing but white space, the picture is unread with `model_abstained` and the note says so at its marker (below).
+   - Any other refusal of the scan, such as `model_timeout` or `model_unreachable`, is the picture's reason as it is: the fact is kept, never replaced by `model_abstained`.
+   Pictures whose first placement shares a block with another picture keep one reading each, as before.
+
+The DOCX code never imports the picture decoder; SPEC-014's child process does all decoding. The native text is the rendered Markdown of the top-level block that holds the picture's first placement and of the next top-level block, with placements removed, cut at 2,000 characters; the reading thus describes the picture without repeating the document's prose. A picture of text is therefore described, not transcribed, unless the mixed reading finds no figure in it at all: then step 7 asks once more for a transcription.
 
 A **top-level block** is a heading, a paragraph, a whole outermost list, a whole table, or one footnote or endnote definition. A text box's paragraphs are blocks where mammoth places them. A read picture's reading block follows the top-level block that holds its first placement, in placement order:
 
@@ -252,7 +259,15 @@ READING
 
 Later placements of the same picture get no block.
 
-**Eligibility.** Not eligible for the text role: each reading block, from the empty line before its first line through the LF after its last line, and each placement `[Picture N]` or `[Picture N: ALT]` (Word writes alt text automatically, so it is not treated as the author's text). Every other body byte is eligible. Spans have only `start_byte`, `end_byte` and `eligible`; they are maximal runs of equal eligibility (adjacent blocks merge, as in PDF's `assemble_body`), contiguous, in order, on UTF-8 boundaries, and they cover the body. `picture_readings` in the header lists each reading block on its own.
+A picture that is unread with `model_abstained` (both readings found nothing readable) writes one code-written line where its reading block would stand, after the block holding its first placement:
+
+```
+**Picture N · not read: the model found no readable content.**
+```
+
+The sentence is code-written, so nothing in it is escaped. `picture_readings` holds no range for it, it is not eligible for the text role (below), and `provenance.not_read` lists its number so that `reverify` places it again from the stored result with no model call. `docx_census.pictures_unread` counts the picture, as for every unread one. A note stored before this amendment holds no such line, and no `not_read` in its provenance: it re-derives exactly as before.
+
+**Eligibility.** Not eligible for the text role: each reading block, the line of a picture both readings found nothing in, from the empty line before its first line through its LF, and each placement `[Picture N]` or `[Picture N: ALT]` (Word writes alt text automatically, so it is not treated as the author's text). Every other body byte is eligible. Spans have only `start_byte`, `end_byte` and `eligible`; they are maximal runs of equal eligibility (adjacent blocks merge, as in PDF's `assemble_body`), contiguous, in order, on UTF-8 boundaries, and they cover the body. `picture_readings` in the header lists each reading block on its own.
 
 A conversion whose body holds no native text beyond placements and white space fails with `visual_unread` if no picture was read, and is unsupported `empty_source` if it has no pictures. A conversion with readings but no eligible text is `done`, and its description is skipped with the existing `no_eligible_text` (`door_steps.py:272`), so no text-model request is made.
 
@@ -299,7 +314,7 @@ The whole note is at most 16 MiB (`markdown_limit`). A PyYAML or mammoth upgrade
 
 ### Re-derivation and description
 
-Conversion saves `provenance`: `epoch`, `note_sha256`, `spans` and `visual_answers` by ordinal. The readings' claims and credits are not saved and not published; the compact-note index carries native evidence only. `reverify` checks the source digest and identity. It then runs the admission and the native layer again with no model. It checks that each saved ordinal is a distinct picture of this layer and that its answer is a non-empty trimmed string without CR. It re-places the answers, escaped as "Pictures" states (*amended 2026-11-24*), and rebuilds the header. The rebuilt note and spans must equal the stored ones byte for byte, including `converter`; otherwise the result is `docx_note_invalid`. It returns the body, the spans, the reading and placement ranges and the source identity. Shared describe then applies SPEC-013's span checks and the `fragments` adapter.
+Conversion saves `provenance` with `epoch`, `note_sha256`, `spans` and `visual_answers` by ordinal. It adds `not_read` only when at least one picture gets the unread marker. The compact-note index carries native evidence only. `reverify` checks the source digest and identity, then runs admission and builds the native layer again with no model. It checks that each saved ordinal is a distinct picture of this layer and that each answer is a non-empty trimmed string without CR. An unread ordinal must be an integer and must have no saved answer. Re-derivation places the answers and unread markers as described in "Pictures" and rebuilds the header. The rebuilt note and spans must equal the stored ones byte for byte, including `converter`. A mismatch returns `docx_note_invalid`. Re-derivation returns the body, the spans, the reading and placement ranges and the source identity. Shared describe then applies SPEC-013's span checks and the `fragments` adapter.
 
 In restricted mode, `MEMORY_OS_ALLOWED_PAGES` lists the picture ordinals allowed to the page model (SPEC-013).
 

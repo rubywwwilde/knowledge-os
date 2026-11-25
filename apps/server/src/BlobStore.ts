@@ -39,7 +39,7 @@
 //
 // It calls Node's file system itself: Effect's FileSystem has no cloning copy.
 import { contentHash, contentId } from "@knowledge-os/lake/File"
-import { Config, Context, Effect, Layer, Option, Path, Predicate, Result, Schema } from "effect"
+import { Config, Context, Effect, Layer, Option, Path, Predicate, Result, Schema, Semaphore } from "effect"
 import { createHash, randomUUID } from "node:crypto"
 import { constants, createReadStream } from "node:fs"
 import * as fs from "node:fs/promises"
@@ -47,7 +47,7 @@ import { constants as system } from "node:os"
 import { pipeline } from "node:stream/promises"
 import * as DataDir from "./DataDir.ts"
 import * as Look from "./Look.ts"
-import { attempt, type Unreadable } from "./Unreadable.ts"
+import { attempt, Unreadable } from "./Unreadable.ts"
 
 export const blobDir = Config.option(Config.String("BLOB_DIR"))
 
@@ -102,10 +102,12 @@ export class BlobStore extends Context.Service<BlobStore, {
   readonly pathOf: (contentId: string) => string | undefined
 }>()("knowledge-os/server/BlobStore") {
   // `library` loads the library that clones. The tests give another, to see what the store does
-  // where a clone fails and where the library can't be loaded.
+  // where a clone fails and where the library can't be loaded. `publish` puts a ready copy under its
+  // digest; the tests give another, to see what the store does when two copies of one digest arrive together.
   static readonly layer = (
     directory: string,
-    library: () => Promise<CloneLibrary> = () => import("@reflink/reflink")
+    library: () => Promise<CloneLibrary> = () => import("@reflink/reflink"),
+    publish: (copy: string, blob: string) => Promise<void> = fs.rename
   ) =>
     Layer.effect(
       BlobStore,
@@ -180,6 +182,21 @@ export class BlobStore extends Context.Service<BlobStore, {
           return hash === undefined ? undefined : path.join(root, hash)
         }
 
+        // One publication at a time: the check and the rename must not interleave, or two arrivals of one
+        // digest would each publish, and the second would take the file a reader has open.
+        const publishing = yield* Semaphore.make(1)
+        // Whether the store already holds these bytes. Only a file that is not there is an absence: a store
+        // that can't be read is never taken for one that lacks the blob.
+        const stored = (blob: string) => attempt(() => fs.lstat(blob)).pipe(
+          Effect.flatMap((entry) => entry.isFile()
+            ? Effect.succeed(true)
+            : new Unreadable({
+              code: entry.isDirectory() ? "EISDIR" : "EINVAL",
+              reason: "The blob path must hold a regular file."
+            })),
+          Effect.catch((error) => error.code === "ENOENT" ? Effect.succeed(false) : Effect.fail(error))
+        )
+
         const put = Effect.fnUntraced(function*(source: string, listed: Look.Look) {
           const copy = path.join(incoming, randomUUID())
           // `recursive`, because a clone of a directory is a directory: one can be put in the
@@ -197,12 +214,20 @@ export class BlobStore extends Context.Service<BlobStore, {
           // taken for the file.
           const now = Look.of(yield* attempt(() => fs.lstat(source, { bigint: true })))
           if (!Look.same(listed, now)) return yield* new Changed({ now })
-          return yield* attempt(async () => {
+          const { blob, hash, size } = yield* attempt(async () => {
             const hash = await sha256(copy)
             const { size } = await fs.stat(copy)
-            await fs.rename(copy, path.join(root, hash))
-            return { contentId: contentId(hash), size }
+            return { blob: path.join(root, hash), hash, size }
           })
+          // The copy and its digest are made outside the permit, where waiting costs nothing. The check and
+          // the rename are one step inside it, and that step is not interrupted, so the permit goes back only
+          // once the file is in place. A blob already there stays as it is: a reader may have it open (the
+          // pipeline reads it while a conversion runs), and the same bytes arriving under another name — an
+          // upload of a watched file's bytes — must not take that file away (SPEC-021).
+          yield* publishing.withPermits(1)(Effect.uninterruptible(Effect.gen(function*() {
+            if (!(yield* stored(blob))) yield* attempt(() => publish(copy, blob))
+          })))
+          return { contentId: contentId(hash), size }
         }, Effect.scoped)
 
         const has = (id: string) => {

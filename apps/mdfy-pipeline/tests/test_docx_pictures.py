@@ -13,10 +13,16 @@ from memory_os.converters.docx import reverify_docx
 ICON = docx_fixtures.flat_png(32)
 
 
-def fake_visual(answers=None, seen=None, refuse_admit=()):
-    """A picture input that reads pictures 1 and 2, refuses 3, and judges the icon and EMF as the spec says."""
+def fake_visual(answers=None, seen=None, refuse_admit=(), abstain=(), scanned=None, scan_refusal=None):
+    """A picture input that reads pictures 1 and 2, refuses 3, and judges the icon and EMF as the spec says.
+
+    The argument abstain gives the pictures whose mixed reading finds no figure in; scanned gives what the one scan
+    reading of such a picture answers, and scan_refusal a reason it fails with instead.
+    """
     answers = answers if answers is not None else {1: "The bar is labelled 4172.", 2: "  A photo.\r\nSecond line.  \r\n"}
     seen = seen if seen is not None else []
+    scanned = scanned if scanned is not None else {}
+    scan_refusal = scan_refusal if scan_refusal is not None else {}
 
     class Session(stub.VisualSession):
         def admit(self, unit, ordinal, mode, *, decoded=False):
@@ -36,6 +42,13 @@ def fake_visual(answers=None, seen=None, refuse_admit=()):
     def read_visual(unit, ordinal, picture, native_text, session, trace, *, mode, language=None):
         seen.append(("read", unit, ordinal, mode, native_text))
         trace(9, "PAGE_EVIDENCE_VALIDATED", picture=ordinal)
+        if mode == "scan":
+            if ordinal in scan_refusal:
+                return stub.VisualRefusal(scan_refusal[ordinal])
+            text = scanned.get(ordinal)
+            return stub.VisualReading(text) if text else stub.VisualRefusal("model_abstained")
+        if ordinal in abstain:
+            return stub.VisualRefusal("model_abstained")
         if ordinal in answers:
             return stub.VisualReading(answers[ordinal])
         return stub.VisualRefusal("model_timeout")
@@ -117,6 +130,53 @@ def test_an_empty_answer_is_an_unread_picture():
     assert result.pictures[0]["reason"] == "model_answer_invalid" and result.pictures[1]["read"]
 
 
+def test_a_picture_the_mixed_reading_finds_no_figure_in_is_transcribed_once_in_scan_mode():
+    visual, seen = fake_visual(answers={1: "The bar is labelled 4172."}, abstain={2},
+                               scanned={2: "ИНЕЙ-46\nВедомость вымышленной станции."})
+    result = read_with(visual)
+    assert result.outcome == "done"
+    assert [(p["picture"], p["read"], p["reason"]) for p in result.pictures] == [
+        (1, True, None), (2, True, None), (3, False, "model_timeout"),
+        (4, False, "picture_decorative"), (5, False, "picture_unsupported")]
+    reads = [item for item in seen if item[0] == "read"]
+    # One request for a picture the mixed reading reads; one more, the scan, only for the one it did not.
+    assert [(item[2], item[3]) for item in reads] == [(1, "mixed"), (2, "mixed"), (2, "scan"), (3, "mixed")]
+    assert [item for item in reads if item[3] == "scan"] == [("read", "picture", 2, "scan", "")]
+    header, body = split(result.markdown)
+    assert yaml.safe_load(header)["docx_census"]["pictures_read"] == 2
+    # The transcription stands where the picture is, in the body's flow.
+    assert ("**Picture 2 · model reading**\n\nИНЕЙ-46\nВедомость вымышленной станции.\n\n"
+            "**End of picture 2**\n") in body
+    assert body.index("Between pictures") < body.index("**Picture 2 · model reading**")
+
+
+def test_both_readings_finding_nothing_leave_the_sentence_at_the_marker():
+    for scanned in ({}, {2: "   \r\n "}):
+        visual, _ = fake_visual(answers={1: "The bar is labelled 4172."}, abstain={2}, scanned=scanned)
+        result = read_with(visual)
+        header, body = split(result.markdown)
+        assert (result.pictures[1]["picture"], result.pictures[1]["read"], result.pictures[1]["reason"]) == (
+            2, False, "model_abstained")
+        assert yaml.safe_load(header)["docx_census"]["pictures_unread"] == 4
+        assert body.count("**Picture 2 · not read: the model found no readable content.**") == 1
+        assert "**Picture 2 · model reading**" not in body
+        assert body.index("Between pictures") < body.index("**Picture 2 · not read")
+
+
+def test_a_scan_that_fails_keeps_its_own_reason_and_no_sentence():
+    visual, _ = fake_visual(answers={1: "The bar is labelled 4172."}, abstain={2}, scan_refusal={2: "model_timeout"})
+    result = read_with(visual)
+    _header, body = split(result.markdown)
+    assert (result.pictures[1]["read"], result.pictures[1]["reason"]) == (False, "model_timeout")
+    assert "not read: the model found no readable content" not in body
+
+
+def test_a_picture_the_mixed_reading_reads_is_asked_once():
+    visual, seen = fake_visual()
+    read_with(visual)
+    assert [item for item in seen if item[0] == "read" and item[3] == "scan"] == []
+
+
 def saved_json(result):
     return json.loads(json.dumps(result.to_json()))
 
@@ -130,11 +190,27 @@ def reverify(name, saved):
 def test_the_native_layer_rederives_the_stored_note_exactly_with_no_model():
     visual, _ = fake_visual()
     result = read_with(visual)
+    assert "not_read" not in result.provenance
     again = reverify("pictures.docx", saved_json(result))
     assert again.outcome == "done" and again.markdown == result.markdown and again.spans == result.spans
+    assert again.provenance == result.provenance
     assert again.reading_ranges == result.reading_ranges
     assert yaml.safe_load(split(again.markdown)[0])["picture_readings"] == [
         [n, s, e] for n, (s, e) in sorted(again.reading_ranges.items())]
+
+
+def test_the_native_layer_rederives_an_unread_picture_marker_and_checks_its_ordinal():
+    visual, _ = fake_visual(answers={1: "The bar is labelled 4172."}, abstain={2})
+    result = read_with(visual)
+    assert result.provenance["not_read"] == [2]
+    saved = saved_json(result)
+    again = reverify("pictures.docx", saved)
+    assert again.outcome == "done" and again.markdown == result.markdown
+    assert again.provenance == result.provenance
+    for invalid in ([True], [2, 2], [1, 2]):
+        saved["provenance"]["not_read"] = invalid
+        refused = reverify("pictures.docx", saved)
+        assert (refused.outcome, refused.reason, refused.check) == ("failed", "docx_note_invalid", "not_read")
 
 
 def test_a_tampered_note_or_provenance_gives_docx_note_invalid_with_its_check():

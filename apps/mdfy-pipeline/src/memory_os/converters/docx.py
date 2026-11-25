@@ -175,12 +175,14 @@ def native_layer(inspected: Inspected, event) -> NativeLayer:
     return NativeLayer(rendered, pictures, warnings, len(result.value))
 
 
-def _read_pictures(layer: NativeLayer, digest: str, event, visual, roles) -> tuple[dict[int, str], dict[int, str]]:
-    """Handle each picture once, in number order. Returns the readings and the unread reasons."""
+def _read_pictures(layer: NativeLayer, digest: str, event, visual, roles) -> tuple[dict[int, str], dict[int, str], set[int]]:
+    """Handle each picture once, in number order. Returns the readings, the unread reasons, and the pictures
+    whose two readings found nothing readable (SPEC-015, "Pictures" step 7)."""
     rendered = layer.rendered
     session = visual.open_visual_session(roles, digest)
     readings: dict[int, str] = {}
     unread: dict[int, str] = {}
+    no_content: set[int] = set()
     inspected_count = 0
     spent = 0.0
     language = None
@@ -226,23 +228,35 @@ def _read_pictures(layer: NativeLayer, digest: str, event, visual, roles) -> tup
             computed = True
         reading = visual.read_visual("picture", number, normalized, native_text_for(rendered.blocks, index),
                                      session, event, mode="mixed", language=language)
+        # A picture the mixed reading finds no figure in may still be a scan of a page with text: one
+        # transcription of the same picture, in the document's language, inside the same session and its
+        # budget, and with no native text beside it. Only that refusal earns the second request (SPEC-015).
+        scanned = isinstance(reading, visual.VisualRefusal) and reading.reason == "model_abstained"
+        if scanned:
+            reading = visual.read_visual("picture", number, normalized, "", session, event, mode="scan",
+                                         language=language)
         if isinstance(reading, visual.VisualRefusal):
             refuse(reading.reason)
+            if scanned and reading.reason == "model_abstained":
+                no_content.add(number)
             continue
         answer = reading.text.replace("\r\n", "\n").replace("\r", "\n").strip() if isinstance(reading.text, str) else ""
         if not answer:
-            refuse("model_answer_invalid")
+            # An answer with nothing in it is a refusal in the same words; after the scan it is the last word.
+            refuse("model_abstained" if scanned else "model_answer_invalid")
+            if scanned:
+                no_content.add(number)
             continue
         readings[number] = answer
     session.summarize(event)
-    return readings, unread
+    return readings, unread, no_content
 
 
 def _finish(inspected: Inspected, layer: NativeLayer, readings: dict[int, str], sha256: str, size: int,
-            event) -> tuple[str, "object", dict]:
+            event, no_content: set[int] | frozenset[int] = frozenset()) -> tuple[str, "object", dict]:
     """Place the readings, count what the body leaves out, write the note."""
     rendered = layer.rendered
-    assembled = assemble(rendered.blocks, readings)
+    assembled = assemble(rendered.blocks, readings, no_content)
     native = any(text.strip("\t\n\r ") for block in rendered.blocks for text, eligible, _ in block.pieces if eligible)
     census = dict(inspected.census)
     census["pictures"] = len(rendered.order)
@@ -276,9 +290,13 @@ def _picture_report(layer: NativeLayer, readings, unread, assembled) -> list[dic
     return report
 
 
-def _provenance(markdown: str, spans: list[dict], readings: dict[int, str]) -> dict:
-    return {"epoch": 0, "note_sha256": hashlib.sha256(markdown.encode("utf-8")).hexdigest(),
-            "spans": spans, "visual_answers": {str(n): t for n, t in sorted(readings.items())}}
+def _provenance(markdown: str, spans: list[dict], readings: dict[int, str],
+                no_content: set[int] | frozenset[int] = frozenset()) -> dict:
+    provenance = {"epoch": 0, "note_sha256": hashlib.sha256(markdown.encode("utf-8")).hexdigest(),
+                  "spans": spans, "visual_answers": {str(n): t for n, t in sorted(readings.items())}}
+    if no_content:
+        provenance["not_read"] = sorted(no_content)
+    return provenance
 
 
 def _event_factory(function: str, operation_id: str, state: dict):
@@ -380,12 +398,12 @@ def read_host_docx(path, expected_sha256: str, *, visual=visual_input, roles=Non
     """Convert the exact host version to a DOCX note. No model is called without a page role."""
     def work(content, sha256, event):
         inspected, layer = _admit_and_render(content, event)
-        readings, unread = _read_pictures(layer, sha256, event, visual, roles)
-        markdown, assembled, census = _finish(inspected, layer, readings, sha256, len(content), event)
+        readings, unread, no_content = _read_pictures(layer, sha256, event, visual, roles)
+        markdown, assembled, census = _finish(inspected, layer, readings, sha256, len(content), event, no_content)
         return DocxResult(
             "", sha256, "done", markdown=markdown, counts=census,
             pictures=_picture_report(layer, readings, unread, assembled), spans=assembled.spans,
-            provenance=_provenance(markdown, assembled.spans, readings),
+            provenance=_provenance(markdown, assembled.spans, readings, no_content),
             reading_ranges={n: list(r) for n, r in assembled.readings.items()})
 
     return _run("read_host_docx", path, expected_sha256, work, visual=visual, roles=roles)
@@ -410,8 +428,15 @@ def reverify_docx(path, expected_sha256: str, saved: dict, *, visual=visual_inpu
             if (not isinstance(text, str) or not text or text != text.strip() or "\r" in text):
                 raise invalid("answer")
             answers[int(key)] = text
+        not_read = provenance.get("not_read", [])
+        if (not isinstance(not_read, list)
+                or any(type(number) is not int or not 1 <= number <= len(layer.rendered.order) for number in not_read)):
+            raise invalid("not_read")
+        no_content = set(not_read)
+        if len(no_content) != len(not_read) or no_content.intersection(answers):
+            raise invalid("not_read")
         event(9, "READINGS_REPLACED", readings=len(answers))
-        markdown, assembled, census = _finish(inspected, layer, answers, sha256, len(content), event)
+        markdown, assembled, census = _finish(inspected, layer, answers, sha256, len(content), event, no_content)
         try:
             stored_header = yaml.safe_load(stored.split("\n---\n\n", 1)[0][4:]) if stored.startswith("---\n") else None
         except yaml.YAMLError:
@@ -430,7 +455,7 @@ def reverify_docx(path, expected_sha256: str, saved: dict, *, visual=visual_inpu
         return DocxResult(
             "", sha256, "done", markdown=markdown, counts=census,
             pictures=_picture_report(layer, answers, {}, assembled), spans=assembled.spans,
-            provenance=_provenance(markdown, assembled.spans, answers),
+            provenance=_provenance(markdown, assembled.spans, answers, no_content),
             reading_ranges={n: list(r) for n, r in assembled.readings.items()})
 
     return _run("reverify_docx", path, expected_sha256, work, visual=visual, roles=roles)

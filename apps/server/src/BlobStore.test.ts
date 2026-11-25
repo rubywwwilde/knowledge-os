@@ -5,11 +5,11 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { contentId } from "@knowledge-os/lake/File"
-import { Effect, FileSystem, Layer, Logger, Result, type Scope } from "effect"
+import { Effect, Fiber, FileSystem, Layer, Logger, Result, type Scope } from "effect"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { lstat } from "node:fs/promises"
+import { lstat, rename } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
@@ -20,14 +20,15 @@ type Needs = BlobStore | FileSystem.FileSystem | Scope.Scope
 
 // A test with an empty blob store and an empty folder for the files it stores. `library` is what
 // the store clones with: left out, it is the server's.
-const withStoreOn = (test: ReturnType<typeof it.live.skipIf>, library?: () => Promise<CloneLibrary>) =>
+const withStoreOn = (test: ReturnType<typeof it.live.skipIf>, library?: () => Promise<CloneLibrary>,
+  publish?: (copy: string, blob: string) => Promise<void>) =>
 <E>(name: string, body: (folder: string) => Effect.Effect<void, E, Needs>) =>
   test(name, () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const folder = yield* fs.makeTempDirectoryScoped()
       const store = yield* fs.makeTempDirectoryScoped()
-      yield* body(folder).pipe(Effect.provide(BlobStore.layer(store, library)))
+      yield* body(folder).pipe(Effect.provide(BlobStore.layer(store, library, publish)))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
 const withStore = withStoreOn(it.live)
@@ -87,6 +88,29 @@ const logged = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
 const look = (path: string) => Effect.promise(async () => Look.of(await lstat(path, { bigint: true })))
 
 const sha256 = (text: string) => contentId(createHash("sha256").update(text).digest("hex"))
+
+// A promise the test settles by hand.
+const deferred = <A = void>() => {
+  let resolve!: (value: A) => void
+  const promise = new Promise<A>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+// A publication the test holds in its hand: it says when it began, and renames when the test lets it. What it
+// published is recorded with the blob's identity, so the test can tell one publication from two.
+const heldPublication = () => {
+  const entered = deferred()
+  const gate = deferred()
+  const published: Array<{ readonly ino: bigint; readonly mtimeNs: bigint }> = []
+  const publish = async (copy: string, blob: string) => {
+    entered.resolve()
+    await gate.promise
+    await rename(copy, blob)
+    const stored = await lstat(blob, { bigint: true })
+    published.push({ ino: stored.ino, mtimeNs: stored.mtimeNs })
+  }
+  return { publish, entered: entered.promise, open: gate.resolve, published }
+}
 
 // What the store holds: its blobs, and the copies on their way in.
 const held = Effect.gen(function*() {
@@ -197,6 +221,71 @@ describe("The blob store, taking a file in", () => {
       yield* fs.remove(`${folder}/draft.md`)
       assert.strictEqual(yield* fs.readFileString(blobs.pathOf(stored.contentId) ?? ""), "first words")
     }))
+
+  withStore("keeps the blob that is already there when the same bytes arrive again", (folder) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      yield* fs.writeFileString(`${folder}/watched.docx`, "same bytes")
+      const first = yield* blobs.put(`${folder}/watched.docx`, yield* look(`${folder}/watched.docx`))
+      const blob = blobs.pathOf(first.contentId) ?? ""
+      const before = yield* Effect.promise(() => lstat(blob, { bigint: true }))
+      // The same bytes under another name while a reader may have the file open: an upload of a
+      // watched file's bytes, as the pipeline reads them. The blob the reader opened stays.
+      yield* fs.writeFileString(`${folder}/uploaded.docx`, "same bytes")
+      const second = yield* blobs.put(`${folder}/uploaded.docx`, yield* look(`${folder}/uploaded.docx`))
+      const after = yield* Effect.promise(() => lstat(blob, { bigint: true }))
+      assert.strictEqual(second.contentId, first.contentId)
+      assert.strictEqual(after.ino, before.ino)
+      assert.strictEqual(after.mtimeNs, before.mtimeNs)
+      assert.strictEqual(yield* fs.readFileString(blob), "same bytes")
+      assert.deepStrictEqual((yield* held).incoming, [])
+    }))
+
+  withStore("reports a directory in the place of a blob as unreadable", (folder) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      const file = `${folder}/watched.docx`
+      const destination = blobs.pathOf(sha256("same bytes")) ?? ""
+      yield* fs.writeFileString(file, "same bytes")
+      yield* fs.makeDirectory(destination)
+      const error = yield* Effect.flip(blobs.put(file, yield* look(file)))
+      assert.strictEqual(error._tag, "Unreadable")
+      assert.strictEqual(error._tag === "Unreadable" && error.code, "EISDIR")
+      assert.isTrue((yield* Effect.promise(() => lstat(destination))).isDirectory())
+      assert.deepStrictEqual((yield* held).incoming, [])
+    }))
+
+  const publication = heldPublication()
+  withStoreOn(it.live, undefined, publication.publish)(
+    "publishes once when two copies of one new digest arrive together",
+    (folder) =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const blobs = yield* BlobStore
+        yield* fs.writeFileString(`${folder}/one.txt`, "the same bytes")
+        yield* fs.writeFileString(`${folder}/two.txt`, "the same bytes")
+        const both = Effect.all([
+          blobs.put(`${folder}/one.txt`, yield* look(`${folder}/one.txt`)),
+          blobs.put(`${folder}/two.txt`, yield* look(`${folder}/two.txt`))
+        ], { concurrency: 2 })
+        const running = yield* Effect.forkScoped(both)
+        yield* Effect.promise(() => publication.entered)
+        // The first copy is held before its rename, so the second reaches its own check while the blob is
+        // still absent: one publication at a time, and one rename.
+        yield* Effect.sleep("150 millis")
+        publication.open()
+        const [first, second] = yield* Fiber.join(running)
+        assert.deepStrictEqual(first, second)
+        assert.strictEqual(publication.published.length, 1)
+        const blob = blobs.pathOf(first.contentId) ?? ""
+        const stored = yield* Effect.promise(() => lstat(blob, { bigint: true }))
+        // The one publication is the file that stays: a second would have given it another inode.
+        assert.strictEqual(stored.ino, publication.published[0]!.ino)
+        assert.strictEqual(stored.mtimeNs, publication.published[0]!.mtimeNs)
+        assert.deepStrictEqual((yield* held).incoming, [])
+      }))
 
   withStoreOn(it.live, otherVolume)(
     "makes a full copy where the file can't be cloned, and says so once",

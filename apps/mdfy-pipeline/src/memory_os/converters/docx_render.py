@@ -696,8 +696,10 @@ class Assembled:
     placements: list[tuple[int, int, int]]
 
 
-def assemble(blocks: list[Block], readings: dict[int, str]) -> Assembled:
-    """Join blocks and place each reading after the block holding its first placement."""
+def assemble(blocks: list[Block], readings: dict[int, str],
+             no_content: set[int] | frozenset[int] = frozenset()) -> Assembled:
+    """Join blocks and place each reading after the block holding its first placement; a picture whose two
+    readings found nothing readable says so there instead (SPEC-015)."""
     pieces: list[Piece] = []
     after_reading = False
     for index, block in enumerate(blocks):
@@ -705,10 +707,14 @@ def assemble(blocks: list[Block], readings: dict[int, str]) -> Assembled:
             pieces.append(("\n" if after_reading else "\n\n", True, None))
         pieces.extend(block.pieces)
         after_reading = False
-        placed = [number for number in block.pictures if number in readings]
+        placed = [number for number in block.pictures if number in readings or number in no_content]
         if placed:
             pieces.append(("\n", True, None))
             for number in placed:
+                if number not in readings:
+                    pieces.append((f"\n**Picture {number} · not read: the model found no readable content.**\n",
+                                   False, None))
+                    continue
                 text = (f"\n**Picture {number} · model reading**\n\n{escape_block(readings[number])}\n\n"
                         f"**End of picture {number}**\n")
                 pieces.append((text, False, ("reading", number)))
