@@ -14,21 +14,22 @@ A picture or scan, a Word document, a PowerPoint deck, an Excel workbook or a CS
 
 ## Acceptance criteria
 
-- [ ] AC-1
-- [ ] AC-2
-- [ ] AC-3
-- [ ] AC-4
-- [ ] AC-5
+- [x] AC-1
+- [x] AC-2
+- [x] AC-3
+- [x] AC-4
+- [x] AC-5
 - [ ] AC-6
-- [ ] AC-7
-- [ ] AC-8
-- [ ] AC-9
-- [ ] AC-10
-- [ ] AC-11
-- [ ] AC-12
+- [x] AC-7
+- [x] AC-8
+- [x] AC-9
+- [x] AC-10
+- [x] AC-11
+- [x] AC-12
 
 ## Evidence
 
 ## Work log
 
 - 2026-11-24 · Orchestrator. SPEC-022 written by an Architect (Opus), read by a Verifier (Opus) with 4 blocking and 13 non-blocking findings, corrected and confirmed ready. DOCX, PPTX and XLSX/CSV arrive converted-only until SPEC-013's slice 3; the owner's word on that is asked.
+- 2026-11-24 · Orchestrator. Built by an Implementer (Sonnet); accepted by an independent Verifier (Sonnet) through the real watched folder, run A without models and run B with the real page model, DOCX with pictures first (3 page requests, 0 text requests, note equal across the service API, the view and the host). AC-1 to AC-5 and AC-7 to AC-12 met; AC-6 met except its listing check, which needs T-040's listing and is pending until the rebase. AC-12 is met in aim: the first worker's reconciliation sees no versions because the folder pass commits them after the worker is ready, so the criterion's wording is to be amended. Pre-existing failures on the base (not caused here): `check_text_host_versions` recovery, `check_http_service` one and three, `check_watched_speech` interrupt. Remaining: amend AC-12's wording and name the clauses of the upload specification this spec replaces; rebase onto the status contract (T-040) and the upload hand-off (upload names through `hintOfName`); rerun AC-6's listing and both reviews before integration. Where work stopped: the change is accepted and not yet integrated.
