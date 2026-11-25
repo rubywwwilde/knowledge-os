@@ -4,18 +4,18 @@ The same renderer that writes a worksheet writes the one table of a CSV (`sheet_
 a file name; the decoding order, the delimiter rule and the record rules are the specification's.
 """
 
-import os
 import re
 from collections import Counter
 from datetime import datetime
 from decimal import Decimal
 from typing import NamedTuple
 
+from .text_decoding import ALIAS, NOT_TEXT, DecodeRefusal, SettingInvalid, decode_text, weighing_facts
 from .sheet_render import MAX_TEXT, Accumulator, Cell, Ctx, Placement, build_body, header_yaml
 
 READER = "csv-rfc4180/1"
 MEDIA_TYPE = "text/csv"
-SETTING = "MEMORY_OS_CSV_LEGACY_ENCODING"
+SETTING = ALIAS  # the CSV name of the one setting stays an alias (SPEC-023)
 MAX_FIELD = 1_048_576
 MAX_COLUMNS = 16_384
 MAX_FIELDS = 5_000_000
@@ -51,53 +51,32 @@ class Decoded(NamedTuple):
     text: str
     encoding: str
     controls: int
+    basis: str = "valid_utf8"
 
 
-def legacy_setting(environ=None) -> str:
-    """`windows-1251` when unset or so set, `none` when off; anything else fails the conversion."""
-    value = (os.environ if environ is None else environ).get(SETTING)
-    if value is None or value == "windows-1251":
-        return "windows-1251"
-    if value == "none":
-        return "none"
-    raise CsvError("csv_setting_invalid")
+def decode(data: bytes, event=None) -> Decoded:
+    """Admission rows 1 to 7: empty, binary, the shared decoding of `text_decoding`, controls.
 
-
-def decode(data: bytes, setting: str) -> Decoded:
-    """Admission rows 1 to 7: empty, binary, byte-order marks, NUL, UTF-8, the legacy fallback, controls."""
+    The byte-order marks, the NUL rule, strict UTF-8 and the fallback to a Windows encoding are SPEC-023's table;
+    this function only gives each refusal its CSV reason. `event` reports the weighing of the two Windows readings."""
     if not data:
         raise CsvError("empty_source")
     bare = data[3:] if data.startswith(b"\xef\xbb\xbf") else data
     if bare.startswith(BINARY):
         raise CsvError("csv_not_text")
-    if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
-        raise CsvError("csv_encoding_unsupported")  # UTF-32 is refused, not read as UTF-16
-    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        encoding = "utf-16-le" if data.startswith(b"\xff\xfe") else "utf-16-be"
-        try:
-            text = data[2:].decode(encoding)
-        except UnicodeDecodeError:
-            raise CsvError("csv_encoding_unsupported") from None
-    elif b"\x00" in data:
-        raise CsvError("csv_not_text")
-    elif data.startswith(b"\xef\xbb\xbf"):
-        encoding = "utf-8-bom"
-        try:
-            text = data[3:].decode("utf-8")
-        except UnicodeDecodeError:
-            raise CsvError("csv_encoding_unsupported") from None
-    else:
-        try:
-            text, encoding = data.decode("utf-8"), "utf-8"
-        except UnicodeDecodeError:
-            if setting != "windows-1251":
-                raise CsvError("csv_encoding_unsupported") from None
-            try:
-                text, encoding = data.decode("cp1251"), "windows-1251"
-            except UnicodeDecodeError:
-                raise CsvError("csv_encoding_unsupported") from None
-    text, removed = _CONTROL.subn("", text)
-    return Decoded(text, encoding, removed)
+    try:
+        decoded = decode_text(data)
+    except DecodeRefusal as error:
+        if event is not None and error.weighed is not None:
+            event(9, "ENCODING_WEIGHED", **weighing_facts(error.weighed))
+        raise CsvError("csv_not_text" if error.args[0] == NOT_TEXT else "csv_encoding_unsupported",
+                       check=error.check) from None
+    except SettingInvalid:
+        raise CsvError("csv_setting_invalid") from None
+    if event is not None and decoded.weighed is not None:
+        event(9, "ENCODING_WEIGHED", **weighing_facts(decoded.weighed, decoded))
+    text, removed = _CONTROL.subn("", decoded.text)
+    return Decoded(text, decoded.encoding, removed, decoded.basis)
 
 
 class Dialect(NamedTuple):
@@ -262,10 +241,9 @@ class CsvNative(NamedTuple):
 
 def read_native(data: bytes, event) -> CsvNative:
     ctx = Ctx("csv", COUNTERS)
-    setting = legacy_setting()
-    decoded = decode(data, setting)
+    decoded = decode(data, event)
     event(9, "CSV_DECODED", encoding=decoded.encoding, bytes=len(data), characters=len(decoded.text),
-          controls_removed=decoded.controls)
+          controls_removed=decoded.controls, basis=decoded.basis)
     ctx.counts["controls_removed"] = decoded.controls
     text = decoded.text
     dialect = choose_dialect(text)

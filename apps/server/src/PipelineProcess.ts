@@ -77,23 +77,27 @@ const counters = new Set([
   "pictures_read", "pictures_remote", "pictures_unread", "placements", "quote_irregular", "ragged_rows",
   "reading_ranges", "readings", "records_sampled", "relations", "reused", "score", "sep_line", "sheet", "sheets",
   "slide", "slides", "smartart", "steps", "streamed_parts", "strings", "tables", "text_boxes", "titled",
-  "tracked_deletions", "tracked_insertions", "uncompressed_bytes", "units", "values", "warnings", "xml_bytes"
+  "tracked_deletions", "tracked_insertions", "uncompressed_bytes", "units", "values", "warnings", "xml_bytes",
+  // The weighing of two older text encodings (SPEC-023); a reading that does not decode has `-`.
+  "words_1251", "odd_1251", "words_1252", "odd_1252"
 ])
 const codes = new Set(["address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient",
   // The codes of the five formats (SPEC-022).
   "decision", "delimiter", "description", "fallback", "form", "format", "limit_kind", "main_type", "memory_guard",
-  "transcription", "type"
+  "transcription", "type",
+  // The text encodings' basis and the veto on the Windows-1251 reading (SPEC-023).
+  "basis", "veto_1251"
 ])
 const flags = new Set(["final", "more", "recovering", "page_configured", "text_configured", "describe_due", "text_hint", "promoted", "recovered", "voiced", "key_sent", "released"])
 // Keys of the five formats whose values have a form of their own (SPEC-022): each is matched in full.
 const keyForms: Readonly<Record<string, RegExp>> = {
   declared_matches: /^(?:0|1|none)$/,
-  encoding: /^(?:utf-8|utf-8-bom|utf-16-le|utf-16-be|windows-1251)$/,
+  encoding: /^(?:utf-8|utf-8-bom|utf-16-le|utf-16-be|windows-1251|windows-1252)$/,
   media_type: /^(?:[a-z0-9][a-z0-9.+-]{0,60}\/[a-z0-9][a-z0-9.+-]{0,60}|other)$/,
   pixel_mode: /^[A-Za-z0-9;]{1,8}$/,
   state: /^(?:visible|hidden|veryHidden|other)$/
 }
-const nullableCounters = new Set(["duration_ms", "previous_epoch"])
+const nullableCounters = new Set(["duration_ms", "previous_epoch", "words_1251", "odd_1251", "words_1252", "odd_1252"])
 const versions = new Set(["binding", "ffprobe_version", "ffmpeg_version"])
 const mediaFacts: Readonly<Record<string, ReadonlySet<string>>> = {
   container: new Set(["ogg", "wav", "mp3", "mov", "aac", "flac", "matroska"]),

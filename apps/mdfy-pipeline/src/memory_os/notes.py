@@ -6,10 +6,12 @@ import yaml
 MAX_MARKDOWN_BYTES = 16 * 1024 * 1024
 
 
-def render_note(body: str, sha256: str, size_bytes: int, reader: str, *, kind: str = "pdf") -> str:
+def render_note(body: str, sha256: str, size_bytes: int, reader: str, *, kind: str = "pdf",
+                extra: dict | None = None) -> str:
+    """`extra` holds optional header keys written after `converter` (a text source's encoding, SPEC-023)."""
     header = yaml.safe_dump(
         {"kind": kind, "media_type": "text/plain" if kind == "text" else "application/pdf", "sha256": sha256,
-         "size_bytes": size_bytes, "converter": reader},
+         "size_bytes": size_bytes, "converter": reader, **(extra or {})},
         sort_keys=False,
     )
     if kind == "pdf":

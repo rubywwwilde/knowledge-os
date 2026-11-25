@@ -109,8 +109,10 @@ def local_boundaries(work):
     ]
     refusals = [
         (b"\xef\xbb\xbf \t\r\n", "empty_source", "unsupported"),
-        (b"Bad \xff", "invalid_text_encoding", "failed"),
-        ("Unicode".encode("utf-16"), "invalid_text_encoding", "failed"),
+        ("Unicode".encode("utf-32"), "invalid_text_encoding", "failed"),
+        (b"\xff\xfe" + "Unicode".encode("utf-16-le") + b"x", "invalid_text_encoding", "failed"),
+        (b"\xc0" * 30 + b"\x98", "invalid_text_encoding", "failed"),
+        ("Unicode".encode("utf-16-le"), "unsupported_format", "unsupported"),
         *((raw, "unsupported_format", "unsupported") for raw in
           (b"A\x00B", "A\u0085B".encode(), b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff",
            b"GIF87a", b"GIF89a", b"PK\x03\x04", b"\x1f\x8b", b"\x7fELF",
@@ -151,6 +153,35 @@ def local_boundaries(work):
             http.check_reason(final(server, digest), reason, state)
         assert_empty(requests)
     print("AC-3 normalized bytes, zero visual dispatch, typed refusals and inclusive byte limits", flush=True)
+
+
+def encodings(work):
+    """AC-1, AC-2, AC-3, AC-4, AC-5 and AC-13 of SPEC-023 through the service: older encodings, readable and refused."""
+    from text_encoding_fixtures import small
+
+    work.mkdir()
+    items = small()
+    with service(work, "plain", model_env()) as server:
+        for item in (i for i in items if i.encoding):
+            path, digest = source(work, item.name, item.data)
+            submit(server, path, digest)
+            done = final(server, digest)
+            assert done["kind"] == "text" and done["stages"]["convert"]["state"] == "done", item.name
+            assert done["stages"]["describe"]["reason"] == "model_not_configured"
+            fields, body = split(done["note"])
+            assert body.encode() == item.twin.replace(b"\r\n", b"\n"), item.name
+            assert (fields["source_encoding"], fields["source_encoding_basis"]) == (item.encoding, item.basis)
+            assert fields["converter"] == "utf8" and fields["sha256"] == digest and fields["size_bytes"] == len(item.data)
+    refused = [i for i in items if not i.encoding]
+    with provider([]) as (port, requests), service(work, "refused", model_env(port, ("text",))) as server:
+        for item in refused:
+            path, digest = source(work, "refused-" + item.name, item.data)
+            submit(server, path, digest)
+            http.check_reason(final(server, digest), item.reason,
+                              "unsupported" if item.reason == "unsupported_format" else "failed")
+        assert_empty(requests)
+    print(f"AC-1..5, AC-13 {len(items) - len(refused)} readable and {len(refused)} refused files through the service, "
+          "no model request", flush=True)
 
 
 def rows(request):
@@ -608,7 +639,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path)
     parser.add_argument("--live-exports", type=Path)
-    parser.add_argument("--only", choices=("http", "local", "watch", "failure", "restricted"))
+    parser.add_argument("--only", choices=("http", "local", "watch", "failure", "restricted", "encodings"))
     args = parser.parse_args()
     if args.live_exports:
         live_artifacts(args.work.resolve(), args.live_exports.resolve())
@@ -617,7 +648,7 @@ def main():
     work = args.work.resolve()
     work.mkdir()
     for label, run in (("http", http_contract), ("local", local_boundaries), ("watch", controlled_watch),
-                       ("failure", failures), ("restricted", restricted)):
+                       ("failure", failures), ("restricted", restricted), ("encodings", encodings)):
         if args.only in (label, None):
             run(work / label)
 

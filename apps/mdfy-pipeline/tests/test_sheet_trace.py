@@ -58,6 +58,9 @@ def csv_runs(tmp_path):
     for payload in (b"", b'a;b\n"open', fixtures.main_workbook(), "Қала;Сан\n".encode("utf-16-le")):
         runs.append(convert(tmp_path, payload, "csv"))
     runs.append(convert(tmp_path, data, "csv", digest="1" * 64))
+    # The two readings differ: one file is read and one is refused, each with its weighing (SPEC-023).
+    runs.append(convert(tmp_path, "город;страна\nМосква;Россия\n".encode("cp1251"), "csv"))
+    runs.append(convert(tmp_path, b"a;b\n\x98;1\n", "csv"))
     return runs
 
 
