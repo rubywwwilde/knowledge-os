@@ -28,7 +28,7 @@ Stage A, native criteria, now, as new files only:
 - [ ] AC-13 (added 2026-11-24 by the pre-integration review)
 - [ ] AC-14 (added 2026-11-24 by the pre-integration review)
 - [ ] AC-15 (added 2026-11-24 by the pre-integration review)
-- [ ] AC-16 (added 2026-11-24: pictures read in the deck's language)
+- [x] AC-16 (added 2026-11-24: pictures read in the deck's language)
 
 Stage A, picture criteria, once the images core of T-017 is beside the PPTX code:
 
@@ -186,3 +186,4 @@ Re-check after D-3 and the escaper rewrite, 2026-11-23, Verifier (Opus), on the 
 - 2026-11-23 · Orchestrator. On the owner's word ("Yes, commit"), the chart-naming fix is closed; its code is not part of this repository yet.
 - 2026-11-24 · Orchestrator. Review before integration found blocking defects (chart values adding structure, empty chart series, SmartArt depth, quadratic chart categories and anchor prefix, unescaped picture readings). SPEC-016 amended (AC-12 to AC-15), read and ready; fixes built, every hostile deck under 0.4 s and 156 MiB, and the route moved onto the shared picture layer's new interface (full suite green; real-model run and reverify pass). Remaining: acceptance, both reviews again, the direct connection (converted-only, Q-037), target 2026-11-28. Not yet in this repository.
 - 2026-11-24 · Orchestrator. End of session: the direct connection to the watched folder is built and accepted; pictures in documents are read in the document's language (accepted); the PPTX and XLSX/CSV review fixes and the older-encodings reader are built and wait for acceptance. Not yet integrated here; it lands after the upload hand-off, rebased, with both reviews. Next step: those acceptances, then the rebase.
+- 2026-11-24 · Orchestrator. AC-16: Verifier (Sonnet) accepted the document-language rule for pictures on the real page model: Russian documents with a wordless figure give `language=ru` and Russian readings, English `en` with no Cyrillic, Kazakh-in-Cyrillic `kk`; computed once per conversion; requests with no hint and no setting and notes without pictures byte-identical to before; reverify makes no request. Tests 2373 passed.

@@ -8,6 +8,7 @@ checks and prints one `name sha256` line for each.
 """
 
 import hashlib
+import re
 import struct
 import sys
 import warnings
@@ -1013,6 +1014,91 @@ HOSTILE = {
 }
 
 
+# -- the language decks (SPEC-016 AC-16) ---------------------------------------------------------------------
+
+LANGUAGE_FIGURE_ALT = "A picture containing diagram"
+LANGUAGE_TITLES = ["Склад и поставки за осень", "Новые стеллажи помогли нам", "Схема движения всех грузов",
+                   "Освещение в дальней части", "Таблички с номерами рядов", "Встреча в пятницу утром",
+                   "Цифры за ноябрь готовы", "Приёмка идёт без задержек", "Хранение стало удобнее",
+                   "Отгрузка вышла быстрее", "Сотрудники довольны работой", "Следующий шаг обсудим"]
+LANGUAGE_NOTE = "Заметка докладчика."
+
+
+def _text_deck(sentences, *, figure=0):
+    """Three slides: a title and a text frame from the sentences (the last slide has a title only); `figure` puts
+    wordless figures on slide 1 (1), and a second one with a copy of the first on slide 3 (2)."""
+    import language_fixtures
+    deck = DeckBuilder()
+    deck.standard_layouts()
+    image = f"{REL}/image"
+    if figure:
+        first = language_fixtures.wordless_png()
+        deck.part("ppt/media/image1.png", first)
+    slides = [(sentences[0], sentences[1]), (sentences[2], sentences[3]), (sentences[4], None)]
+    for number, (heading, body) in enumerate(slides, 1):
+        shapes = title(2, heading) + (shape(3, "Body", [paragraph(body)], ph='idx="1"') if body else "")
+        rels = []
+        if figure and number == 1:
+            shapes += picture(4, "rIdImg", alt=LANGUAGE_FIGURE_ALT)
+            rels.append(("rIdImg", image, "../media/image1.png", False))
+        if figure == 2 and number == 3:
+            deck.part("ppt/media/image2.png", language_fixtures.second_wordless_png())
+            deck.part("ppt/media/image3.png", first)   # the first drawing's bytes, stored again in another part
+            shapes += picture(4, "rIdSecond", alt=LANGUAGE_FIGURE_ALT) + picture(5, "rIdCopy")
+            rels += [("rIdSecond", image, "../media/image2.png", False), ("rIdCopy", image, "../media/image3.png", False)]
+        deck.slide(shapes, relationships=rels)
+    return deck.build()
+
+
+def language_decks():
+    """AC-16's six invented decks by name; every stated hint is asserted before a deck is written."""
+    import language_fixtures as L
+    from memory_os.converters import pptx as converter
+    ru = re.split(r"(?<=\.) ", L.RU)
+    en = re.split(r"(?<=\.) ", L.EN)
+    L.assert_hint("1", "\n\n".join(ru), "ru")
+    L.assert_hint("2", "\n\n".join(en), "en")
+    L.assert_hint("3", L.SHORT, None)
+    decks = {"lang-1-russian.pptx": _text_deck(ru, figure=1), "lang-2-english.pptx": _text_deck(en, figure=1),
+             "lang-5-two-pictures.pptx": _text_deck(ru, figure=2), "lang-6-no-picture.pptx": _text_deck(ru)}
+
+    short = DeckBuilder()
+    short.standard_layouts()
+    short.part("ppt/media/image1.png", L.wordless_png())
+    short.slide(shape(3, "Body", [paragraph(L.SHORT)], ph='idx="1"') + picture(4, "rIdImg", alt=LANGUAGE_FIGURE_ALT),
+                relationships=[("rIdImg", f"{REL}/image", "../media/image1.png", False)])
+    decks["lang-3-short.pptx"] = short.build()
+
+    left = DeckBuilder()
+    left.standard_layouts()
+    left.part("ppt/media/image1.png", L.wordless_png())
+    left.part("ppt/charts/chart1.xml", column_chart_xml(), CHART_TYPE)
+    for index, heading in enumerate(LANGUAGE_TITLES):
+        shapes, rels = title(2, heading), []
+        if index == 0:
+            shapes += picture(3, "rIdImg", alt=LANGUAGE_FIGURE_ALT)
+            rels.append(("rIdImg", f"{REL}/image", "../media/image1.png", False))
+        if index == 1:
+            shapes += graphic(10, URI_CHART, f'<c:chart xmlns:c="{NS_C}" r:id="rIdChart"/>')
+            rels.append(("rIdChart", f"{REL}/chart", "../charts/chart1.xml", False))
+        left.slide(shapes, relationships=rels, notes=[paragraph(LANGUAGE_NOTE)])
+    data = left.build()
+    read_as = "\n\n".join(part for heading in LANGUAGE_TITLES for part in (heading, LANGUAGE_NOTE))
+    L.assert_hint("4 as read", read_as, "ru")
+    assert L.letters(read_as) == (460, 0), L.letters(read_as)
+    native, _ = converter.read_native(data)
+    written = "\n\n".join(native.slide_text(slide) for slide in native.slides)
+    assert L.letters(written) == (482, 202), L.letters(written)
+    L.assert_hint("4 as written", written, None)
+    labels = "\n\n".join(heading + "\n**Speaker notes**\n" + LANGUAGE_NOTE for heading in LANGUAGE_TITLES)
+    L.assert_hint("4 labels", labels, None)
+    chart = next(payload for slide in native.slides for kind, payload in slide.items if kind == "text"
+                 and payload.startswith("**Chart"))
+    L.assert_hint("4 chart", read_as + "\n\n" + chart, None)
+    decks["lang-4-left-out.pptx"] = data
+    return decks
+
+
 def write_all(directory):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -1031,6 +1117,9 @@ def write_all(directory):
     for name, build in decks.items():
         data = build()
         (directory / f"{name}.pptx").write_bytes(data)
+        print(name, hashlib.sha256(data).hexdigest(), len(data))
+    for name, data in language_decks().items():
+        (directory / name).write_bytes(data)
         print(name, hashlib.sha256(data).hexdigest(), len(data))
 
 

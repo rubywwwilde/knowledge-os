@@ -17,6 +17,7 @@ from uuid import uuid4
 from .converters import csv_table, xlsx
 from .converters.pptx_package import PptxError
 from .converters.xlsx_package import XlsxError, translate
+from .language import language_hint
 from .model_roles import ModelError, ModelRoles
 from .notes import MAX_MARKDOWN_BYTES
 from .reader import MAX_SOURCE_BYTES, SourceError, _confirm_source, _identity, _regular_file
@@ -289,6 +290,8 @@ def _read_pictures(native, book, roles, digest, visual, event):
     session = None
     stopped = None
     module = visual
+    language = None
+    computed = False   # the conversion's one code, computed when the first picture reaches `reuse` or `read_visual`
 
     def decided(picture, decision, reason=None):
         facts = {"sheet": picture.sheet, "picture": picture.number, "decision": decision}
@@ -340,7 +343,10 @@ def _read_pictures(native, book, roles, digest, visual, event):
         except PptxError:
             refuse(picture, "picture_malformed")
             continue
-        outcome = session.reuse(data, 1, MODE, picture.sheet, event)
+        if not computed:
+            language = language_hint(book.language_text()) or session.roles.visual_language
+            computed = True
+        outcome = session.reuse(data, 1, MODE, picture.sheet, event, language=language)
         if outcome is None:
             normalized = module.normalize_picture(data, picture.declared_type, session=session)
             del data
@@ -354,7 +360,7 @@ def _read_pictures(native, book, roles, digest, visual, event):
             announced.add(picture.number)
             decided(picture, "read")
             outcome = module.read_visual(UNIT, picture.sheet, normalized, picture.native_text, session, event,
-                                         mode=MODE)
+                                         mode=MODE, language=language)
             del normalized
         else:
             announced.add(picture.number)

@@ -6,6 +6,8 @@ It has the same names and shapes. The default stage-A1 behaviour is kept: every 
 
 from dataclasses import dataclass, field
 
+from memory_os.model_roles import ModelRoles
+
 
 @dataclass(frozen=True)
 class PictureRefusal:
@@ -49,7 +51,7 @@ class VisualSession:
     """One conversion's budget. In stage A1 it has no page role, so it admits nothing."""
 
     def __init__(self, roles, digest: str):
-        self.roles = roles
+        self.roles = roles or ModelRoles()
         self.digest = digest
 
     def admit(self, unit: str, ordinal: int, mode: str, *, decoded: bool = False) -> VisualRefusal | None:
@@ -75,5 +77,5 @@ def normalize_picture(data: bytes, declared_media_type: str, *, unit: int = 1, s
 
 
 def read_visual(unit: str, ordinal: int, picture: NormalizedPicture, native_text: str,
-                session: VisualSession, trace, *, mode: str) -> VisualReading | VisualRefusal:
+                session: VisualSession, trace, *, mode: str, language: str | None = None) -> VisualReading | VisualRefusal:
     return VisualRefusal("model_not_configured")

@@ -44,9 +44,15 @@ def _hex_equals(match: re.Match) -> str:
 PICTURE_PREFIX = "docx-picture:"
 ALT_LIMIT = 500
 NATIVE_TEXT_LIMIT = 2000
+HINT_LIMIT = 16000   # PDF's cap on the eligible text it hints from
 
-# A piece is (text, eligible, tag); tag is ("picture", N) for a placement and None otherwise.
+# A piece is (text, eligible, tag); tag is ("picture", N) for a placement, one of LEFT_OUT or READ_AS_SPACE for text
+# the code wrote and the language hint does not read (SPEC-015, "Language of the picture readings"), or None.
 Piece = tuple[str, bool, tuple | None]
+TARGET = ("target",)   # a link's destination
+LABEL = ("label",)     # a note label: `[^N]` or `[^eN]`
+BREAK = ("break",)     # the `<br>` between a cell's paragraphs, read as a space
+LEFT_OUT = (TARGET, LABEL)
 
 
 def _eligible(text: str) -> list[Piece]:
@@ -126,7 +132,7 @@ def join_chunks(chunks: list[list[Piece]], separator: str) -> list[Piece]:
     out: list[Piece] = []
     for number, chunk in enumerate(chunks):
         if number:
-            out.extend(_eligible(separator))
+            out.append((separator, True, BREAK if separator == "<br>" else None))
         out.extend(chunk)
     return out
 
@@ -347,12 +353,12 @@ class Renderer:
             elif kind == "pic":
                 out.append(self._placement(token[1], token[2]))
             elif kind == "raw":
-                out.extend(_eligible(token[1]))
+                out.append((token[1], True, LABEL))
             elif kind == "link":
                 inner = self._line(token[2], escape_inline)
                 out.extend(_eligible("["))
                 out.extend(inner)
-                out.extend(_eligible(f"]({token[1]})"))
+                out.extend([("](", True, None), (token[1], True, TARGET), (")", True, None)])
         return out
 
     def inline(self, nodes: list, mode: str = "paragraph") -> list[Piece]:
@@ -587,7 +593,7 @@ class Renderer:
                 chunk, shape = self.inline(content.children), "paragraph"
             if chunk:
                 blocks.append((shape, chunk))
-        parts = _eligible(f"[^{label}]:")
+        parts = [(f"[^{label}]", True, LABEL), (":", True, None)]
         for number, (shape, chunk) in enumerate(blocks):
             if number == 0 and shape == "paragraph":
                 parts += _eligible(" ") + indent(chunk, "", "    ")
@@ -656,6 +662,24 @@ def _span(cell: Node, name: str) -> int:
     return number if number >= 1 else 1
 
 
+def hint_text(blocks: list[Block], limit: int = HINT_LIMIT) -> str:
+    """The text the language hint reads (SPEC-015, "Language of the picture readings"): the eligible text of each
+    top-level block, link targets and note labels left out, each `<br>` of a cell read as a space, the blocks joined
+    by a blank line and the whole cut at `limit` characters."""
+    parts: list[str] = []
+    length = 0
+    for block in blocks:
+        part = "".join(" " if tag == BREAK else text for text, eligible, tag in block.pieces
+                       if eligible and tag not in LEFT_OUT)
+        if not part:
+            continue
+        parts.append(part)
+        length += len(part) + 2
+        if length > limit:
+            break
+    return "\n\n".join(parts)[:limit]
+
+
 def native_text_for(blocks: list[Block], index: int) -> str:
     """Native text beside a picture: its block and the next one, placements removed, cut."""
     parts = [blocks[index].native]
@@ -702,7 +726,7 @@ def assemble(blocks: list[Block], readings: dict[int, str]) -> Assembled:
         end = offset + len(text.encode("utf-8"))
         if tag and tag[0] == "reading":
             reading_ranges[tag[1]] = (offset, end)
-        elif tag:
+        elif tag and tag[0] == "picture":
             placements.append((tag[1], offset, end))
         if spans and spans[-1]["eligible"] == eligible:
             spans[-1]["end_byte"] = end

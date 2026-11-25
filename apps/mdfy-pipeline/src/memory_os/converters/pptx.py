@@ -27,6 +27,7 @@ MAX_CHART_CELLS = 2000
 MAX_START_AT = 32_767
 MAX_SMARTART_DEPTH = 16
 MAX_CHARACTERS = 2_000_000
+LANGUAGE_TEXT_LIMIT = 16_000   # PDF's cap on the eligible text it hints from
 DECORATIVE_PT = 24
 DECORATIVE_AREA = 0.01
 EMU_PER_PT = 12700
@@ -234,6 +235,10 @@ class Picture:
     linked: bool
 
 
+class Generated(str):
+    """A text item that code writes: a chart block or the speaker-notes label. The language hint never reads it."""
+
+
 @dataclass
 class Slide:
     ordinal: int
@@ -254,6 +259,21 @@ class Native:
         parts = [slide.title] if slide.title else []
         parts.extend(payload for kind, payload in slide.items if kind == "text")
         return "\n".join(parts)
+
+    def language_text(self, limit: int = LANGUAGE_TEXT_LIMIT) -> str:
+        """The text the language hint reads (SPEC-016, "Language of the picture readings"): for each slide, hidden
+        ones included, its title, its text items except the code-written ones, and its notes text, joined by a
+        blank line and cut at `limit` characters."""
+        parts: list[str] = []
+        length = 0
+        for slide in self.slides:
+            for text in ([slide.title] if slide.title else []) + [
+                    payload for kind, payload in slide.items if kind == "text" and not isinstance(payload, Generated)]:
+                parts.append(text)
+                length += len(text) + 2
+            if length > limit:
+                break
+        return "\n\n".join(parts)[:limit]
 
 
 @dataclass
@@ -634,7 +654,7 @@ class _SlideWalker:
             return
         shared.chart_number += 1
         self.counts["charts"] += 1
-        self.add("text", outcome.block(shared.chart_number))
+        self.add("text", Generated(outcome.block(shared.chart_number)))
 
     def smartart(self, data):
         ids = data.find(DGM + "relIds")
@@ -1145,7 +1165,7 @@ def _read_slide(shared: _Shared, ordinal: int, part: str) -> Slide:
         text = _notes_text(package.xml(notes.target))
         if text:
             shared.counts["notes"] += 1
-            walker.add("text", "**Speaker notes**")
+            walker.add("text", Generated("**Speaker notes**"))
             walker.add("text", text)
     return slide
 

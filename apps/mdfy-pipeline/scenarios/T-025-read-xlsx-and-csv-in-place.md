@@ -146,3 +146,48 @@ cells as Excel displays them with `.` and U+202F; its 1904 twin gives the same c
 agree. AC-3 and AC-8 re-run within bounds (5,000,000 cells 23.9 s / 233 MiB; 300 sheets 49.5 s, finding R4). AC-4:
 a saved `xlsx-ooxml/1` note gives `xlsx_note_invalid`. AC-11: 1,866 events match the samples.
 
+
+
+### Acceptance of AC-18 (SPEC-019), 2026-11-24, independent Verifier
+
+XLSX. Reading formed from the specification before the diff: one code from the document's own eligible text, never from
+code-written words, link targets, alt text or readings; sent as `hint or visual_language`; computed once per conversion
+and only when a picture reaches the reader; no hint and no setting leaves the request byte-identical.
+
+### Replay
+
+```
+uv run --locked python scenarios/sheet_fixtures.py "$SCRATCH/fx"
+# the fixtures of the criterion: lang-1-russian, lang-2-english, lang-3-short, ...
+# a recording loopback endpoint on PORT keeps each raw request body; it answers 503 (no model) or forwards to the provider
+MEMORY_OS_PAGE_MODEL=stub MEMORY_OS_PAGE_ENDPOINT=http://127.0.0.1:PORT/v1 \
+  uv run --locked python -B scenarios/read_host_sheet.py "$SCRATCH/fx/lang-3-short.xlsx" SHA256 --kind xlsx   # trace: language=none
+MEMORY_OS_PAGE_MODEL=gpt-6.1-terra MEMORY_OS_PAGE_ENDPOINT=<https endpoint of the provider, or the loopback forwarder> \
+  uv run --locked python -B scenarios/read_host_sheet.py "$SCRATCH/fx/lang-1-russian.xlsx" SHA256 --kind xlsx > out.json 2> out.err
+uv run --locked python -B scenarios/read_host_sheet.py "$SCRATCH/fx/lang-1-russian.xlsx" SHA256 --kind xlsx --reverify out.json
+MEMORY_OS_VISUAL_LANGUAGE=kk ...   # fixture 3: language=kk; fixture 1: still ru
+uv run --locked pytest -q
+```
+The same commands ran on a scratch copy of the code before the amendment (the base) for the byte comparisons. The
+provider key came from the environment and was never printed or written.
+
+### Observed
+
+- **Stub endpoint.** Fixture 1 `ru`, 2 `en`, 3 none and `kk` with the setting, fixture 4 (numbers `0 pcs`, booleans, the sheet
+  name, alt text left out) `ru`. `language_hint` once on fixtures 1 to 5, 0 on fixture 6 and with no page role.
+- **Real page model**, fixtures 1 and 2 twice each: fixture 1 readings 333 and 277 Cyrillic, 0 Latin; fixture 2 readings 0
+  Cyrillic, 215 and 221 Latin. Fixture 5 (real): two requests, both `language=ru`, the copy `reused=1`. `--reverify`: same
+  note, spans and provenance, no request.
+- **Own invented workbooks.** Five rows with a Russian text cell, a number, a date serial and a boolean beside it, and the
+  wordless figure: `language=ru`, reading 403 Cyrillic. English: `language=en`, 0 Cyrillic. Kazakh: `language=kk`. A workbook
+  of 240 rows, 40 Russian then English: the text read is 16,000 characters, 0 Latin.
+- **Byte identity.** Fixture 3's request body is identical to the base's; fixture 6 and the other fixtures with no page role
+  equal the base, with no `PAGE_MODEL_*` line.
+- **Observation, not blocking.** `Book.add_language` keeps each row's joined text whole, so one row of very large text cells is
+  held until the cut; the 16,000-character bound is on what is read, not on what is held for that row (found by reading; not
+  measured).
+- `uv run --locked pytest -q`: 2,373 passed, 2 skipped.
+
+### Verdict
+
+AC-18 met. No defect found.

@@ -278,3 +278,47 @@ Defect D-4: the character limit counts escaped text. 1,010,000 native `*` are re
 
 AC-11 rerun: all conditions hold; only the chart cells changed, now trimmed (D-3). AC-1, AC-2 and AC-8: unchanged.
 `uv run --locked pytest`: 613 passed.
+
+
+### Acceptance of AC-16 (SPEC-016), 2026-11-24, independent Verifier
+
+PPTX. Reading formed from the specification before the diff: one code from the document's own eligible text, never from
+code-written words, link targets, alt text or readings; sent as `hint or visual_language`; computed once per conversion
+and only when a picture reaches the reader; no hint and no setting leaves the request byte-identical.
+
+### Replay
+
+```
+uv run --locked python scenarios/pptx_fixtures.py "$SCRATCH/fx"
+# the fixtures of the criterion: lang-1-russian, lang-2-english, lang-3-short, ...
+# a recording loopback endpoint on PORT keeps each raw request body; it answers 503 (no model) or forwards to the provider
+MEMORY_OS_PAGE_MODEL=stub MEMORY_OS_PAGE_ENDPOINT=http://127.0.0.1:PORT/v1 \
+  uv run --locked python -B scenarios/read_host_pptx.py "$SCRATCH/fx/lang-3-short.pptx" SHA256    # trace: language=none
+MEMORY_OS_PAGE_MODEL=gpt-6.1-terra MEMORY_OS_PAGE_ENDPOINT=<https endpoint of the provider, or the loopback forwarder> \
+  uv run --locked python -B scenarios/read_host_pptx.py "$SCRATCH/fx/lang-1-russian.pptx" SHA256  > out.json 2> out.err
+uv run --locked python -B scenarios/read_host_pptx.py "$SCRATCH/fx/lang-1-russian.pptx" SHA256  --reverify out.json
+MEMORY_OS_VISUAL_LANGUAGE=kk ...   # fixture 3: language=kk; fixture 1: still ru
+uv run --locked pytest -q
+```
+The same commands ran on a scratch copy of the code before the amendment (the base) for the byte comparisons. The
+provider key came from the environment and was never printed or written.
+
+### Observed
+
+- **Stub endpoint.** Fixture 1 `ru`, 2 `en`, 3 none and `kk` with the setting (fixture 1 stays `ru`), fixture 4 (labels, chart,
+  alt text left out) `ru`. `language_hint` once on fixtures 1 to 5, 0 on fixture 6 and with no page role.
+- **Real page model**, fixtures 1 and 2 twice each: fixture 1 readings 328 and 302 Cyrillic, 0 Latin; fixture 2 readings 0
+  Cyrillic, 163 and 192 Latin. Fixture 5 (real): requests `picture=1` and `picture=3` (slide ordinals), both `language=ru`,
+  and the copy `reused=1` with no request; the third reading equals the first. `--reverify` of all four runs: same note,
+  spans and provenance, no request.
+- **Own invented decks.** Five slides whose titles are `Q3 N` and whose Russian text is only in the speaker notes, plus a
+  chart whose names are English and categories Kazakh and the wordless figure: `language=ru`, reading 340 Cyrillic. The same
+  in English: `language=en`, 0 Cyrillic. In Kazakh: `language=kk`. A 240-slide deck, 40 Russian then English: the text read is
+  16,000 characters, 0 Latin.
+- **Byte identity.** Fixture 3's request body is identical to the base's; fixture 6 and the AC-1 decks with no page role equal
+  the base (see the DOCX record), with no `PAGE_MODEL_*` line.
+- `uv run --locked pytest -q`: 2,373 passed, 2 skipped.
+
+### Verdict
+
+AC-16 met. No defect found.

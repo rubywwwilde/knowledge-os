@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
+import language_fixtures
 from pptx_fixtures import REL, XML_HEAD, cfb, digits_png, docx_bytes, zip_bytes
 
 NS_M = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -985,6 +986,117 @@ def picture_text_expected(columns=10):
     return "\n".join(lines)[:2000]
 
 
+# -- the language workbooks (SPEC-019 AC-18) -----------------------------------------------------------------
+
+LANGUAGE_RU = [
+    ["Склад", "Поставки шли без задержек", "Отгрузка", "Хранение", "Приёмка", "Мы обсудим это в пятницу"],
+    ["Осень", "Новые стеллажи", "Ряды с номерами", "Свет в зале", "Весы", "Нужна проверка склада"],
+    ["Зима", "Ящики для овощей", "Холодная секция", "Журнал смены", "Ключи", "Сдать в пятницу"],
+    ["Весна", "Сорок новых ящиков", "Дальний угол", "Таблички", "Тележки", "Хватит денег и рук"],
+    ["Лето", "Яблоки из сада", "Тёплая секция", "Список рядов", "Замки", "Ждём ответа от всех"],
+    ["Октябрь", "Груши и сливы", "Боковой проход", "График работы", "Лампы там", "Решим вместе"],
+    ["Ноябрь", "Цифры за месяц", "Главный склад", "Отчёт отдела", "Щиты и", "Покажем на встрече"],
+    ["Декабрь", "Итоги года", "Малый склад", "План на зиму", "Полки", "Обсудим позже всё"],
+]
+LANGUAGE_EN = [
+    ["Warehouse", "Deliveries arrived without delay", "Dispatch", "Storage", "Receiving", "We will discuss it on Friday"],
+    ["Autumn", "The new shelves", "Rows with numbers", "Light in the hall", "Scales", "A check of the rows is needed"],
+    ["Winter", "Boxes for the vegetables", "The cold section", "The shift log", "Keys", "Hand in the log on Friday"],
+    ["Spring", "Forty new boxes", "The far corner", "Signs for the rows", "Carts and ladders", "There is enough money"],
+    ["Summer", "Apples from the garden", "The warm section", "A list of the rows", "Locks and keys",
+     "We wait for the answer"],
+    ["October", "Pears and plums", "The side aisle", "The work schedule", "Lamps and the wires", "We decide together"],
+    ["November", "The figures of the month", "The main warehouse", "The report of the team", "Panels of the hall",
+     "We show it at the meeting"],
+    ["December", "The results of the year", "The small warehouse", "The plan for the winter", "Shelves and boxes",
+     "We talk about it later"],
+]
+LANGUAGE_FIGURE_ALT = "A picture containing diagram"
+PCS_STYLES = (f'{XML_HEAD}<styleSheet xmlns="{NS_M}"><numFmts count="1"><numFmt numFmtId="164" '
+              'formatCode="0 &quot;pcs&quot;"/></numFmts><cellXfs count="2"><xf numFmtId="0"/>'
+              '<xf numFmtId="164"/></cellXfs></styleSheet>')
+
+
+def _language_rows(table, extra=None):
+    """The text cells as shared strings: the rows of XML and the strings. `extra(row_number)` gives more cells."""
+    strings, rows = [], []
+    for number, phrases in enumerate(table, 1):
+        cells = []
+        for column, phrase in enumerate(phrases):
+            cells.append(c(f"{'ABCDEF'[column]}{number}", len(strings), "s"))
+            strings.append(phrase)
+        rows.append(row(number, *cells, *(extra(number) if extra else ())))
+    return rows, strings
+
+
+def _figure_book(rows, strings, *, name="Sheet1", figures=1, styles=None):
+    """One workbook whose first sheet holds `rows` and the wordless figure, over cells and large enough to qualify;
+    `figures` 2 adds a second sheet with a second, different drawing and the first drawing's bytes again."""
+    book = Book()
+    book.defaults["png"] = "image/png"
+    if styles:
+        book.styles(styles)
+    book.strings(strings)
+    first = language_fixtures.wordless_png()
+    book.part("xl/media/image1.png", first)
+    image = f"{REL}/image"
+    book.part("xl/drawings/drawing1.xml", drawing_xml([anchor(pic(2, "rId1", alt=LANGUAGE_FIGURE_ALT), (0, 26), (4, 36))]),
+              DRAWING_CT)
+    book.part("xl/drawings/_rels/drawing1.xml.rels", rels_xml([("rId1", image, "../media/image1.png", False)]))
+    book.sheet(name, sheet_xml(rows, after='<drawing r:id="rIdD"/>'),
+               rels=[("rIdD", f"{REL}/drawing", "../drawings/drawing1.xml", False)])
+    if figures > 1:
+        book.part("xl/media/image2.png", language_fixtures.second_wordless_png())
+        book.part("xl/media/image3.png", first)   # the first drawing's bytes, stored again in another part
+        book.part("xl/drawings/drawing2.xml", drawing_xml([anchor(pic(2, "rId2"), (0, 2), (4, 12)),
+                                                           anchor(pic(3, "rId3"), (0, 14), (4, 24))]), DRAWING_CT)
+        book.part("xl/drawings/_rels/drawing2.xml.rels", rels_xml([("rId2", image, "../media/image2.png", False),
+                                                                   ("rId3", image, "../media/image3.png", False)]))
+        book.sheet("Second", sheet_xml([row(1, c("A1", inline="Second figure"))], after='<drawing r:id="rIdD"/>'),
+                   rels=[("rIdD", f"{REL}/drawing", "../drawings/drawing2.xml", False)])
+    return book.build()
+
+
+def language_workbooks():
+    """AC-18's six invented workbooks by name; every stated hint is asserted before a file is written."""
+    ru_rows, ru_strings = _language_rows(LANGUAGE_RU)
+    en_rows, en_strings = _language_rows(LANGUAGE_EN)
+    ru_text = "\n\n".join(" ".join(r) for r in LANGUAGE_RU)
+    language_fixtures.assert_hint("1", ru_text, "ru")
+    assert language_fixtures.letters(ru_text) == (496, 0), language_fixtures.letters(ru_text)
+    en_text = "\n\n".join(" ".join(r) for r in LANGUAGE_EN)
+    language_fixtures.assert_hint("2", en_text, "en")
+    assert language_fixtures.letters(en_text) == (0, 672), language_fixtures.letters(en_text)
+    words = language_fixtures.SHORT.split(" ")
+    short = [" ".join(words[:5]), " ".join(words[5:10]), " ".join(words[10:15]), " ".join(words[15:])]
+    assert language_fixtures.letters(" ".join(short))[0] == 125
+    language_fixtures.assert_hint("3", "\n\n".join(short), None)
+    short_rows, short_strings = _language_rows([short[:2], short[2:]])
+
+    def left_out(number):
+        cells = [c(f"H{number}", number - 1, s=1)]
+        cells.append(c(f"I{number}", (number - 1) % 2, "b"))
+        return cells
+    numbers = [row(number, c(f"H{number}", number - 1, s=1), c(f"I{number}", (number - 1) % 2, "b"))
+               for number in range(9, 25)]
+    left_rows, left_strings = _language_rows(LANGUAGE_RU, lambda number: left_out(number))
+    left_rows = left_rows + numbers
+    shown = " ".join(f"{number} pcs" for number in range(24)) + " " + " ".join(
+        "TRUE" if number % 2 else "FALSE" for number in range(24)) + " Sheet1"
+    language_fixtures.assert_hint("4 as read", ru_text, "ru")
+    written = ru_text + "\n\n" + shown
+    assert language_fixtures.letters(written) == (496, 185), language_fixtures.letters(written)
+    language_fixtures.assert_hint("4 as shown", written, None)
+    return {
+        "lang-1-russian.xlsx": _figure_book(ru_rows, ru_strings),
+        "lang-2-english.xlsx": _figure_book(en_rows, en_strings),
+        "lang-3-short.xlsx": _figure_book(short_rows, short_strings),
+        "lang-4-left-out.xlsx": _figure_book(left_rows, left_strings, name="Sheet1", styles=PCS_STYLES),
+        "lang-5-two-pictures.xlsx": _figure_book(ru_rows, ru_strings, figures=2),
+        "lang-6-no-picture.xlsx": small_workbook(ru_rows, strings=ru_strings),
+    }
+
+
 def write_all(directory):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -1001,6 +1113,7 @@ def write_all(directory):
     }
     for name, data in csv_variants().items():
         files[f"{name}.csv"] = data
+    files.update(language_workbooks())
     for name, data in files.items():
         (directory / name).write_bytes(data)
         print(name, hashlib.sha256(data).hexdigest(), len(data))
