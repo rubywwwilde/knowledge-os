@@ -27,8 +27,17 @@ export const TabState = Schema.Struct({
 export type TabState = typeof TabState.Type
 
 // Also the defaults LiveStore fills in when it reads a document written before a field was added,
-// so a new field needs its default here.
-export const emptyTab: TabState = { pickers: {}, refusals: {}, newTypes: [], newObjects: [], focus: null, alert: null }
+// so a new field needs its default here. It is frozen, every part of it (tables.test.ts), so
+// nothing can change it: LiveStore writes this very value into each `tabsSet` it applies, in the
+// page and in its worker, and in development stops saving the Lake when the two differ.
+export const emptyTab: TabState = Object.freeze({
+  pickers: Object.freeze({}),
+  refusals: Object.freeze({}),
+  newTypes: Object.freeze([]),
+  newObjects: Object.freeze([]),
+  focus: null,
+  alert: null
+})
 
 export const tabs = State.SQLite.clientDocument({
   name: "tabs",
