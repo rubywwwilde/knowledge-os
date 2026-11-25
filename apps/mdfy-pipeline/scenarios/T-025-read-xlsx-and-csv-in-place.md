@@ -1,0 +1,148 @@
+# Read one host XLSX workbook or CSV file in place, as addressed Markdown tables
+
+Stage A of [SPEC-019](../docs/specs/SPEC-019-read-xlsx-and-csv-into-addressed-sheet-tables.md): the direct reader
+scenario `scenarios/read_host_sheet.py` for both kinds (AC-1 to AC-11). The Verifier fills in "Observed on" after running
+the steps.
+
+1. Write the hand-made fixtures with `uv run --locked python -B scenarios/sheet_fixtures.py NEW_DIRECTORY`. It prints
+   `name sha256 bytes` for each: `main.xlsx`, `pictures.xlsx`, the refusal inputs, `large.csv` and the CSV variants.
+   The expected value of every cell of `main.xlsx` is written by hand in `SHEET1_EXPECTED` of that file.
+2. With `MEMORY_OS_PAGE_MODEL` and `MEMORY_OS_TEXT_MODEL` unset, run the scenario twice, in two processes, on `main.xlsx`
+   and compare `markdown`, `spans` and `sheets` (AC-1, AC-4). Check the note against `SHEET1_EXPECTED` and `MAIN_COUNTS`.
+3. Run the workbooks of independent producers: `tests/test_sheet_producers.py` writes XlsxWriter 3.3.4 and openpyxl
+   3.1.5 files (a locked and a dev dependency) and compares with the values given to the producer (AC-2).
+4. Run the large cases: `uv run --locked python -B scenarios/check_sheet_limits.py NEW_DIRECTORY` builds each heavy input
+   into the directory, runs the reader on it under `/usr/bin/time -l` and prints name, expected and observed reason,
+   seconds and peak MiB (AC-3, AC-8, AC-10). Name scenarios after the directory to run only those.
+5. Picture criteria (AC-5, AC-6): `pictures.xlsx` with `MEMORY_OS_PAGE_MODEL=gpt-6.1-terra` and
+   `MEMORY_OS_PAGE_ENDPOINT=https://api.openai.com/v1` (the key from the launcher's environment), then with the
+   restricted-mode variables, then against a loopback endpoint that refuses and one that never answers.
+6. Save one output and run `--reverify` on it: unchanged, with one reading altered, with the saved result of one
+   fixture against a fixture that differs in one cell, and on the Windows-1251 CSV with
+   `MEMORY_OS_CSV_LEGACY_ENCODING=none` (AC-4).
+7. Run the scenario on each refusal input in the order of AC-7 and AC-10 and on a wrong digest. Require the listed
+   reasons, exit status 1, no Markdown, and one `FAILED` event with `check=` or `limit=` where defined.
+8. Reconstruct one successful and one failed run of each kind from standard error alone and compare with the JSON
+   result (AC-11). `tests/test_sheet_trace.py` compares every event with `tests/fixtures/trace_samples/xlsx.txt` and
+   `csv.txt`.
+9. The pre-merge amendment (AC-14 to AC-17): `sheet_fixtures.review_workbook()` writes `review.xlsx` (expected values
+   in `REVIEW_EXPECTED`, the `General` table in `GENERAL_WHOLE`), `formats_workbook()` writes `formats.xlsx` (expected
+   displays in `formats_expected()`), `review_order_workbooks()` the two `check=order` inputs and `csv_decimal_files()`
+   the CSV files of AC-17; run each through `read_host_sheet.py` with the matching `--kind`. The heavy runs of AC-15
+   and AC-16 are `check_sheet_limits.py` scenarios (`number_formats`, `bulk_formats_1000000`, `merges_16384_columns`,
+   `merges_overlapping_100000`, `merges_disjoint_100000`, `hidden_columns_1000000`, `elements_30000000`,
+   `elements_30000001`, `styles_at_limits`, `styles_over_numfmts`, `styles_over_xfs`, `pictures_over_whole_sheet`);
+   scaled copies of all of them are in `tests/test_sheet_review.py`.
+
+## Run the caller
+
+```sh
+uv run --locked python -B scenarios/read_host_sheet.py "$PATH_TO_FILE" "$EXPECTED_SHA256" --kind xlsx > result.json
+uv run --locked python -B scenarios/read_host_sheet.py "$PATH_TO_FILE" "$EXPECTED_SHA256" --kind xlsx --reverify result.json
+uv run --locked python -B scenarios/read_host_sheet.py "$PATH_TO_CSV" "$EXPECTED_SHA256" --kind csv
+```
+
+Standard output is one JSON object (`operation_id`, `sha256`, `reader`, `outcome`, `reason`, `markdown`, `sheets` for a
+workbook or `table` for a CSV, `spans`, `provenance`, `model`); the timestamped trace goes to standard error. The exit
+status is 1 on any refusal or failure. `--kind` stands for the host's hint; the module never infers a kind from a name.
+
+## Observed on
+
+2026-11-23, Verifier (Opus), on the `formats/xlsx` worktree at base `790ed2d` plus the uncommitted stage-A files
+(SHA-256 of the untracked files concatenated in name order: `ba5ce4b6…f9d2bd`); macOS, Python 3.14, `.venv` from
+`uv sync --locked`. Every run below went through `scenarios/read_host_sheet.py` under `/usr/bin/time -l`, in a fresh
+scratch directory (`$SCRATCH`), with the page role unset unless named. Inputs: `sheet_fixtures.py`, the module's
+`check_sheet_limits.py` builders (kept on disk this time), and inputs the Verifier wrote itself from the
+specification's words (XlsxWriter 3.3.4 and openpyxl 3.1.5 in a separate scratch venv; CSV files written by hand).
+
+**Verdict: AC-1, AC-2, AC-4 … AC-11 accepted; AC-3 not accepted (finding 1).** Stage B (AC-12, AC-13) not in scope.
+
+| Criterion | Seen |
+|---|---|
+| AC-1 | `main.xlsx` twice: exit 0, `FINISHED outcome=success`, `XLSX_INSPECTED sheets=5 date_system=1900`, three `XLSX_SHEET_SCANNED`, five `XLSX_SHEET_READ` (`full` ×3, `none` ×2). Every shown cell of sheet 1 re-derived by the Verifier's own reader of the workbook XML (zipfile + ElementTree, own canonical-number and date code): 39 of 39 equal, among them `1.23456789012346E+17`, `1E+15`, `1_000`, `12.5%`, `1234.5 ₸`, `€ 1234.5`, `$-1234.5`, `36:00:00`, `1900-02-29`, `-1`, the kept U+00A0, `_x0041_`, no phonetic text. Merged `D15` absent, `cells` 42. Long cell `C18`: 100 characters, ` … (C18)`, paragraph with `\---`, `\- item`, `1\. second`. Chart table `Q1 / Jan … Q2 / Apr`; title `\<!--`; `cx` chart disclosed; text box `\# x`; connector `drawn_unread` 1. No comment, header, author or internal target in the note. Summary equals `MAIN_COUNTS`. markdown-it: 5 headings, 6 tables, no list, quote, fence, rule or stray HTML. |
+| AC-2 | `tests/test_sheet_producers.py` passes. Own XlsxWriter workbook (Cyrillic sheet, `dd.mm.yyyy`, `hh:mm`, `0%`, `[$₽-419]`, merged header, chart, text box, picture with alt text, 17 hostile cells, hidden sheet) and own openpyxl workbook (1904 system, uncached chart over a quoted Cyrillic sheet name, `-0`, `1E-10`, 15-digit rounding): every value as specified, `charts_from_cells` 1, `date_system=1904`. |
+| AC-3 | 50,001 × 10 (own XlsxWriter, values recorded): large form, shape line `50001 rows … × 10 columns`, profile of 10 rows equal to the Verifier's recomputation from the values given, rows 1–50 and 49997–50001 eligible, area `49946 rows` holding 51–49996, no omission line, eligible 6,389 bytes, 3.3 s, 126 MiB, identical in two processes. Seven sheets of 1,500 × 10 (≈240,783 bytes each): six full, the seventh large. 200 × 30: groups `A–BL`, `BM–DX`, `DY–GJ`, `GK–GR`. 100 × 60 × 50 characters: summary in the first group, area `65 rows` (group 2 all 60, group 1 rows 51–55). 40 charts of 12,908 bytes: 23 eligible (296,898 bytes), 17 kept, `drawing_blocks_not_sent` 17. 900,000-record CSV and its one-column workbook twins: the Verifier's own sum of units gives K and the last kept row exactly as the note (CSV: K 11,533,122, last kept row 586035, U 313960; workbook with a picture: no role and a 30,000-character stub reading keep the same rows, 586023). 300 sheets of 1,600 × 10: 148 large, 152 kept only, eligible 1,494,220 bytes, note 11.5 MB, 30.6 s, 376 MiB — **but sheet 42's heading is glued to sheet 41's omission line (finding 1)**. |
+| AC-4 | Two processes byte-identical (`markdown`, `spans`, summary, provenance) on `main.xlsx`, the CSV variants, `large.csv`, the 900,000-record CSV, 300-sheet and 40-chart workbooks, the picture fixture; also under another time zone, locale and hash seed. Spans partition every body on UTF-8 boundaries; no eligible span holds an anchor, delimiter, disclosure line or picture heading. `--reverify`: unchanged → same object, `XLSX_REVERIFIED outcome=match`; altered reading → `xlsx_note_invalid`; saved `main.xlsx` result against a copy differing in one cell → `xlsx_note_invalid` (`outcome=mismatch`); Windows-1251 CSV with `MEMORY_OS_CSV_LEGACY_ENCODING=none` → `csv_note_invalid` (finding 4). |
+| AC-5 | Real `gpt-6.1-terra` on `pictures.xlsx` (linked target = a loopback listener): exactly two `PAGE_MODEL_STARTED`, readings `4821` and one naming `7305`, each between its delimiters under its heading, not eligible; repeat line, EMF (`picture_unsupported`) and linked lines; alt text eligible; `model_read` 2, `decorative` 1, `duplicate` 1, `linked` 1, `visual_unread` 1; the listener received no connection. |
+| AC-6 | No role: every qualifying picture `model_not_configured`, no `PAGE_MODEL_*`, `memory_os.visual_input` and PIL not imported (checked in-process). Restricted, real model: `ALLOWED_PAGES=3` → pictures 1, 4, 5 `visual_unit_not_authorized`, zero requests; `=1` → one request (picture 1), picture 4 refused, picture 5 "same picture". Refusing port → `model_unreachable`; silent port → `model_timeout` (90 s per picture); both `reason: null`, body equal to the no-role body. 18 pictures on an always-valid stub: 16 requests, 17 and 18 `model_budget`. |
+| AC-7 | The 17 inputs gave, in order, `empty_source`, `xlsx_encrypted`, `xlsx_legacy_binary`, `xlsx_not_workbook`, `xlsx_malformed check=zip`, `check=duplicate`, `xlsx_encrypted check=member`, `xlsx_not_workbook`, `xlsx_binary_unsupported`, `xlsx_strict_unsupported`, `empty_source`, `check=xml`, `check=cell_ref`, `check=order`, `check=shared_string`, `check=target`, `source_changed`; `outcome` `unsupported`/`failed` as listed; exit 1, no Markdown, one `FAILED`. The inputs were opened independently and are what the criterion names. |
+| AC-8 | Runs 1–8: `limit=declared_size`, `ratio`, `members`, `stream_bytes` (stage `inspect`, before inflation), `sheets`, `cells` (no `XLSX_SHEET_SCANNED`, first pass), `shared_strings`, `depth`. Run 9: `check=doctype` (plain DTD+entity, and `<!DOCTYPE` at byte 65,532 across the chunk boundary), `check=encoding` (UTF-16). Run 10: 2 rows × `A`, `XFD`, 0.09 s. Run 11 (stub role, media part 1,025:1): `picture_limit`, its repeat too. Run 12: counted, listener got no connection. Run 13: read, `macros` 1; with `vbaProject.bin`'s compressed bytes corrupted it still converts (never inflated). Run 14: 21.8 s, 232 MiB. Run 15 (62 MiB, 16,213 strings outside the BMP): 0.4 s, 130 MiB. Run 16: `texts_cut` 4, 2,000-character eligible parts plus kept remainders, link as text (`links_dropped` 1), chart not read. Run 17: workbook 13.2 s, 476 MiB, note 11,476,030 bytes, `texts_cut` 0; CSV 10.5 s, 485 MiB. All runs under 800 MiB. |
+| AC-9 | Comma, semicolon, tab, pipe, `sep=;`, UTF-8, BOM, UTF-16LE/BE with BOM, CRLF, LF, CR: one body; header names encoding and delimiter, `sep_line: true`. Own Windows-1251 files (12-line Russian and a semicolon file with quotes and a line break): body equal to the UTF-8 twin, `source_encoding: windows-1251`; `none` → `csv_encoding_unsupported`. Quoted field, `a,"b"c,d` (`quote_irregular` 1), stray quote, form feed (`controls_removed` 1), blank line (row 3 skipped), ragged (`ragged_rows` 2), one column: as specified. `large.csv`: large form, `1,1`-style numbers counted as numbers. |
+| AC-10 | Own 16 inputs gave, in order: `empty_source` ×2, `csv_not_text` ×3, `csv_encoding_unsupported` ×3, `csv_not_text`, `csv_malformed check=quote`, `csv_limit` `field`/`columns`/`cells`, `csv_setting_invalid` (`koi8`), `source_changed`; 50 MiB of empty lines `empty_source` in 0.4 s, 145 MiB. All exit 1, no Markdown, under 2 s and 160 MiB. |
+| AC-11 | 2,329 events from all the Verifier's runs (real model, stubs, refusals, re-derivations) each match their sample line in `xlsx.txt`/`csv.txt` (Verifier's own matcher); no line holds cell text, a sheet name, a file name or a path. One success and one failure of each kind reconstructed from stderr alone and matched to the JSON (see the task's Evidence). |
+
+**Findings** (numbered as in the task's Evidence):
+1. *Defect, AC-3 rejected.* When the kept budget runs out inside a sheet that is followed by another sheet, the
+   omission line loses its separator and the next heading is glued to it:
+   `*Not in this note: 1204 kept rows and 0 other kept items of this sheet*## Sheet 42 · S42 <a id=…>`.
+   markdown-it finds 299 headings for 300 sheets. Breaks "Sheet parts are separated by one blank line",
+   "Disclosure lines, each on its own line", "every sheet part begins … at the start of its heading line" and
+   AC-3's "every block starts at a line start". Reproduce: build `sheets300.xlsx` (300 sheets of 1,600 × 10
+   twelve-digit numbers, XlsxWriter `constant_memory`) and run `read_host_sheet.py … --kind xlsx`. Later sheets
+   (all rows omitted) are separated correctly.
+2. *Needs the Architect.* The column profile is one table, never cut into 8,192-byte row blocks. On a sheet of 300
+   columns × 60 rows of text such as `|||…|0-1`, it is 102,453 characters between two block starts (over the
+   60,000-character window SPEC-018 can take). The specification does not say whether "Row blocks" covers it.
+3. Cosmetic: an area with no placed row leaves two blank lines between the area line and the omission line; a body
+   ending in a kept area ends in three line feeds.
+4. Trace: a CSV re-derivation under a changed legacy-encoding setting fails `stage=read error_class=CsvError` with no
+   `CSV_REVERIFIED outcome=mismatch` event (outcome correct).
+5. Trace: `XLSX_PICTURE_DECIDED picture=0 decision=linked` comes before the numbered pictures, not in source
+   order; a picture that is tried and fails has two `XLSX_PICTURE_DECIDED` events (`read`, then `unread`).
+6. Scenario tooling: `sheet_fixtures.py` writes no expected body or summary beside each fixture (only constants for
+   `main.xlsx`), and does not write the AC-9 extra CSV files, the Windows-1251 file or the AC-10 CSV inputs;
+   `check_sheet_limits.py` checks only the reason, deletes its inputs and prints no `limit=`/`check=`, and holds none
+   of AC-3's five-sheet, 200-column, 100 × 60, 40-chart or picture cases.
+7. Specification: AC-3's five sheets of 1,500 × 10 cannot show the change from full to large form (five full forms of
+   at most 250,000 bytes never pass 1,500,000); seven sheets show it.
+8. Specification wording: "K is 160 bytes smaller" holds for a picture without alt text; an alt-text line is eligible
+   and enters N too (observed 177 = 160 + 17).
+
+
+### Re-check after the acceptance fixes (2026-11-23, Verifier (Opus))
+
+Same worktree and base, with the Implementer's fixes and the Architect's clarifications (SPEC-019 "Clarified … from
+the stage A acceptance"; worktree copy byte-identical to the main tree). Fresh output directory, same inputs.
+
+**AC-3 accepted.**
+- 300 sheets of 1,600 × 10: markdown-it finds 300 headings; no omission line runs into a heading; 148 large,
+  152 kept only, eligible 1,494,220 bytes, note under 12 MiB + 8 KiB, 30.6 s, 369 MiB; identical in two processes.
+- Seven sheets of 1,500 × 10 (240,783 eligible bytes each): sheets 1–6 `full`, sheet 7 `large`.
+- 300 columns × 60 rows of `|`-heavy text: profile of 256 rows in 13 blocks (each under 8,192 bytes without its last
+  row), `Columns not profiled: 44`; longest eligible run between block starts 13,101 characters.
+- 900,000 values, the Verifier's own unit sum (area owns its leading blank line; delimiter lines' prefix at 6 digits):
+  last kept row and U equal the note for the CSV (586035, U 313960, V 0), the workbook twin without a picture
+  (586032), with a picture without alt text (586024) and with alt text (586023). K: 11,533,072 → 11,532,912 (−160)
+  → 11,532,895 (−177 = 160 + 17-byte alt-text line). The picture twin with a 30,000-character stub reading keeps
+  the same rows (586024).
+- 200 columns, 100 × 60, 40 charts and 50,001 rows as before (50,001 rows: 3.4 s, 126 MiB).
+
+**AC-8, `limit=drawing_objects`:** 20,000 connector anchors read (`drawn_unread` 20000, 0.4 s); 20,001 refused
+`xlsx_limit limit=drawing_objects` at stage `inspect`.
+
+**AC-4 / AC-11 spot checks:** `main.xlsx` byte-identical to the first round and across two processes; 1,736 events
+of this round match the trace samples; the Windows-1251 CSV re-derived under `none` now logs
+`CSV_REVERIFIED outcome=mismatch spans=0` before `FAILED`; picture decisions follow note order, linked last, one
+`XLSX_PICTURE_DECIDED` per picture; restricted mode with the real model and `ALLOWED_PAGES=3`: three
+`visual_unit_not_authorized`, zero requests.
+
+**Findings left (minor):**
+- R1. The separator after a kept area is counted neither in N nor in a unit: N is 1 byte below what the rules give
+  (CSV 1,212 vs 1,213; workbook 1,264 vs 1,265). This byte is always covered by the omission line counted at its
+  longest, so the 11 MiB bound holds and every last kept row above agrees, but a hand sum can differ by one row
+  in a marginal case.
+- R2. Cosmetic: after a kept area two blank lines precede the next block or the omission line (`end-->\n\n\n`).
+- R3. A tried picture that the model refuses keeps `decision=read`; the reason is only in `PAGE_MODEL_REFUSED`.
+
+### Re-check after the owner's choice Q-027 (2026-11-23, Verifier (Opus))
+
+Converter `xlsx-ooxml/2`; SPEC-019 as amended. The Verifier wrote its own display code from the amended rules (exact
+decimals) and compared it with the notes.
+
+**AC-1 and AC-2 accepted.** `main.xlsx`: 53 of 53 number, date, time and text-format cells equal the Verifier's display,
+`values_hidden` 2, `formats_unsupported` 2, `dates_out_of_range` 1, charts labelled `column`. 36 extra edge cases
+(openpyxl) agree. Own XlsxWriter workbook with `0.0%`, `#,##0.00 ₸`, `dd.mm.yyyy`, `h:mm`, `#,##0;(#,##0)`: 19 of 19
+cells as Excel displays them with `.` and U+202F; its 1904 twin gives the same cells. 50,001-row sheet: 275,000 cells
+agree. AC-3 and AC-8 re-run within bounds (5,000,000 cells 23.9 s / 233 MiB; 300 sheets 49.5 s, finding R4). AC-4:
+a saved `xlsx-ooxml/1` note gives `xlsx_note_invalid`. AC-11: 1,866 events match the samples.
+

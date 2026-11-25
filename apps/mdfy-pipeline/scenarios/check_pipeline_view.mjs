@@ -98,7 +98,7 @@ if (preload) {
     for (let i = 0; i < 4; i++) put(`m${i}.md`, `# Invented memo ${i}\n\nA fictional line ${i}.\n`)
     for (let i = 0; i < 2; i++) put(`p${i}.pdf`, pdf(`Invented report number ${i}`))
     put("plain-pdf", pdf("Invented report without a suffix"))
-    for (let i = 0; i < 2; i++) put(`i${i}.png`, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.from(`invented picture ${i}`)]))
+    for (let i = 0; i < 2; i++) put(`i${i}.bin`, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.from(`invented picture ${i}`)]))
     put("sound.mp3", Buffer.from("this is not audio, only a name"))
     const added = await fetch(`${base}/folders`, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: folder })
@@ -135,7 +135,8 @@ if (preload) {
       return { byName, uploaded: uploaded === undefined ? undefined : { fileId: uploaded[0], contentId: uploaded[1] } }
     }, "all files recorded", 120)
     const ref = (name) => refs.byName.get(name)
-    const candidates = names.filter((name) => !name.endsWith(".png"))
+    // Every placement of the folder is offered (SPEC-022): the two .bin files end as items that say they are not read.
+    const candidates = names
     const all = [...names.map((name) => ({ name, ...ref(name) })), { name: "upload", ...refs.uploaded },
       { name: "made-up", fileId: "00000000-0000-7000-8000-00000000dead", contentId: `sha256:${"0".repeat(63)}1` }]
     const asked = all.map(({ fileId, contentId: id }) => ({ fileId, contentId: id }))
@@ -197,7 +198,7 @@ if (preload) {
       const result = await view.note(ref(name).contentId)
       notes.push({ name, found: result.found, sha256: result.sha256, bytes: result.markdown === undefined ? 0 : Buffer.byteLength(result.markdown) })
     }
-    const png = await view.note(ref("i0.png").contentId)
+    const bin = await view.note(ref("i0.bin").contentId)
 
     // Kill the worker.
     const final = await view.states(asked)
@@ -239,9 +240,10 @@ if (preload) {
 
     writeFileSync(join(work, "result.json"), JSON.stringify({
       kinds, refs: Object.fromEntries(all.map((entry) => [entry.name, entry.contentId])), latencies, calls, finalAt, quiet,
-      notes, png, startingAfterMs: starting, outage, defects, sawDown, recovered: recoveredAt !== undefined,
+      notes, bin, startingAfterMs: starting, outage, defects, sawDown, recovered: recoveredAt !== undefined,
       afterWithService: after.versions.filter((version) => version.service !== undefined).length,
-      candidates: candidates.length, finalAnswer: final.versions.map((version, index) => ({ name: all[index].name, service: version.service?.final, failure: version.failure }))
+      candidates: candidates.length, finalAnswer: final.versions.map((version, index) => ({ name: all[index].name, service: version.service?.final, failure: version.failure })),
+      bins: Object.fromEntries(["i0.bin", "i1.bin"].map((name) => [name, final.versions[all.findIndex((entry) => entry.name === name)]]))
     }))
   }
   run().catch((error) => {
@@ -324,11 +326,16 @@ if (preload) {
   }
 
   const k = result.kinds
-  const candidates = Object.entries(k).filter(([name]) => !["i0.png", "i1.png", "upload", "made-up"].includes(name))
-  check("48 candidates are given or held, none dropped",
-    candidates.length === 48 && candidates.every(([, handOff]) => handOff.kind === "given" || handOff.kind === "held"),
+  const candidates = Object.entries(k).filter(([name]) => !["upload", "made-up"].includes(name))
+  check("50 candidates are given or held, none dropped",
+    candidates.length === 50 && candidates.every(([, handOff]) => handOff.kind === "given" || handOff.kind === "held"),
     JSON.stringify(Object.fromEntries(Object.entries(Object.groupBy(candidates, ([, handOff]) => handOff.kind)).map(([kind, rows]) => [kind, rows.length]))))
-  check("the 2 PNG are not_a_candidate", ["i0.png", "i1.png"].every((name) => k[name].kind === "not_handed_over" && k[name].reason === "not_a_candidate"))
+  check("the 2 BIN files are given, known to the service, with a skipped conversion and a final item",
+    ["i0.bin", "i1.bin"].every((name) => {
+      const version = result.bins[name]
+      return version.handOff.kind === "given" && version.service.known === true && version.service.final === true &&
+        version.service.convert.state === "skipped" && version.service.convert.reason === "unsupported_source"
+    }), JSON.stringify(result.bins["i0.bin"]?.service))
   check("the upload (a text name) is given or held, never not_watched (SPEC-032)", k.upload.kind === "given" || k.upload.kind === "held", JSON.stringify(k.upload))
   check("the made-up ID is unknown_version", k["made-up"].kind === "unknown_version")
   check("the p95 of the call times is at most 1 s while at most 10 are not final",
@@ -376,7 +383,7 @@ if (preload) {
   } finally {
     db.close()
   }
-  check("the note of a PNG is not found", result.png.found === false)
+  check("the note of a BIN file is not found", result.bin.found === false)
 
   // The outage.
   check("availability is starting within 2 s of the kill", result.startingAfterMs <= 2000, `${result.startingAfterMs} ms`)

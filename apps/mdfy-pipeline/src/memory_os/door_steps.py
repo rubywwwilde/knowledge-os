@@ -14,7 +14,7 @@ from .model_roles import ModelError, ModelRoles
 from .notes import MAX_MARKDOWN_BYTES, enrich_note, split_note
 from .provenance import assemble_body
 from .reader import _identity, SourceError, check_source_identity
-from .routes import convert_source, read_source_text
+from .routes import FORMATS, convert_format, convert_source, read_source_text, source_reason
 from .facts import finish_pdf
 from .section_evidence import withheld_roles
 from .section_map import SectionMapError, build_section_map, document_credits
@@ -50,8 +50,7 @@ def _note(markdown: str) -> dict:
     }
 
 
-def _source_reason(reason: str | None) -> str | None:
-    return "source_changed" if reason == "unsupported_source" else reason
+_source_reason = source_reason
 
 
 def _page_header(claims: list[dict], credits: list[dict]) -> dict:
@@ -111,6 +110,17 @@ def convert(item: Row, roles: ModelRoles, trace, *, checkpoints=None, deadline=N
     digest = item["sha256"]
     if item["kind"] == "media":
         return _speech_convert(item, trace, checkpoints, deadline, cancelled)
+    if item["kind"] == "unknown":
+        # No converter reads this file, and no byte of it is read here.
+        trace(9, "CONVERSION_SKIPPED", reason="unsupported_source")
+        return StepResult("skipped", "unsupported_source")
+    if item["kind"] in FORMATS:
+        converted = convert_format(item["kind"], item["source"], digest, roles)
+        note = _note(converted["markdown"]) if converted["markdown"] is not None else None
+        trace(8, "READER_RETURNED", reader_operation=converted["operation_id"], outcome=converted["outcome"],
+              reason=converted["reason"] or "-", route=item["kind"])
+        return StepResult(converted["outcome"], converted["reason"], note, item["kind"],
+                          model=converted["model"], provenance=converted["provenance"])
     result, model = convert_source(item["kind"], item["source"], digest, roles)
     reason = _source_reason(result.reason)
     note = provenance = None
@@ -225,6 +235,10 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
     if not roles.text:
         trace(9, "DESCRIPTION_SKIPPED", reason="model_not_configured")
         return StepResult("skipped", "model_not_configured")
+    if item["kind"] in FORMATS:
+        # Nothing of these kinds is sent to the text role before SPEC-013's description is built.
+        trace(9, "DESCRIPTION_SKIPPED", reason=FORMATS[item["kind"]])
+        return StepResult("skipped", FORMATS[item["kind"]])
     pdf = item["kind"] == "pdf"
     text = item["kind"] == "text"
     if pdf and item["provenance"] is None and item["legacy_description"]:

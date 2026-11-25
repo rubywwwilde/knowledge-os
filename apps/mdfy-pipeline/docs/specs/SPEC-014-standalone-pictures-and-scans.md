@@ -4,7 +4,7 @@ title: Standalone pictures and scans become notes read by the page model, throug
 roadmap: R-06
 status: ready
 created: 2026-11-23
-updated: 2026-11-23
+updated: 2026-11-24
 ---
 
 ## What we build
@@ -57,9 +57,10 @@ Compared with the interface first given to the DOCX and PPTX Architects, `roles`
 
 **`admit` is a pre-check, not the enforcement.** It refuses without decoding in these cases:
 - `model_not_configured` when there is no page role;
+- `invalid_language` when the roles' language setting is not a known code (amended 2026-11-24, "Language");
 - `source_not_authorized` when restricted mode names another digest;
 - `visual_unit_not_authorized` when restricted mode does not list the ordinal;
-- `model_budget` when the session's own count of requests has reached 16, or 600 s have passed since its first request.
+- `model_budget` when the session's own count of requests has reached 16, or 600 s have passed since its first request, or (amended 2026-11-24) its 16 decodes are spent and the caller holds no decoded picture for the ordinal.
 
 It reads only public fields of `ModelRoles`. `page_reader` still enforces every one of these checks on the request itself. If the two ever disagree, the reading is refused, never sent.
 
@@ -68,7 +69,7 @@ It reads only public fields of `ModelRoles`. `page_reader` still enforces every 
 - the answer is a length-prefixed JSON header followed by the PNG;
 - the child's stderr is captured, its byte count logged as `decoder_stderr_bytes`, and its content discarded.
 
-Inside the child, every warning is captured and counted, by category name, in `decoder_warnings`; nothing is printed. The service process never imports Pillow. The limits are 30 s for an inspection and 60 s for a normalization, after which the child is killed. Child start-up with the imports measured 0.06 s.
+Inside the child, every warning is captured and counted, by category name, in `decoder_warnings`; nothing is printed. The service process never imports Pillow. The limits are 30 s for an inspection and 60 s for a normalization, after which the child is killed. Child start-up with the imports measured 0.06 s. The child also holds a memory limit of its own (amended 2026-11-24, "The child's memory limit").
 
 **Refusals of `inspect_picture` and `normalize_picture`** (stable reasons, checked in this order):
 
@@ -78,7 +79,7 @@ Inside the child, every warning is captured and counted, by category name, in `d
 | a unit in a pixel mode that is refused (table below) | `picture_unsupported` |
 | Pillow's `DecompressionBombError` at open (above 178,956,970 px, measured) | `picture_limit` |
 | a unit over 80,000,000 px or 30,000 px on an edge, checked from the header after opening and after seeking to each unit; or more than 2,000 units | `picture_limit` |
-| the child exceeds its time limit, or raises `MemoryError` | `picture_limit` (trace `limit=time` or `limit=memory`) |
+| the child exceeds its time limit, or raises `MemoryError` | `picture_limit` (trace `limit_kind=time` or `limit_kind=memory`) |
 | any other exception while opening, seeking or reading headers. Measured: a PNG text chunk over Pillow's `MAX_TEXT_CHUNK` raises `ValueError` | `picture_malformed` |
 | any exception while decoding pixels (measured: a truncated JPEG raises `OSError`, a corrupt AVIF `KeyError`), or the child dies without an answer | `picture_malformed` |
 | the encoded output still exceeds 4 MiB after 8 size steps | `visual_image_limit` |
@@ -115,14 +116,14 @@ For a JPEG source the decoder may use its reduced-resolution mode, as long as th
 
 **Stage A sends PNG only.** `page_reader` labels every picture `data:image/png` (`model_roles.py`), so a JPEG cannot be sent truthfully without copying the reader. Measured cost: an invented 12 MP photo-like picture becomes 2,048 × 1,536 in 2.3–2.6 MB; a worst-case noise picture needs 3 steps and goes out at 1,257 × 943. JPEG output for large photos comes with SPEC-013 slice 4, where the shared service takes a media type. That change alters request bytes, so replay recordings are re-captured; notes are unaffected, because pixels are not part of a note.
 
-**How `read_visual` uses the PDF reading code without editing it** (import only, temporary until slice 4):
-- A session calls `roles.page_reader(digest)` once and keeps its `read`. That function already holds the prompts, the 16-call and 600 s budgets, the 90 s call limit, the source and ordinal egress checks, and the `PAGE_SCHEMA` shape check.
+**How `read_visual` uses the PDF reading code without editing it** (import only, temporary until slice 4; the reader call itself is amended 2026-11-24, "The reader contract and one emitter"):
+- A session calls `roles.page_reader(digest, unit="picture")` once and keeps its `read`. That function already holds the prompts, the 16-call and 600 s budgets, the 90 s call limit, the source and ordinal egress checks, and the `PAGE_SCHEMA` shape check.
 - `read_visual` first calls `admit`, then checks the picture's own header (PNG, at most 4 MiB, 2,048 px on an edge and 4,000,000 px). A picture outside that, a JPEG included, is refused with `visual_image_limit` and no request.
-- It then calls `read(ordinal, png, mode == "mixed")`. It applies `validate_visual_answer(..., allow_ungrounded=True)` (`visual_evidence.py`) and `_visual_answer(text, "")` (`pdf_text.py`: abstention, control characters, 32,000 characters), then the picture repetition rule of "Amended after real files" against `native_text`, catching `PdfReadError` and `ModelError`.
+- It then calls `read(ordinal, png, mode, language=…, use_transcription=…)` with `mode` the string `scan`, `mixed` or `describe`, through the traced wrapper `visual_evidence.read_picture`. It applies `validate_visual_answer(..., allow_ungrounded=True)` (`visual_evidence.py`) and `_visual_answer(text, "")` (`pdf_text.py`: abstention, control characters, 32,000 characters), then the picture repetition rule of "Amended after real files" against `native_text`, catching `PdfReadError` and `ModelError`.
 - The session counts added characters against `MAX_ADDITIONS` (256,000) and refuses with `model_output_limit` above it.
-- Reasons pass through unchanged (`model_not_configured`, `model_budget`, `model_timeout`, `model_unreachable`, `model_answer_invalid`, `source_not_authorized`, `invalid_page_answer`, `model_abstained`, `native_text_repeated`), except one: `page_not_authorized` becomes `visual_unit_not_authorized`, because the unit is not a PDF page.
+- Reasons pass through unchanged (`model_not_configured`, `model_budget`, `model_timeout`, `model_unreachable`, `model_answer_invalid`, `source_not_authorized`, `invalid_page_answer`, `model_abstained`, `native_text_repeated`). The reader, made with `unit="picture"`, names an unlisted ordinal `visual_unit_not_authorized` itself, so no reason is renamed here.
 
-**`requests`** counts readings handed to the transport. That is every `read` call that did not stop at one of `page_reader`'s checks made before its counter (`source_not_authorized`, `page_not_authorized`, `model_not_configured`, `model_budget`), whether or not the provider then answered. It equals the dispatches an observer of the transport sees.
+**`requests`** counts readings handed to the transport. That is every `read` call that did not stop at one of `page_reader`'s checks made before its counter (`invalid_mode`, `invalid_language`, `source_not_authorized`, `page_not_authorized`, `visual_unit_not_authorized`, `model_not_configured`, `model_budget`), whether or not the provider then answered. It equals the dispatches an observer of the transport sees.
 
 Nothing else blocks the import. `_visual_answer` is private, so slice 4 moves it into the shared service, `read_visual` becomes a call to that service, and the adapter code is removed. No prompt is copied. Importing `visual_input.py` loads `pypdfium2`, which is already pinned.
 
@@ -140,7 +141,7 @@ All transcriptions run first, in unit order, then the descriptions, while the bu
 
 **The conversion fails only when the source does:** reading and verification of the bytes, or `inspect_picture` (`picture_unsupported`, `picture_limit`, `picture_malformed`). Otherwise it succeeds with the local layer. A unit whose normalization is refused (`picture_malformed`, `picture_limit`, `visual_image_limit`) or whose readings are refused is an unread or partly read unit with that reason. The outcome therefore never depends on the roles. A truncated JPEG with no page role is a local note whose unit was not read for `model_not_configured`, because its pixels were never decoded. With a page role, its unit is unread for `picture_malformed`.
 
-Without a page role nothing is decoded and no `PAGE_MODEL_*` event is emitted, as PDF passes no page reader then. Each `PICTURE_FINISHED` names `model_not_configured`.
+Without a page role nothing is decoded and no `PAGE_MODEL_*` event is emitted, as PDF passes no page reader then. One `PICTURE_READINGS_REFUSED reason=model_not_configured` line counts the refused readings and units, and no `PICTURE_FINISHED` is written (amended 2026-11-24, "One line for many refused readings").
 
 ### The note
 
@@ -207,7 +208,7 @@ The binding is **`rederive`**. The native layer is `inspect_picture` on freshly 
 - `--observe` installs, in the scenario process only, a wrapper around `subprocess.run` that acts only on calls whose last argument is `model_transport.py`, the same seam as `scenarios/section_egress_audit.py`'s `install`. For each dispatch it reads the envelope from `input` and records:
   - the endpoint host and model;
   - the number of image parts and each image's data-URI media type, byte size, PNG dimensions and chunk types;
-  - the text parts' SHA-256 and their equality with the two prompts' digests, taken by capturing `page_reader`'s request through a stub role;
+  - the text parts' SHA-256 and their equality with the three prompts' digests (`scan`, `mixed` and `describe`), taken by capturing `page_reader`'s request for each mode through a stub role;
   - whether the transport returned content or an error.
 
   It writes a list to `OBSERVATIONS_JSON`, outside the repository, and holds no document text.
@@ -219,19 +220,20 @@ The trace uses function `read_host_image` and the blocks below. Each block carri
 |---|---|
 | `STARTED`, `VALIDATED`, `SOURCE_OPENED`, `SOURCE_READ`, `IDENTITY_VERIFIED`, `SOURCE_CONFIRMED`, `NOTE_RENDERED` | as in `reader.py` |
 | `ROUTE_SELECTED` | `kind=image` |
-| `PICTURE_INSPECTED` | `format`, `units`, `frames_ignored`, `captured` (0/1), `capture_invalid` (0/1), `exif_tags_dropped`, `declared_matches` (`1`, `0`, or `none` when nothing was declared, as in stage A and for the stage-B hint `image`), `decoder_warnings`, `decoder_stderr_bytes`, `duration_ms` |
-| `PICTURE_NORMALIZED` | `picture`, `width`, `height`, `bytes_count`, `steps`, `mode`, `decoder_warnings`, `decoder_stderr_bytes`, `duration_ms` |
-| `PICTURE_REFUSED` | `picture` (absent for the whole source), `stage` (inspect/normalize), `reason`, `error_class`, `limit` (`pixels`, `edge`, `units`, `time` or `memory`, only for `picture_limit`) |
-| `PAGE_MODEL_STARTED` | `picture`, `mode`, `language` (the code or `none`; marked in the sample the way the shared language task settles it, `language?=` if optional) |
-| `PAGE_MODEL_ACCEPTED` | `picture`, `mode`, `characters`, `reused` (0/1) |
-| `PAGE_MODEL_REFUSED` | `picture`, `mode`, `reason`, `error_class`; not emitted for `model_not_configured` |
+| `PICTURE_INSPECTED` | `format`, `units`, `frames_ignored`, `captured` (0/1), `capture_invalid` (0/1), `exif_tags_dropped`, `declared_matches` (`1`, `0`, or `none` when nothing was declared, as in stage A and for the stage-B hint `image`), `decoder_warnings`, `decoder_stderr_bytes`, `memory_guard` (`rlimit` or `watchdog`), `duration_ms` |
+| `PICTURE_NORMALIZED` | `picture`, `width`, `height`, `bytes_count`, `steps`, `pixel_mode`, `decoder_warnings`, `decoder_stderr_bytes`, `memory_guard`, `duration_ms` |
+| `PICTURE_REFUSED` | `picture` (absent for the whole source), `stage` (inspect/normalize), `reason`, `error_class`, `limit_kind` (`pixels`, `edge`, `units`, `time` or `memory`, only for `picture_limit`) |
+| `PAGE_MODEL_STARTED` | `picture`, `mode` (`scan`, `mixed` or `describe`), `language` (the code sent, or `none`), `transcription` (`attached`, `withheld` or `absent` for `describe`; `none` for `scan` and `mixed`). Written only by `visual_evidence.picture_event` (amended 2026-11-24) |
+| `PAGE_MODEL_ACCEPTED` | `picture`, `mode`, `kind` (optional: `describe` only), `characters`, `reused` (0/1) |
+| `PAGE_MODEL_REFUSED` | `picture`, `mode`, `reason`, `error_class`, `child_end` and `transport_error` (optional: a refusal from a dispatch). Not written for a refusal of `admit`, which `PICTURE_READINGS_REFUSED` counts |
+| `PICTURE_READINGS_REFUSED` | `reason`, `readings`, `units`, `first_picture`: one line per reason `admit` refused with, after the readings (amended 2026-11-24) |
 | `PAGE_EVIDENCE_VALIDATED` | `picture`, `claims`, `credits`, `dropped_claims`, `dropped_credits` |
-| `PICTURE_FINISHED` | `picture`, `outcome` (read/partial/unread), `transcription`, `description` (`accepted` or a reason), `duration_ms` |
+| `PICTURE_FINISHED` | `picture`, `outcome` (read/partial/unread), `transcription`, `description` (`accepted` or a reason), `duration_ms`; only for a unit with at least one reading past `admit` |
 | `FAILED` | `stage`, `reason`, `error_class` |
 | `FINISHED` | `outcome`, `reason`, `duration_ms` |
 | `REVERIFIED` | `outcome`, `reason`, `spans`, `reading_ranges` |
 
-The sample is `tests/fixtures/trace_samples/image.txt`: one line per block, in the format of `tests/fixtures/speech_v2/trace_events.txt`, with an optional key written as `key?=value`. In stage A, a module test of the format runs the fixtures and checks that every emitted event has exactly its sample line's keys, the optional ones aside. If SPEC-013 slice 1 fixes another marking, the sample is rewritten to it at registration.
+The sample is `tests/fixtures/trace_samples/image.txt`: one line per block, in the format of `tests/fixtures/speech_v2/trace_events.txt`, with an optional key written as `key?=value`. In stage A, a module test of the format runs the fixtures and checks that every emitted event has exactly its sample line's keys, the optional ones aside, and that every line passes the host vocabulary (amended 2026-11-24, "Every key, form and reason is in the host vocabulary"). If SPEC-013 slice 1 fixes another marking, the sample is rewritten to it at registration.
 
 ### Amended after real files, 2026-11-23
 
@@ -266,7 +268,7 @@ Measured on invented sentences: Russian 100% Cyrillic with no Kazakh-only letter
 
 On this side:
 - `read_visual(…, language=None)` forwards the code unchanged to the session's `read(…, language=)` call and adds `language` (the code or `none`) to `PAGE_MODEL_STARTED`.
-- A standalone picture's **transcription** request gets the instance setting `MEMORY_OS_VISUAL_LANGUAGE` when it is set, otherwise no code.
+- A standalone picture's **transcription** request gets the instance setting `MEMORY_OS_VISUAL_LANGUAGE` when it is set, otherwise no code. The converter reads the setting from `roles.visual_language`, which `ModelRoles.from_env` takes from that variable, never from the process environment (amended 2026-11-24, "Language").
 - Its **description** request gets `language_hint(<accepted transcription>)`. When that gives nothing (no accepted transcription, or a mixed one), the description falls back to the setting; that fallback is this specification's reading of the ruling.
 - DOCX and PPTX compute their code in their own specifications, from the document's native text.
 - Until the shared task lands, `read_visual` accepts `language` and logs it but has nothing to pass it to, and AC-14's model part waits.
@@ -373,7 +375,7 @@ The text **rendered** for an item is its first occurrence, taken from the transc
   - node lines `nK["label"]`, with ids `n1…` in the model's node order after checking;
   - the ungrouped nodes first, then each group as `subgraph gK["label"]` … `end`, groups in order of their first node;
   - the edges in the model's order: `A --> B`, `A <--> B` or `A --- B`, with `|"label"|` only when the label is not blank;
-  - labels whitespace-collapsed, and escaped in one pass by a single translation table: `"` → `#quot;`, `#` → `#35;`, `<` → `#lt;`, `>` → `#gt;`, `` ` `` → `#96;`;
+  - labels whitespace-collapsed, and escaped in one pass by a single translation table: `"` → `#quot;`, `#` → `#35;`, `<` → `#lt;`, `>` → `#gt;`, `` ` `` → `#96;`, and, by the later amendments, `%` → `#37;` and `$` → `#36;`;
   - two-space indentation.
 
   Measured with Mermaid 11.4.1: the subset parses, including Cyrillic, groups, labels, self-loops, `|` inside a quoted label, and the labels `end` and `subgraph`. Empty `|""|` and `[""]` do not parse, which is why blanks are omitted.
@@ -470,7 +472,7 @@ Headings, the "not read" line (its reason is `[a-z0-9_]`), table header words an
 
 PPTX's native-text output changes by these four rules only; the PPTX specification adopts them when it moves its functions. The Orchestrator relays this.
 
-**`escape_block(text)`** is for text that can start a line, applied line by line after line ends are normalized to LF:
+**`escape_block(text)`** is for text that can start a line, applied line by line; a line starts at the text's start and after every LF and every CR, and line ends are kept as they are (amended 2026-11-24, "Line endings"):
 - leading spaces and tabs are removed, so no indented code block can arise;
 - then `escape_inline`;
 - then a backslash before a line-start heading, quote, list, setext or rule marker (`#`, `>`, `-`, `+`, `=`);
@@ -483,7 +485,7 @@ PPTX's native-text output changes by these four rules only; the PPTX specificati
 
 The stored reading (`provenance.readings`) stays unescaped. It is what the checker, the legend merge and evidence grounding work on.
 
-**Mermaid labels** keep their own one-pass escape table, now also encoding `%` as `#37;`, so no `%%` directive or comment can form inside a label. Measured: Mermaid 11.4.1 parses `#37;`. A label cannot close the fence: every block line starts with indentation, an id or `end`, labels are flattened to one line, and `` ` `` is encoded. `markdown_escape.py` is not applied inside the fence.
+**Mermaid labels** keep their own one-pass escape table, now also encoding `%` as `#37;`, so no `%%` directive or comment can form inside a label (and `$` as `#36;`, amended 2026-11-24, "Mermaid labels"). Measured: Mermaid 11.4.1 parses `#37;`. A label cannot close the fence: every block line starts with indentation, an id or `end`, labels are flattened to one line, and `` ` `` is encoded. `markdown_escape.py` is not applied inside the fence.
 
 **Matching works on unescaped text; the body holds escaped text.** The checker, the legend block (matched in the unescaped transcription and removed before escaping) and evidence grounding all work on the stored, unescaped readings. Escaping is the last step of placing each piece.
 - **Position map.** The escaper returns a map from each source character to its output bytes. An added backslash belongs to the character it precedes, and a removed leading space or tab maps to nothing.
@@ -497,6 +499,286 @@ The stored reading (`provenance.readings`) stays unescaped. It is what the check
 - Criteria that look for text in the body (for example AC-5's `7341-KESTREL`, AC-16's names) decode first.
 
 **DOCX and PPTX** place their picture readings through the same shared input, so every converter places model text only through `markdown_escape.py` and the Mermaid escape in `visual_render.py`. PDF's visual answers are not covered by this amendment; the same class of defect there belongs to the PDF route, and the Orchestrator has been told.
+
+### Amended 2026-11-24: two more shared rules
+
+DOCX's move onto this module (SPEC-015, "Escaping") found two gaps in the shared rules, measured with markdown-it on the module's output:
+- **A heading's trailing `#` is lost.** CommonMark takes a run of `#` after white space at the end of an ATX heading as its closing sequence and drops it. `# Plan #` gave the heading text `Plan`, so a heading whose source text ends in ` #` lost it.
+- **Text could join a generated item.** A converter that writes a generated `[…]` in a line of escaped text (a link, a picture placement, a footnote reference) can have it joined by the author's text next to it:
+  - `x![l](https://e.invalid)` parsed as an image;
+  - `[Picture 1](http://example.invalid)` parsed as a link;
+  - `[Picture 1]: http://example.invalid` parsed as a link reference definition.
+
+  Obsidian also reads `^[…]` as an inline note.
+
+The module belongs to the format work, so the gaps are fixed in it, not left to each converter. `escape_inline`, and therefore `escape_block`, gains two rules:
+- **Heading closing run.** A backslash before the first `#` of a run of `#` that starts the text or follows white space, when only spaces or tabs follow the run up to the end of its line. It joins the tag rule as one alternative, `(?<![^\s])#(?=[^\s#]|#*[ \t]*$)`, with `$` at each line end.
+  - `Plan #` gives `Plan \#`, `Plan ##` gives `Plan \##`, `Plan # ` gives `Plan \# `, and `C #` gives `C \#`.
+  - `a # b`, `C#` and `## y` mid-line are unchanged.
+  - As heading text, each keeps its `#`.
+- **Neighbours of a stand-in.** U+FFFC OBJECT REPLACEMENT CHARACTER is the stand-in a converter puts where it will write a generated `[…]` (SPEC-015 states how). Each of these gets a backslash:
+  - a `!` or `^` directly followed by U+FFFC;
+  - a `(` or `:` directly preceded by U+FFFC.
+
+  U+FFFC itself is never escaped. Examples: `x!` U+FFFC gives `x\!` U+FFFC, `x ^` U+FFFC gives `x \^` U+FFFC, U+FFFC `(u)` gives U+FFFC `\(u)`, and U+FFFC `: u` gives U+FFFC `\: u`. `a` U+FFFC `!` is unchanged.
+
+Every added backslash precedes ASCII punctuation, so decoding stays exact, and the offset map is unchanged in form.
+
+**Safe cuts still hold.** The chunked substitution's safe cut (two neighbours that are letters or always-escaped characters) is still safe:
+- a `#` run's look-ahead passes only `#`, space and tab, none of which is ever a cut neighbour, so it neither crosses a cut nor reaches the end of a chunk;
+- the stand-in look-arounds need U+FFFC beside the escaped character, and U+FFFC is never a cut neighbour.
+
+Measured in scratch: 300 random texts of 200 characters drawn from the existing alphabet plus `!`, `(`, `:` and U+FFFC give the same output with an 8-character chunk as unchunked.
+
+**Test cases added** to `tests/test_markdown_escape.py`, and the same rules added to `tests/markdown_escape_reference.py`:
+- the existing `escape_inline("see #tag and a#b, # x, ## y, #")` now expects `"see \\#tag and a#b, # x, ## y, \\#"`;
+- `escape_block` of `Plan #`, `Plan ##`, `Plan # `, `C #`, `#`, `a # b` and `C#`, with the outputs above;
+- each of `Plan #`, `Plan ##` and `#`, put after `# ` and escaped with `escape_block`, parses to a heading whose text decodes to the input;
+- `escape_inline` of `x!` U+FFFC, `x ^` U+FFFC, U+FFFC `(u)`, U+FFFC `: u`, `!` U+FFFC `(`, and `a` U+FFFC `!`, with the outputs above;
+- each stand-in case with U+FFFC replaced by `[Picture 1]`, `[^1]` and `[l](https://e.invalid)`, at a line start and after `a `, parses with `MarkdownIt("commonmark", {"inline_definitions": True}).enable("table")` to no `image`, no `definition` and no link other than the replaced link itself;
+- all these cases join the map test's list, and the random comparison's alphabet gains `!`, `(`, `:` and U+FFFC.
+
+**What changes for the other formats.** PPTX, XLSX, CSV and image notes change only for these inputs:
+- text in which a run of `#` ends a line after white space or at the text's start;
+- text that holds U+FFFC beside `!`, `^`, `(` or `:`. None of them uses U+FFFC as a stand-in, so for them it is author or model text, and the change only adds a backslash.
+
+Nothing else changes, byte for byte.
+
+**One file everywhere.** The module is one file. Every format's code that carries it (DOCX, PPTX, the spreadsheets and the pictures) holds the same bytes. Whichever format's code lands first carries this change, and the others take the file unchanged. A note stored before the change whose text holds these inputs no longer re-derives byte for byte and is made again with `again`. DOCX raises its renderer version for this (SPEC-015, `mdfy-docx 2`). Whether PPTX and the spreadsheets raise theirs is for their specifications; the Orchestrator relays it. The image `converter` value `pillow` names no renderer version.
+
+### Amended 2026-11-24 (review before integration)
+
+Two reviewers, on different models, read the built images converter and the shared picture input before integration. Their blocking findings were measured here on that code, with invented inputs, in scratch (nothing written to the repository):
+- **A CR in a description loses the whole note.** `_valid_text` lets `prose` hold CR, LF and tab. `read_visual` stores `render_block`'s output with CR turned into LF, but the strict check that runs while the note is built (and at `reverify`) renders the stored structure again, with its CR. Measured: `unit_view(…, strict=True)` raises `invalid_structure`, so the conversion ends in `unexpected_error`.
+- **`escape_block` sees a line start only after LF.** CommonMark also ends a line at CR and at CR LF. Measured with markdown-it-py: `escape_block("a\r# H")` returns its input, which parses to a heading; `"a\r  - x"` gives a list and `"x\r> q"` a quote.
+- **The legend merge keeps outer white space**, while the shared validation trims it, so a transcription claim fails the strict regrounding. Measured: merging the rows `1 Вал` and `2 Ось` out of `"1 Вал\n2 Ось\n  tail"` gives `"  tail"`, and the validation gives `"tail"`.
+- **The legend search is quadratic** in the row matches, on model text. Measured with a 200-row table over `1 a 2 a … 200 a` repeated: 0.03 s at 1,000 characters, 0.7 s at 4,000 and 5.2 s at 8,000. A transcription may hold 32,000 characters, and the merge runs at least twice per unit.
+- **The session breaks the reader's contract** (SPEC-013, "The `describe` request"). It makes the reader with `page_reader(digest)`, not `unit="picture"`, and calls `read(ordinal, png, mode == "mixed")` with a boolean. Measured against the contract's own reader, with the provider call replaced inside the process: the transcription was refused with `invalid_mode` and still counted (`requests` 2, dispatches 1). The `describe` request bypassed `visual_evidence.read_describe`. The `PAGE_MODEL_*` lines have two definitions, in `image.txt` and `picture.txt`, with different keys.
+- **The host vocabulary is incomplete.**
+  - The 16 keys of `PICTURE_STRUCTURE_VALIDATED` beyond `picture` and `kind` are not listed.
+  - `declared_matches` has the form `code`, which refuses `0` and `1`.
+  - Nine reasons written as `reason=` are listed nowhere: `visual_image_limit`, `invalid_page_answer`, `model_abstained`, `native_text_repeated`, `model_output_limit`, `structure_too_small`, `structure_invalid`, `model_describe_unavailable` and `model_error`.
+  - `visual_unit_not_authorized` and `invalid_mode` are listed as result reasons, although no conversion ends with them.
+  - Tests that capture events with a function of their own bypass the vocabulary collector.
+
+This amendment also takes these non-blocking findings:
+- Mermaid's `$`, and where the flowchart validator runs;
+- the decoder child's memory;
+- where the language setting is read;
+- an unexpected error on one unit;
+- one line for many refused readings;
+- a test that cannot fail, and dead code.
+
+Each rule below is shared by every format that reads pictures through this module (DOCX, PPTX), unless it names the image converter.
+
+#### Line endings
+
+**At the model boundary.** The reader that `page_reader` returns maps CR LF, then CR, to LF in every string of a `describe` answer, right after the shape check:
+- A new `visual_evidence.normalize_describe_answer(answer) -> dict` returns that copy, and `read(…, "describe")` returns it. After the shape check only `prose` can hold a CR, because every other string refuses control characters; the rule names every string so that it does not rest on that.
+- `scan` and `mixed` answers are already normalized by `validate_visual_answer` (text and quotes) and do not change.
+- The stored `structure` is the normalized answer. `validate_structure_shape` refuses a structure with a CR in any string, so a stored structure holding one fails `reverify` with `image_reading_invalid`.
+- `read_visual` stores the description exactly as `render_block` returns it, and no longer rewrites its line ends. The stored description, the strict check while the note is built and `reverify` therefore render the same text by construction.
+
+**In `escape_block`, and in `escape_inline`'s line-end rule.** A line starts at the text's start, after every LF and after every CR. In CR LF, the position between the two holds the LF, which is never escaped or removed, so CR LF starts one line, as CommonMark reads it. Every rule that speaks of a line start or end uses this:
+- leading spaces and tabs are removed after a CR as after an LF;
+- the block markers `#`, `>`, `-`, `+` and `=`, and the `.` or `)` of a leading number, get a backslash after a CR as after an LF;
+- a heading's closing `#` run may end its line at LF, at CR or at the end of the text: its look-ahead becomes `#*[ \t]*(?:$|\r)`;
+- the tag and block-id rules already treat CR as white space and do not change.
+
+Line ends are kept: escaping never converts CR or CR LF. The offset map keeps its form:
+- a CR maps to itself, like any kept character;
+- a backslash added after a CR belongs to the character it precedes;
+- a space or tab removed after a CR has zero width.
+
+Decoding stays exact, apart from removed indentation.
+
+In the module's patterns this is `(?:^|(?<=\r))` wherever `^` stood for a line start, and a second look-behind `(?<=\r\d{N})` beside each `(?<=^\d{N})`. The chunked substitution's safe cut still holds: a cut's neighbours are letters or always-escaped characters, never a CR or a digit, so no look-behind reaches across a cut.
+
+`tests/markdown_escape_reference.py` gains the same rule, written its own way in its character loop (the character after a CR or an LF starts a line), not copied from the module's patterns. Its closing-`#` check also ends a line at CR: the rest of the line after a `#` run stops at the first CR or LF.
+
+Measured in scratch, with the module's patterns changed in memory as above:
+- the cases below give the stated outputs;
+- on 3,000 random texts of 120 characters, over an alphabet holding CR, LF, the block markers, digits and U+FFFC, every output parses to paragraphs only;
+- every character maps to itself, or to its backslash and itself;
+- 4-character chunks give the same output as unchunked.
+
+**Test cases added** to `tests/test_markdown_escape.py` (Python literals), each also checked against the reference, added to the map test, and with CR added to the random comparison's alphabet:
+- `escape_block("a\r# H") == "a\r\\# H"` and `escape_block("a\r\n# H") == "a\r\n\\# H"`;
+- `escape_block("a\r  - x") == "a\r\\- x"`, `escape_block("x\r> q") == "x\r\\> q"`, `escape_block("a\r\r1. x") == "a\r\r1\\. x"` and `escape_block("a\r=\r") == "a\r\\=\r"`;
+- `escape_block("a\r    code") == "a\rcode"`, the four spaces having zero width in the map;
+- `escape_block("Plan #\rx") == "Plan \\#\rx"` and `escape_inline("Plan #\r") == "Plan \\#\r"`;
+- `"\r"` and `"\r\n"` are unchanged;
+- each output above parses with `MarkdownIt("commonmark").enable("table")` to no heading, list, quote, rule or code block;
+- `"# "` followed by `escape_block("Plan #\rx")` parses to a heading whose text decodes to `Plan #`.
+
+**What changes for the other formats.** Native text changes only where a CR is followed by indentation, a block marker or a leading number's `.` or `)`, or ends a closing `#` run. A stored note holding such text no longer re-derives byte for byte and is made again with `again`. Image readings are LF-only, so image notes do not change for this rule.
+
+#### The legend merge
+
+**Outer white space.** `merge_legend` returns its text with outer white space removed (`str.strip()`, the trim the shared validation applies), whether or not a block was removed. `reverify` runs the same function, so convert and reverify see the same text. An inner line keeps its own indentation, which `escape_block` removes when it places the text. An image note stored before this change whose merged transcription began or ended with white space no longer re-derives and is made again with `again`.
+
+**The search is linear in the transcription's length n.** It is not bounded by the square of the number of row matches:
+1. One backward sweep gives, for each position of the joined match form, the first position at or after it that is not filler.
+2. Each row's pattern is found by one regular-expression scan of the joined form (at most 200 scans), with the boundary rule as before.
+3. Matches are taken in order of start. A match can follow only a match of an earlier row whose end is followed by nothing but filler up to this match's start: that is, whose end's first non-filler position is this match's start.
+   - Each match, once taken, goes into the bucket of that position. A match looks only at the bucket of its own start.
+   - It keeps its row count, its first start and its predecessor, choosing as now the most rows and then the latest first start.
+   - The chosen chain is rebuilt once from the predecessors. No chain is copied.
+4. The bound. A match is looked at only by the matches that start at one position. Only rows whose number's match form is a prefix of the text there can match from a position: at a digit, at most four digit runs and the letter forms of the longest; at a letter, the one-letter numbers of that letter's case forms. So a small constant c bounds the matches per position, giving at most c·n matches and c²·n comparisons.
+
+The result is the same block as before: the most rows, then the shortest, then the earliest. Two chains with equal row count and first start give the same result, because only the first start, the last end and the row count are used. The rest of the merge (bare-number lines, filler-only lines, blank runs) is one pass over the lines.
+
+Measured in scratch, with a prototype of steps 1–3:
+- the same block as the built search on 4,000 random small cases;
+- 0.008 s on the 32,000-character version of the case above, which took the built search 5.2 s at 8,000 characters;
+- 0.009 s when one row matches 8,000 times.
+
+#### The reader contract and one emitter
+
+**The reader.**
+- A session makes its reader once, with `roles.page_reader(digest, unit="picture")`.
+- Every request is `read(ordinal, png, mode, language=…, use_transcription=…)`, with `mode` the string `scan`, `mixed` or `describe`, and both keywords passed for every mode.
+- The session no longer inspects the reader's signature. The contract's reader always takes both keywords and always offers `describe`. So the refusal `model_describe_unavailable` is removed, and so is the converter's fall-back to `mixed` when `describe` is not offered. `mixed` is used only by the test-only `--describe-mode mixed`.
+- `requests` keeps its meaning. `invalid_mode` and `invalid_language` are among the reader's refusals before its counter, so they are not counted.
+
+**One emitter.** Every `PAGE_MODEL_STARTED`, `PAGE_MODEL_ACCEPTED` and `PAGE_MODEL_REFUSED` line about a picture is written by one function, `visual_evidence.picture_event(event, outcome, **facts)`.
+- `outcome` is `started`, `accepted` or `refused`. `picture_event` maps it to the block name and its importance (8, 9 and 8), so callers never write a block name. The three literals occur in `visual_evidence.py` only, and in PDF's own path, `converters/pdf_text.py`.
+- It writes the function name `read_picture` and the keys of the one definition below, in its order.
+- No other picture code writes these blocks. PDF's own page events are not picture events and stay as they are.
+- Picture lines always carry `language`, written `none` when no code is sent. This differs from SPEC-013's wording for PDF, whose `PAGE_MODEL_STARTED` stays as it is.
+
+**The traced wrapper.** `visual_evidence.read_picture(read, ordinal, png, event, *, mode, accept=None, language=None, use_transcription=True)` makes one request in any mode. `read_describe(read, ordinal, png, event, *, accept=None, language=None, use_transcription=True)` stays, as `read_picture` with `mode="describe"`, so a `describe` request still goes only through it. Its existing callers, `scenarios/check_describe_request.py` (SPEC-013 AC-9's driver) among them, keep working without passing `accept`.
+
+**What `accept` returns.** `accept(answer)` returns the accepted reading: an object with a `text` string and, for `describe`, a `kind`. `characters` on `PAGE_MODEL_ACCEPTED` is `len(text)`.
+- The image converter's `accept` returns its `VisualReading`, whose `text` is the accepted transcription or the rendered block.
+- Without `accept`, the answer is accepted unchanged and returned. `characters` is the length of its `prose` for `describe`, and of its `text` for `scan` and `mixed`; `kind` is the answer's own `kind`.
+
+In order, `read_picture`:
+1. Writes `PAGE_MODEL_STARTED` with:
+   - `picture` and `mode`;
+   - `language`: the code sent, which is the argument, or the reader's default when the argument is none; `none` when there is neither;
+   - `transcription`: for `describe`, `withheld` when the caller withholds it, `attached` when the reader holds a `scan` text for the ordinal, otherwise `absent`; for `scan` and `mixed`, `none`.
+2. Calls `read`. A `ModelError` gives `PAGE_MODEL_REFUSED` and is raised again. The line has its code (a code outside `[a-z][a-z0-9_]{0,63}` is written `model_error`), `error_class`, and `child_end` and `transport_error` when the error carries them.
+3. Calls `accept(answer)`: the caller's checks of the answer. For the image converter these are the checks `read_visual` makes today after the call: the evidence check, `_visual_answer`, the repetition rule, `check_structure`, `render_block` and the additions budget.
+   - `accept` returns the accepted reading, or raises `ModelError` with the reason. A `PdfReadError` from these checks is raised again as `ModelError` with the same code.
+   - A refusal gives `PAGE_MODEL_REFUSED`, as in step 2.
+4. Any other exception, from `read` or from `accept`, gives one `PAGE_MODEL_REFUSED reason=unexpected_error`, with the exception's class name cut to 30 characters (the `code` form). It is raised again as `ModelError("unexpected_error")`, from the original. It is written once: `read_visual` turns any `ModelError` into a `VisualRefusal` and writes nothing more.
+   - Such a reading is counted in `requests`, because `unexpected_error` is not one of the reader's refusals before its counter. When the exception came before the transport (inside the reader, or a provider call replaced in a test), `requests` exceeds the observed dispatches by the number of such readings. So the equality of `requests` with the observed dispatches (AC-5, AC-6, AC-25) is stated for runs without `unexpected_error`. AC-27 states the difference.
+5. Otherwise, writes `PAGE_MODEL_ACCEPTED` and returns the reading. The line has `picture`, `mode`, `kind` for `describe`, `characters` and `reused=0`. `characters` is the accepted text's length (the rendered block, for `describe`).
+
+A reading that makes no request also writes its line through `picture_event`:
+- a reuse: outcome `accepted`, with `reused=1` and `kind` for `describe`;
+- `visual_image_limit`: outcome `refused`.
+
+`admit`'s refusals write no `PAGE_MODEL_*` line ("One line for many refused readings"). That includes the decode budget:
+- `admit(unit, ordinal, mode, *, decoded=False)` also refuses with `model_budget` once the session has spent its 16 decodes and the caller says that it holds no decoded picture for this ordinal.
+- `normalize_picture`'s own budget check stays as the enforcement. If it ever refuses, the session records that refusal as `model_budget` in the same tally, and no `PAGE_MODEL_*` line is written.
+
+**One sample definition.** The three blocks are defined once, in `tests/fixtures/trace_samples/image.txt`, with the function name `read_picture`:
+- `PAGE_MODEL_STARTED`: `picture`, `mode`, `language`, `transcription`;
+- `PAGE_MODEL_ACCEPTED`: `picture`, `mode`, `kind?`, `characters`, `reused`;
+- `PAGE_MODEL_REFUSED`: `picture`, `mode`, `reason`, `error_class`, `child_end?`, `transport_error?`.
+
+`tests/fixtures/trace_samples/picture.txt` is removed, and `tests/test_describe_request.py` checks `read_describe`'s lines against those three lines of `image.txt`. The samples of DOCX and PPTX do not repeat these blocks; their checks read them from `image.txt`.
+
+#### One line for many refused readings
+
+- `admit` writes nothing. The session records each refusal it makes: the reason, the ordinal and the mode.
+- After its readings, the caller calls `session.summarize(event)` once. It writes one `PICTURE_READINGS_REFUSED` line per reason, in the order of first refusal, with:
+  - `reason`;
+  - `readings`: the refusals with that reason;
+  - `units`: the distinct ordinals with such a refusal;
+  - `first_picture`: the smallest of those ordinals.
+
+  With no refusal it writes nothing. The line is written with the caller's function name, and its definition joins `image.txt`.
+- The image converter writes `PICTURE_FINISHED` only for a unit with at least one reading that passed `admit`. A unit whose two readings `admit` refused has its outcome in `stages.convert.pictures.readings` and in its body line, and is counted in the summary.
+- Examples:
+  - no page role, 3 units: `reason=model_not_configured readings=6 units=3 first_picture=1`, and no `PICTURE_FINISHED`;
+  - AC-6's 17-page TIFF: `reason=model_budget readings=18 units=17 first_picture=1`, and `PICTURE_FINISHED` for pages 1–16;
+  - AC-12's 2,000-page TIFF: `reason=model_budget readings=3984 units=2000 first_picture=1`, in place of about three lines per page.
+
+#### Language
+
+- The converter takes the transcription's code from `session.roles.visual_language`, never from the process environment. The converter's `roles` argument may be none, and the session then holds empty `ModelRoles()`, so the code is none. `ModelRoles.from_env` reads `MEMORY_OS_VISUAL_LANGUAGE` and refuses an unknown value at start-up with `invalid_model_config`, as today.
+- A session checks `session.roles.visual_language` once, when it opens. A code outside the reader's list, which only roles built in code can carry, makes `admit` refuse every reading with `invalid_language`. Nothing is decoded or requested, and one `PICTURE_READINGS_REFUSED reason=invalid_language` line is written, not one refusal per request.
+- The converter imports `language_hint` from `memory_os.language` directly. The fall-back for a missing module is removed: the module exists, and `model_roles.py` imports it.
+
+#### An unexpected error on one unit
+
+- An unexpected exception while one unit is read, from the reader or from the checks `accept` runs, refuses only that reading. Its reason is `unexpected_error`, written once with its error class (step 4 of the traced wrapper). The other readings and units go on, the note is made, and the unit's line names `unexpected_error`.
+- A child answer whose header lacks a key the parent reads is `picture_malformed` with `error_class=ChildFailed`, as an unreadable answer is today, not an exception.
+- Placement after acceptance (the merge, regrounding, escaping and assembling the body) is not caught per unit. `reverify` runs the same code, so a placement that fails while the note is built would fail again there. Such a failure stays the conversion's `unexpected_error`.
+
+#### The child's memory limit
+
+- Each decoder child may hold at most 4 GiB. The largest admitted picture peaks at 1,297 MB (measured; see "Bounded work").
+- Before importing Pillow, the child sets `RLIMIT_AS`, soft and hard, to the limit. Where the OS accepts it, a failed allocation raises `MemoryError`, which is already `picture_limit` with `limit_kind=memory`. The child reports `memory_guard=rlimit`.
+- Where `setrlimit` refuses it, the child starts a daemon thread instead and reports `memory_guard=watchdog`:
+  - every 20 ms the thread reads the child's own peak resident size (`ru_maxrss`: bytes on macOS, KiB on Linux);
+  - above the limit it ends the process with `os._exit(77)`;
+  - the parent maps a child that ended with status 77 and no answer to `picture_limit`, with `limit_kind=memory` and `error_class=MemoryLimit`.
+- Measured on macOS (arm64, Python 3.14):
+  - `setrlimit` raises `ValueError` for `RLIMIT_AS` and `RLIMIT_DATA`, even with soft = hard = 2 GiB, and a 3,000 MB allocation then succeeds;
+  - a thread ticking every 20 ms ran during Pillow's decode of an invented 8,000 × 6,000 PNG and its Lanczos resize, with at most 25 ms between ticks.
+- The watchdog bounds a growing decode to the limit plus about one tick of growth. It has two limits:
+  - It cannot stop a single allocation that the OS grants at once and that is touched at once.
+  - It cannot tick during a long C call that holds the GIL. The measured decode and resize release it, but a decoder that does not keeps the watchdog waiting until the call returns. The time limit of the child (30 s or 60 s) still ends such a call.
+- `memory_guard` is in the child's header, on `PictureInfo` and `NormalizedPicture`, and on the `PICTURE_INSPECTED` and `PICTURE_NORMALIZED` lines, which the converter writes.
+- `visual_child.py` gains two test-only options, like `--rss`: `--memory-limit-mb=N` lowers the limit, and `--allocate-mb=N` allocates N MB in 64 MB steps, touching every page, before it decodes. The converter never passes them.
+
+#### Mermaid labels
+
+- The label table also encodes `$` as `#36;`, so no math (`$…$`, `$$…$$`) forms inside a label. Mermaid 11.4.1's reading of `#36;` was not measured here; AC-21's SVG render checks it.
+- `validate_flowchart` accepts in a label only the entities `#quot;`, `#lt;`, `#gt;`, `#35;`, `#36;`, `#37;` and `#96;`, and characters other than `"`, `#`, `<`, `>`, `` ` ``, `%`, `$` and line breaks. A raw `%` or `$` is rejected.
+- `check_structure` runs `validate_flowchart` on every rendered flowchart, beside the 32,000-character rule. A flowchart it rejects falls back to prose with `structure_invalid`. The renderer cannot produce one; the check guards the note against a renderer defect, and `reverify`, which runs `check_structure` again, decides the same.
+
+#### Every key, form and reason is in the host vocabulary
+
+`tests/fixtures/host_vocabulary.json` lists every trace key the picture route writes, with its form, and every reason it writes as `reason=`.
+
+**Forms.** A new form `zero_one_none`, with the pattern `(?:0|1|none)` and the sample `none`. `declared_matches` takes it instead of `code`.
+
+**Keys.**
+- New, form `counter`: `nodes`, `edges`, `groups`, `callouts`, `values`, `dropped_nodes`, `dropped_edges`, `dropped_labels`, `dropped_callouts`, `dropped_values`, `legend_lines_merged`, `number_lines_merged`, `legend_rows_unmerged`, `merge_dropped_claims`, `merge_dropped_credits`, `readings` and `first_picture`.
+- New, form `code`: `fallback` and `memory_guard`.
+- Already listed with the right form, and still used: `picture`, `mode`, `language`, `transcription`, `kind`, `characters`, `reused`, `reason`, `error_class`, `child_end`, `transport_error`, `format`, `units`, `frames_ignored`, `captured`, `capture_invalid`, `exif_tags_dropped`, `decoder_warnings`, `decoder_stderr_bytes`, `duration_ms`, `width`, `height`, `bytes_count`, `steps`, `pixel_mode` (form `pixel_mode`), `stage` (form `stage`), `limit_kind`, `outcome`, `description`, `claims`, `credits`, `dropped_claims`, `dropped_credits`, `spans` and `reading_ranges`.
+
+**Reasons.** `reasons` holds what can be a conversion's result reason; `trace_only_reasons` holds what is written only in the trace or in a unit's reading. A reason is in one list only.
+- Already in `reasons`, and kept there:
+  - `picture_unsupported`, `picture_limit`, `picture_malformed`, `image_reading_invalid`, `unexpected_error`, `empty_source`, `source_limit`, `source_changed`, `source_missing` and `source_unreadable`;
+  - the unit reasons that other routes return: `model_not_configured`, `model_budget`, `model_timeout`, `model_unreachable`, `model_answer_invalid`, `source_not_authorized` and `invalid_language`.
+- Moved from `reasons` to `trace_only_reasons`: `visual_unit_not_authorized` and `invalid_mode`.
+- Added to `trace_only_reasons`: `visual_image_limit`, `invalid_page_answer`, `model_abstained`, `native_text_repeated`, `model_output_limit`, `structure_too_small`, `structure_invalid` and `model_error`. If the PDF route's change has already listed one of them in `reasons`, it stays there.
+- Already trace-only: `invalid_path` and `invalid_digest`.
+- No longer written: `model_describe_unavailable`, and `page_not_authorized` on the picture route.
+
+**Error classes** are written as class names cut to 30 characters, the `code` form.
+
+**The checks.**
+- `trace_support.check` checks every line both against its sample line and against the vocabulary, on the line without its timestamp: `check_line` from `scenarios/host_vocabulary.py`, with labels allowed for identifiers, and every `reasons_of` value against both lists (or `-`).
+- Every test that captures picture events with a function of its own, instead of the logger, turns each event into a line with `trace_support.as_line` and passes it to `trace_support.check`. `as_line` writes the sample's operation identifier and digest, which pass their forms.
+- A module test checks each line of `image.txt`, with the `?` of optional keys removed, against the vocabulary in the same way.
+- The static scan of `tests/test_host_vocabulary.py` adds `picture_event` and `event` to `TRACE_NAMES`. A call to `picture_event` names an outcome, not a block, so the scan reads its keyword arguments as trace keys without asking for a block literal; a call to `event` is read when it has one, like the other trace names.
+- The host's own sets (`PipelineProcess.ts`, `PipelineResult.ts`) and the handling of `key?=value` in `Pipeline.test.ts` belong to the host round; see "Open questions".
+
+#### Tests that cannot fail, and dead code
+
+- A test that asserts `decoder_stderr_bytes >= 0` asserts the measured value instead: 0 for every clean fixture, and at least 1 for the corrupt LZW TIFF, whose decoder writes to file descriptor 2 ("Decoding happens in a child process").
+- The session's signature inspection and the `language_hint` fall-back are removed, as above.
+
+#### What else changes
+
+- Mermaid's `$` changes the notes of diagrams whose labels hold it; they are made again with `again`.
+- DOCX and PPTX read through `read_visual`, so they get string modes and the one emitter. They also call `admit` without a trace and `summarize` once, and they lose `can_describe`. Their specifications take this; the Orchestrator relays it.
+- **Files.** Besides the stage-A files, this amendment changes:
+  - `visual_evidence.py`: `normalize_describe_answer`, `read_picture`, `picture_event`, and `read_describe` on top of them;
+  - `visual_structure.py`: `validate_structure_shape` refuses a CR in any string (today it passes `multiline=True` to `_valid_text` for `prose`, which lets CR through);
+  - `model_roles.py`: the `describe` return, and the `page_reader` docstring that says `scan` and `mixed` log no mode;
+  - `scenarios/check_describe_request.py`, SPEC-013 AC-9's driver: it calls `read_describe` without `accept` and keeps working; it changes only where its record names `picture.txt` or the old keys;
+  - `docs/architecture/MAP.md`: the rows that cite `picture.txt` and `read_describe` (the `test_describe_request.py` and `visual_evidence.py` rows) name `image.txt`, `read_picture` and `picture_event`;
+  - `tests/fixtures/host_vocabulary.json`; `tests/fixtures/trace_samples/image.txt`, with `picture.txt` removed; `tests/trace_support.py`; `tests/test_host_vocabulary.py`; `tests/markdown_escape_reference.py`; and the tests.
+- **SPEC-013 AC-9 is run again** with its driver after this change, and passes. SPEC-013 itself needs no amendment.
+- Prompts, schemas, budgets and egress rules do not change. `scan`, `mixed` and `describe` request bytes do not change.
 
 ### Stage B: registration
 
@@ -518,7 +800,7 @@ When slice 4 lands, `read_visual` delegates to the shared service, and JPEG outp
 
 ## Acceptance criteria
 
-Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 and AC-14's stub part; AC-14's model part once the shared language task has landed; AC-15 to AC-20 once the describe request has its home (their stub parts before). Stage B: AC-10 and AC-11.
+Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 to AC-29 and AC-14's stub part; AC-14's model part once the shared language task has landed; AC-15 to AC-20 once the describe request has its home (their stub parts before). Stage B: AC-10 and AC-11. The amendment of 2026-11-24 (review before integration) adds AC-22 to AC-29 and amends the trace of AC-1, AC-6, AC-7 and AC-12, AC-4's stderr count, AC-14's language source and AC-21's Mermaid lines.
 
 ### AC-1 · Every accepted format converts locally with its units, orientation and capture date
 
@@ -538,8 +820,8 @@ Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 and AC-14's stub part; AC-14's model 
   - Each header is byte-equal to the measured layout above.
   - Every unit's body line and `readings` entry name `model_not_configured`, and `pictures.requests` is 0.
 - **Trace:**
-  - `ROUTE_SELECTED kind=image`, then `PICTURE_INSPECTED`, then one `PICTURE_FINISHED outcome=unread transcription=model_not_configured` per unit, then `NOTE_RENDERED`, `SOURCE_CONFIRMED`, `FINISHED outcome=success`;
-  - no `PICTURE_NORMALIZED` and no `PAGE_MODEL_*`.
+  - `ROUTE_SELECTED kind=image`, then `PICTURE_INSPECTED`, then one `PICTURE_READINGS_REFUSED reason=model_not_configured readings=2N units=N first_picture=1` for N units, then `NOTE_RENDERED`, `SOURCE_CONFIRMED`, `FINISHED outcome=success` (amended 2026-11-24);
+  - no `PICTURE_NORMALIZED`, no `PICTURE_FINISHED` and no `PAGE_MODEL_*`.
 
 ### AC-2 · Personal metadata stays out of the note, the log and every request
 
@@ -577,7 +859,7 @@ Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 and AC-14's stub part; AC-14's model 
   - Each run ends in under 2 s.
   - Stderr holds only trace lines (every line matches the trace format), stdout only the JSON.
   - A module test that fails on any child process other than `visual_child.py` passes for the EPS file.
-- **Trace:** `PICTURE_REFUSED stage=inspect reason=… limit=…` where it applies, one `FAILED stage=… reason=…` with `error_class`, `FINISHED outcome=failed`; `decoder_warnings` ≥ 1 for the 10,000 × 10,000 PNG.
+- **Trace:** `PICTURE_REFUSED stage=inspect reason=… limit_kind=…` where it applies, one `FAILED stage=… reason=…` with `error_class`, `FINISHED outcome=failed`; `decoder_warnings` ≥ 1 for the 10,000 × 10,000 PNG.
 
 ### AC-4 · Normalization is bounded and repeatable, and a broken unit is a named unread unit
 
@@ -597,6 +879,7 @@ Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 and AC-14's stub part; AC-14's model 
   - Both processes give the same SHA-256 for every output.
   - The constructed pictures are refused with `visual_image_limit` and no request.
   - The truncated JPEG and the corrupt TIFF exit 0 as local notes whose unit is unread with `picture_malformed`, with 0 requests and stderr holding only trace lines.
+  - `decoder_stderr_bytes` is 0 for every clean fixture's normalization and at least 1 on the corrupt LZW TIFF's refusal (amended 2026-11-24: a test of `>= 0` cannot fail).
 - **Trace:** `PICTURE_NORMALIZED steps=N`; `PICTURE_REFUSED stage=normalize reason=picture_malformed`; `PAGE_MODEL_REFUSED reason=visual_image_limit`.
 
 ### AC-5 · The page model reads a scan, a scene, a graphic and a diagram
@@ -629,7 +912,7 @@ Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 and AC-14's stub part; AC-14's model 
   - invalid JSON: both readings `model_answer_invalid`;
   - repetition: transcription and description both `accepted` (a standalone picture has no native text, as amended by R-1), and the body holds both;
   - 17-page TIFF: 16 observed dispatches and `requests` 16; pages 1–16 transcription `accepted`; page 17's transcription and all 17 descriptions `model_budget`; 16 `PICTURE_NORMALIZED` events.
-- **Trace:** one `PAGE_MODEL_REFUSED reason=…` per refused reading, 18 of them with `reason=model_budget` for the 17-page TIFF.
+- **Trace:** one `PAGE_MODEL_REFUSED reason=…` per reading refused after `admit`; for the 17-page TIFF, one `PICTURE_READINGS_REFUSED reason=model_budget readings=18 units=17 first_picture=1` and no `PAGE_MODEL_REFUSED reason=model_budget` (amended 2026-11-24).
 
 ### AC-7 · Restricted mode lets out only the listed pictures of the allowed source
 
@@ -637,7 +920,7 @@ Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 and AC-14's stub part; AC-14's model 
 - **Passes when:**
   - Picture 2 is refused with `visual_unit_not_authorized` for both readings, is never decoded, and no dispatch carries it; picture 1 is read.
   - With the wrong digest, every reading is refused with `source_not_authorized`, nothing is decoded, and there are 0 dispatches.
-- **Trace:** `PAGE_MODEL_REFUSED picture=2 reason=visual_unit_not_authorized`; one `PICTURE_NORMALIZED`, for picture 1 only.
+- **Trace:** `PICTURE_READINGS_REFUSED reason=visual_unit_not_authorized readings=2 units=1 first_picture=2` (amended 2026-11-24; with the wrong digest, `reason=source_not_authorized readings=4 units=2 first_picture=1`); one `PICTURE_NORMALIZED`, for picture 1 only.
 
 ### AC-8 · Re-derivation reproduces the note and detects a change
 
@@ -662,7 +945,7 @@ Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 and AC-14's stub part; AC-14's model 
 - **Passes when:**
   - The PNG normalizes in under 10 s with a child peak under 2 GB.
   - Each TIFF inspects in under 2 s, decodes exactly 16 units, and makes 16 dispatches; the identical-page TIFF reuses nothing.
-- **Trace:** `PICTURE_INSPECTED units=2000 duration_ms=…`; 16 `PICTURE_NORMALIZED` events.
+- **Trace:** `PICTURE_INSPECTED units=2000 duration_ms=…`; 16 `PICTURE_NORMALIZED` events; for the distinct-page TIFF, one `PICTURE_READINGS_REFUSED reason=model_budget readings=3984 units=2000 first_picture=1` (amended 2026-11-24; AC-28 bounds the trace).
 
 ### AC-13 · A labelled diagram keeps its description, and only mostly repeated descriptions are refused
 
@@ -683,17 +966,21 @@ Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 and AC-14's stub part; AC-14's model 
 ### AC-14 · A wordless drawing in a Cyrillic context is read in that language, and no code changes nothing
 
 - **Verified by:**
-  - A module test of `read_visual` and of the image converter with a stub page reader that records the `language` it is given:
+  - A module test of `read_visual` and of the image converter with a stub page reader that records the `language` it is given. The setting is carried by the roles (`visual_language`), as amended 2026-11-24:
     - a standalone picture with no setting, whose transcription is Russian;
-    - the same with `MEMORY_OS_VISUAL_LANGUAGE=kk`;
-    - a picture whose transcription is refused, with the setting `ru`.
+    - the same with the setting `kk`;
+    - a picture whose transcription is refused, with the setting `ru`;
+    - the first case again with `MEMORY_OS_VISUAL_LANGUAGE=en` in the process environment and no setting in the roles;
+    - a 2-page TIFF with roles built in code carrying the unknown code `xx`.
   - Once the shared task has landed, the real page model, run twice, on an invented PNG drawing that holds only the letters `a`–`h`, `S`, `K` and `V`. It is read through `read_visual` with `language="ru"`, and through the DOCX specification's reader on an invented 3-paragraph Russian DOCX embedding it, when that reader exists.
   - The observer on AC-5's fixtures with no code.
 - **Passes when:**
   - The stub records, for transcription and description:
     - no setting, Russian transcription: none, then `ru`;
     - setting `kk`: `kk`, then `ru`;
-    - refused transcription, setting `ru`: `ru`, then `ru`.
+    - refused transcription, setting `ru`: `ru`, then `ru`;
+    - environment `en`, no setting in the roles: none, then `ru` (the environment is not read by the converter).
+  - With the code `xx`: no decode and no request; all 4 readings `invalid_language`; one `PICTURE_READINGS_REFUSED reason=invalid_language readings=4 units=2 first_picture=1`, and no `PAGE_MODEL_*` line.
   - In both real runs every accepted reading of the drawing has more Cyrillic than Latin letters, the letters `a`–`h`, `S`, `K`, `V` aside.
   - With no code, each observed `scan` request body is byte-identical to the one captured on the same fixture before this amendment, and no `describe` request carries a language sentence.
 - **Trace:** `PAGE_MODEL_STARTED picture=N mode=… language=ru|kk|none`.
@@ -779,7 +1066,7 @@ Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 and AC-14's stub part; AC-14's model 
   - a comment opener (`<!` then `--`) followed by ` x`, a comment closer (`--` then `>`), `<script>`, `&lt;`, ```` ``` ````, `~~~`, `# H`, `#tag`, `> [!note]`, `- item`, `1. item`, `---`, `===`;
   - `[a](http://e.example)`, `![i](x.png)`, `[[Wiki]]`, `[^1]: n`, `$$x$$`, `%%c%%`, `==hi==`, `^block`, `| a | b |`.
 
-  A callout answer has names holding `|`, a comment opener and `]]`. A diagram answer has labels holding ```` ``` ````, `%%{init: {theme: dark}}%%`, `"` and `#quot;`. Some hostile lines are indented by 4 spaces and by a tab. The note is parsed with `MarkdownIt("commonmark").enable("table")` (markdown-it-py 4.3.0, already pinned).
+  A callout answer has names holding `|`, a comment opener and `]]`. A diagram answer has labels holding ```` ``` ````, `%%{init: {theme: dark}}%%`, `"`, `#quot;`, `$$x$$` and `50%` (the last two added 2026-11-24). Some hostile lines are indented by 4 spaces and by a tab. Module tests also give `validate_flowchart` blocks whose labels hold a raw `%` and a raw `$`, and run `check_structure` with `render_flowchart` replaced, in the test, by one that writes a raw `%` into a label. The note is parsed with `MarkdownIt("commonmark").enable("table")` (markdown-it-py 4.3.0, already pinned).
 - **Passes when:**
   - The body has exactly the expected structure: the code-written headings and nothing else as headings; per callout picture one table with 3 columns and as many rows as callouts; per diagram one `fence` token with info `mermaid`.
   - It has no `html_block`, `html_inline`, `blockquote`, `bullet_list`, `ordered_list`, `hr`, `link`, `image`, `code_block`, `code_inline`, `em`, `strong`, `s` or other `fence` token.
@@ -793,10 +1080,126 @@ Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 and AC-14's stub part; AC-14's model 
     - each table cell decodes to its checked value, whitespace-flattened;
     - each Mermaid label decodes, through Mermaid's entities, to its checked label.
   - Every published evidence quote equals its body slice `[start_byte, end_byte)` byte for byte, and decodes to the grounded unescaped quote, apart from removed indentation.
-  - `markdown_escape.py`'s functions give the same output as SPEC-016's escaping on its own fixtures, apart from the four Obsidian rules.
+  - `markdown_escape.py`'s functions give the same output as SPEC-016's escaping on its own fixtures, apart from the four Obsidian rules and the two rules of "Amended 2026-11-24: two more shared rules".
   - The Mermaid block passes the module's validator and parses with Mermaid 11.4.1, and its labels decode to the checked labels.
+  - Every `$` of a label is written `#36;` and every `%` `#37;`, and the block holds no raw `$` or `%`.
+  - The diagram is also rendered to SVG with Mermaid 11.4.1, from the same install outside the repository. The `$$x$$` label's text node reads `$$x$$` as plain text, and the SVG holds no KaTeX element (no element of class `katex`).
+  - The validator rejects both blocks with a raw `%` or `$`, and the replaced renderer's structure falls back to prose with `structure_invalid`.
   - `--reverify` gives `verified`.
+- **Trace:** none beyond the existing events; `PICTURE_STRUCTURE_FALLBACK reason=structure_invalid` for the replaced renderer.
+
+### AC-22 · A description with CR line breaks is stored LF-only and keeps its note
+
+- **Verified by:**
+  - A module test of the contract's reader with a stub page role, answering `describe` with `prose` `"first\r\nsecond\rthird"`, and with a CR in `summary`.
+  - The scenario with a loopback stub page role on a one-picture PNG. The `scan` answer is `"Intro\r\nline two"`, with a claim whose quote is `line two`. The `describe` answer is a `scene` whose `prose` is `"first\r\nsecond\rthird"`.
+  - `--reverify` on that result, and on a copy whose stored `structure.prose` has its line breaks written back as CR.
+- **Passes when:**
+  - The reader returns `prose` `"first\nsecond\nthird"`, and the CR in `summary` is refused with `model_answer_invalid`.
+  - The scenario exits 0 with transcription and description `accepted`. The stored structure and the note hold no CR byte, and the claim is published with its escaped quote.
+  - `--reverify` gives `verified`; the copy gives `image_reading_invalid`.
+  - Before this amendment, the scenario fails with `unexpected_error`.
+- **Trace:** `PAGE_MODEL_ACCEPTED picture=1 mode=describe kind=scene`, `FINISHED outcome=success`.
+
+### AC-23 · Escaping treats CR and CR LF as line ends
+
+- **Verified by:** `tests/test_markdown_escape.py`, on the cases of "Line endings" in the amendment of 2026-11-24, against both `markdown_escape.py` and `tests/markdown_escape_reference.py`; the map test; and the random comparison, whose alphabet holds CR.
+- **Passes when:**
+  - Every case gives its stated output, from the module and from the reference alike.
+  - Each output parses with `MarkdownIt("commonmark").enable("table")` to no heading, list, quote, rule or code block, and the closing-run case keeps `Plan #` as heading text.
+  - For every case and random text, `escaped[map[a]:map[b]]` is the escaped text of the source range `[a, b)`, and decoding gives the source apart from removed indentation.
+  - Chunked and unchunked outputs are equal.
+  - Before this amendment, `escape_block("a\r# H")` parses to a heading.
+- **Trace:** none (pure code).
+
+### AC-24 · The legend merge trims its text and runs in linear time
+
+- **Verified by:**
+  - The scenario with a stub page role on a one-picture PNG, run with two transcriptions: `"1 Вал\n2 Ось\n  tail note"` and `"intro note  \n1 Вал\n2 Ось"`. Each comes with a claim quoting its kept line (`tail note`, `intro note`) and a `callouts` answer with the rows `1 Вал` and `2 Ось`. `--reverify` runs on each result.
+  - Module tests of `merge_legend` with a 200-row table (rows `k a`, for k from 1 to 200) on three transcriptions of 32,000 characters:
+    - (a) `1 a 2 a … 200 a ` repeated;
+    - (b) `1 a ` repeated;
+    - (c) `a ` repeated, which has no match.
+  - A comparison with a quadratic reference search written in the test (the search as first built), on 4,000 random small cases.
+- **Passes when:**
+  - Both scenario runs exit 0 with transcription and description `accepted` and the claim kept (`merge_dropped_claims=0`). The merged transcriptions are `tail note` and `intro note`, and `--reverify` gives `verified`. Before this amendment both runs fail with `unexpected_error`.
+  - Each of (a), (b) and (c) merges in under 0.25 s. The search as built took 5.2 s on (a) at 8,000 characters.
+  - The block found (start, end and rows) equals the reference's on every random case.
+- **Trace:** `PICTURE_STRUCTURE_VALIDATED kind=callouts legend_lines_merged=2 merge_dropped_claims=0`.
+
+### AC-25 · Picture readings keep the reader's contract and are traced by one emitter
+
+- **Verified by:**
+  - A module test that converts AC-5's 2-page TIFF scan with `ModelRoles` holding a loopback stub page role, through the contract's own `page_reader`, not a replacement. A spy records `page_reader`'s `unit` argument and the `mode` of each `read` call.
+  - The same reader in restricted mode (`allowed_pages` holding 1 only), called directly for ordinal 2 with `scan`.
+  - A static scan of `src/memory_os`.
+  - The module tests of `read_describe` in `tests/test_describe_request.py`, checked against `image.txt`.
+- **Passes when:**
+  - `page_reader` is called once per conversion, with `unit="picture"`.
+  - Every `mode` is a `str`: `scan` for the transcriptions, `describe` for the descriptions.
+  - Both pictures have transcription and description `accepted`, and `requests` equals the stub's 4 dispatches. Before this amendment every transcription is refused with `invalid_mode`, and `requests` counts it.
+  - The direct call is refused by the reader with `visual_unit_not_authorized`.
+  - In `src/memory_os`, the literals `PAGE_MODEL_STARTED`, `PAGE_MODEL_ACCEPTED` and `PAGE_MODEL_REFUSED` occur only in `visual_evidence.py` (in `picture_event`) and in `converters/pdf_text.py`, PDF's own path. Every caller passes an outcome (`started`, `accepted` or `refused`), never a block name. Neither `model_describe_unavailable` nor `inspect.signature` occurs in `visual_input.py`.
+  - SPEC-013 AC-9 is run again with its driver, `scenarios/check_describe_request.py`, which calls `read_describe` without `accept`, and passes.
+  - Every picture `PAGE_MODEL_*` line has the function name `read_picture`. Each request has exactly one `PAGE_MODEL_STARTED`, followed by one `PAGE_MODEL_ACCEPTED` or `PAGE_MODEL_REFUSED` with the same `picture` and `mode`. Each `describe` start has `transcription=attached`.
+  - `picture.txt` does not exist, and `image.txt` defines each of the three blocks once, with the keys of "One sample definition".
+- **Trace:** `PAGE_MODEL_STARTED picture=1 mode=scan language=… transcription=none`, then `PAGE_MODEL_STARTED picture=1 mode=describe language=… transcription=attached` and `PAGE_MODEL_ACCEPTED picture=1 mode=describe kind=… characters=… reused=0`.
+
+### AC-26 · Every key, form and reason the picture route writes is in the host vocabulary
+
+- **Verified by:**
+  - `tests/test_host_vocabulary.py`, the session collector of `tests/conftest.py`, and `trace_support.check` over every picture test's lines, including those a test captures with a function of its own.
+  - A module test of each line of `image.txt`, with `?` removed, against the vocabulary.
+  - A negative test: a line with an unlisted key, and a line whose `reason=` is an unlisted code, passed to `trace_support.check`.
+  - `PICTURE_INSPECTED` lines with `declared_matches` `0`, `1` and `none`.
+- **Passes when:**
+  - Every check passes, and the negative test's two lines fail it.
+  - The vocabulary holds the form `zero_one_none` and the keys and reasons of "Every key, form and reason is in the host vocabulary". `visual_unit_not_authorized` and `invalid_mode` are only in `trace_only_reasons`, and no reason is in both lists.
+  - Before this amendment, the check of `image.txt` fails on the 16 structure keys, and `declared_matches=0` fails its form.
 - **Trace:** none beyond the existing events.
+
+### AC-27 · An unexpected error on one unit leaves only that unit's reading unread
+
+- **Verified by:** module tests of the image converter on AC-5's 2-page TIFF with a stub page role, in which:
+  - (a) the provider call for picture 2's `scan` raises `KeyError` inside the reader;
+  - (b) `check_structure` raises `TypeError` for picture 1's `describe`;
+  - (c) a test double of the child answers a normalization with a header that lacks `width`.
+- **Passes when:**
+  - (a) The conversion succeeds. Picture 1 is read, and picture 2's transcription is `unexpected_error`. There is exactly one `PAGE_MODEL_REFUSED picture=2 mode=scan reason=unexpected_error error_class=KeyError`, and no `FAILED` line. `requests` is 4 and the stub sees 3 dispatches: the refused reading is counted, and its exception came before the transport.
+  - (b) Picture 1's description is `unexpected_error`, written once with `error_class=TypeError`; its transcription is kept, and picture 2 is read.
+  - (c) That unit is unread with `picture_malformed` and `error_class=ChildFailed`, and the conversion succeeds.
+  - Before this amendment, (a) succeeds only because every transcription is refused with `invalid_mode`, so the provider call is never made and no `KeyError` arises; (b) and (c) end the conversion with `unexpected_error`.
+- **Trace:** `PAGE_MODEL_REFUSED reason=unexpected_error error_class=KeyError`, `PICTURE_REFUSED stage=normalize reason=picture_malformed error_class=ChildFailed`, `FINISHED outcome=success`.
+
+### AC-28 · Readings refused before any request are logged once per reason
+
+- **Verified by:** the scenario on:
+  - (a) AC-1's 3-page TIFF with no page role;
+  - (b) AC-6's 17-page TIFF with an always-answering stub;
+  - (c) AC-7's restricted run;
+  - (d) AC-12's 2,000-page TIFF of distinct pages;
+  - (e) a module test of a session that has spent its 16 decodes, then puts to `admit` one ordinal it holds decoded and one it does not.
+- **Passes when:**
+  - (a) One `PICTURE_READINGS_REFUSED reason=model_not_configured readings=6 units=3 first_picture=1`, with no `PICTURE_FINISHED` and no `PAGE_MODEL_*`.
+  - (b) One `reason=model_budget readings=18 units=17 first_picture=1`, 16 `PICTURE_FINISHED`, and no `PAGE_MODEL_REFUSED reason=model_budget`.
+  - (c) One `reason=visual_unit_not_authorized readings=2 units=1 first_picture=2`.
+  - (d) One `reason=model_budget readings=3984 units=2000 first_picture=1`, and stderr holds at most 120 trace lines.
+  - (e) The decoded ordinal is admitted. The other is refused with `model_budget`, starts no child, and is counted in the session's `PICTURE_READINGS_REFUSED reason=model_budget` line; no `PAGE_MODEL_*` line is written for it.
+  - In each run, `stages.convert.pictures.readings` still holds one entry per unit with its reasons, and each unread unit's body line names its reason.
+- **Trace:** as above.
+
+### AC-29 · A decoder child that grows past its memory limit is stopped and named
+
+- **Verified by:** on macOS, and on Linux where a Linux machine is available (for example in CI):
+  - a module test of `normalize_picture` on a small fixture through the child's test-only options: `--memory-limit-mb=512 --allocate-mb=2048`, and `--memory-limit-mb=512` alone;
+  - `convert_picture` on a small fixture with a stub page role, at the default limit;
+  - AC-12's 10,000 × 7,999 RGBA PNG, normalized at the default limit.
+- **Passes when:**
+  - With the allocation, the result is `picture_limit` with `limit_kind=memory`, within 10 s, and the calling process is unaffected.
+  - Without it, the fixture normalizes.
+  - `memory_guard` is `watchdog` on macOS and `rlimit` on Linux: on the `NormalizedPicture` that `normalize_picture` returns, and on the `PICTURE_INSPECTED` and `PICTURE_NORMALIZED` lines that `convert_picture` writes.
+  - AC-12's largest PNG normalizes under the default 4 GiB limit on each OS where this criterion runs.
+- **Trace:** `PICTURE_REFUSED stage=normalize reason=picture_limit limit_kind=memory`.
 
 ### AC-10 · A picture placed in a watched folder becomes the same note through Knowledge OS
 
@@ -848,6 +1251,14 @@ Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 and AC-14's stub part; AC-14's model 
 
 **Outside stage A:** the describe prompt, its schema and shape check, the opt-in and the per-request call with `use_transcription` and `language` land in `model_roles.py` through the contract owner's task (see Open questions); stage A builds only against them.
 
+**The amendment of 2026-11-24 (review before integration) may also change** the shared files it names, because shared fixes are made once, in the images format's change:
+- `visual_evidence.py` (`normalize_describe_answer`, `read_picture`, `picture_event`, `read_describe`) and `visual_structure.py` (`validate_structure_shape`);
+- `model_roles.py` (the `describe` return and one docstring);
+- `scenarios/check_describe_request.py` and `docs/architecture/MAP.md`, as "What else changes" names;
+- `tests/fixtures/host_vocabulary.json`, `tests/fixtures/trace_samples/image.txt` (and the removal of `picture.txt`), `tests/trace_support.py`, `tests/test_host_vocabulary.py`, `tests/markdown_escape_reference.py` and the tests.
+
+It must not change prompts, schemas, budgets, egress rules or the bytes of any request, nor `../server/*`.
+
 **Must keep working:** the PDF, text and speech routes and their regressions; the existing model roles and environment variables; the restricted-mode rules for PDF.
 
 ## Open questions
@@ -883,3 +1294,29 @@ Stage A: AC-1 to AC-9, AC-12, AC-13, AC-21 and AC-14's stub part; AC-14's model 
 - Amendment "Amended for picture kinds (Q-024)" and DEC-018 read 2026-11-23 by a Verifier (Opus), once, against the built images converter (stage A plus R-1/R-2) and this repository's code. Mermaid 11.4.1 and the match rule were probed in scratch on invented strings. It was corrected by 19 findings, 10 of them blocking: the `read_visual` interface with `transcription`, AC-19's language path, the earlier criteria rewritten for `describe`, the match form, the single legend block, evidence after the merge, the stored structure re-checked by `reverify`, field limits with a reachable `structure_invalid`, `kind: text`, and the prose kept outside the legend. Every answer was checked in the text. The describe prompt, schema and per-request call remain the contract owner's dependency above. Status set to `ready`.
 - Interface correction 2026-11-23, coordinated with SPEC-013's Verifier: `read_visual` takes `use_transcription` instead of `transcription`; the reader attaches its own last shape-valid `scan` text per ordinal to `describe`, and the caller can only withhold it; the reuse key uses that text's digest. The checker's input, the request content and the outcomes are unchanged, so the status stays `ready`.
 - Amendment "Amended 2026-11-23: model text is placed inert" and AC-21 read 2026-11-23 by a Verifier (Opus), once. It was checked against the built images converter (as accepted after the real-file run: `_blocks`, `render_block`, `_cell`, `_label`), the PPTX converter's `markdown_escape.py`, SPEC-016's escaping and the evidence contract (`text_guide.py:160`). It was corrected by 5 findings, 1 of them blocking: the published quote is now the escaped body slice, as in PPTX. The non-blocking findings set AC-21's decoding by range kind, escaped chart header cells, added a fourth Obsidian rule for block ids (`^id`) and fixed AC-21's tag check. The escape set covers CommonMark, GFM tables and the Obsidian constructs. Decoding is exact apart from removed indentation. SPEC-016 still names three Obsidian rules; adopting the fourth is relayed by the Orchestrator. Status set to `ready`.
+- Amended 2026-11-24 by the DOCX Architect, at the Orchestrator's ruling that the shared module's gaps found by SPEC-015's Verifier are fixed in the module now: the new section "Amended 2026-11-24: two more shared rules" (a heading's closing `#` run; `!` and `^` before, `(` and `:` after a U+FFFC stand-in), its test cases, and the AC-21 line naming the two rules. Measured in scratch on the module patched outside the repository. Status set to `draft` until one Verifier reading of that section and the AC-21 line.
+- Amendment "Amended 2026-11-24: two more shared rules" and its AC-21 line read 2026-11-24 by a Verifier (Opus), once, against `markdown_escape.py` with the two rules applied in scratch. Every example in the section holds, and as heading text `Plan #`, `Plan ##`, `Plan # `, `C #` and `#` each keep their `#`. On 40,000 random texts without U+FFFC, the only added backslashes were before a closing `#` run, so the other formats change only on the stated inputs. Chunks of 8, 3 and 1 characters gave the same text and map as unchunked on 18,000 texts that include U+FFFC, `!`, `(` and `:`. The map gives a stand-in's backslashes to the character beside it, never to U+FFFC. Two non-blocking findings, for an in-place correction: in AC-21, the line about "two more shared rules" and the Mermaid line are run together on one line; and the safe-cut reason should say that the `#` run's look-ahead passes only `#`, space and tab, none of which is a cut neighbour. Status set to `ready`.
+- Corrected in place 2026-11-24 by the Orchestrator: the image converter's own trace keys `mode` and `limit` are named `pixel_mode` and `limit_kind`, because the host's shared vocabulary already holds `mode` and `limit` with other value forms (lines of the trace table, the time/memory row and AC-6's trace line). Behaviour is unchanged; the status stays `ready`.
+- [non-blocking] **For the host round (deferred by the Orchestrator).** The host's own sets in `apps/server/src/PipelineProcess.ts` (counters, codes, versions, forms) and `PipelineResult.ts` (`serviceReasons`) learn every key, form and reason this amendment adds to `host_vocabulary.json`, including the form `zero_one_none` and the moves to `trace_only_reasons`. `Pipeline.test.ts`'s `traceFacts` removes a trailing `?` from a key (`key?=value` in the samples); without that, its relay test fails once `image.txt` is in the sample folder. That round runs `pnpm check` and `pnpm test`. Until it lands, the host drops trace lines carrying the new keys; notes are unaffected.
+- [non-blocking] **For the DOCX and PPTX specifications.** They read pictures through `read_visual`. They take string modes and the one emitter without change of their own, call `admit` without a trace and `session.summarize` once, and lose `can_describe`. Their samples do not repeat the three `PAGE_MODEL_*` blocks. The Orchestrator relays it.
+- [non-blocking] **Occurrence search cost, measured and left as is.** `occurs` steps through every failed candidate in Python. Measured: a 200-row callout answer whose names are all `a`, over a transcription of 32,000 `a` characters, takes 1.1 s in `check_structure`; an 8 × 8 chart takes 0.11 s. `check_structure` runs about three times per unit, so 16 such units cost about 50 s, inside the 1,200 s conversion limit. This is linear in the transcription for each item and bounded by the schema's item counts, so it is not a blocker. A regular-expression search with the boundary rule as look-arounds would make it C-speed, if a later measurement asks for it.
+- [non-blocking] **Not confirmed: `first` in `visual_child.py` as dead code.** The review named it. As read, `first` is assigned and then used for the unit orientation in both `inspect` and `normalize`. The Implementer removes it only if a reading of the code shows it unused.
+- Amended 2026-11-24 by the images Architect, after the two-reviewer review before integration, at the Orchestrator's decisions on its findings: the new section "Amended 2026-11-24 (review before integration)"; inline lines in "`admit`", "Decoding happens in a child process", "How `read_visual` uses…", "`requests`", "Reading a picture source", the observer, the trace table, the sample paragraph, the language and Mermaid lines and `escape_block`'s line rule; the new criteria AC-22 to AC-29; and amended AC-1, AC-4, AC-6, AC-7, AC-12, AC-14 and AC-21. Measured in scratch on the built code with invented inputs, the shared modules changed only in memory. Status set to `draft` until one Verifier reading of that section, the inline lines it names and the new and amended criteria.
+- Corrected 2026-11-24 by the images Architect, after the Verifier's reading of that amendment. The reading found 2 blocking and 11 non-blocking findings, and SPEC-013 needs no amendment. Each is answered in the text:
+  - **B-1:** `accept` is optional. Without it the answer is accepted unchanged; `characters` comes from its `prose` (`describe`) or `text`, and `kind` from the answer. What `accept` returns is stated: a reading with a `text` string and, for `describe`, a `kind`. `scenarios/check_describe_request.py` and `MAP.md` are named in the files, and SPEC-013 AC-9 is run again (AC-25).
+  - **B-2:** `picture_event(event, outcome, **facts)` takes `started`, `accepted` or `refused`, so the three block literals occur only in `visual_evidence.py` and PDF's `pdf_text.py` (AC-25).
+  - **Non-blocking:**
+    1. `visual_structure.py` is in the files.
+    2. The reference's closing-`#` check ends a line at CR.
+    3. AC-27(a)'s "before" sentence is corrected.
+    4. `unexpected_error` is counted in `requests`; the dispatch equality holds for runs without it, and AC-27(a) states 4 against 3.
+    5. `admit` refuses `model_budget` once the 16 decodes are spent for an undecoded ordinal; the summary covers it (AC-28(e)).
+    6. `picture_event` and `event` join `TRACE_NAMES`.
+    7. The watchdog's GIL limit is stated. AC-29 adds AC-12's largest PNG at the default limit and checks `memory_guard` where the converter writes it.
+    8. AC-21 renders the diagram to SVG and checks for no KaTeX element.
+    9. The language is read from `session.roles.visual_language`.
+    10. "Pre-merge" and "before merge" become "before integration", and "the branch that owns the shared picture input" becomes "the images format's change".
+    11. Picture lines always carry `language`, unlike SPEC-013's PDF wording.
+
+  Status stays `draft` until the Verifier confirms the corrected lines.
+- Amendment "Amended 2026-11-24 (review before integration)", the inline lines it names, AC-22 to AC-29 and the amended AC-1, AC-4, AC-6, AC-7, AC-12, AC-14 and AC-21 read 2026-11-24 by a Verifier (Opus), once, against the built code of the shared picture input, `model_roles.page_reader`, `visual_evidence.read_describe`, `scenarios/check_describe_request.py`, `tests/trace_support.py`, `tests/fixtures/host_vocabulary.json` and SPEC-013's describe block and AC-9. Measured in scratch on invented inputs: the CR patterns give every stated case, with an exact map, equal chunked output and paragraphs only on 3,000 random texts; the linear legend search gives the built search's block on 24,000 random cases (letter numbers, case variants and duplicate rows included) in 0.008 s at 32,000 characters; the boolean-mode defect reproduces (`invalid_mode`, `requests` 2 against 1 dispatch); `setrlimit` refuses `RLIMIT_AS` and `RLIMIT_DATA` on macOS arm64. It was corrected by 13 findings, 2 of them blocking: `read_describe`'s `accept` and what it returns (SPEC-013 AC-9's driver keeps working and is run again), and a single emitter that takes an outcome instead of a block name. The confirmation read the corrected lines only. SPEC-013 needs no amendment. Two non-blocking notes stay for the Implementer: `admit`'s `decoded=True` also covers an ordinal whose decode the caller holds as a refusal, so that unit keeps its own reason; a DOCX or PPTX picture that could be reused after the 16 decodes are spent is refused with `model_budget`, which is accepted as safe. Line 731's "AC-21's SVG render checks it" now means AC-21's SVG render. Status set to `ready`.

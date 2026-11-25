@@ -80,19 +80,19 @@ def test_mixed_and_scan_appear_in_source_order_with_native_text(tmp_path):
     ])
     calls = []
 
-    def page_reader(number, png, mixed):
+    def page_reader(number, png, mode):
         assert pdf_text._pdfium_lock.acquire(blocking=False)
         pdf_text._pdfium_lock.release()
         assert png.startswith(b"\x89PNG\r\n\x1a\n")
         width, height = struct.unpack(">II", png[16:24])
         assert max(width, height) <= 2048 and width * height <= 4_000_000
         assert len(png) <= 4 * 1024 * 1024
-        calls.append((number, mixed))
+        calls.append((number, mode))
         return f"Fictional visual {number}"
 
     result = read_host_pdf(*source, page_reader=page_reader)
     assert result.reason is None
-    assert calls == [(2, True), (3, False), (5, True)]
+    assert calls == [(2, "mixed"), (3, "scan"), (5, "mixed")]
     assert result.pages == dict(text=2, mixed=2, scan=1, blank=1, unread=0,
                                 model_read=3, visual_unread=0)
     assert body(result) == "\n\n".join((
@@ -137,7 +137,7 @@ def test_page_model_failures_retain_native_markdown(tmp_path, caplog):
     source = put(tmp_path, [text(VISIBLE) + b" " + IMAGE, IMAGE, text(VISIBLE) + b" " + IMAGE])
     base = read_host_pdf(*source)
 
-    def read(number, _png, _mixed):
+    def read(number, _png, _mode):
         if number == 1:
             return VISIBLE.decode().upper().replace(" ", "  ")
         if number == 2:
@@ -212,12 +212,12 @@ def test_structured_page_reader_retains_scan_evidence_and_mixed_failure_is_parti
             "credits": [{"role": "author", "value": "Éva", "quote": "Par Éva"}]}
     calls = []
 
-    def read(number, png, mixed):
-        calls.append((number, mixed))
-        return scan if not mixed else {"text": "discard this malformed visual answer", "claims": {}}
+    def read(number, png, mode):
+        calls.append((number, mode))
+        return scan if mode == "scan" else {"text": "discard this malformed visual answer", "claims": {}}
 
     result = read_host_pdf(*source, page_reader=read)
-    assert calls == [(1, True), (2, False)]
+    assert calls == [(1, "mixed"), (2, "scan")]
     assert result.reason is None
     assert result.pages["visual_unread"] == result.pages["model_read"] == 1
     assert result.eligible_text == VISIBLE.decode()

@@ -559,8 +559,15 @@ def ac2_and_3(root):
         os.utime(non_pdf, (earlier, earlier))
         non_pdf_digest = sha(non_pdf.read_bytes())
         host.wait_version(non_pdf_digest)
+        # A file of no supported kind is handed over like any other and ends as an item that says so (SPEC-022).
         skipped = host.result(non_pdf_digest, success=False)
-        assert skipped["reason"] == "not_pdf" and host.feed() == feed_before
+        assert skipped["reason"] == "unsupported_source"
+        plain_item = host.item(non_pdf_digest)
+        assert plain_item["kind"] == "unknown" and plain_item["final"] and plain_item["note"] is None
+        assert plain_item["stages"]["convert"]["state"] == "skipped"
+        gained = host.feed()[len(feed_before):]
+        assert [e["change"] for e in gained] == ["received", "step_started", "skipped", "step_finished"]
+        assert host.feed()[:len(feed_before)] == feed_before
         record(root, "AC-2 exact host versions", first=first_result, second=second_result,
                first_events=first_events, second_events=second_events, sql_writes=activity)
 
@@ -595,7 +602,7 @@ def reconstruct(host, digest, *, successful):
     operation = outcome["operation_id"]
     chain = [row for row in traces if row.get("operation_id") == operation]
     blocks = [row["block"] for row in chain]
-    assert all(block in blocks for block in ("HANDOFF_ENQUEUED", "SUBMITTED", "PREFIX_SELECTED",
+    assert all(block in blocks for block in ("HANDOFF_ENQUEUED", "SUBMITTED", "CANDIDATE_SELECTED",
                                              "SUBMISSION_ACKNOWLEDGED", "OUTCOME"))
     submit = next(row for row in chain if row["block"] == "RESPONSE_READ" and row["route"] == "submit")
     service_submit = [row for row in traces if row.get("operation") == submit["responseOperation"]]

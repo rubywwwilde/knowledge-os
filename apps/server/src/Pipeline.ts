@@ -9,7 +9,7 @@ import * as DataDir from "./DataDir.ts"
 import { PassCounters, PipelineHandoff, registrationFor, type PassCountersState } from "./FolderWatch.ts"
 import { makeUploadHandoff, makeUploadNames, fileName as uploadNamesFile, UploadHandoff, uploadRegistrations } from "./UploadNames.ts"
 import { disabledPipelineProcess, pipelineTrace, startPipelineProcess } from "./PipelineProcess.ts"
-import { hasPdfPrefix, makePipelineQueue, type Registration } from "./PipelineQueue.ts"
+import { makePipelineQueue, type Registration } from "./PipelineQueue.ts"
 import { PipelineView, type Availability } from "./PipelineView.ts"
 import { makePipelineViewService } from "./PipelineViewLive.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
@@ -149,9 +149,7 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
     watchedFolders: () => runPromise(folders.list.pipe(
       Effect.map((list) => list.filter((folder) => folder.asked === true).map((folder) => folder.folderId))
     )),
-    blobPath: blobs.pathOf,
-    hasBlob: (contentId) => runPromise(blobs.has(contentId)),
-    hasPdfPrefix
+    hasBlob: (contentId) => runPromise(blobs.has(contentId))
   })
   forgetting.forget = view.forget
 

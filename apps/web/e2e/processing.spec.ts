@@ -45,20 +45,24 @@ const openFolder = async (page: Page, file: string) => {
 const rowOf = (page: Page, files: Locator, name: string) =>
   files.getByRole("row").filter({ has: page.getByRole("link", { name: `Open ${name}`, exact: true }) })
 
-test("a file of a kind the app can't read says so in the folder's Processing column and on its page", async ({ lake, open, page }) => {
-  // Bytes that don't start with "%PDF-", under a name that is neither text nor media.
+test("a file of no kind the app reads keeps the pipeline's own answer in the folder's Processing column and on its page", async ({ lake, open, page }) => {
+  // Bytes that don't start with "%PDF-", under a name that is neither text nor media. Only the service tells that a
+  // kind is not read (SPEC-022), so a server with the pipeline switched off shows where the pipeline is, never a
+  // verdict the host did not get: "Not supported" appears here only when the pipeline runs.
   await writeFile(join(lake.folder, "mystery.bin"), Buffer.from([0x01, 0x02, 0x03, 0x04, 0x05, 0x06]))
 
   await open("/")
   const files = await openFolder(page, "mystery.bin")
   await expect(files.getByRole("columnheader", { name: /Processing/ })).toBeVisible()
-  await expect(rowOf(page, files, "mystery.bin")).toContainText("Not supported", afterAPass)
+  const cell = rowOf(page, files, "mystery.bin").locator(".kos-processing")
+  await expect(cell).toHaveText(/^(Not supported|Pipeline not running)$/, afterAPass)
 
   await openObject(page, "mystery.bin")
   const note = page.getByRole("region", { name: "Note", exact: true })
-  // The panel says one sentence, the column's tooltip, and not the label before it.
-  await expect(note).toContainText("Knowledge OS doesn't read this kind of file", afterAPass)
-  await expect(note).not.toContainText("Not supported")
+  // The panel says one sentence of its own, and not the label before it.
+  await expect(note).toContainText(
+    /Knowledge OS doesn't read this kind of file|The pipeline is switched off on this server\./, afterAPass)
+  await expect(note).not.toContainText("Pipeline not running")
 })
 
 test("a text file shows a state from the closed list, and its note once the pipeline has made it", async ({ lake, open, page }) => {
@@ -115,7 +119,7 @@ test("the folder's page shows each file's name and Processing without scrolling 
   await open("/")
   const files = await openFolder(page, "mystery.bin")
   const row = rowOf(page, files, "mystery.bin")
-  await expect(row).toContainText("Not supported", afterAPass)
+  await expect(row.locator(".kos-processing")).toHaveText(aLabel, afterAPass)
   // The table's scroll area is what lies between the page and the cells' horizontal reach.
   const area = await files.locator(".kos-table-scroll").first().boundingBox()
   const inside = async (locator: Locator) => {

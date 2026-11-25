@@ -35,9 +35,9 @@ def test_scope_is_checked_before_any_model_dispatch(monkeypatch):
         env[f"MEMORY_OS_{role}_ENDPOINT"] = "https://api.openai.com/v1"
     roles = ModelRoles.from_env(env)
     monkeypatch.setattr(Role, "ask", lambda *a: {"text": "visible", "claims": [], "credits": []})
-    assert roles.page_reader("1"*64)(2, b"x", True) == {"text": "visible", "claims": [], "credits": []}
+    assert roles.page_reader("1"*64)(2, b"x", "mixed") == {"text": "visible", "claims": [], "credits": []}
     with pytest.raises(ModelError, match="page_not_authorized"):
-        roles.page_reader("1"*64)(3, b"x", True)
+        roles.page_reader("1"*64)(3, b"x", "mixed")
     with pytest.raises(ModelError, match="source_not_authorized"):
         roles.describe("2"*64, "native")
     env["MEMORY_OS_PAGE_MODEL"] = "other"
@@ -120,7 +120,7 @@ def test_page_call_budget_is_per_conversion(monkeypatch):
     monkeypatch.setattr(Role, "ask", lambda *args: {"text": "fixture", "claims": [], "credits": []})
     roles = ModelRoles(page_role=Role("fixture", "http://127.0.0.1", ""))
     read = roles.page_reader("x")
-    assert read(1, b"x", True) == {"text": "fixture", "claims": [], "credits": []}
+    assert read(1, b"x", "mixed") == {"text": "fixture", "claims": [], "credits": []}
     with pytest.raises(ModelError, match="model_budget"):
-        read(2, b"x", False)
-    assert roles.page_reader("x")(2, b"x", False) == {"text": "fixture", "claims": [], "credits": []}
+        read(2, b"x", "scan")
+    assert roles.page_reader("x")(2, b"x", "scan") == {"text": "fixture", "claims": [], "credits": []}

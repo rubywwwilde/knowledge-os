@@ -224,7 +224,7 @@ const upload = (id: string, n: number, extra: Partial<FileFacts> = {}): FileFact
   folderId: null, path: null, gone: false, mediaType: "x", ...extra
 })
 const contentOf = (n: number) => `sha256:${n.toString(16).padStart(64, "0")}`
-const otherRules: HandOffRules = { text: [".zzz"], media: /\.qqq$/ }
+const otherRules: HandOffRules = { text: [".zzz"], media: /\.qqq$/, formats: [] }
 
 describe("AC-9 one rule for the upload hand-off and reconciliation", () => {
   it("hands over and walks uploads with the rules it is given, by the recorded name", () => {
@@ -283,6 +283,7 @@ describe("the queue takes uploads", () => {
     const walked = uploadRegistrations({ names, files: () => [upload("a", 1), upload("b", 2)] })
     mkdirSync(dir, { recursive: true })
     await queue.reconcile(walked.registrations, new AbortController().signal, { uploads: walked.uploads, byCurrentName: walked.byCurrentName })
-    expect(blocks("RECONCILED")).toEqual([expect.objectContaining({ uploads: 2, by_current_name: 1, skipped: 1 })])
+    // Every upload is offered (SPEC-022): neither is skipped by its name or bytes. "a" is already held, "b" is submitted.
+    expect(blocks("RECONCILED")).toEqual([expect.objectContaining({ uploads: 2, by_current_name: 1, skipped: 0, observed: 1, submitted: 1 })])
   })
 })

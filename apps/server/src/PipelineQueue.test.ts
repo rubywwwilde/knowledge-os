@@ -1,8 +1,6 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { subscribe, unsubscribe } from "node:diagnostics_channel"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { FormatHint } from "./FolderWatch.ts"
 import type { ClientResult, PipelineClientContext, Prepared } from "./PipelineClient.ts"
 import { intakeLimit, limits, makePipelineQueue, noStatusReads, REPROCESS_ACK_MS, type PipelineClientLike, type Registration } from "./PipelineQueue.ts"
 import type { Snapshot } from "./PipelineResult.ts"
@@ -70,13 +68,13 @@ const fakeClient = (time: Time, script: {
   submit?: (path: string, ctx: PipelineClientContext, calls: number) => Prepared | Promise<Prepared>
   observation?: (ctx: PipelineClientContext) => Promise<ClientResult>
 }) => {
-  const submits: Array<{ digest: string; at: number }> = []
+  const submits: Array<{ digest: string; at: number; text: boolean; media: boolean; format: FormatHint | undefined }> = []
   let inFlight = 0
   let peak = 0
   const calls = new Map<string, number>()
   const client: { -readonly [K in keyof PipelineClientLike]: PipelineClientLike[K] } = {
-    submit: async (_path, ctx) => {
-      submits.push({ digest: ctx.digest, at: time.now })
+    submit: async (_path, ctx, text = false, media = false, format) => {
+      submits.push({ digest: ctx.digest, at: time.now, text, media, format })
       const count = (calls.get(ctx.digest) ?? 0) + 1
       calls.set(ctx.digest, count)
       inFlight += 1
@@ -255,29 +253,59 @@ describe("PipelineQueue hand-off", () => {
     }
   })
 
-  it("holds an entry for a PDF placement until the dispatcher has read the blob's prefix, and ends a non-PDF with not_pdf", async () => {
-    const folder = mkdtempSync(join(tmpdir(), "pipeline-queue-"))
-    try {
-      writeFileSync(join(folder, "a"), "not a pdf at all")
-      writeFileSync(join(folder, "b"), "%PDF-1.7 fictional")
-      const time = new Time()
-      const fake = fakeClient(time, {})
-      const paths: Record<string, string> = { [contentOf(1)]: join(folder, "a"), [contentOf(2)]: join(folder, "b") }
-      const queue = makePipelineQueue((id) => paths[id], false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
-      queue.ready(connect)
-      queue.enqueue(registration(1, { textCandidate: false }))
-      queue.enqueue(registration(2, { textCandidate: false }))
-      // The pass itself read no blob: the dispatcher did (real file reads), and ended the first at once.
-      await vi.waitFor(async () => {
-        await time.advance(10)
-        expect(blocks("OUTCOME").map((record) => [record.digest, record.reason])).toContainEqual([hex(1), "not_pdf"])
-        expect(fake.submits).toHaveLength(1)
-      })
-      expect(fake.submits.map((entry) => entry.digest)).toEqual([hex(2)])
-      expect(blocks("PREFIX_SKIPPED")).toHaveLength(1)
-    } finally {
-      rmSync(folder, { recursive: true, force: true })
-    }
+  it("submits every placement with the hint of its name, and an unhinted one without, reading no blob (SPEC-022)", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    queue.enqueue(registration(1, { textCandidate: false }))
+    queue.enqueue(registration(2, { textCandidate: false, format: "docx" }))
+    queue.enqueue(registration(3))
+    await time.advance(100)
+    const byDigest = new Map(fake.submits.map((entry) => [entry.digest, entry]))
+    expect(byDigest.get(hex(1))).toMatchObject({ text: false, media: false, format: undefined })
+    expect(byDigest.get(hex(2))).toMatchObject({ text: false, media: false, format: "docx" })
+    expect(byDigest.get(hex(3))).toMatchObject({ text: true, format: undefined })
+    expect(blocks("CANDIDATE_SELECTED").map((record) => [record.digest, record.kind]).sort())
+      .toEqual([[hex(1), "-"], [hex(2), "docx"]])
+    expect(blocks("TEXT_CANDIDATE_SELECTED")).toHaveLength(1)
+    for (const gone of ["PREFIX_SELECTED", "PREFIX_SKIPPED", "PREFIX_UNREADABLE"]) expect(blocks(gone)).toEqual([])
+    expect(blocks("OUTCOME").map((record) => record.reason)).not.toContain("not_pdf")
+  })
+
+  it("never answers a hinted version by an unhinted submission: it waits and is admitted again when that job ends", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    // The same bytes under a name with no format, then under a name of one (the second file, a copy).
+    queue.enqueue(registration(1, { textCandidate: false }))
+    queue.enqueue(registration(1, { fileId: "copy", textCandidate: false, format: "docx" }))
+    // A third version of the same bytes with the first one's hint is answered with it.
+    queue.enqueue(registration(1, { fileId: "other", textCandidate: false }))
+    expect(blocks("LINK_DEFERRED")).toHaveLength(1)
+    expect(blocks("LINK_DEFERRED")[0]).toMatchObject({ digest: hex(1), hint: "docx", file_id: "copy" })
+    expect(blocks("LINKED")).toHaveLength(1)
+    await time.advance(1_000)
+    expect(fake.submits.map((entry) => entry.format)).toEqual([undefined, "docx"])
+    const enqueued = blocks("HANDOFF_ENQUEUED")
+    expect(enqueued.map((record) => record.origin)).toEqual(["handoff", "deferred"])
+    // Each file's version has its own outcome: the unhinted job's two, the hinted version's one.
+    expect(blocks("OUTCOME")).toHaveLength(3)
+  })
+
+  it("links a hinted job to an unhinted version of its bytes, and two hints of one digest give the first one's job", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    queue.enqueue(registration(1, { textCandidate: false, format: "csv" }))
+    queue.enqueue(registration(1, { fileId: "plain", textCandidate: false }))
+    queue.enqueue(registration(1, { fileId: "text" }))
+    expect(blocks("LINKED")).toHaveLength(1)
+    expect(blocks("LINK_DEFERRED")).toHaveLength(1)
+    await time.advance(1_000)
+    expect(fake.submits.map((entry) => [entry.format, entry.text])).toEqual([["csv", false], [undefined, true]])
   })
 
   it("keeps 100,000 entries, drops the rest with a count, and asks for a reconciliation when the intake has drained", async () => {
@@ -446,17 +474,39 @@ describe("PipelineQueue reconciliation", () => {
       registration(5, { mediaCandidate: true, textCandidate: false })
     ]
     const summary = await queue.reconcile([...regs, { ...registration(6), textCandidate: false, mediaCandidate: false }], new AbortController().signal)
-    // The sixth is a placement of no accepted kind: its blob has no PDF prefix (the path is not readable).
-    expect(summary).toEqual({ versions: 5, final: 1, observed: 1, submitted: 3, lookup_failed: 0, reported: 0, skipped: 1 })
-    expect(looked.sort()).toEqual([hex(1), hex(2), hex(3), hex(4), hex(5)])
+    // The sixth is a placement with no hint: every placement is offered, so it is looked up and submitted too.
+    expect(summary).toEqual({ versions: 6, final: 1, observed: 1, submitted: 4, lookup_failed: 0, reported: 0, skipped: 0 })
+    expect(looked.sort()).toEqual([hex(1), hex(2), hex(3), hex(4), hex(5), hex(6)])
     await time.advance(2_000)
-    // Observed from its lookup, not submitted; the other three were submitted (media with its own lane).
+    // Observed from its lookup, not submitted; the other four were submitted (media with its own lane).
     expect(observedFrom).toEqual([hex(3)])
-    expect(fake.submits.map((entry) => entry.digest).sort()).toEqual([hex(1), hex(2), hex(5)])
+    expect(fake.submits.map((entry) => entry.digest).sort()).toEqual([hex(1), hex(2), hex(5), hex(6)])
     const line = blocks("RECONCILED")[0]!
-    expect(line).toMatchObject({ versions: 5, final: 1, observed: 1, submitted: 3, lookup_failed: 0, skipped: 1 })
+    expect(line).toMatchObject({ versions: 6, final: 1, observed: 1, submitted: 4, lookup_failed: 0, skipped: 0 })
     expect(line.versions).toBe((line.final as number) + (line.observed as number) + (line.submitted as number) + (line.lookup_failed as number))
     expect(typeof line.elapsed_ms).toBe("number")
+  })
+
+  it("keeps a hinted registration over an unhinted one for a digest, and submits a hinted version whose item is unknown", async () => {
+    const time = new Time()
+    const states: Record<string, Snapshot | undefined> = {
+      [hex(1)]: undefined,
+      [hex(2)]: snapshot({ kind: "unknown", final: true }),
+      [hex(3)]: snapshot({ kind: "unknown", final: true })
+    }
+    const fake = fakeClient(time, {})
+    fake.client.lookup = async (ctx) => states[ctx.digest]
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    const plain = (n: number, extra: Partial<Registration> = {}) => registration(n, { textCandidate: false, ...extra })
+    const summary = await queue.reconcile([
+      plain(1), plain(1, { fileId: "named", format: "xlsx" }),
+      plain(2, { format: "image" }), plain(3)
+    ], new AbortController().signal)
+    // The unknown item under an unhinted name is final and counted; under a format's name it is converted by it.
+    expect(summary).toMatchObject({ versions: 3, final: 1, submitted: 2, skipped: 0 })
+    await time.advance(2_000)
+    expect(fake.submits.map((entry) => [entry.digest, entry.format]).sort()).toEqual([[hex(1), "xlsx"], [hex(2), "image"]])
   })
 
   it("retries a lookup that fails while the worker is ready", async () => {

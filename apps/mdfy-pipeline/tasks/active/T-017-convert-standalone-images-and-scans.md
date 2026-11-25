@@ -46,6 +46,14 @@ Amendment for picture kinds ([Q-024](../../OWNER.md), [DEC-018](../../docs/decis
 Amendment: model text is placed inert (one shared escaping, `markdown_escape.py`).
 
 - [x] AC-21
+- [x] AC-22 (added 2026-11-24 by the review before integration)
+- [x] AC-23 (added 2026-11-24 by the review before integration)
+- [x] AC-24 (added 2026-11-24 by the review before integration)
+- [x] AC-25 (added 2026-11-24 by the review before integration)
+- [x] AC-26 (added 2026-11-24 by the review before integration)
+- [x] AC-27 (added 2026-11-24 by the review before integration)
+- [x] AC-28 (added 2026-11-24 by the review before integration)
+- [x] AC-29 (added 2026-11-24 by the review before integration)
 
 Stage B, after the SPEC-013 slices land:
 
@@ -321,3 +329,4 @@ A Verifier (Opus) checked the code as accepted after the real-file run plus new 
 - 2026-11-23 · Orchestrator. On the owner's word in conversation ("Yes, commit and build"), the accepted fixes are closed; their code is not part of this repository yet.
 - 2026-11-24 · Orchestrator. Review before integration (Opus, Sonnet) found blocking defects in the shared picture layer and the image route (a carriage return in a model answer lost the note and passed the escaping; quadratic legend merge; the picture input on the old reader interface; incomplete vocabulary). SPEC-014 amended (criteria AC-22 to AC-29), read by a Verifier and ready; the fixes are built (full suite green; SPEC-013 AC-9 rerun on the real page model: pass). Remaining: acceptance of the amended criteria by a Verifier, both reviews again, then the direct connection to the watched folder (owner, Q-035). Where work stopped: the fixed code waits for that acceptance; it is not yet in this repository.
 - 2026-11-24 · Orchestrator. End of session: the direct connection to the watched folder is built and accepted; pictures in documents are read in the document's language (accepted); the PPTX and XLSX/CSV review fixes and the older-encodings reader are built and wait for acceptance. Not yet integrated here; it lands after the upload hand-off, rebased, with both reviews. Next step: those acceptances, then the rebase.
+- 2026-11-24 · Orchestrator. Verifier (Sonnet) accepted the amended SPEC-014 on the combined code: AC-1, AC-4, AC-6, AC-7, AC-12 and AC-22 to AC-29 met (AC-29 on macOS, watchdog guard); SPEC-013 AC-9 rerun on the real page model: pass, 28 of 28. Pending: AC-21's Mermaid 11.4.1 render and the DOCX-reader half of AC-14.

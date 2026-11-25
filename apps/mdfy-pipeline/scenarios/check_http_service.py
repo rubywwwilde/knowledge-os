@@ -197,7 +197,8 @@ def compare_state(instance, database, public_events, *replies):
                 keys = ("item_id", "sha256", "source", "kind", "received_at", "epoch")
                 assert {key: row[key] for key in keys} == {key: reply[key] for key in keys}
                 assert row["convert"] == reply["stages"]["convert"]["state"]
-                assert row["reason"] == (reply["reason"] if reply["review"] else None)
+                # A skipped conversion keeps its reason though nothing failed (SPEC-022).
+                assert row["reason"] == (reply["reason"] if reply["review"] or reply["stages"]["convert"]["state"] == "skipped" else None)
                 assert (json.loads(row["note"]) if row["note"] else None) == reply["note"]
 
 
@@ -424,10 +425,17 @@ def acceptance_two(evidence, sources, database):
         damaged = sources / "damaged"
         unsupported.write_bytes(b"fictional unsupported bytes\n")
         damaged.write_bytes(b"%PDF-1.4\nfictional invalid PDF")
-        for source, reason, state in ((unsupported, "unsupported_format", "unsupported"),
+        for source, reason, state in ((unsupported, "unsupported_source", "skipped"),
                                       (damaged, "malformed_pdf", "failed")):
             item = server.submit(source, 15)
-            check_reason(item, reason, state)
+            if state == "skipped":
+                # A file no converter reads is a final item, done and not failed (SPEC-022).
+                assert item["final"] and item["state"] == "done" and item["stage"] == "convert"
+                assert item["reason"] == reason and item["review"] == [] and item["note"] is None
+                assert item["stages"]["convert"]["state"] == state
+                assert item["stages"]["describe"]["reason"] == "not_converted"
+            else:
+                check_reason(item, reason, state)
             events = server.feed(item=item["item_id"])["items"]
             check_unit(events, item, successful=False)
             histories[source.name] = {"item": item, "events": events}

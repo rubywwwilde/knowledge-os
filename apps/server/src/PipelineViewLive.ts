@@ -21,7 +21,7 @@ import {
 const maxVersions = 200
 const maxRequests = 8
 const folderListEveryMs = 2_000
-// The view's per-digest memory (prefix verdicts, `not_offered` verdicts) is bounded like the kept finals: the oldest
+// The view's per-digest memory (`not_offered` verdicts) is bounded: the oldest
 // entry goes first, and a forgotten verdict is only judged again.
 const maxVerdicts = 100_000
 const remember = <K, V>(map: Map<K, V>, key: K, value: V, limit: number) => {
@@ -49,10 +49,7 @@ export interface ViewDeps {
   readonly fileOf: (fileId: string) => FileFacts | undefined
   /** The IDs of the folders the server watches now. */
   readonly watchedFolders: () => Promise<ReadonlyArray<string>>
-  readonly blobPath: (contentId: string) => string | undefined
   readonly hasBlob: (contentId: string) => Promise<boolean>
-  /** Whether the blob at the path starts like a PDF; throws when it cannot be read. */
-  readonly hasPdfPrefix: (path: string) => Promise<boolean>
   /** The folder watch's two pass counters: passes that began their hand-off step, and passes that ended it. */
   readonly passes: () => { readonly started: number; readonly handedOff: number }
   readonly clock?: () => number
@@ -74,7 +71,7 @@ export interface ViewDeps {
   }
   /** The hand-off rules the predicate uses; the host's own unless a test gives others. */
   readonly rules?: HandOffRules
-  /** The most prefix and `not_offered` verdicts the view keeps; a test lowers it. */
+  /** The most `not_offered` verdicts the view keeps; a test lowers it. */
   readonly verdictLimit?: number
 }
 
@@ -90,8 +87,6 @@ interface Decision {
   readonly failure?: { readonly reason: string; readonly retryable: boolean }
   /** The file is an upload. */
   readonly upload?: boolean
-  /** An upload that is no candidate and that nobody holds: the service's `null` makes it `not_a_candidate`. */
-  readonly probe?: boolean
 }
 
 /**
@@ -117,7 +112,6 @@ export function makeLimiter(max: number) {
 export function makePipelineViewService(deps: ViewDeps) {
   const clock = deps.clock ?? (() => Date.now())
   const { queue } = deps
-  const prefixVerdicts = new Map<string, boolean>()
   // Candidates nobody offered, by digest: stamped with the admission count and the worker's generation.
   const notOffered = new Map<string, { readonly admissions: number; readonly generation: number }>()
   let folders: { readonly at: number; readonly list: Promise<ReadonlyArray<string>> } | undefined
@@ -149,33 +143,17 @@ export function makePipelineViewService(deps: ViewDeps) {
   const neverOffered = (digest: string) =>
     queue.admissions(digest) === 0 && heldAny(digest) === undefined && queue.reconciledThisWorker()
 
-  /** Whether the pipeline would be offered this content: the host's own predicate, the blob read once per content. */
-  async function candidate(path: string, contentId: string): Promise<"candidate" | "not_a_candidate" | "blob_unreadable"> {
-    const placement = placementOf(path, deps.rules)
-    if (placement.textCandidate || placement.mediaCandidate) return "candidate"
-    const known = prefixVerdicts.get(contentId)
-    if (known !== undefined) return known ? "candidate" : "not_a_candidate"
-    const blob = deps.blobPath(contentId)
-    if (blob === undefined) return "blob_unreadable"
-    try {
-      const pdf = await deps.hasPdfPrefix(blob)
-      remember(prefixVerdicts, contentId, pdf, deps.verdictLimit ?? maxVerdicts)
-      return pdf ? "candidate" : "not_a_candidate"
-    } catch {
-      return "blob_unreadable"
-    }
-  }
-
   /** What a held job says of its version. */
   const saidBy = (job: Held): VersionView["handOff"] =>
     job.where === "given" ? { kind: "given" }
       : { kind: "held", where: job.where, ...(job.refusal === undefined ? {} : { refusal: job.refusal }) }
 
   /**
-   * Where the host's hand-off of the version stands, decided in the order of the specification. An upload (a file in
-   * no folder) is decided like a watched file, by the name it was uploaded with (`uploads.nameFor`) and its bytes;
-   * it is never `not_watched`. `probe` marks an upload that is no candidate by name or bytes and that nobody holds:
-   * only the service's `null` makes it `not_a_candidate`, so it is `given` here and joins the call's one lookup.
+   * Where the host's hand-off of the version stands, decided in the order of the specification. Every placement is
+   * offered to the service, which decides a file by its name's hint and its bytes (SPEC-022): nothing is filtered
+   * here, so a file of no read kind ends as the service's own skipped item, and this view never says
+   * `not_a_candidate`. An upload (a file in no folder) is decided like a watched file, by the name it was uploaded
+   * with (`uploads.nameFor`); it is never `not_watched`.
    */
   async function decide(ref: VersionRef, digest: string): Promise<Decision> {
     const file = deps.fileOf(ref.fileId)
@@ -189,15 +167,6 @@ export function makePipelineViewService(deps: ViewDeps) {
       return { handOff: { kind: "given" }, failure: { reason: "upload_names_unread", retryable: true } }
     }
     const name = upload ? deps.uploads.nameFor(ref.fileId) : file.path!
-    const verdict = await candidate(name, ref.contentId)
-    if (verdict === "blob_unreadable") return { handOff: { kind: "not_handed_over", reason: verdict }, upload }
-    if (verdict !== "candidate") {
-      if (!upload) return { handOff: { kind: "not_handed_over", reason: verdict } }
-      // A job held for either key answers as that job says: its own, waiting for the dispatcher's prefix check, or a duplicate's.
-      const job = heldAny(digest)
-      if (job !== undefined) return { handOff: saidBy(job), upload }
-      return { handOff: { kind: "given" }, upload, probe: true }
-    }
     const key = placementOf(name, deps.rules).mediaCandidate ? digest + ":media" : digest
     const job = queue.held(key)
     if (job !== undefined) return { handOff: saidBy(job), upload }
@@ -378,9 +347,7 @@ export function makePipelineViewService(deps: ViewDeps) {
         return { contentId: ref.contentId, handOff, failure: { reason: row.refused, retryable: false } }
       }
       if (row === null || row === undefined) {
-        // The service has no item. An upload that is no candidate is then not a candidate, and no more is said.
-        if (view.probe === true) return { contentId: ref.contentId, handOff: { kind: "not_handed_over", reason: "not_a_candidate" } }
-        // A candidate nobody holds, once the worker's reconciliation has passed it by, was never offered. The three
+        // A version nobody holds, once the worker's reconciliation has passed it by, was never offered. The three
         // conditions are checked again now that the answer is in. An upload counts only with its row: its hand-off puts
         // the row in memory in the step that enqueues it, so an upload not yet handed over is never taken for dropped.
         const passesAfter = deps.passes()
@@ -549,13 +516,7 @@ export function makePipelineViewService(deps: ViewDeps) {
       if (file === undefined || file.version === null) return { handOff: { kind: "unknown_version" }, file, failed: false }
       const digest = contentHash(file.version.contentId)!
       const decision = await decide({ fileId, contentId: file.version.contentId }, digest)
-      let handOff = decision.handOff
-      // An upload that is no candidate is told so only by the service's `null`: one lookup, as `states` makes it.
-      if (decision.probe === true && deps.availability().state === "ready") {
-        const reading = await read(digest)
-        if (reading.kind === "answer" && reading.snapshot === undefined) handOff = { kind: "not_handed_over", reason: "not_a_candidate" }
-      }
-      return { handOff, file, failed: decision.failure !== undefined }
+      return { handOff: decision.handOff, file, failed: decision.failure !== undefined }
     }
     const before = yield* Effect.promise(() => decideNow().catch((): Now => ({ handOff: { kind: "unknown_version" }, file: undefined, failed: false })))
     const { file } = before

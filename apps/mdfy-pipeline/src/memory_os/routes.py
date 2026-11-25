@@ -34,6 +34,69 @@ _ROUTES = {
 }
 
 
+# Kinds the host names by hint: each has an adapter that imports its converter on first use and
+# the reason its description is skipped (SPEC-022; SPEC-013's registration replaces this table).
+FORMATS = {
+    "image": "no_eligible_text",
+    "docx": "description_not_built",
+    "pptx": "description_not_built",
+    "xlsx": "description_not_built",
+    "csv": "description_not_built",
+}
+HINTS = frozenset({"text", "media"} | FORMATS.keys())
+PROMOTABLE = frozenset({"text", "pdf", "media"} | FORMATS.keys())
+# Reasons that end a conversion `unsupported` where the converter's own code holds no set.
+_UNSUPPORTED = {
+    "image": {"empty_source", "picture_unsupported"},
+    "pptx": {"empty_source", "pptx_not_presentation", "pptx_encrypted", "pptx_legacy_binary",
+             "pptx_strict_unsupported"},
+}
+
+
+def source_reason(reason: str | None) -> str | None:
+    # A converter's `unsupported_source` means its file was no longer regular when it opened it.
+    return "source_changed" if reason == "unsupported_source" else reason
+
+
+def convert_format(kind: str, path: str, digest: str, roles: ModelRoles) -> dict:
+    """Convert one registered format; return outcome, reason, markdown, provenance, model, operation_id."""
+    model = None
+    if kind == "image":
+        from .image_reader import read_host_image
+
+        result = read_host_image(path, digest, roles=roles)
+        model = result.model
+    elif kind == "docx":
+        from .converters.docx import read_host_docx
+
+        result = read_host_docx(path, digest, roles=roles)
+        if result.markdown is not None and (result.counts or {}).get("pictures_read", 0) > 0:
+            model = roles.page
+    elif kind == "pptx":
+        from .pptx_reader import read_host_pptx
+
+        result = read_host_pptx(path, digest, roles=roles)
+        model = result.model
+    else:
+        from . import sheet_reader
+
+        result = (sheet_reader.read_host_xlsx if kind == "xlsx" else sheet_reader.read_host_csv)(
+            path, digest, roles=roles)
+        model = result.model
+    reason = source_reason(result.reason)
+    if result.markdown is not None:
+        state = "done"
+    elif reason == "source_changed":
+        state = "failed"
+    elif kind in _UNSUPPORTED:
+        state = "unsupported" if reason in _UNSUPPORTED[kind] else "failed"
+    else:
+        state = "unsupported" if result.outcome == "unsupported" else "failed"  # docx, xlsx, csv
+    return {"outcome": state, "reason": reason, "markdown": result.markdown,
+            "provenance": result.provenance, "model": model if state == "done" else None,
+            "operation_id": result.operation_id}
+
+
 def signature_size() -> int:
     return max(len(route.signature) for route in _ROUTES.values() if route.signature is not None)
 

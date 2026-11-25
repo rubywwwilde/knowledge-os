@@ -14,9 +14,8 @@
 import { contentHash } from "@knowledge-os/lake/File"
 import { randomUUID } from "node:crypto"
 import { channel } from "node:diagnostics_channel"
-import { constants } from "node:fs"
-import { open } from "node:fs/promises"
 import { errorClassOf, makePipelineClient, type ClientResult, type PipelineClientContext, type Prepared } from "./PipelineClient.ts"
+import type { FormatHint } from "./FolderWatch.ts"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
 import type { Feed, ItemsReply, LogReply, LookupReply, QueueReply, Snapshot } from "./PipelineResult.ts"
 
@@ -49,7 +48,17 @@ export interface Registration {
   readonly contentId: string
   readonly textCandidate: boolean
   readonly mediaCandidate?: boolean
+  /** The format hint of the placement's name (SPEC-022); absent for text, media and a name no format registers. */
+  readonly format?: FormatHint
 }
+
+/**
+ * The hint a registration is submitted with: `text`, a format, or none. A recording is a lane of its own (key
+ * `digest:media`) and has no hint here.
+ */
+const hintOf = (registration: Registration | undefined): string | undefined =>
+  registration === undefined || registration.mediaCandidate ? undefined
+  : registration.textCandidate ? "text" : registration.format
 
 type Request =
   | { readonly kind: "watch"; readonly registration: Registration; readonly lookup?: Snapshot }
@@ -63,10 +72,11 @@ type Request =
 
 /** What the queue asks of the pipeline client. The tests give it a fake. */
 export interface PipelineClientLike {
-  readonly submit: (path: string, ctx: PipelineClientContext, textCandidate?: boolean, mediaCandidate?: boolean) => Promise<Prepared>
+  readonly submit: (path: string, ctx: PipelineClientContext, textCandidate?: boolean, mediaCandidate?: boolean,
+    format?: FormatHint) => Promise<Prepared>
   readonly again: (ctx: PipelineClientContext, step?: "full" | "describe") => Promise<Prepared>
   readonly recover: (path: string, ctx: PipelineClientContext, baseline?: number, textCandidate?: boolean,
-    mediaCandidate?: boolean) => Promise<Prepared>
+    mediaCandidate?: boolean, format?: FormatHint) => Promise<Prepared>
   readonly lookup: (ctx: PipelineClientContext) => Promise<Snapshot | undefined>
   readonly observeFrom: (ctx: PipelineClientContext, snapshot: Snapshot) => Promise<Prepared>
   // The body-less reads of a status screen (SPEC-031), one request each.
@@ -139,6 +149,8 @@ interface Job {
   cancelRetry?: (() => void) | undefined
   /** The reason of the last refusal that put the job into its wait. */
   lastRefusal?: string
+  /** Hinted versions of the same bytes that waited for this job to end (SPEC-022): admitted again when it does. */
+  readonly deferred: Array<{ readonly contentId: string; readonly request: Request }>
 }
 
 /** How long `reprocess` waits for the service to acknowledge a restart before it answers a retryable refusal. */
@@ -157,19 +169,6 @@ function abortable<A>(task: Promise<A>, signal: AbortSignal): Promise<A> {
     task.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel))
     if (signal.aborted) cancel()
   })
-}
-
-export async function hasPdfPrefix(path: string) {
-  // Avoid blocking on a FIFO if an archived file is replaced by something other than a file.
-  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
-  try {
-    if (!(await handle.stat()).isFile()) throw new Error("invalid_blob")
-    const prefix = Buffer.alloc(5)
-    const { bytesRead } = await handle.read(prefix, 0, prefix.length, 0)
-    return bytesRead === prefix.length && prefix.equals(Buffer.from("%PDF-"))
-  } finally {
-    await handle.close()
-  }
 }
 
 /** A first-in first-out list that does not move its entries when one leaves. */
@@ -265,7 +264,8 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       baseline: identity.baseline,
       ...(identity.request.kind !== "again" && identity.request.registration !== undefined
         ? { file_id: identity.request.registration.fileId, pass_run: identity.request.registration.run,
-          text_candidate: identity.request.registration.textCandidate, media_candidate: identity.request.registration.mediaCandidate }
+          text_candidate: identity.request.registration.textCandidate, media_candidate: identity.request.registration.mediaCandidate,
+          format: identity.request.registration.format }
         : {}),
       ...fields
     }, importance)
@@ -319,6 +319,8 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     delayed.delete(job)
     observing.delete(job)
     for (const entry of job.entries) entry.finish(result)
+    // A hinted version that waited for this job is offered again, now as a request of its own.
+    for (const waiting of job.deferred) admit(waiting.contentId, waiting.request, "deferred")
     pump()
   }
 
@@ -409,21 +411,8 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         } else if (registration.textCandidate) {
           jobTrace("TEXT_CANDIDATE_SELECTED", job)
         } else {
-          // An ineligible placement is not offered: the service still decides the format of every
-          // submitted path, so only a blob that starts like a PDF goes on.
-          let pdf: boolean
-          try {
-            pdf = await abortable(hasPdfPrefix(job.path), signal)
-          } catch (error) {
-            if (signal.aborted) throw error
-            jobTrace("PREFIX_UNREADABLE", job, { error_class: errorClassOf(error) }, 10)
-            return endJob(job, failure(job, "unreadable_blob"))
-          }
-          if (!pdf) {
-            jobTrace("PREFIX_SKIPPED", job, { reason: "not_pdf" })
-            return endJob(job, failure(job, "not_pdf"))
-          }
-          jobTrace("PREFIX_SELECTED", job)
+          // A format by its name, or no hint at all: the service decides the file by its bytes.
+          jobTrace("CANDIDATE_SELECTED", job, { kind: registration.format ?? "-" })
         }
         const pauses: Array<Promise<unknown>> = []
         if (beforeSubmit.hasSubscribers) {
@@ -431,12 +420,13 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         }
         if (pauses.length > 0) await abortable(Promise.all(pauses), signal)
         signal.throwIfAborted()
-        prepared = await abortable(active.submit(job.path, ctx, registration.textCandidate, registration.mediaCandidate), signal)
+        prepared = await abortable(active.submit(job.path, ctx, registration.textCandidate, registration.mediaCandidate,
+          registration.format), signal)
       } else if (request.kind === "again") {
         prepared = await abortable(active.again(ctx, request.step), signal)
       } else {
         prepared = await abortable(active.recover(job.path, ctx, request.baseline, request.registration?.textCandidate,
-          request.registration?.mediaCandidate), signal)
+          request.registration?.mediaCandidate, request.registration?.format), signal)
       }
     } catch (error) {
       if (stateOf(job) === "ended" || job.controller.signal.aborted) return
@@ -519,7 +509,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   }
 
   /** Puts a request into the intake. A watch gets no answer; another request gets its outcome. */
-  function admit(contentId: string, request: Request, origin: "handoff" | "reconcile" | "explicit" | "upload"): Promise<ClientResult> | undefined {
+  function admit(contentId: string, request: Request, origin: "handoff" | "reconcile" | "explicit" | "upload" | "deferred"): Promise<ClientResult> | undefined {
     const digest = contentHash(contentId)
     const path = pathOf(contentId)
     const baseline = request.kind === "recover" ? request.baseline : undefined
@@ -545,6 +535,14 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     if (other && (request.kind !== "watch" || other.entries[0]!.request.kind !== "watch")) return rejected("digest_busy", true)
     if (duplicate !== undefined) {
       if (request.kind !== "watch" || duplicate.entries[0]!.request.kind !== "watch") return rejected("digest_busy", true)
+      // A version with a hint is answered only by a submission with the same hint: an unhinted submission of its
+      // bytes would end as an unsupported item. It waits for the job and is admitted again when the job ends.
+      const hint = hintOf(request.registration)
+      if (hint !== undefined && hint !== hintOf((duplicate.entries[0]!.request as { registration?: Registration }).registration)) {
+        trace("LINK_DEFERRED", identity, { shared_operation_id: duplicate.entries[0]!.operationId, hint, origin })
+        duplicate.deferred.push({ contentId, request })
+        return undefined
+      }
       trace("LINKED", identity, { shared_operation_id: duplicate.entries[0]!.operationId, origin })
       duplicate.entries.push(entry)
       return undefined
@@ -559,7 +557,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     const limitMs = mediaCandidate || request.kind !== "watch" ? limits.media : documentLimit
     const job: Job = {
       key, digest, path, entries: [entry], controller: new AbortController(), limitMs, documentLimit: false,
-      state: "intake", attempt: 0, generation, baseline
+      state: "intake", attempt: 0, generation, baseline, deferred: []
     }
     jobs.set(key, job)
     handled.add(digest)
@@ -625,7 +623,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   /**
    * Asks the service about every current version of the watched folders, and puts what it lacks into the
    * intake: no lookup for the same digest and lane twice. A digest the service has no item for is
-   * submitted, an item of an unknown kind under a text placement is submitted with the text hint, an item
+   * submitted, an item of an unknown kind under a hinted placement is submitted with its hint, an item
    * that is not final is observed from the lookup, a final one is only counted.
    */
   async function reconcile(registrations: ReadonlyArray<Registration>, outer: AbortSignal,
@@ -642,15 +640,12 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         skipped += 1
         continue
       }
-      if (!registration.mediaCandidate && !registration.textCandidate) {
-        const pdf = await abortable(hasPdfPrefix(path), signal).catch(() => false)
-        if (!pdf) {
-          skipped += 1
-          continue
-        }
-      }
       const key = registration.mediaCandidate ? digest + ":media" : digest
-      if (!lanes.has(key)) lanes.set(key, registration)
+      // Every current version is offered; for one key a hinted registration is kept over an unhinted one.
+      const kept = lanes.get(key)
+      if (kept === undefined || (hintOf(kept) === undefined && hintOf(registration) !== undefined)) {
+        lanes.set(key, registration)
+      }
     }
     const counts = { final: 0, observed: 0, submitted: 0, lookup_failed: 0, reported: 0 }
     const todo = [...lanes.entries()]
@@ -675,8 +670,16 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
           continue
         }
         const { snapshot } = found
-        if (snapshot === undefined || (registration.textCandidate && snapshot.item_id !== null && snapshot.kind === "unknown")) {
+        if (snapshot === undefined || (!registration.mediaCandidate && hintOf(registration) !== undefined && snapshot.item_id !== null &&
+          snapshot.kind === "unknown")) {
           counts.submitted += 1
+          if (snapshot !== undefined) {
+            // An item the service holds as unsupported, under a name that now has a hint: it is converted by its kind.
+            pipelineTrace("PipelineQueue", "RECONCILE_FOUND", {
+              digest: contentHash(registration.contentId), epoch: snapshot.epoch, final: snapshot.final, owed: true,
+              resubmitted: true
+            })
+          }
           admit(registration.contentId, { kind: "watch", registration }, "reconcile")
         } else if (snapshot.final) {
           counts.final += 1

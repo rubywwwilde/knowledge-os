@@ -10,13 +10,20 @@ dependencies = [
     "numpy==2.5.4",
     "pywhispercpp==1.5.1",
     "webrtcvad-wheels==2.0.14.post1",
+    "mammoth==1.13.0",
+    "Pillow==13.0.0",
+    "pillow-heif==1.8.1",
 ]
 
 [project.scripts]
 memory-os = "memory_os.cli:main"
 
 [dependency-groups]
-dev = ["pytest==9.2.0"]
+dev = [
+    "pytest==9.2.0",
+    "python-pptx==1.0.2",
+    "openpyxl==3.1.5",
+]
 
 [build-system]
 requires = ["hatchling==1.33.0"]

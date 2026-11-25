@@ -10,6 +10,7 @@ from uuid import uuid7
 
 
 from .door_checkpoints import Checkpoints
+from .routes import PROMOTABLE
 
 logger = logging.getLogger(__name__)
 
@@ -325,7 +326,7 @@ class DoorStore:
             existing = self.item(digest)
             if existing is not None:
                 epoch = existing["epoch"]
-                if existing["kind"] == "unknown" and kind in {"text", "pdf", "media"}:
+                if existing["kind"] == "unknown" and kind in PROMOTABLE:
                     epoch = self._restart(existing["item_id"], at)
                     self.db.execute(
                         "UPDATE items SET kind = ?, source = ? WHERE item_id = ?",

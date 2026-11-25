@@ -92,7 +92,7 @@ def main():
         digest = sha256(source.read_bytes()).hexdigest()
     assert not args.output.exists(), "choose a new Markdown file"
     measured = []
-    def inspect(ordinal, png, mixed):
+    def inspect(ordinal, png, mode):
         measured.append(ordinal)
         return ""
     preflight = read_host_pdf(source, digest, page_reader=inspect)

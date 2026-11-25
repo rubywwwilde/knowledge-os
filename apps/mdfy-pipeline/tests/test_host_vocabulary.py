@@ -14,7 +14,12 @@ import pytest
 from host_vocabulary import load
 
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "memory_os"
-TRACE_NAMES = {"trace", "_trace", "_trace_guide", "emit", "_emit"}
+TRACE_NAMES = {"trace", "_trace", "_trace_guide", "emit", "_emit", "picture_event", "event"}
+# A call of these names an outcome, not a block (`picture_event(event, "refused", ...)`): its keywords are trace keys.
+OUTCOME_CALLS = {"picture_event"}
+# Names the DOCX converter's own files use for the same things (SPEC-015, AC-14); other files keep their own names.
+DOCX_TRACE_NAMES = {"event"}
+DOCX_REASON_CALLS = {"DocxRefusal": 0, "refuse": 0}
 REASON_CALLS = {"ModelError": 0, "SourceError": 0, "SourceRefusal": 0, "TextConversionError": 0, "PdfReadError": 0,
                 "SectionMapError": 0, "Rejection": 0, "_rejected": 0, "DoorError": 1, "StepResult": 1}
 # Keys that belong to a call's own signature, not to the trace line.
@@ -24,6 +29,14 @@ PAIR = re.compile(r"(?<![\w%])([a-z_][a-z0-9_]*)=%[sdr]")
 
 def calls(path):
     return [node for node in ast.walk(ast.parse(path.read_text())) if isinstance(node, ast.Call)]
+
+
+def trace_names(path):
+    return TRACE_NAMES | (DOCX_TRACE_NAMES if path.name.startswith("docx") else set())
+
+
+def reason_calls(path):
+    return REASON_CALLS | (DOCX_REASON_CALLS if path.name.startswith("docx") else {})
 
 
 def name_of(node):
@@ -41,7 +54,7 @@ def keys_in_source():
     found = {}
     for path in sorted(SOURCE.rglob("*.py")):
         for node in calls(path):
-            if name_of(node) in TRACE_NAMES and block_literal(node):
+            if name_of(node) in trace_names(path) and (name_of(node) in OUTCOME_CALLS or block_literal(node)):
                 for keyword in node.keywords:
                     if keyword.arg is not None and keyword.arg not in NOT_FACTS:
                         found.setdefault(keyword.arg, f"{path.name}:{node.lineno}")
@@ -75,8 +88,9 @@ def reasons_in_source(root=SOURCE):
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 name = name_of(node)
-                if name in REASON_CALLS and len(node.args) > REASON_CALLS[name]:
-                    arg = node.args[REASON_CALLS[name]]
+                calls_here = reason_calls(path)
+                if name in calls_here and len(node.args) > calls_here[name]:
+                    arg = node.args[calls_here[name]]
                     if isinstance(arg, ast.Constant):
                         add(arg.value, path, node)
                 elif name is not None and name not in BUILTINS and name.endswith(("Error", "Refusal", "Failure")) and node.args:
@@ -84,7 +98,7 @@ def reasons_in_source(root=SOURCE):
                     first = node.args[0]
                     if isinstance(first, ast.Constant):
                         add(first.value, path, node)
-                if name in TRACE_NAMES and block_literal(node):
+                if name in trace_names(path) and (name in OUTCOME_CALLS or block_literal(node)):
                     for keyword in node.keywords:
                         if keyword.arg == "reason" and isinstance(keyword.value, ast.Constant):
                             add(keyword.value.value, path, node)
@@ -254,4 +268,24 @@ def test_every_exit_status_in_the_module_is_a_literal_below_128():
 
 
 def test_the_statuses_are_the_ones_the_spec_lists():
-    assert {status for _f, _n, status, _l in _statuses()} <= {0, 1, 2, 3, 4, 5, 70}
+    # The service's own statuses (SPEC-031 C), plus 77: the status of a picture child the watchdog ended (SPEC-014).
+    assert {status for _f, _n, status, _l in _statuses()} <= {0, 1, 2, 3, 4, 5, 70, 77}
+def test_the_picture_route_writes_only_listed_keys_forms_and_reasons():
+    data, forms = load()
+    assert "zero_one_none" in forms and data["keys"]["declared_matches"] == "zero_one_none"
+    for key in ("nodes", "edges", "groups", "callouts", "values", "dropped_nodes", "dropped_edges", "dropped_labels",
+                "dropped_callouts", "dropped_values", "legend_lines_merged", "number_lines_merged",
+                "legend_rows_unmerged", "merge_dropped_claims", "merge_dropped_credits", "readings", "first_picture"):
+        assert data["keys"][key] == "counter", key
+    assert data["keys"]["fallback"] == "code" and data["keys"]["memory_guard"] == "code"
+    assert not set(data["reasons"]) & set(data["trace_only_reasons"])
+    assert {"visual_unit_not_authorized", "invalid_mode"} <= set(data["trace_only_reasons"])
+    assert {"visual_image_limit", "invalid_page_answer", "model_abstained", "native_text_repeated",
+            "model_output_limit", "structure_too_small", "structure_invalid", "model_error"} <= {
+        *data["reasons"], *data["trace_only_reasons"]}
+    assert "model_describe_unavailable" not in {*data["reasons"], *data["trace_only_reasons"]}
+
+
+def test_every_picture_outcome_call_is_in_the_scan():
+    found = keys_in_source()
+    assert {"language", "transcription", "error_class"} <= set(found)
