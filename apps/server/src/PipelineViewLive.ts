@@ -65,6 +65,13 @@ export interface ViewDeps {
   readonly reprocess: (contentId: string, step: "full" | "describe") => Promise<Acknowledgement>
   /** Offers one version as reconciliation does: lookup, then submit or observe. */
   readonly reoffer: (registration: Registration) => Promise<unknown>
+  /** What the host keeps of the files uploaded in the app (UploadNames.ts): the name the rule is asked about, and the record's state. */
+  readonly uploads: {
+    readonly nameFor: (fileId: string) => string
+    readonly hasRow: (fileId: string) => boolean
+    /** Whether the first read of the record has ended. */
+    readonly read: () => boolean
+  }
   /** The hand-off rules the predicate uses; the host's own unless a test gives others. */
   readonly rules?: HandOffRules
   /** The most prefix and `not_offered` verdicts the view keeps; a test lowers it. */
@@ -75,6 +82,17 @@ type Failed = { readonly kind: "failure"; readonly reason: string; readonly retr
 type Reading = { readonly kind: "answer"; readonly snapshot: Snapshot | undefined } | Failed
 
 type Known = Extract<ServiceView, { known: true }>
+
+/** The host's decision about one version, and what `states` needs to finish it. */
+interface Decision {
+  readonly handOff: VersionView["handOff"]
+  /** A failure of the version itself, which keeps it out of the lookup. */
+  readonly failure?: { readonly reason: string; readonly retryable: boolean }
+  /** The file is an upload. */
+  readonly upload?: boolean
+  /** An upload that is no candidate and that nobody holds: the service's `null` makes it `not_a_candidate`. */
+  readonly probe?: boolean
+}
 
 /**
  * At most `max` tasks at once. A freed slot goes straight to the first waiter, so that a newcomer who arrives in the
@@ -148,26 +166,45 @@ export function makePipelineViewService(deps: ViewDeps) {
     }
   }
 
-  /** Where the host's hand-off of the version stands, decided in the order of the specification. */
-  async function decide(ref: VersionRef, digest: string): Promise<VersionView["handOff"]> {
+  /** What a held job says of its version. */
+  const saidBy = (job: Held): VersionView["handOff"] =>
+    job.where === "given" ? { kind: "given" }
+      : { kind: "held", where: job.where, ...(job.refusal === undefined ? {} : { refusal: job.refusal }) }
+
+  /**
+   * Where the host's hand-off of the version stands, decided in the order of the specification. An upload (a file in
+   * no folder) is decided like a watched file, by the name it was uploaded with (`uploads.nameFor`) and its bytes;
+   * it is never `not_watched`. `probe` marks an upload that is no candidate by name or bytes and that nobody holds:
+   * only the service's `null` makes it `not_a_candidate`, so it is `given` here and joins the call's one lookup.
+   */
+  async function decide(ref: VersionRef, digest: string): Promise<Decision> {
     const file = deps.fileOf(ref.fileId)
-    if (file === undefined) return { kind: "unknown_version" }
-    if (file.version?.contentId !== ref.contentId && !(await deps.hasBlob(ref.contentId))) return { kind: "unknown_version" }
-    if (file.folderId === null || file.gone || file.path === null || !(await watched()).includes(file.folderId)) {
-      return { kind: "not_handed_over", reason: "not_watched" }
+    if (file === undefined) return { handOff: { kind: "unknown_version" } }
+    if (file.version?.contentId !== ref.contentId && !(await deps.hasBlob(ref.contentId))) return { handOff: { kind: "unknown_version" } }
+    const upload = file.folderId === null
+    if (!upload && (file.gone || file.path === null || !(await watched()).includes(file.folderId!))) {
+      return { handOff: { kind: "not_handed_over", reason: "not_watched" } }
     }
-    const verdict = await candidate(file.path, ref.contentId)
-    if (verdict !== "candidate") return { kind: "not_handed_over", reason: verdict }
-    const key = placementOf(file.path, deps.rules).mediaCandidate ? digest + ":media" : digest
+    if (upload && !deps.uploads.read() && !deps.uploads.hasRow(ref.fileId)) {
+      return { handOff: { kind: "given" }, failure: { reason: "upload_names_unread", retryable: true } }
+    }
+    const name = upload ? deps.uploads.nameFor(ref.fileId) : file.path!
+    const verdict = await candidate(name, ref.contentId)
+    if (verdict === "blob_unreadable") return { handOff: { kind: "not_handed_over", reason: verdict }, upload }
+    if (verdict !== "candidate") {
+      if (!upload) return { handOff: { kind: "not_handed_over", reason: verdict } }
+      // A job held for either key answers as that job says: its own, waiting for the dispatcher's prefix check, or a duplicate's.
+      const job = heldAny(digest)
+      if (job !== undefined) return { handOff: saidBy(job), upload }
+      return { handOff: { kind: "given" }, upload, probe: true }
+    }
+    const key = placementOf(name, deps.rules).mediaCandidate ? digest + ":media" : digest
     const job = queue.held(key)
-    if (job !== undefined) {
-      return job.where === "given" ? { kind: "given" }
-        : { kind: "held", where: job.where, ...(job.refusal === undefined ? {} : { refusal: job.refusal }) }
-    }
+    if (job !== undefined) return { handOff: saidBy(job), upload }
     const dropped = queue.dropRecord(key)
-    if (dropped !== undefined) return { kind: "dropped", reason: dropped }
-    if (verdictValid(digest)) return { kind: "dropped", reason: "not_offered" }
-    return { kind: "given" }
+    if (dropped !== undefined) return { handOff: { kind: "dropped", reason: dropped }, upload }
+    if (verdictValid(digest)) return { handOff: { kind: "dropped", reason: "not_offered" }, upload }
+    return { handOff: { kind: "given" }, upload }
   }
 
   const failureOf = (error: unknown): Failed => {
@@ -285,20 +322,20 @@ export function makePipelineViewService(deps: ViewDeps) {
     const answer = deps.availability()
     const logged = new Set<string>()
     // Whatever goes wrong with one version (the Lake copy, the blob store) is that version's failure, never the call's.
-    const guarded = async (ref: VersionRef): Promise<VersionView | { readonly handOff: VersionView["handOff"] }> => {
+    const guarded = async (ref: VersionRef): Promise<Decision | { readonly direct: VersionView }> => {
       const digest = contentHash(ref.contentId)!
       try {
-        return { handOff: await decide(ref, digest) }
+        return await decide(ref, digest)
       } catch (error) {
         if (!logged.has(digest)) {
           logged.add(digest)
           logFailure(digest, { ...failureOf(error), reason: "unexpected", retryable: true })
         }
-        return { contentId: ref.contentId, handOff: { kind: "unknown_version" }, failure: { reason: "unexpected", retryable: true } }
+        return { direct: { contentId: ref.contentId, handOff: { kind: "unknown_version" }, failure: { reason: "unexpected", retryable: true } } }
       }
     }
     const decided = yield* Effect.promise(() => Promise.all(versions.map(guarded)))
-    const costs = (view: (typeof decided)[number]) => !("contentId" in view) &&
+    const costs = (view: (typeof decided)[number]) => !("direct" in view) && view.failure === undefined &&
       (view.handOff.kind === "given" || (view.handOff.kind === "held" && view.handOff.where === "submitting"))
     // One request for every version the service is the authority for, when it can be asked.
     const asked = answer.state === "ready"
@@ -321,8 +358,9 @@ export function makePipelineViewService(deps: ViewDeps) {
     }
     const out = versions.map((ref, index): VersionView => {
       const view = decided[index]!
-      if ("contentId" in view) return view
+      if ("direct" in view) return view.direct
       const handOff = view.handOff
+      if (view.failure !== undefined) return { contentId: ref.contentId, handOff, failure: view.failure }
       if (!costs(view) || reading === undefined) return { contentId: ref.contentId, handOff }
       const digest = contentHash(ref.contentId)!
       if ("kind" in reading) {
@@ -340,10 +378,14 @@ export function makePipelineViewService(deps: ViewDeps) {
         return { contentId: ref.contentId, handOff, failure: { reason: row.refused, retryable: false } }
       }
       if (row === null || row === undefined) {
-        // The service has no item: a candidate nobody holds, once the worker's reconciliation has passed it by, was
-        // never offered. The three conditions are checked again now that the answer is in.
+        // The service has no item. An upload that is no candidate is then not a candidate, and no more is said.
+        if (view.probe === true) return { contentId: ref.contentId, handOff: { kind: "not_handed_over", reason: "not_a_candidate" } }
+        // A candidate nobody holds, once the worker's reconciliation has passed it by, was never offered. The three
+        // conditions are checked again now that the answer is in. An upload counts only with its row: its hand-off puts
+        // the row in memory in the step that enqueues it, so an upload not yet handed over is never taken for dropped.
         const passesAfter = deps.passes()
         if (handOff.kind === "given" && eligible.get(digest) === true && neverOffered(digest)
+          && (view.upload !== true || deps.uploads.hasRow(ref.fileId))
           && passesAfter.started === passesBefore.started && passesAfter.handedOff === passesBefore.handedOff) {
           remember(notOffered, digest, { admissions: queue.admissions(digest), generation: queue.generation() }, deps.verdictLimit ?? maxVerdicts)
           return { contentId: ref.contentId, handOff: { kind: "dropped", reason: "not_offered" } }
@@ -501,17 +543,28 @@ export function makePipelineViewService(deps: ViewDeps) {
   })
 
   const recover: PipelineView["Service"]["recover"] = Effect.fn("PipelineView.recover")(function*(fileId) {
-    const decideNow = async (): Promise<{ handOff: VersionView["handOff"]; file: FileFacts | undefined }> => {
+    type Now = { handOff: VersionView["handOff"]; file: FileFacts | undefined; failed: boolean }
+    const decideNow = async (): Promise<Now> => {
       const file = deps.fileOf(fileId)
-      if (file === undefined || file.version === null) return { handOff: { kind: "unknown_version" }, file }
-      return { handOff: await decide({ fileId, contentId: file.version.contentId }, contentHash(file.version.contentId)!), file }
+      if (file === undefined || file.version === null) return { handOff: { kind: "unknown_version" }, file, failed: false }
+      const digest = contentHash(file.version.contentId)!
+      const decision = await decide({ fileId, contentId: file.version.contentId }, digest)
+      let handOff = decision.handOff
+      // An upload that is no candidate is told so only by the service's `null`: one lookup, as `states` makes it.
+      if (decision.probe === true && deps.availability().state === "ready") {
+        const reading = await read(digest)
+        if (reading.kind === "answer" && reading.snapshot === undefined) handOff = { kind: "not_handed_over", reason: "not_a_candidate" }
+      }
+      return { handOff, file, failed: decision.failure !== undefined }
     }
-    const before = yield* Effect.promise(() => decideNow().catch((): { handOff: VersionView["handOff"]; file: FileFacts | undefined } =>
-      ({ handOff: { kind: "unknown_version" }, file: undefined })))
+    const before = yield* Effect.promise(() => decideNow().catch((): Now => ({ handOff: { kind: "unknown_version" }, file: undefined, failed: false })))
     const { file } = before
-    if (file !== undefined && file.version !== null && file.path !== null && (before.handOff.kind === "given" || before.handOff.kind === "dropped")) {
+    // An upload goes by the name it was uploaded with, as reconciliation registers it.
+    const placed = file === undefined ? null : file.folderId === null ? deps.uploads.nameFor(file.id) : file.path
+    if (file !== undefined && file.version !== null && placed !== null && !before.failed
+      && (before.handOff.kind === "given" || before.handOff.kind === "dropped")) {
       // The same offer reconciliation makes: the hand-off predicate, then lookup and submit.
-      yield* Effect.promise(() => deps.reoffer(registrationFor(file.id, "recover", file.version!.contentId, file.path!, deps.rules)).catch(() => undefined))
+      yield* Effect.promise(() => deps.reoffer(registrationFor(file.id, "recover", file.version!.contentId, placed, deps.rules)).catch(() => undefined))
     }
     const after = yield* Effect.promise(() => decideNow().then((value) => value.handOff, (): VersionView["handOff"] => ({ kind: "unknown_version" })))
     return { handOff: after }

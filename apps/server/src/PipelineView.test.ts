@@ -102,6 +102,8 @@ interface FileSpec {
   readonly path: string | null
   readonly folderId?: string | null
   readonly gone?: boolean
+  /** The object's current name: what an upload with no row is judged by. */
+  readonly name?: string
 }
 
 const failure = (reason: string, status?: number) => PipelineFailure.withReason(reason, status)
@@ -121,6 +123,9 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
   const folders = { list: ["f1"] as Array<string> }
   // The folder watch's pass counters, which a test moves by hand.
   const passes = { started: 0, handedOff: 0 }
+  // The record of the uploads' names (UploadNames.ts), which a test fills by hand; `read.ended` says the first read has ended.
+  const rows = new Map<string, string | null>()
+  const read = { ended: true }
 
   let calls = 0
   // What the service answers to the status reads of a test.
@@ -196,6 +201,11 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
     availability: () => availability,
     passes: () => ({ started: passes.started, handedOff: passes.handedOff }),
     queue,
+    uploads: {
+      nameFor: (id) => { const row = rows.get(id); return row === undefined ? files.get(id)?.name ?? "" : row ?? "" },
+      hasRow: (id) => rows.has(id),
+      read: () => read.ended
+    },
     fileOf: (id) => {
       const spec = files.get(id)
       return spec === undefined ? undefined : {
@@ -231,7 +241,7 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
     Effect.runPromise(view.service.states(refs.map(([fileId, n]) => ({ fileId, contentId: contentOf(n) }))))
   const registration = (n: number, path: string): Registration => registrationFor(`file-${n}`, "run", contentOf(n), path)
   return {
-    time, files, blobs, script, passes, calls: () => calls, replies, requests, queue, view, blob, file, states, registration, prefixReads, folders,
+    time, files, blobs, script, passes, rows, read, calls: () => calls, replies, requests, queue, view, blob, file, states, registration, prefixReads, folders,
     peak: () => peak,
     setDelay: (promise: Promise<void> | undefined) => { delay = promise },
     setAvailability: (value: Availability) => { availability = value },
@@ -283,18 +293,28 @@ describe("AC-3 the hand-off view", () => {
     expect(h.prefixReads.length).toBe(2)
   })
 
-  it("knows an upload, a gone file and an unwatched folder as not watched, with no service part", async () => {
+  it("knows a gone file and an unwatched folder as not watched, with no service part", async () => {
     const h = current
-    for (const n of [1, 2, 3]) h.blob(n, "text")
-    h.file({ id: "up", contentId: contentOf(1), path: null, folderId: null })
+    for (const n of [2, 3]) h.blob(n, "text")
     h.file({ id: "gone", contentId: contentOf(2), path: "g.txt", gone: true })
     h.file({ id: "far", contentId: contentOf(3), path: "h.txt", folderId: "other" })
-    const answer = await h.states(["up", 1], ["gone", 2], ["far", 3])
+    const answer = await h.states(["gone", 2], ["far", 3])
     for (const version of answer.versions) {
       expect(version.handOff).toEqual({ kind: "not_handed_over", reason: "not_watched" })
       expect(version.service).toBeUndefined()
     }
     expect(h.requests).toEqual([])
+  })
+
+  it("never knows an upload as not watched: it is decided like a watched file, by its recorded name", async () => {
+    const h = current
+    h.blob(1, "text")
+    h.file({ id: "up", contentId: contentOf(1), path: null, folderId: null })
+    h.rows.set("up", "up.txt")
+    h.script.set(hex(1), finalSnapshot(hex(1)))
+    const version = (await h.states(["up", 1])).versions[0]!
+    expect(version.handOff).toEqual({ kind: "given" })
+    expect(version.service).toMatchObject({ known: true })
   })
 
   it("knows an unknown file ID, and a content with no bytes that is not the file's current version", async () => {
@@ -1017,6 +1037,129 @@ describe("SPEC-031 the view of a status screen", () => {
   })
 })
 
+const otherRules: HandOffRules = { text: [".zzz"], media: /\.qqq$/ }
+const reconciled = (h: ReturnType<typeof build>) => h.queue.reconcile([], new AbortController().signal)
+
+describe("SPEC-032 AC-7 an upload's decision", () => {
+  it("never reads dropped before its hand-off, reads dropped not_offered with its row, and given known:false with none", async () => {
+    const h = current
+    h.blob(1, "text"); h.blob(2, "text")
+    h.file({ id: "withrow", contentId: contentOf(1), path: null, folderId: null, name: "withrow.txt" })
+    h.file({ id: "norow", contentId: contentOf(2), path: null, folderId: null, name: "norow.txt" })
+    await reconciled(h)
+    // The Lake has the upload and its hand-off has not run: no row yet.
+    const before = await h.states(["withrow", 1])
+    expect(before.versions[0]).toMatchObject({ handOff: { kind: "given" }, service: { known: false } })
+    h.rows.set("withrow", "withrow.txt")
+    const row = await h.states(["withrow", 1], ["norow", 2])
+    expect(row.versions[0]!.handOff).toEqual({ kind: "dropped", reason: "not_offered" })
+    expect(row.versions[1]).toMatchObject({ handOff: { kind: "given" }, service: { known: false } })
+  })
+
+  it("reads given with upload_names_unread, no service part and no request, while the first read of the record has not ended", async () => {
+    const h = current
+    h.blob(1, "text")
+    h.file({ id: "up", contentId: contentOf(1), path: null, folderId: null })
+    h.read.ended = false
+    const answer = await h.states(["up", 1])
+    expect(answer.versions[0]).toEqual({ contentId: contentOf(1), handOff: { kind: "given" }, failure: { reason: "upload_names_unread", retryable: true } })
+    expect(h.requests).toEqual([])
+    h.rows.set("up", "up.txt")
+    expect((await h.states(["up", 1])).versions[0]!.failure).toBeUndefined()
+  })
+
+  it("makes a non-candidate upload not_a_candidate only on the service's null, and says given for everything else", async () => {
+    const h = current
+    for (const n of [1, 2, 3, 4]) { h.blob(n, "not a pdf"); h.file({ id: `u${n}`, contentId: contentOf(n), path: null, folderId: null }); h.rows.set(`u${n}`, "u.bin") }
+    h.script.set(hex(2), finalSnapshot(hex(2)))
+    h.script.set(hex(4), failure("digest_refused", 422))
+    const answer = await h.states(["u1", 1], ["u2", 2], ["u4", 4])
+    expect(h.requests.length).toBe(3)
+    expect(h.calls()).toBe(1)
+    expect(answer.versions[0]).toEqual({ contentId: contentOf(1), handOff: { kind: "not_handed_over", reason: "not_a_candidate" } })
+    expect(answer.versions[1]).toMatchObject({ handOff: { kind: "given" }, service: { known: true } })
+    expect(answer.versions[2]).toMatchObject({ handOff: { kind: "given" }, failure: { reason: "digest_refused", retryable: false } })
+    expect(answer.versions[0]!.service).toBeUndefined()
+  })
+
+  it("says given with the per-version failure when the read fails", async () => {
+    const h = current
+    h.blob(1, "not a pdf"); h.file({ id: "u", contentId: contentOf(1), path: null, folderId: null }); h.rows.set("u", "u.bin")
+    h.script.set(hex(1), failure("transport_failed"))
+    const answer = await h.states(["u", 1])
+    expect(answer.versions[0]).toMatchObject({ handOff: { kind: "given" }, failure: { retryable: true } })
+    expect(answer.versions[0]!.service).toBeUndefined()
+  })
+
+  it("asks nothing and says given when the worker is not ready", async () => {
+    const h = current
+    h.blob(1, "not a pdf"); h.file({ id: "u", contentId: contentOf(1), path: null, folderId: null }); h.rows.set("u", "u.bin")
+    h.setAvailability({ state: "starting" })
+    const answer = await h.states(["u", 1])
+    expect(answer.versions[0]).toEqual({ contentId: contentOf(1), handOff: { kind: "given" } })
+    expect(h.calls()).toBe(0)
+  })
+
+  it("answers as a held job says for a non-candidate upload and asks the service only once for several", async () => {
+    const h = current
+    h.blob(1, "not a pdf"); h.blob(2, "not a pdf")
+    h.file({ id: "held", contentId: contentOf(1), path: null, folderId: null }); h.rows.set("held", "held.bin")
+    h.file({ id: "free", contentId: contentOf(2), path: null, folderId: null }); h.rows.set("free", "free.bin")
+    // A duplicate's job: the same bytes were handed over under a text name, and the service has not answered yet.
+    h.client.submit = async () => Object.assign(() => new Promise<never>(() => {}), {})
+    h.queue.enqueue(h.registration(1, "dup.txt"))
+    await h.time.advance(10)
+    const answer = await h.states(["held", 1], ["free", 2])
+    expect(answer.versions[0]!.handOff).toEqual({ kind: "given" })
+    expect(h.calls()).toBe(0 + 1)
+    expect(answer.versions[1]!.handOff).toEqual({ kind: "not_handed_over", reason: "not_a_candidate" })
+  })
+})
+
+describe("SPEC-032 AC-9 the view follows the rules it is given for an upload", () => {
+  it("judges an upload by the recorded name under other rules, and by an empty name for a row with no name", async () => {
+    const h = build(otherRules)
+    h.queue.ready(connect)
+    h.client.submit = async () => Object.assign(() => new Promise<never>(() => {}), {})
+    h.blob(1, "text"); h.blob(2, "text"); h.blob(3, "text")
+    h.file({ id: "named", contentId: contentOf(1), path: null, folderId: null }); h.rows.set("named", "x.zzz")
+    h.file({ id: "plain", contentId: contentOf(2), path: null, folderId: null }); h.rows.set("plain", "x.txt")
+    h.file({ id: "bare", contentId: contentOf(3), path: null, folderId: null, name: "x.zzz" }); h.rows.set("bare", null)
+    h.queue.enqueue({ fileId: "named", run: "r", contentId: contentOf(1), textCandidate: true })
+    await h.time.advance(10)
+    const answer = await h.states(["named", 1], ["plain", 2], ["bare", 3])
+    expect(answer.versions[0]!.handOff).toEqual({ kind: "given" })
+    // Neither the old suffix nor the current name makes a candidate: they join the lookup and the service's null decides.
+    expect(answer.versions[1]!.handOff).toEqual({ kind: "not_handed_over", reason: "not_a_candidate" })
+    expect(answer.versions[2]!.handOff).toEqual({ kind: "not_handed_over", reason: "not_a_candidate" })
+    h.cleanup()
+  })
+})
+
+describe("SPEC-032 AC-10 recover re-offers an upload", () => {
+  it("looks up and submits an upload dropped as not offered, with its recorded name, and then reads held or given", async () => {
+    const h = current
+    h.blob(1, "text"); h.file({ id: "up", contentId: contentOf(1), path: null, folderId: null, name: "renamed.png" }); h.rows.set("up", "up.txt")
+    await reconciled(h)
+    expect((await handOffOf(h, "up", 1)).handOff).toEqual({ kind: "dropped", reason: "not_offered" })
+    const submitted: Array<string> = []
+    h.client.submit = async (_path, ctx) => { submitted.push(ctx.digest); return Object.assign(() => new Promise<never>(() => {}), {}) }
+    const answer = await Effect.runPromise(h.view.service.recover("up"))
+    expect(["held", "given"]).toContain(answer.handOff.kind)
+    await h.time.advance(100)
+    expect(submitted).toEqual([hex(1)])
+  })
+
+  it("does not re-offer an upload while its record is unread", async () => {
+    const h = current
+    h.blob(1, "text"); h.file({ id: "up", contentId: contentOf(1), path: null, folderId: null })
+    h.read.ended = false
+    const answer = await Effect.runPromise(h.view.service.recover("up"))
+    expect(answer.handOff).toEqual({ kind: "given" })
+    expect(h.queue.holdings()).toEqual([])
+  })
+})
+
 describe("a pipeline that is disabled (PIPELINE_DISABLED)", () => {
   it("is down with the reason disabled, holds what the watch gives it, sends nothing and has no note", async () => {
     // A queue that never gets a worker, as in the disabled server: no `ready`, no `exited`.
@@ -1036,7 +1179,8 @@ describe("a pipeline that is disabled (PIPELINE_DISABLED)", () => {
     expect(answer.versions.map((version) => version.handOff)).toEqual([
       { kind: "held", where: "intake" },
       { kind: "not_handed_over", reason: "not_a_candidate" },
-      { kind: "not_handed_over", reason: "not_watched" }
+      // An upload that is no candidate is told so only by the service, which cannot be asked: `given`, no service part.
+      { kind: "given" }
     ])
     expect(answer.versions.every((version) => version.service === undefined && version.failure === undefined)).toBe(true)
     expect(await Effect.runPromise(h.view.service.availability)).toEqual({ state: "down", reason: "disabled" })

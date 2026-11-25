@@ -419,7 +419,7 @@
 - **What is needed:** Files added with the app's "Upload file" button are in no watched folder, so the pipeline never sees them and the app shows them as not supported.
 - **Options:** (a) Hand uploaded files of a kind the pipeline reads to it, with the same stages and note, picked up again after a restart. (b) Keep processing to watched folders only.
 - **Owner's answer:** 2026-11-24, to the question "Make files uploaded with the button processed too?" (translated): "Yes, process them." The answer was given in the product-level conversation and relayed here.
-- **Done after the answer:** The pipeline side is [T-047](tasks/backlog/T-047-hand-uploaded-files-to-the-pipeline.md); the app's upload path and labels are the app's own task.
+- **Done after the answer:** The pipeline side is [T-047](tasks/active/T-047-hand-uploaded-files-to-the-pipeline.md); the app's upload path and labels are the app's own task.
 
 ## Q-046 · decision · closed · Build uploads before the format converters' hand-off rule
 

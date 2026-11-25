@@ -519,7 +519,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   }
 
   /** Puts a request into the intake. A watch gets no answer; another request gets its outcome. */
-  function admit(contentId: string, request: Request, origin: "handoff" | "reconcile" | "explicit"): Promise<ClientResult> | undefined {
+  function admit(contentId: string, request: Request, origin: "handoff" | "reconcile" | "explicit" | "upload"): Promise<ClientResult> | undefined {
     const digest = contentHash(contentId)
     const path = pathOf(contentId)
     const baseline = request.kind === "recover" ? request.baseline : undefined
@@ -629,7 +629,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
    * that is not final is observed from the lookup, a final one is only counted.
    */
   async function reconcile(registrations: ReadonlyArray<Registration>, outer: AbortSignal,
-    options: { readonly complete?: boolean } = {}): Promise<ReconcileSummary> {
+    options: { readonly complete?: boolean; readonly uploads?: number; readonly byCurrentName?: number } = {}): Promise<ReconcileSummary> {
     const started = performance.now()
     const startedGeneration = generation
     const signal = AbortSignal.any([outer, generationEnded.signal])
@@ -708,15 +708,15 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     }
     const summary: ReconcileSummary = { versions: todo.length, ...counts, skipped }
     pipelineTrace("PipelineQueue", "RECONCILED", {
-      ...summary, aborted: signal.aborted, elapsed_ms: Math.round(performance.now() - started)
+      ...summary, uploads: options.uploads ?? 0, by_current_name: options.byCurrentName ?? 0, aborted: signal.aborted, elapsed_ms: Math.round(performance.now() - started)
     }, 9)
     return summary
   }
 
   return {
     /** The hand-off: in memory, at once, with no wait and no way to fail the pass. */
-    enqueue(registration: Registration) {
-      admit(registration.contentId, { kind: "watch", registration }, "handoff")
+    enqueue(registration: Registration, origin: "handoff" | "upload" = "handoff") {
+      admit(registration.contentId, { kind: "watch", registration }, origin)
     },
     async again(contentId: string) {
       return await admit(contentId, { kind: "again" }, "explicit")

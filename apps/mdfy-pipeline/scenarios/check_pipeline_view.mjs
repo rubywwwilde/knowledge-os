@@ -329,7 +329,7 @@ if (preload) {
     candidates.length === 48 && candidates.every(([, handOff]) => handOff.kind === "given" || handOff.kind === "held"),
     JSON.stringify(Object.fromEntries(Object.entries(Object.groupBy(candidates, ([, handOff]) => handOff.kind)).map(([kind, rows]) => [kind, rows.length]))))
   check("the 2 PNG are not_a_candidate", ["i0.png", "i1.png"].every((name) => k[name].kind === "not_handed_over" && k[name].reason === "not_a_candidate"))
-  check("the upload is not_watched", k.upload.kind === "not_handed_over" && k.upload.reason === "not_watched")
+  check("the upload (a text name) is given or held, never not_watched (SPEC-032)", k.upload.kind === "given" || k.upload.kind === "held", JSON.stringify(k.upload))
   check("the made-up ID is unknown_version", k["made-up"].kind === "unknown_version")
   check("the p95 of the call times is at most 1 s while at most 10 are not final",
     result.latencies.length > 0 && percentile(result.latencies, 0.95) <= 1000,
