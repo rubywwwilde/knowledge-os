@@ -192,7 +192,7 @@ def _class_code(error) -> str:
 
 
 def read_picture(read, ordinal: int, png: bytes, event, *, mode: str, accept=None, language=None,
-                 use_transcription=True):
+                 use_transcription=True, native_context: str = "", diagram_retry: bool = False):
     """One request of the shared picture reading in any mode, with its trace.
 
     `event(importance, block, **details)` is the caller's trace. `accept(answer)` is the caller's check of the
@@ -211,7 +211,12 @@ def read_picture(read, ordinal: int, png: bytes, event, *, mode: str, accept=Non
     picture_event(event, "started", picture=ordinal, mode=mode, language=language or "none",
                   transcription=transcription)
     try:
-        answer = read(ordinal, png, mode, language=language, use_transcription=use_transcription)
+        options = {}
+        if native_context:
+            options["native_context"] = native_context
+        if diagram_retry:
+            options["diagram_retry"] = True
+        answer = read(ordinal, png, mode, language=language, use_transcription=use_transcription, **options)
         reading = answer if accept is None else accept(answer)
     except (ModelError, PdfReadError) as error:
         # How the transport child ended, when the refusal came from a dispatch: codes only.

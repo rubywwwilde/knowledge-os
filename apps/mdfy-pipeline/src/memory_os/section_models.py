@@ -318,7 +318,7 @@ class SectionModels:
 
     def _ask_once(self, system, user, schema, **coverage):
         role = (self.roles.authorized_text_role(self.digest, kind=self.kind)
-                if self.kind in {"text", "docx", "image", "pptx", "xlsx", "csv"}
+                if self.kind in {"text", "docx", "image", "pptx", "xlsx", "csv", "html", "epub"}
                 else self.roles.authorized_text_role(self.digest))
         sheet = self.kind in {"xlsx", "csv"}
         if sheet:

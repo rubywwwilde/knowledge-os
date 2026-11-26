@@ -49,8 +49,8 @@ def blocks(caplog, block):
     return [record.getMessage() for record in caplog.records if f"][{block}]" in record.getMessage()]
 
 
-def test_the_registry_names_the_five_hinted_kinds():
-    assert set(routes.FORMATS) == {"image", "docx", "pptx", "xlsx", "csv"}
+def test_the_registry_names_the_seven_hinted_kinds():
+    assert set(routes.FORMATS) == {"image", "docx", "pptx", "xlsx", "csv", "html", "epub"}
     assert routes.HINTS == {"text", "media", *routes.FORMATS}
     assert routes.PROMOTABLE == {"text", "pdf", "media", *routes.FORMATS}
 
@@ -79,9 +79,15 @@ def test_a_source_that_is_not_a_regular_file_at_open_is_failed_as_source_changed
     target, digest = place(tmp_path, "target", PLAIN)
     link = tmp_path / "link"
     link.symlink_to(target)
-    for kind in routes.FORMATS:
+    for kind in routes.FORMATS - {"html", "epub"}:
         result = routes.convert_format(kind, str(link), digest, ModelRoles())
         assert (result["outcome"], result["reason"]) == ("failed", "source_changed"), kind
+
+
+@pytest.mark.parametrize("kind", ["html", "epub"])
+def test_local_document_names_do_not_fall_into_the_csv_adapter(kind):
+    with pytest.raises(ValueError, match="no format adapter"):
+        routes.convert_format(kind, "/fake/blob", "0" * 64, ModelRoles())
 
 
 def test_a_converted_docx_has_a_note_and_no_model_without_pictures_read(tmp_path):

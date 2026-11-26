@@ -13,6 +13,7 @@ import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
+from unicodedata import normalize
 
 from .converters.pdf_text import (MAX_ADDITIONS, MAX_IMAGE_EDGE, MAX_PNG_BYTES, MAX_PIXELS, PdfReadError,
                                   _normalize, _visual_answer)
@@ -309,9 +310,42 @@ def _mostly_repeated(answer: str, native_text: str) -> bool:
     return bool(text) and sum(covered) * 2 >= len(text)
 
 
+def _quoted_native_phrase(answer: str, native_text: str) -> bool:
+    """Prevent a complete answer made up of a substantial phrase copied from the supplied context."""
+    def words(text: str) -> list[str]:
+        return re.findall(r"[^\W_]+", normalize("NFKC", text).casefold())
+
+    tokens = words(answer)
+    phrase = " ".join(tokens)
+    return len(tokens) >= 4 and len(phrase) >= 16 and f" {phrase} " in f" {' '.join(words(native_text))} "
+
+
+def _no_readable_text(text: str) -> bool:
+    if text.casefold() == "null" or not any(character.isalnum() for character in text):
+        return True
+    if not text.startswith(("[", "{")):
+        return False
+
+    def has_value(value) -> bool:
+        if isinstance(value, dict):
+            return any(has_value(child) for child in value.values())
+        if isinstance(value, list):
+            return any(has_value(child) for child in value)
+        if isinstance(value, str):
+            return bool(value.strip())
+        return value is not None
+
+    try:
+        return not has_value(json.loads(text))
+    except (ValueError, RecursionError):
+        return False
+
+
 def read_visual(unit: str, ordinal: int, picture: NormalizedPicture, native_text: str,
                 session: VisualSession, trace, *, mode: str, language: str | None = None,
-                transcription: str | None = None, use_transcription: bool = True) -> VisualReading | VisualRefusal:
+                transcription: str | None = None, use_transcription: bool = True,
+                send_native_context: bool = False, strict_reading: bool = False,
+                diagram_retry: bool = False) -> VisualReading | VisualRefusal:
     """Perform one bounded reading of a normalized picture.
 
     `native_text` is text of the source outside the picture, never the picture's own transcription. The request
@@ -352,15 +386,23 @@ def read_visual(unit: str, ordinal: int, picture: NormalizedPicture, native_text
         dropped_claims = len(reply["claims"]) - len(evidence["claims"])
         dropped_credits = len(reply["credits"]) - len(evidence["credits"])
         text = _visual_answer(evidence.pop("text"), "")
-        if mode == "mixed" and native_text and _mostly_repeated(text, native_text):
+        if strict_reading and _no_readable_text(text):
+            raise PdfReadError("model_abstained")
+        if mode == "mixed" and native_text and (_mostly_repeated(text, native_text) or
+                strict_reading and _quoted_native_phrase(text, native_text)):
             raise PdfReadError("native_text_repeated")
         if len(text) + session.additions > MAX_ADDITIONS:
             raise PdfReadError("model_output_limit")
         return VisualReading(text, evidence["claims"], evidence["credits"], dropped_claims, dropped_credits)
 
+    options = {}
+    if send_native_context:
+        options["native_context"] = native_text
+    if diagram_retry:
+        options["diagram_retry"] = True
     try:
         reading = read_picture(session._read, ordinal, picture.data, trace, mode=mode, accept=accept,
-                               language=language, use_transcription=use_transcription)
+                               language=language, use_transcription=use_transcription, **options)
     except ModelError as error:
         reason = error.args[0] if error.args else "model_error"
         if not isinstance(reason, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", reason):

@@ -7,6 +7,7 @@ import stat
 from time import monotonic
 from dataclasses import dataclass
 from sqlite3 import Row
+from subprocess import SubprocessError
 
 import yaml
 
@@ -25,6 +26,7 @@ from .text_fragments import build_fragments
 from .text_guide import publish_text
 from .text_synthesis import synthesize_text
 from .visual_evidence import attach_visual_evidence, visual_records
+from .converters import docling_dev, local_document
 
 
 DESCRIBE_SECONDS = 1_200
@@ -105,6 +107,46 @@ def _speech_convert(item, trace, checkpoints, deadline, cancelled):
         return StepResult("failed", str(error), route="whisper")
 
 
+def _docling_convert(item, roles, python, trace):
+    path, digest, kind = item["source"], item["sha256"], item["kind"]
+    try:
+        blocks, identity = docling_dev.extract(path, digest, kind, python, trace)
+        readings = docling_dev.read_pictures(blocks, roles, digest, lambda: check_source_identity(path, identity),
+                                             trace)
+        markdown, _, _, read_count = docling_dev.assemble(blocks, readings, digest, kind, identity[2])
+        note = _note(markdown)
+        check_source_identity(path, identity)
+    except (SourceError, SubprocessError, OSError, ValueError) as error:
+        reason = str(error) if isinstance(error, SourceError) else "unexpected"
+        trace(10, "UNIT_FAILED", stage="convert", route=docling_dev.READER, reason=reason,
+              error_class=type(error).__name__)
+        return StepResult("failed", reason, route=docling_dev.READER)
+    return StepResult("done", note=note, route=docling_dev.READER, model=roles.page if read_count else None,
+                      source_identity=identity, provenance={"reader": docling_dev.READER, "epoch": item["epoch"],
+                                                           "note_sha256": note["sha256"], "readings": readings})
+
+
+def _local_document_convert(item, roles, trace):
+    path, digest, kind = item["source"], item["sha256"], item["kind"]
+    event = local_document.operation(trace, kind)
+    try:
+        document = local_document.extract(path, digest, kind, event)
+        outcomes = local_document.read_pictures(document, roles, path, digest, event)
+        converted = local_document.finish(document, outcomes, kind, digest, event)
+        note = _note(converted.markdown)
+        check_source_identity(path, document.identity)
+    except (SourceError, local_document.LocalDocumentError) as error:
+        stage = error.stage if isinstance(error, local_document.LocalDocumentError) else "source"
+        reason = _source_reason(str(error))
+        event(10, "UNIT_FAILED", stage=stage, reason=reason, error_class=type(error).__name__)
+        return StepResult("failed", reason, route=local_document.READER)
+    event(9, "SOURCE_CONFIRMED", note_sha256=note["sha256"])
+    provenance = {"reader": local_document.READER, "epoch": item["epoch"], "note_sha256": note["sha256"],
+                  "outcomes": outcomes, "spans": converted.spans}
+    return StepResult("done", note=note, route=local_document.READER, source_identity=document.identity,
+                      model=roles.page if converted.readings else None, provenance=provenance)
+
+
 def convert(item: Row, roles: ModelRoles, trace, *, checkpoints=None, deadline=None,
             cancelled=None) -> StepResult:
     """Read the verified source and prepare the base result of this unit."""
@@ -115,6 +157,10 @@ def convert(item: Row, roles: ModelRoles, trace, *, checkpoints=None, deadline=N
         # No converter reads this file, and no byte of it is read here.
         trace(9, "CONVERSION_SKIPPED", reason="unsupported_source")
         return StepResult("skipped", "unsupported_source")
+    if item["kind"] in local_document.KINDS:
+        return _local_document_convert(item, roles, trace)
+    if (python := docling_dev.interpreter(item["kind"], digest)) and roles.allowed_digest is None:
+        return _docling_convert(item, roles, python, trace)
     if item["kind"] in FORMATS:
         converted = convert_format(item["kind"], item["source"], digest, roles)
         note = _note(converted["markdown"]) if converted["markdown"] is not None else None
@@ -273,6 +319,31 @@ def _transcription_spans(body, ranges):
     return spans
 
 
+def _docling_base(item, trace):
+    path, digest, kind = item["source"], item["sha256"], item["kind"]
+    base, saved = json.loads(item["note"]), json.loads(item["provenance"])
+    python = docling_dev.interpreter(kind, digest)
+    if (not python or set(saved) != {"reader", "epoch", "note_sha256", "readings"}
+            or type(saved["epoch"]) is not int or saved["epoch"] != item["epoch"]
+            or type(saved["readings"]) is not list or saved["note_sha256"] != base["sha256"]):
+        raise ValueError("invalid Docling provenance")
+    blocks, identity = docling_dev.extract(path, digest, kind, python, trace)
+    markdown, body, spans, _ = docling_dev.assemble(blocks, saved["readings"], digest, kind, identity[2])
+    if _note(markdown) != base:
+        raise ValueError("Docling base changed")
+    return base, identity, body, spans
+
+
+def _is_docling_base(item):
+    if item["kind"] not in {"docx", "pdf"} or item["provenance"] is None:
+        return False
+    try:
+        saved = json.loads(item["provenance"])
+    except (ValueError, TypeError):
+        return False
+    return isinstance(saved, dict) and saved.get("reader") == docling_dev.READER
+
+
 def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult:
     """Reverify the source, ground its map and reduce it before returning one publishable note."""
     if item["kind"] == "media":
@@ -312,15 +383,20 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
             trace(10, "MEDIA_BOUNDARY_FAILED", reason=reason, stage="describe_source",
                   error_class=type(error).__name__)
             return StepResult("failed", reason)
+    docling = _is_docling_base(item)
+    if docling and roles.allowed_digest is not None:
+        trace(10, "DESCRIPTION_FAILED", phase="provenance", reason="source_not_authorized")
+        return StepResult("failed", "source_not_authorized")
     if not roles.text:
         trace(9, "DESCRIPTION_SKIPPED", reason="model_not_configured")
         return StepResult("skipped", "model_not_configured")
-    docx = item["kind"] == "docx"
+    docx = item["kind"] == "docx" and not docling
     image = item["kind"] == "image"
     pptx = item["kind"] == "pptx"
     sheet = item["kind"] in SHEET_KINDS
-    rederived = docx or image or pptx or sheet
-    pdf = item["kind"] == "pdf"
+    local = item["kind"] in local_document.KINDS
+    rederived = docx or image or pptx or sheet or docling or local
+    pdf = item["kind"] == "pdf" and not docling
     text = item["kind"] == "text"
     fragments_route = text or rederived
     if pdf and item["provenance"] is None and item["legacy_description"]:
@@ -328,7 +404,26 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
         return StepResult("skipped", "section_map_unavailable")
 
     digest = item["sha256"]
-    if rederived:
+    if local:
+        event = local_document.operation(trace, item["kind"])
+        try:
+            base, source_identity, body, spans, local_native_text = local_document.reverify(item, event)
+        except (SourceError, local_document.LocalDocumentError) as error:
+            phase = error.stage if isinstance(error, local_document.LocalDocumentError) else "source"
+            reason = _source_reason(str(error))
+            event(10, "DESCRIPTION_FAILED", phase=phase, reason=reason, error_class=type(error).__name__)
+            return StepResult("failed", reason)
+        source = None
+    elif docling:
+        try:
+            base, source_identity, body, spans = _docling_base(item, trace)
+        except (SourceError, SubprocessError, OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as error:
+            reason = str(error) if isinstance(error, SourceError) else "section_map_invalid"
+            trace(10, "DESCRIPTION_FAILED", phase="provenance", reason=reason,
+                  error_class=type(error).__name__)
+            return StepResult("failed", reason)
+        source = None
+    elif rederived:
         invalid_reason = "image_reading_invalid" if image else f"{item['kind']}_note_invalid"
         try:
             if pptx:
@@ -343,17 +438,19 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
             return StepResult("failed", invalid_reason)
     else:
         source = read_source_text(item["kind"], item["source"], digest)
-    reason = _source_reason(source.reason)
-    trace(8, "READER_RETURNED", reader_operation=source.operation_id,
-          outcome="failed" if reason else "verified", reason=reason or "-")
-    if reason:
-        if pptx or sheet:
-            trace(10, "DESCRIPTION_FAILED", phase="provenance", reason=reason)
-        return StepResult("failed", reason)
+    if source is not None:
+        reason = _source_reason(source.reason)
+        trace(8, "READER_RETURNED", reader_operation=source.operation_id,
+              outcome="failed" if reason else "verified", reason=reason or "-")
+        if reason:
+            if pptx or sheet:
+                trace(10, "DESCRIPTION_FAILED", phase="provenance", reason=reason)
+            return StepResult("failed", reason)
+        source_identity = source.identity
 
     def check_source() -> None:
         try:
-            check_source_identity(item["source"], source.identity)
+            check_source_identity(item["source"], source_identity)
         except SourceError as error:
             raise ModelError(str(error)) from error
 
@@ -362,7 +459,9 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
         if not rederived:
             base = json.loads(item["note"])
         fragment_source = None
-        if pdf:
+        if docling or local:
+            fragment_source = SectionSource(body, spans, paginated=False)
+        elif pdf:
             body, spans, page_claims, page_credits = _verified_body(item, source, base)
         elif text:
             body = _verified_text_body(item, source, base)
@@ -408,7 +507,10 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
                  else {"body_sha256": hashlib.sha256(encoded).hexdigest()}))
         if not rederived and source.frontmatter_unclosed:
             raise SectionMapError("source_frontmatter_unclosed")
-        has_native_text = source.has_native_text if docx else any(value.strip() for value in eligible)
+        if local:
+            has_native_text = local_native_text
+        else:
+            has_native_text = source.has_native_text if docx else any(value.strip() for value in eligible)
         if not has_native_text:
             trace(9, "DESCRIPTION_SKIPPED", reason="no_eligible_text")
             return StepResult("skipped", "no_eligible_text")
@@ -473,4 +575,4 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
               error_class=type(error).__name__, model=roles.text)
         return StepResult("failed", "section_map_invalid", model=None if fragments_route else roles.text)
     return StepResult("done", "described", note, model=roles.text,
-                      source_identity=source.identity if pptx or sheet else None)
+                      source_identity=source_identity if pptx or sheet or local or docling else None)

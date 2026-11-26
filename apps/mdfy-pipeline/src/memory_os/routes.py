@@ -36,7 +36,7 @@ _ROUTES = {
 
 # Kinds the host names by hint. Each adapter imports its converter on first use.
 SHEET_KINDS = frozenset({"xlsx", "csv"})
-FORMATS = frozenset({"image", "docx", "pptx"}) | SHEET_KINDS
+FORMATS = frozenset({"image", "docx", "pptx", "html", "epub"}) | SHEET_KINDS
 HINTS = FORMATS | {"text", "media"}
 PROMOTABLE = HINTS | {"pdf"}
 # Reasons that end a conversion `unsupported` where the converter's own code holds no set.
@@ -53,7 +53,7 @@ def source_reason(reason: str | None) -> str | None:
 
 
 def convert_format(kind: str, path: str, digest: str, roles: ModelRoles) -> dict:
-    """Convert one registered format; return outcome, reason, markdown, provenance, model, operation_id."""
+    """Convert one image or office format through its per-format adapter."""
     model = None
     if kind == "image":
         from .image_reader import read_host_image
@@ -71,12 +71,14 @@ def convert_format(kind: str, path: str, digest: str, roles: ModelRoles) -> dict
 
         result = read_host_pptx(path, digest, roles=roles)
         model = result.model
-    else:
+    elif kind in {"xlsx", "csv"}:
         from . import sheet_reader
 
         result = (sheet_reader.read_host_xlsx if kind == "xlsx" else sheet_reader.read_host_csv)(
             path, digest, roles=roles)
         model = result.model
+    else:
+        raise ValueError(f"no format adapter for {kind!r}")
     reason = source_reason(result.reason)
     if result.markdown is not None:
         state = "done"

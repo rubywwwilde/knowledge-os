@@ -21,6 +21,7 @@ OUTCOME_CALLS = {"picture_event"}
 DOCX_TRACE_NAMES = {"event"}
 DOCX_REASON_CALLS = {"DocxRefusal": 0, "refuse": 0}
 REASON_CALLS = {"ModelError": 0, "SourceError": 0, "SourceRefusal": 0, "TextConversionError": 0, "PdfReadError": 0,
+                "LocalDocumentError": 0,
                 "SectionMapError": 0, "Rejection": 0, "_rejected": 0, "DoorError": 1, "StepResult": 1}
 # Keys that belong to a call's own signature, not to the trace line.
 NOT_FACTS = {"importance", "function", "block", "operation"}

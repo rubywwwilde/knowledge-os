@@ -485,9 +485,9 @@ describe("PipelineClient formats, SPEC-022", () => {
     expect(fetch.mock.calls[1]?.[1]?.body).toBe(documentRequest("pptx"))
   })
 
-  it("accepts the five kinds in snapshots and a skipped item, final or not, and every reason of the formats", async () => {
-    for (const kind of ["image", "docx", "pptx", "xlsx", "csv"]) {
-      const reason = kind === "image" ? "no_eligible_text" : "description_not_built"
+  it("accepts registered kinds in snapshots and a skipped item, final or not, and every reason of the formats", async () => {
+    for (const kind of ["image", "docx", "pptx", "xlsx", "csv", "html", "epub"]) {
+      const reason = ["image", "html", "epub"].includes(kind) ? "no_eligible_text" : "description_not_built"
       expect(await refused(converted(kind, {state: "skipped", reason})), kind).toBeUndefined()
     }
     for (const final of [true, false]) expect(await refused({...skipped, final}), String(final)).toBeUndefined()
@@ -512,6 +512,8 @@ describe("PipelineClient formats, SPEC-022", () => {
       ["skipped with a model", bad({}, {model: "fictional.page"})],
       ["an unlisted reason of a description", converted("docx", {state: "skipped", reason: "description_made_up"})],
       ["description_not_built on an image", converted("image")],
+      ["description_not_built on HTML", converted("html")],
+      ["description_not_built on EPUB", converted("epub")],
       ["description_not_built on a pdf", converted("pdf")],
       ["description_not_built on a text", {...converted("text")}],
       ["description_not_built on media", converted("media")]

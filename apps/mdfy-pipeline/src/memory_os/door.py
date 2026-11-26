@@ -1047,6 +1047,22 @@ class Door:
                     trace(10, "UNIT_FAILED", stage="publication", reason="unexpected", error_class=_class(error))
                     result = door_steps.StepResult("failed", "unexpected")
             duration = int((monotonic() - started) * 1000)
+            if step == "describe" and result.outcome == "done" and monotonic() >= deadline:
+                trace(10, "PUBLICATION_REFUSED", reason="model_budget")
+                result = door_steps.StepResult(
+                    "failed", "model_budget",
+                    model=None if item["kind"] in ({"text", "docx", "image", "media", "pptx", "html", "epub"} | SHEET_KINDS)
+                    else result.model,
+                )
+            needs_identity = step == "describe" and item["kind"] in ({"pptx"} | SHEET_KINDS)
+            if not media and result.outcome == "done" and (needs_identity or result.source_identity is not None):
+                try:
+                    if result.source_identity is None:
+                        raise SourceError("source_changed")
+                    check_source_identity(item["source"], result.source_identity)
+                except SourceError as error:
+                    trace(10, "PUBLICATION_REFUSED", reason=str(error), error_class=type(error).__name__)
+                    result = door_steps.StepResult("failed", str(error), route=result.route)
             if step == "convert":
                 # A description is due after every conversion that ends `done`: with no text role its unit ends at
                 # once `skipped / model_not_configured`, for a PDF as for text and media.
@@ -1062,21 +1078,6 @@ class Door:
                 if result.outcome == "done":
                     trace(8, "DESCRIPTION_DECIDED", describe_due=describe_due)
             else:
-                if result.outcome == "done" and monotonic() >= started + door_steps.DESCRIBE_SECONDS:
-                    trace(10, "PUBLICATION_REFUSED", reason="model_budget")
-                    result = door_steps.StepResult(
-                        "failed", "model_budget",
-                        model=None if item["kind"] in ({"text", "docx", "image", "media", "pptx"} | SHEET_KINDS)
-                        else result.model,
-                    )
-                if item["kind"] in ({"pptx"} | SHEET_KINDS) and result.outcome == "done":
-                    try:
-                        if result.source_identity is None:
-                            raise SourceError("source_changed")
-                        check_source_identity(item["source"], result.source_identity)
-                    except SourceError as error:
-                        trace(10, "PUBLICATION_REFUSED", reason=str(error), error_class=type(error).__name__)
-                        result = door_steps.StepResult("failed", str(error))
                 model = result.model
                 if media and result.outcome != "done" and self.store.describe_only(item):
                     # The note kept as current keeps its model (none for a base note).

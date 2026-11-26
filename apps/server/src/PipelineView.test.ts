@@ -556,7 +556,8 @@ describe("AC-3 the hand-off view", () => {
     expect(registrationFor("a", "r", contentOf(1), "note.csv", rules)).not.toHaveProperty("format")
     expect(registrationFor("a", "r", contentOf(1), "note.txt")).toMatchObject({ textCandidate: true })
     for (const [name, hint] of [["a.JPG", "image"], ["a.heic", "image"], ["a.docx", "docx"], ["a.pptx", "pptx"],
-      ["a.xlsm", "xlsx"], ["a.xls", "xlsx"], ["a.tsv", "csv"], ["a.csv", "csv"]] as const) {
+      ["a.xlsm", "xlsx"], ["a.xls", "xlsx"], ["a.tsv", "csv"], ["a.csv", "csv"],
+      ["a.html", "html"], ["a.HTM", "html"], ["a.EPUB", "epub"]] as const) {
       expect(registrationFor("a", "r", contentOf(1), name)).toMatchObject({ textCandidate: false, mediaCandidate: false, format: hint })
     }
     for (const name of ["a.docm", "a.pptm", "a.doc", "a.ppt", "a.bin", "a", "a.txt", "a.mp3"]) {
