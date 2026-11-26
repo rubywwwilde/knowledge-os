@@ -155,8 +155,12 @@ def run(root, source, mode, after_core):
     os.environ["MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256"]=digest
     with Host(root,"restart",persisted=first.root).run() as resumed:
         resumed.ready()
-        result = await_result(resumed,digest,resumed.issue("again" if base else "recover",digest))
+        # The host already observes the unfinished epoch on restart (SPEC-021 C).
+        result = await_result(resumed, digest, resumed.issue("again", digest) if base else None)
         final, states = export(resumed,source,digest,root,"final",result)
+        if not base:
+            assert resumed.trace("OBSERVATION_STARTED", digest)["via"] == "reconcile"
+            assert result["itemId"] == report["item_id"] and result["epoch"] == report["epoch"]
         if mode=="corrupt":
             assert states["describe"]==["skipped","model_not_configured"]
             assert any(q["block"]=="SPEECH_CHECKPOINT_INVALIDATED" for q in resumed.traces())

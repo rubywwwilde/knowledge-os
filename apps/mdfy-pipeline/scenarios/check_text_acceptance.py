@@ -480,8 +480,9 @@ def failures(work):
         (b"---\n%YAML 1.2\n---\nlocal: yes\n", "source_frontmatter_unclosed", []),
         (b"---\n# local\n[opaque, yes]\n...\n \t\n", "no_eligible_text", []),
         (b"Absorbed section\n\n```\nFictional unfinished fence.", "section_map_invalid", []),
-        (b"Fictional invalid model case.", "section_map_invalid", ["invalid"]),
-        (b"Fictional invalid fragment response.", "section_map_invalid", [{"fragments": []}]),
+        # SPEC-017 retries a rejected discovery answer once for a single candidate.
+        (b"Fictional invalid model case.", "section_map_invalid", ["invalid", "invalid"]),
+        (b"Fictional invalid fragment response.", "section_map_invalid", [{"fragments": []}, {"fragments": []}]),
         (b"Fictional invalid required evidence.", "section_map_invalid", [single_discovery, bad_synthesis_link]),
         (b"Fictional invalid chapter reference.", "section_map_invalid", [single_discovery, bad_chapter_link]),
     ]

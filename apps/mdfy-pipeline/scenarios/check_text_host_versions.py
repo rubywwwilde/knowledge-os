@@ -7,20 +7,14 @@ import signal
 from pathlib import Path
 from time import time
 from unittest.mock import patch
-from uuid import uuid4
 
-from check_host_pipeline import Host, atomic_json, request, sha, sql_rows, until
+from check_host_pipeline import Host, request, sha, sql_rows, until
 
 
 def write(path, value):
     path.write_bytes(value)
     past = time() - 8
     os.utime(path, (past, past))
-
-
-def watched_result(host, digest, *, ok):
-    return until(lambda: next((e for e in host.events() if e.get("result", {}).get("digest") == digest
-                               and e["result"]["ok"] is ok), None), "watched version outcome")
 
 
 def versions(root):
@@ -132,59 +126,76 @@ def intake(root):
             alternate.replace(host.blobs / digest)
             host.release(key)
             assert host.result(digest, success=False)["reason"] == "changed_since_submitted"
-            assert host.item(sha(replacement), expected=404)["errors"][0]["code"] == "item_not_found"
-            status, reason = (409, "changed_since_submitted") if boundary == "worker" else (404, "item_not_found")
-            assert host.item(digest, expected=status)["errors"][0]["code"] == reason
+            # The host uses a provisional receipt (SPEC-022). In both cases the worker detects
+            # the change after admission and exposes the refusal under the expected digest.
+            assert host.trace("SUBMISSION_ACKNOWLEDGED", digest)["outcome"] == "queued"
+            assert host.item(digest, expected=409)["errors"][0]["code"] == "changed_since_submitted"
+            replacement_digest = sha(replacement)
+            assert host.item(replacement_digest, expected=404)["errors"][0]["code"] == "item_not_found"
+            assert not sql_rows(host.instance / "door.sqlite3", "SELECT item_id FROM items WHERE sha256 IN (?, ?)",
+                                (digest, replacement_digest))
     return {"promotions": 1, "digest_refusals": 2, "replacement_receipts": 0}
-
-
-def recover_watch(host, registration):
-    name = uuid4().hex
-    commands = host.control / "commands"
-    atomic_json(commands / (name + ".request"), {"method": "recoverWatch", "registration": registration})
-    answer = commands / (name + ".answer")
-    return until(lambda: json.loads(answer.read_text()) if answer.exists() else None, "typed recovery result")
 
 
 def recovery(root):
     watch = root / "recovery-watch"
     watch.mkdir()
-    original = Host(root, "recovery", controlled=True)
-    payloads = {
-        "typed.md": b"Fictional typed watch recovery after process loss.",
-        "digest-only.txt": b"Fictional digest-only recovery after process loss."
+    placements = {
+        "typed.md": b"Fictional Markdown recovery after process loss.",
+        "typed.txt": b"Fictional text recovery after process loss.",
     }
-    typed = sha(payloads["typed.md"])
-    digest_only = sha(payloads["digest-only.txt"])
-    with original.run() as host:
+    with Host(root, "recovery", controlled=True).run() as host:
         child = host.ready()
         host.watch(watch)
         host.hold("pre_take")
-        for name, body in payloads.items():
+        for name, body in placements.items():
             write(watch / name, body)
-        for digest in (typed, digest_only):
+        for body in placements.values():
+            digest = sha(body)
             acknowledgement = host.trace("SUBMISSION_ACKNOWLEDGED", digest)
             assert acknowledgement["outcome"] == "queued"
+            host.trace("OBSERVATION_STARTED", digest)
             assert host.item(digest)["item_id"] is None
         assert host.feed() == []
+        database = host.instance / "door.sqlite3"
+        assert not sql_rows(database, "SELECT item_id FROM items")
         os.kill(child["pid"], signal.SIGKILL)
-        lost = watched_result(host, typed, ok=False)
-        registration = lost["registration"]
-        assert lost["result"]["retryable"] and registration["textCandidate"]
+        assert host.trace("CHILD_EXIT")["signal"] == "SIGKILL"
+        for body in placements.values():
+            assert host.trace("OBSERVATION_SUSPENDED", sha(body))["reason"] == "child_exited"
+        assert not any(event.get("result") for event in host.events())
 
-    with Host(root, "reopened", persisted=original.root).run() as host:
-        host.ready()
-        assert all(host.item(digest, expected=404)["errors"][0]["code"] == "item_not_found"
-                   for digest in (typed, digest_only))
-        recovered = recover_watch(host, registration)
-        assert recovered["ok"] and recovered["epoch"] == 0 and recovered["bodySha256"] == typed
-        assert host.item(typed)["kind"] == "text" and len(host.versions(typed)) == 1
-        assert [event["change"] for event in host.feed(typed)].count("received") == 1
+        host.ready(after=child["pid"])
+        reconciled = until(lambda: next((row for row in host.traces()
+                                        if row["block"] == "RECONCILED" and row["versions"] == len(placements)), None),
+                           "automatic reconciliation after the worker restart")
+        assert reconciled["submitted"] == len(placements) and reconciled["lookup_failed"] == 0
+        host.release("pre_take")
+        for body in placements.values():
+            digest = sha(body)
+            result = host.result(digest, success=True)
+            item = host.item(digest)
+            assert item["final"] and item["kind"] == "text" and item["epoch"] == 0
+            assert result["epoch"] == 0 and result["bodySha256"] == digest
+            assert host.content(digest) == body and len(host.versions(digest)) == 1
+            changes = [event["change"] for event in host.feed(digest)]
+            assert changes.count("received") == 1 and "started_again" not in changes
+            [stored] = sql_rows(database, "SELECT item_id, epoch, kind, note FROM items WHERE sha256 = ?", (digest,))
+            assert (stored["item_id"], stored["epoch"], stored["kind"]) == (item["item_id"], 0, "text")
+            assert result["markdown"] == item["note"]["markdown"] and json.loads(stored["note"]) == item["note"]
 
-        without_hint = until(host.issue("recover", digest_only), "digest-only recovery result")
-        assert without_hint["reason"] == "unsupported_source"
-        assert host.item(digest_only)["kind"] == "unknown" and host.item(digest_only)["note"] is None
-    return {"typed_recoveries": 1, "digest_only_text_receipts": 0}
+        # SPEC-007 still requires explicit digest-only recovery to use no text hint for an unreceipted blob.
+        unhinted = b"Fictional digest-only recovery without a watched placement."
+        unhinted_digest = sha(unhinted)
+        (host.blobs / unhinted_digest).write_bytes(unhinted)
+        assert host.item(unhinted_digest, expected=404)["errors"][0]["code"] == "item_not_found"
+        result = until(host.issue("recover", unhinted_digest), "digest-only recovery result")
+        assert not result["ok"] and result["reason"] == "unsupported_source"
+        item = host.item(unhinted_digest)
+        assert item["final"] and item["kind"] == "unknown" and item["epoch"] == 0 and item["note"] is None
+        changes = [event["change"] for event in host.feed(unhinted_digest)]
+        assert changes.count("received") == 1 and "started_again" not in changes
+    return {"typed_recoveries": len(placements), "digest_only_text_receipts": 0}
 
 
 def legacy(root):

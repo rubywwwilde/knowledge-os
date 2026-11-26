@@ -1,6 +1,7 @@
 """Independent synthetic process probe for SPEC-002, with no service imports."""
 
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, closing
 import hashlib
@@ -170,6 +171,11 @@ def sql_snapshot(instance, database):
         return tuple(db.iterdump())
 
 
+def sql_writes(log):
+    return [line.removeprefix("QA_SQL_WRITE ") for line in log.read_text().splitlines()
+            if line.startswith("QA_SQL_WRITE ")]
+
+
 def expose_snapshot(evidence, label, instance, database):
     dump = sql_snapshot(instance, database)
     (evidence / f"{label}.sql").write_text("\n".join(dump))
@@ -305,10 +311,14 @@ def check_cli(evidence):
 
 def acceptance_one(evidence, sources, database):
     instance = evidence / "submission"
+    log = evidence / "submission.log"
     source, digest, sentence = fixture(sources, "submit")
     original = source.stat()
     check_boundary(evidence, source, instance, database)
     with service(instance, evidence, "submission", holds=("pre_take", "post_start"), database=database) as server:
+        startup_writes = sql_writes(log)
+        # Fresh schema 6: schema 5 adds two previous-note columns; schema 6 adds three note metadata columns.
+        assert Counter(startup_writes) == {"CREATE": 12, "PRAGMA": 4, "ALTER items": 5, "UPDATE items": 1}, startup_writes
         first = server.submit(source)
         server.receive("pre_take")
         duplicate = server.submit(source)
@@ -336,6 +346,9 @@ def acceptance_one(evidence, sources, database):
         with ThreadPoolExecutor(1) as pool:
             waiting = pool.submit(server.get, digest, 15)
             server.receive("wait_entered")
+            server.release("post_start")
+            # SPEC-031 starts a description unit after conversion, even without a text role.
+            server.receive("post_start")
             server.release("post_start")
             item = waiting.result()
         check_success(item, digest, sentence)
@@ -373,14 +386,12 @@ def acceptance_one(evidence, sources, database):
         assert sha(source.read_bytes()) == digest
         os.kill(server.ready["pid"], signal.SIGTERM)
         assert server.process.wait(timeout=10) == 0
-        writes = [
-            line.partition("QA_SQL_WRITE ")[2]
-            for line in (evidence / "submission.log").read_text().splitlines()
-            if line.startswith("QA_SQL_WRITE ")
-        ]
-        assert sorted(writes) == sorted(["CREATE"] * 4 + ["PRAGMA"] + ["INSERT"] * 7 + ["UPDATE"] * 2), writes
+        writes = sql_writes(log)[len(startup_writes):]
+        # One row, receipt and stage updates, an attempt for each stage, and the verified public events.
+        assert Counter(writes) == {"INSERT items": 1, "UPDATE items": 3, "INSERT attempts": 2,
+                                   "INSERT events": len(events)}, writes
         report(evidence, "AC-1", first=first, pending=pending, started=started, item=item,
-               events=events, sqlite_writes=writes)
+               events=events, sqlite_startup_writes=startup_writes, sqlite_writes=writes)
 
 
 def acceptance_two(evidence, sources, database):
@@ -407,8 +418,8 @@ def acceptance_two(evidence, sources, database):
                              ("changed", "source_changed"), ("unreadable", "source_unreadable")):
             original = originals[name]
             item = server.again(original["item_id"], 15)
-            assert item["final"] and item["again"]["outcome"] == "restarted"
-            assert item["epoch"] == item["again"]["event"] > item["again"]["from"] == 0
+            assert item["final"] and item["epoch"] > 0
+            assert item["again"] == {"from": 0, "outcome": "restarted", "step": "full", "event": item["epoch"]}
             events = server.feed(item=item["item_id"])["items"]
             boundary = [event for event in events if event["change"] == "started_again"]
             assert len(boundary) == 1 and boundary[0]["seq"] == item["epoch"]
@@ -488,6 +499,9 @@ def acceptance_three(evidence, sources, database):
     stopping_path, stopping_digest, _ = fixture(sources, "stopping")
     with service(instance, evidence, "recovery-before-kill", holds=("post_start",), database=database) as server:
         old = server.submit(old_path)
+        # Let both the conversion and the no-model description complete (SPEC-031).
+        server.receive("post_start")
+        server.release("post_start")
         server.receive("post_start")
         server.release("post_start")
         old = server.get(old_digest, 15)
@@ -512,7 +526,8 @@ def acceptance_three(evidence, sources, database):
         lost = server.submit(lost_path)
         restart = server.again(old_digest)
         assert lost["submission"]["outcome"] == "queued"
-        assert restart["again"] == {"from": 0, "outcome": "queued"}
+        # The reply carries the effective step, including the default full restart (SPEC-011).
+        assert restart["again"] == {"from": 0, "outcome": "queued", "step": "full"}, restart["again"]
         assert not server.get(lost_digest)["final"] and not server.get(old_digest)["final"]
         assert server.call("GET", "/v1/status")["queued"] == 2
         dump = expose_snapshot(evidence, "recovery-before-kill", instance, database)
@@ -541,7 +556,9 @@ def acceptance_three(evidence, sources, database):
         check_success(server.submit(lost_path, 15), lost_digest, lost_sentence)
         retried = server.again(old_digest, 15)
         check_success(retried, old_digest, old_sentence)
-        assert retried["epoch"] > retried["again"]["from"] == old["epoch"]
+        assert retried["epoch"] > old["epoch"]
+        assert retried["again"] == {"from": old["epoch"], "outcome": "restarted", "step": "full",
+                                    "event": retried["epoch"]}
         before_reopen = server.feed()["items"]
 
     old_path.unlink()
@@ -563,7 +580,8 @@ def acceptance_three(evidence, sources, database):
             assert server.process.wait(timeout=10) == 0
             elapsed = monotonic() - sent
             assert elapsed <= 10
-        report(evidence, "AC-3", refusals=refusals, interrupted=interrupted, recovery=events[2:],
+        report(evidence, "AC-3", refusals=refusals, queued_restart=restart["again"],
+               interrupted=interrupted, recovery=events[2:],
                retried=retried, reopened=absent, released=released, shutdown_seconds=elapsed)
 
 
@@ -601,11 +619,17 @@ def trace_sql_in_child():
             return
         if verb in {"BEGIN", "COMMIT", "ROLLBACK"}:
             return
-        if "%PDF-" in statement or verb not in {"CREATE", "INSERT", "UPDATE", "PRAGMA"}:
+        if "%PDF-" in statement or verb not in {"CREATE", "ALTER", "INSERT", "UPDATE", "DELETE", "PRAGMA"}:
             print("QA_SQL_WRITE unexpected", file=sys.stderr, flush=True)
             return
         if verb == "PRAGMA" and "foreign_keys" in statement:
             return
+        if verb in {"ALTER", "INSERT", "UPDATE", "DELETE"}:
+            target = re.match(r"\s*(?:ALTER TABLE|INSERT INTO|UPDATE|DELETE FROM) (\w+)", statement, re.I)
+            if target is None or target[1] not in {"items", "attempts", "events", "speech_checkpoints"}:
+                print("QA_SQL_WRITE unexpected", file=sys.stderr, flush=True)
+                return
+            verb = f"{verb} {target[1]}"
         print(f"QA_SQL_WRITE {verb}", file=sys.stderr, flush=True)
 
     def connect(*args, **kwargs):
