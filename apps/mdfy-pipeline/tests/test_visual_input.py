@@ -31,6 +31,24 @@ def data(pictures, name):
     return (pictures[0] / name).read_bytes()
 
 
+@pytest.mark.parametrize(("text", "has_value"), [
+    ("[17, 29]", True), ('{"total": 0}', True), ('{"shapes": []}', False),
+])
+def test_strict_scan_distinguishes_transcribed_values_from_placeholders(pictures, monkeypatch, text, has_value):
+    roles = ModelRoles(page_role=Role("page", "http://127.0.0.1:1", ""))
+    session = open_visual_session(roles, "a" * 64)
+    monkeypatch.setattr(session, "_read", lambda *_args, **_kwargs: {"text": text, "claims": [], "credits": []})
+    picture = normalize_picture(data(pictures, "still.png"), session=session)
+    assert isinstance(picture, NormalizedPicture)
+    answer = read_visual("picture", 1, picture, "", session, lambda *_args, **_kwargs: None,
+                         mode="scan", strict_reading=True)
+    if has_value:
+        assert not isinstance(answer, VisualRefusal)
+        assert answer.text == text
+    else:
+        assert answer == VisualRefusal("model_abstained", "PdfReadError")
+
+
 def png_chunks(png):
     chunks, offset = [], 8
     while offset < len(png):

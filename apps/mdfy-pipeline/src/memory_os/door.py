@@ -1065,7 +1065,7 @@ class Door:
                 if result.outcome == "done" and monotonic() >= started + door_steps.DESCRIBE_SECONDS:
                     trace(10, "PUBLICATION_REFUSED", reason="model_budget")
                     result = door_steps.StepResult(
-                        "failed", "model_budget", model=None if item["kind"] in ("text", "docx", "image", "media") else result.model,
+                        "failed", "model_budget", model=None if item["kind"] in ("text", "docx", "image", "media", "html", "epub") else result.model,
                     )
                 model = result.model
                 if media and result.outcome != "done" and self.store.describe_only(item):

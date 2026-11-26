@@ -60,7 +60,7 @@ export const mediaSuffix = /\.(?:ogg|oga|opus|wav|mp3|m4a|aac|flac|mp4|m4v|mov|m
 // placement is handed over: a name with no hint is submitted without one, and the service decides it by its bytes (a PDF
 // signature, or an item that says the file is not read). The rules are a value so that a test can hand its own rules to
 // the three callers.
-export type FormatHint = "image" | "docx" | "pptx" | "xlsx" | "csv"
+export type FormatHint = "image" | "docx" | "pptx" | "xlsx" | "csv" | "html" | "epub"
 export interface HandOffRules {
   readonly text: ReadonlyArray<string>
   readonly media: RegExp
@@ -77,7 +77,9 @@ export const handOffRules: HandOffRules = {
     { hint: "docx", suffixes: [".docx"] },
     { hint: "pptx", suffixes: [".pptx"] },
     { hint: "xlsx", suffixes: [".xlsx", ".xlsm", ".xltx", ".xltm", ".xls"] },
-    { hint: "csv", suffixes: [".csv", ".tsv"] }
+    { hint: "csv", suffixes: [".csv", ".tsv"] },
+    { hint: "html", suffixes: [".html", ".htm"] },
+    { hint: "epub", suffixes: [".epub"] }
   ]
 }
 

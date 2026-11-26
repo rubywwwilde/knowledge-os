@@ -171,12 +171,14 @@ class SectionSource:
         byte = character = stream_end = 0
         previous_page = 0
         last_eligible_end = 0
+        gap_is_inline = True
         parts = []
         for span in spans:
             try:
                 start, end, eligible = span["start_byte"], span["end_byte"], span["eligible"]
                 page = span.get("page")
                 gap_before = span.get("gap_before", False)
+                excluded_inline = span.get("inline_exclusion", False)
             except (KeyError, TypeError) as error:
                 raise SectionMapError() from error
             if (type(start) is not int or type(end) is not int or start != byte
@@ -189,8 +191,11 @@ class SectionSource:
                 value = self.raw[start:end].decode("utf-8")
             except UnicodeDecodeError as error:
                 raise SectionMapError() from error
+            if "inline_exclusion" in span and (excluded_inline is not True or eligible or paginated or
+                                               "\n" in value or "\r" in value):
+                raise SectionMapError()
             if eligible:
-                if self.slices and (last_eligible_end != start or gap_before):
+                if self.slices and (gap_before or last_eligible_end != start and not gap_is_inline):
                     parts.append("\n\n")
                     stream_end += 2
                 self.slices.append(
@@ -199,6 +204,9 @@ class SectionSource:
                 stream_end += len(value)
                 parts.append(value)
                 last_eligible_end = end
+                gap_is_inline = True
+            else:
+                gap_is_inline = gap_is_inline and excluded_inline
             byte = end
             character += len(value)
             if page is not None:

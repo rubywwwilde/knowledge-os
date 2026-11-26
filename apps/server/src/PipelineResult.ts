@@ -11,8 +11,8 @@ const Sequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLes
 const IsDigest = Schema.is(Digest)
 /** A kind the service registered: the format converters add kinds (image, docx, ...), so it is a name, not a closed set. */
 export const KindName = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,31}$/))
-// The kinds of an item the host knows (SPEC-022): the three routes and the five formats the watched folder names.
-const formatKinds = ["image", "docx", "pptx", "xlsx", "csv"] as const
+// The kinds of an item the host knows: the three routes and the formats the filename rules register.
+const formatKinds = ["image", "docx", "pptx", "xlsx", "csv", "html", "epub"] as const
 const knownKinds = ["pdf", "text", "media", ...formatKinds] as const
 const KnownKind = Schema.Literals(knownKinds)
 export type ItemKind = typeof KnownKind.Type
@@ -155,7 +155,10 @@ const serviceReasons = new Set([
   "xlsx_malformed", "xlsx_limit",
   "csv_not_text", "csv_encoding_unsupported", "csv_malformed", "csv_limit", "csv_setting_invalid",
   "image_reading_invalid", "picture_decorative", "docx_note_invalid", "pptx_note_invalid", "xlsx_note_invalid",
-  "csv_note_invalid", "text_setting_invalid"
+  "csv_note_invalid", "text_setting_invalid",
+  "pandoc_not_configured", "pandoc_unavailable", "pandoc_timeout", "pandoc_failed",
+  "html_malformed", "epub_malformed", "epub_unsafe_archive", "epub_archive_limit",
+  "local_document_limit", "local_document_note_invalid"
 ])
 
 export function serviceReason(reason: string | undefined): string {

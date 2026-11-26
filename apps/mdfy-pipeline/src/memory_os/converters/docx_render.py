@@ -53,6 +53,7 @@ TARGET = ("target",)   # a link's destination
 LABEL = ("label",)     # a note label: `[^N]` or `[^eN]`
 BREAK = ("break",)     # the `<br>` between a cell's paragraphs, read as a space
 AUTHORED = ("authored",)  # text emitted from an authored run, including link captions
+TABLE_PICTURE = "table_picture"  # a placement skipped inline when local-document text is sent to Enrich
 LEFT_OUT = (TARGET, LABEL)
 
 
@@ -142,6 +143,7 @@ def join_chunks(chunks: list[list[Piece]], separator: str) -> list[Piece]:
 class Block:
     pieces: list[Piece]
     pictures: list[int] = field(default_factory=list)  # numbers first placed in this block
+    source_tag: str | None = None
 
     @property
     def native(self) -> str:
@@ -160,14 +162,24 @@ class Rendered:
         return any(tag == AUTHORED for block in self.blocks for _, _, tag in block.pieces)
 
 
+@dataclass(frozen=True, slots=True)
+class _TableCell:
+    column: int
+    node: Node
+    colspan: int
+    rowspan: int
+
+
 class Renderer:
-    def __init__(self):
+    def __init__(self, *, project_spans: bool = False):
         self.order: list[str] = []
         self.numbers: dict[str, int] = {}
         self.placements: dict[int, int] = {}
         self.labels: dict[str, dict[str, int]] = {"footnote": {}, "endnote": {}}
         self.worklist: dict[str, deque] = {"footnote": deque(), "endnote": deque()}
         self.slots = 0  # slots of every gridded table so far in this conversion
+        self.project_spans = project_spans
+        self.table_bytes = 0
         self._block_pictures: list[int] = []
 
     # -- inline ------------------------------------------------------------------------------------
@@ -511,7 +523,7 @@ class Renderer:
         collect(table)
         return rows
 
-    def _shape(self, rows: list[list[tuple[Node, int, int]]]) -> tuple[list[list[tuple[int, Node]]], int]:
+    def _shape(self, rows: list[list[tuple[Node, int, int]]]) -> tuple[list[list[_TableCell]], int]:
         """The table's grid in one pass over its rows: where each cell starts, and the column count.
 
         One count per column keeps the rows a span above still covers, so each row costs its own width. The pass
@@ -520,14 +532,21 @@ class Renderer:
         remaining = MAX_TABLE_SLOTS - self.slots
         count = len(rows)
         covered: list[int] = []
-        shape: list[list[tuple[int, Node]]] = []
+        shape: list[list[_TableCell]] = []
         columns = 0
         for row_index, cells in enumerate(rows):
-            placed: list[tuple[int, Node]] = []
+            placed: list[_TableCell] = []
             column = 0
             for cell, colspan, rowspan in cells:
                 while column < len(covered) and covered[column] > 0:
                     column += 1
+                if self.project_spans:
+                    # A wide cell needs a full free run. Word keeps its original start-only rule.
+                    for position in range(column + 1, len(covered)):
+                        if position >= column + colspan:
+                            break
+                        if covered[position]:
+                            column = position + 1
                 end = column + colspan
                 if end > remaining:
                     raise DocxRefusal("docx_xml_limit", stage="render", check="table")
@@ -537,7 +556,7 @@ class Renderer:
                 for position in range(column, end):
                     if covered[position] < span:
                         covered[position] = span
-                placed.append((column, cell))
+                placed.append(_TableCell(column, cell, colspan, span))
                 column = end
             columns = max(columns, len(covered))
             if (row_index + 1) * columns > remaining:
@@ -556,17 +575,92 @@ class Renderer:
         shape, columns = self._shape(rows)
         if columns == 0:
             return []
+        if self.project_spans:
+            return self._projected_table(shape, columns)
+
         lines = []
         for row_index, placed in enumerate(shape):
             pieces = _eligible("|")
             position = 0
-            for column, cell in placed:
-                if column > position:  # a run of empty slots
-                    pieces += _eligible("  |" * (column - position))
-                pieces += _eligible(" ") + join_chunks(self._cell_parts(cell), "<br>") + _eligible(" |")
-                position = column + 1
+            for cell in placed:
+                if cell.column > position:  # a run of empty slots
+                    pieces += _eligible("  |" * (cell.column - position))
+                pieces += _eligible(" ") + join_chunks(self._cell_parts(cell.node), "<br>") + _eligible(" |")
+                position = cell.column + 1
             if columns > position:
                 pieces += _eligible("  |" * (columns - position))
+            lines.append(pieces)
+            if row_index == 0:
+                lines.append(_eligible("|" + " --- |" * columns))
+        return join_chunks(lines, "\n")
+
+    @staticmethod
+    def _repeated_header(parts: list[list[Piece]]) -> str:
+        paragraphs = []
+        for part in parts:
+            if not any(tag == AUTHORED for _, _, tag in part):
+                continue
+            # Picture-only lines add no break to the repetition. Emphasis and authored text stay together.
+            line = "".join(text for text, eligible, _ in part if eligible).strip()
+            while line.startswith("<br>") or line.endswith("<br>"):
+                line = line.removeprefix("<br>").removesuffix("<br>").strip()
+            paragraphs.append(line)
+        return "<br>".join(paragraphs)
+
+    def _projected_table(self, shape: list[list[_TableCell]], columns: int) -> list[Piece]:
+        # Blank grid, separator and newlines. Each slot adds its own value's exact UTF-8 size.
+        rows = len(shape)
+        size = rows * (1 + 3 * columns) + 1 + 6 * columns + rows
+
+        def check_size() -> None:
+            if self.table_bytes + size + 1 > MAX_MARKDOWN_BYTES:
+                raise DocxRefusal("markdown_limit", stage="render", check="table")
+
+        check_size()
+        cells = []
+        for row_index, row in enumerate(shape):
+            planned = []
+            for cell in row:
+                parts = self._cell_parts(cell.node)
+                origin = [(text, eligible, (TABLE_PICTURE, tag[1]) if tag and tag[0] == "picture" else tag)
+                          for text, eligible, tag in join_chunks(parts, "<br>")]
+                size += sum(len(text.encode("utf-8")) for text, _, _ in origin)
+                continued = cell.rowspan * cell.colspan - 1
+                continuation = []
+                if continued:
+                    header = self._repeated_header(parts) if cell.node.tag == "th" else ""
+                    text = header or f"↖ R{row_index + 1}C{cell.column + 1}"
+                    continuation = _eligible(text)
+                    size += continued * len(text.encode("utf-8"))
+                check_size()
+                planned.append((cell, origin, continuation))
+            cells.append(planned)
+        self.table_bytes += size
+
+        # Allocate covered slots only after the size check. The slots share immutable pieces.
+        grid: list[list[list[Piece] | None]] = [[None] * columns for _ in shape]
+        for row_index, row in enumerate(cells):
+            for cell, origin, continuation in row:
+                end = cell.column + cell.colspan
+                for current in range(row_index, row_index + cell.rowspan):
+                    start = cell.column + int(current == row_index)
+                    grid[current][start:end] = [continuation] * (end - start)
+                grid[row_index][cell.column] = origin
+
+        lines = []
+        prefix = ("|", True, None)
+        blank = ("  |", True, None)
+        opening = (" ", True, None)
+        closing = (" |", True, None)
+        for row_index, row in enumerate(grid):
+            pieces = [prefix]
+            for content in row:
+                if content:
+                    pieces.append(opening)
+                    pieces.extend(content)
+                    pieces.append(closing)
+                else:
+                    pieces.append(blank)
             lines.append(pieces)
             if row_index == 0:
                 lines.append(_eligible("|" + " --- |" * columns))
@@ -608,16 +702,18 @@ class Renderer:
         return parts
 
     def render(self, html: str) -> Rendered:
-        root = parse_html(html)
+        return self.render_tree(parse_html(html))
+
+    def render_tree(self, root: Node) -> Rendered:
         blocks: list[Block] = []
         notes: dict[str, dict[str, Node]] = {"footnote": {}, "endnote": {}}
         body_bytes = 0
 
-        def add(pieces: list[Piece]) -> None:
+        def add(pieces: list[Piece], source_tag: str | None = None) -> None:
             nonlocal body_bytes
             if any(text.strip(_WS) for text, _, _ in pieces):
                 body_bytes += sum(len(text.encode("utf-8")) for text, _, _ in pieces) + (2 if blocks else 0)
-                blocks.append(Block(pieces, self._block_pictures))
+                blocks.append(Block(pieces, self._block_pictures, source_tag))
                 # The body is the blocks, their separators and one LF. It stops as soon as it passes the note limit.
                 if body_bytes + 1 > MAX_MARKDOWN_BYTES:
                     raise DocxRefusal("markdown_limit", stage="render")
@@ -634,7 +730,7 @@ class Renderer:
                 for note_kind, item in found:
                     notes[note_kind][item.attrs["id"]] = item
             else:
-                add(self._block(content))
+                add(self._block(content), "caption" if "data-picture-caption" in content.attrs else content.tag)
 
         # Definitions follow the last block, footnotes first. Each kind is a worklist: the notes the body
         # references, in order of first reference, then every note a written definition names for the first time;
@@ -703,22 +799,25 @@ class Assembled:
 
 
 def assemble(blocks: list[Block], readings: dict[int, str],
-             no_content: set[int] | frozenset[int] = frozenset()) -> Assembled:
+             no_content: set[int] | frozenset[int] = frozenset(), *,
+             unread: dict[int, str] | None = None) -> Assembled:
     """Join blocks and place each reading after the block holding its first placement; a picture whose two
     readings found nothing readable says so there instead (SPEC-015)."""
     pieces: list[Piece] = []
+    unread = unread or {}
     after_reading = False
     for index, block in enumerate(blocks):
         if index:
             pieces.append(("\n" if after_reading else "\n\n", True, None))
         pieces.extend(block.pieces)
         after_reading = False
-        placed = [number for number in block.pictures if number in readings or number in no_content]
+        placed = [number for number in block.pictures if number in readings or number in no_content or number in unread]
         if placed:
             pieces.append(("\n", True, None))
             for number in placed:
                 if number not in readings:
-                    pieces.append((f"\n**Picture {number} · not read: the model found no readable content.**\n",
+                    reason = unread.get(number, "the model found no readable content")
+                    pieces.append((f"\n**Picture {number} · not read: {reason}.**\n",
                                    False, None))
                     continue
                 text = (f"\n**Picture {number} · model reading**\n\n{escape_block(readings[number])}\n\n"
@@ -738,12 +837,17 @@ def assemble(blocks: list[Block], readings: dict[int, str],
         end = offset + len(text.encode("utf-8"))
         if tag and tag[0] == "reading":
             reading_ranges[tag[1]] = (offset, end)
-        elif tag and tag[0] == "picture":
+        elif tag and tag[0] in ("picture", TABLE_PICTURE):
             placements.append((tag[1], offset, end))
-        if spans and spans[-1]["eligible"] == eligible:
+        excluded_inline = tag is not None and tag[0] == TABLE_PICTURE
+        if (spans and spans[-1]["eligible"] == eligible and
+                spans[-1].get("inline_exclusion", False) == excluded_inline):
             spans[-1]["end_byte"] = end
         else:
-            spans.append({"start_byte": offset, "end_byte": end, "eligible": eligible})
+            span = {"start_byte": offset, "end_byte": end, "eligible": eligible}
+            if excluded_inline:
+                span["inline_exclusion"] = True
+            spans.append(span)
         out.append(text)
         offset = end
     return Assembled("".join(out), spans, reading_ranges, placements)

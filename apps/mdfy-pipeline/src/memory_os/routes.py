@@ -34,11 +34,13 @@ _ROUTES = {
 }
 
 
-# Kinds the host names by hint: each has an adapter that imports its converter on first use and
-# the reason its description is skipped, or None when it has a description route.
+# Kinds named by the host, and the reason a description is skipped. The durable steps own
+# the local HTML and EPUB route because it reuses its stored picture outcomes during description.
 FORMATS = {
     "image": None,
     "docx": None,
+    "html": None,
+    "epub": None,
     "pptx": "description_not_built",
     "xlsx": "description_not_built",
     "csv": "description_not_built",
@@ -59,7 +61,7 @@ def source_reason(reason: str | None) -> str | None:
 
 
 def convert_format(kind: str, path: str, digest: str, roles: ModelRoles) -> dict:
-    """Convert one registered format; return outcome, reason, markdown, provenance, model, operation_id."""
+    """Convert one image or office format through its per-format adapter."""
     model = None
     if kind == "image":
         from .image_reader import read_host_image
@@ -77,12 +79,14 @@ def convert_format(kind: str, path: str, digest: str, roles: ModelRoles) -> dict
 
         result = read_host_pptx(path, digest, roles=roles)
         model = result.model
-    else:
+    elif kind in {"xlsx", "csv"}:
         from . import sheet_reader
 
         result = (sheet_reader.read_host_xlsx if kind == "xlsx" else sheet_reader.read_host_csv)(
             path, digest, roles=roles)
         model = result.model
+    else:
+        raise ValueError(f"no format adapter for {kind!r}")
     reason = source_reason(result.reason)
     if result.markdown is not None:
         state = "done"
