@@ -5,10 +5,10 @@ status: active
 roadmap: R-06
 spec: SPEC-019
 created: 2026-11-23
-updated: 2026-11-24
+updated: 2026-11-26
 ---
 
-> **Where the code is:** the XLSX and CSV converter is built, and the ticked criteria below were accepted on that code outside this repository; nothing of it is integrated here yet. It arrives with the direct connection to the watched folder (owner, Q-035), which also meets the open watched-folder criteria; the converter contract (T-015) follows.
+> **Where the code is:** the XLSX and CSV converters are published in `main` through the direct route. They produce conversion notes. The acceptance evidence and remaining criteria are recorded below.
 
 ## Goal
 
@@ -120,3 +120,7 @@ Every run went through `scenarios/read_host_sheet.py --kind xlsx|csv` under `/us
 - 2026-11-24 · Orchestrator. Review before integration found blocking defects (trace forging through a sheet state, uncapped number-format codes, 12–15-digit integers, empty shared strings, quadratic merges and hidden columns). SPEC-019 amended (AC-14 to AC-17), read and ready; whole numbers of up to 15 digits are written in full (owner, Q-034); fixes built and the route moved onto the shared picture layer and the PPTX chart reader (full suite green; real-model run and reverify pass). Open: the 1,000,000-cell run under the format caps took 62–64 s against its 60 s bound. Remaining: acceptance, both reviews again, the direct connection (converted-only, Q-037), target 2026-11-28. Not yet in this repository.
 - 2026-11-24 · Orchestrator. End of session: the direct connection to the watched folder is built and accepted; pictures in documents are read in the document's language (accepted); the PPTX and XLSX/CSV review fixes and the older-encodings reader are built and wait for acceptance. Not yet integrated here; it lands after the upload hand-off, rebased, with both reviews. Next step: those acceptances, then the rebase.
 - 2026-11-24 · Orchestrator. AC-18: Verifier (Sonnet) accepted the document-language rule for pictures on the real page model: Russian documents with a wordless figure give `language=ru` and Russian readings, English `en` with no Cyrillic, Kazakh-in-Cyrillic `kk`; computed once per conversion; requests with no hint and no setting and notes without pictures byte-identical to before; reverify makes no request. Tests 2373 passed.
+- 2026-11-26 · Orchestrator. The direct XLSX and CSV routes and the shared older-encoding rule for
+  CSV are published in `main`. These routes produce conversion notes. The earlier performance
+  measurements and remaining criteria stay with this task. [Publication and
+  checks](../../docs/STATE.md#published-in-main).

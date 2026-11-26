@@ -5,10 +5,10 @@ status: active
 roadmap: R-06
 spec: SPEC-014
 created: 2026-11-23
-updated: 2026-11-24
+updated: 2026-11-26
 ---
 
-> **Where the code is:** the image and scan converter is built, and the ticked criteria below were accepted on that code outside this repository; nothing of it is integrated here yet. It arrives with the direct connection to the watched folder (owner, Q-035), which also meets the open watched-folder criteria; the converter contract (T-015) follows.
+> **Where the code is:** the image and scan converter is published in `main` through the direct route. The converter contract (T-015) remains a separate refactor. The acceptance evidence and remaining criteria are recorded below.
 
 ## Goal
 
@@ -331,3 +331,7 @@ A Verifier (Opus) checked the code as accepted after the real-file run plus new 
 - 2026-11-24 · Orchestrator. End of session: the direct connection to the watched folder is built and accepted; pictures in documents are read in the document's language (accepted); the PPTX and XLSX/CSV review fixes and the older-encodings reader are built and wait for acceptance. Not yet integrated here; it lands after the upload hand-off, rebased, with both reviews. Next step: those acceptances, then the rebase.
 - 2026-11-24 · Orchestrator. Verifier (Sonnet) accepted the amended SPEC-014 on the combined code: AC-1, AC-4, AC-6, AC-7, AC-12 and AC-22 to AC-29 met (AC-29 on macOS, watchdog guard); SPEC-013 AC-9 rerun on the real page model: pass, 28 of 28. Pending: AC-21's Mermaid 11.4.1 render and the DOCX-reader half of AC-14.
 - 2026-11-25 · The owner asked for Brief and Contents from standalone picture OCR on upload. The service re-derives the base conversion and gives the shared text guide only the transcription ranges. A separate Chrome verification with the configured production model on invented PNGs compared status and note hashes across the page, the host and SQLite. The text image reached Ready with Brief and Contents; the picture without readable text had a visual note and made no text-model request. Regressions cover re-verification failure, multi-line picture evidence and a withheld ordinal in a two-page TIFF.
+- 2026-11-26 · Orchestrator. The standalone image and scan route is published in `main`. An invented
+  PNG with verified OCR reached Ready with Brief and Contents in the full Chrome run. The final
+  duplicate-image check also verified that both names could open the same base note when visual
+  description timed out. [Publication and checks](../../docs/STATE.md#published-in-main).

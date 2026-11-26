@@ -5,7 +5,7 @@ status: active
 roadmap: R-05
 spec: SPEC-051
 created: 2026-11-24
-updated: 2026-11-25
+updated: 2026-11-26
 ---
 
 ## Goal
@@ -54,3 +54,7 @@ From [SPEC-051](../../docs/specs/SPEC-051-a-file-uploaded-in-the-app-is-processe
   - **Known before acceptance.** The end-to-end servers run with the pipeline switched off unless a test opts in, so this side's end-to-end tests assert a closed set of labels; they do not show an upload being processed — only the live acceptance does. A text with no extension is not read and says so; renaming an upload in the app does not change how it is read (the layer goes by the name recorded at upload). Uploads made before this change are taken in at the pipeline's first start after it, and with a text model configured their text goes to that model: a data directory holding a person's own uploads must not be started with this build without their word. Open for the owner, not blocking: whether a text with no extension should be told by its content (a rule of the formats work).
   - **Where work stopped.** Built, rebased, green; not wired, not run live, not reviewed, not committed.
 - 2026-11-25 · Orchestrator (merge session). Committed on the local branch `dev` together with the pipeline side and the formats; merged and built here for the first time. The app's e2e checks now say what a server without a pipeline shows for a kind only the service judges: "Pipeline not running", never "Not supported" (SPEC-051's rule that the label needs the pipeline). Live pass in Chrome on a new data directory: the upload button, the row's "Processing" cell and the open note all worked on an invented text. Still open: both reviews, the check as the person uses it, the owner's word.
+- 2026-11-26 · Orchestrator. The upload button and its real hand-off are published in `main`. In the
+  final Chrome checks, two names for the same bytes kept polling while the typed copy converted and
+  both opened one note without reloading the page. The task keeps its remaining acceptance criteria.
+  [Publication and checks](../../docs/STATE.md#published-in-main).

@@ -5,10 +5,10 @@ status: active
 roadmap: R-06
 spec: SPEC-015
 created: 2026-11-23
-updated: 2026-11-25
+updated: 2026-11-26
 ---
 
-> **Where the code is:** the DOCX converter is built, and the ticked criteria below were accepted on that code outside this repository; nothing of it is integrated here yet. It arrives with the direct connection to the watched folder (owner, Q-035), which also meets the open watched-folder criteria; the converter contract (T-015) follows.
+> **Where the code is:** the DOCX converter and native-text enrichment are published in `main` through the direct route. The converter contract (T-015) remains a separate refactor. The acceptance evidence and remaining criteria are recorded below.
 
 ## Goal
 
@@ -92,3 +92,7 @@ Stage A2, checked 2026-11-23 by a Verifier (Opus) on the code before this change
 - 2026-11-24 · Orchestrator. AC-16: Verifier (Sonnet) accepted the document-language rule for pictures on the real page model: Russian documents with a wordless figure give `language=ru` and Russian readings, English `en` with no Cyrillic, Kazakh-in-Cyrillic `kk`; computed once per conversion; requests with no hint and no setting and notes without pictures byte-identical to before; reverify makes no request. Tests 2373 passed.
 - 2026-11-25 · Orchestrator (merge session). A scan placed inside a document keeps its text, at the owner's decision: when the mixed reading of a picture ends `model_abstained`, the same picture is read once more in `scan` mode, in the document's language and inside the same session and budget, and a picture both readings find nothing in writes "not read: the model found no readable content" at its marker (SPEC-015, "Pictures" step 7). Live on the owner's invented fixture with the page model: 4 requests in all, 3 mixed and the scan only for the scan's picture, 0 unread; the transcription stands between the paragraphs around the picture, and the diagram and the colour sign were read once each. Tests: 4 new in `tests/test_docx_pictures.py`; the module's suite 2549 passed.
 - 2026-11-25 · The owner asked for automatic DOCX enrichment through the same route as TXT and Markdown, and a reprocess of one existing Word upload on the local dev instance. DOCX re-derives the base body and its eligible runs before dispatch. The shared compact guide retains picture readings and native body bytes; a Word table holding only a picture makes zero text calls. An independent Chrome check with gpt-6.1-terra verified normal uploads of invented DOCX with prose and with prose plus a chart, and a chart-only table. It compared Chrome, SQLite and the host outcome. One stored Word note was successfully reprocessed and checked by metadata only. The working tree is uncommitted.
+- 2026-11-26 · Orchestrator. The DOCX route is published in `main`, including the scan fallback
+  after an abstained mixed picture read and Brief and Contents from verified native text. The full
+  Chrome run checked an invented Word upload. The picture fallback was checked in a separate live
+  run. [Publication and checks](../../docs/STATE.md#published-in-main).

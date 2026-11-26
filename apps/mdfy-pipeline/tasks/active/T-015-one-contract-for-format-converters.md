@@ -5,7 +5,7 @@ status: active
 roadmap: R-06
 spec: SPEC-013
 created: 2026-11-23
-updated: 2026-11-24
+updated: 2026-11-26
 ---
 
 ## Goal
@@ -54,3 +54,7 @@ A registry of two functions exists in the module (`routes.py`, `FormatRoute`) an
 - 2026-11-24 · Orchestrator. All four specifications amended after the review (SPEC-014, SPEC-015, SPEC-016, SPEC-019), each read by a Verifier (Opus), corrected and set ready; the owner chose that whole numbers of up to 15 digits are written in full (Q-034). The fixes are built by Implementers (Sonnet): the shared picture layer and escaping (full suite green, SPEC-013 AC-9 rerun on the real page model: pass), DOCX, PPTX and XLSX/CSV (every hostile input of the review now within its time and memory bounds). The DOCX, PPTX and XLSX picture paths are being moved onto the shared layer's new interface; then each change gets its acceptance by a Verifier and both reviews again. Not yet in this repository.
 - 2026-11-24 · Orchestrator. By the owner's choice (Q-035) the new formats are connected to the watched folder directly first; the five slices follow as a refactor, slice 1 right after the connection (proof that PDF, text and speech stay byte-identical) and slice 3 next for the description of DOCX, PPTX and XLSX/CSV (Q-037). No slice is built yet.
 - 2026-11-24 · Orchestrator. End of session: the direct connection to the watched folder is built and accepted; pictures in documents are read in the document's language (accepted); the PPTX and XLSX/CSV review fixes and the older-encodings reader are built and wait for acceptance. Not yet integrated here; it lands after the upload hand-off, rebased, with both reviews. Next step: those acceptances, then the rebase.
+- 2026-11-26 · Orchestrator. The direct format routes are published in `main`. The converter
+  contract remains a separate refactor. DOCX enrichment shipped through the shared text route; the
+  full contract and the remaining PPTX and spreadsheet description work are still open. [Publication
+  and checks](../../docs/STATE.md#published-in-main).

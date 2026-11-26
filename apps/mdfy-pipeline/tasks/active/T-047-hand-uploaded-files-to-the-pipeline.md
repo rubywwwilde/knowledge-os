@@ -5,16 +5,16 @@ status: active
 roadmap: R-05
 spec: SPEC-032
 created: 2026-11-24
-updated: 2026-11-25
+updated: 2026-11-26
 ---
 
 ## Goal
 
-A file added with the app's "Upload file" button is processed like a file of a watched folder when its kind is one the pipeline reads: it is handed over, shows the same stages, gets its note, and is picked up again after a server restart (owner, [Q-061](../../OWNER.md#q-061--decision--closed--process-files-uploaded-in-the-app)). Today an upload is in no folder, so reconciliation never walks it and the view answers `not_watched`.
+A file added with the app's "Upload file" button is processed like a file of a watched folder when its kind is one the pipeline reads: it is handed over, shows the same stages, gets its note, and is picked up again after a server restart (owner, [Q-061](../../OWNER.md#q-061--decision--closed--process-files-uploaded-in-the-app)). Before this change, reconciliation looked only at folders and the view answered `not_watched` for uploads.
 
 ## Acceptance criteria
 
-The criteria are those of [SPEC-032](../../docs/specs/SPEC-032-uploaded-files-are-handed-to-the-pipeline.md). The app side's acceptance from the upload button (its own task) is checked together with them.
+The criteria are those of [SPEC-032](../../docs/specs/SPEC-032-uploaded-files-are-handed-to-the-pipeline.md). The app side's acceptance from the upload button (its own task) is checked together with them. [SPEC-022](../../docs/specs/SPEC-022-connect-the-new-formats-to-the-watched-folder-directly.md) supersedes AC-2's host-side filtering rule in the published integration.
 
 - [ ] AC-1 · An upload of a kind the pipeline reads is handed over at once and converted
 - [ ] AC-2 · An upload of a kind it does not read stays `not_a_candidate` and is never submitted
@@ -45,3 +45,8 @@ The criteria are those of [SPEC-032](../../docs/specs/SPEC-032-uploaded-files-ar
   Could not do / caveats: the repository `Upload.ts` does not yet call `UploadHandoff` (the app session's change), so run on the real tree the driver fails at once (uploads get no rows). The live run used a throwaway copy of `apps/server/src` with the exact `Upload.ts` change of the spec applied to the copy (driver env `KOS_UP_ENTRY=.live-src/main.ts`, copy deleted afterwards). Rerun without it once the app side has landed. The two reviewers and the browser check of AGENTS.md are not done. The "older shape" migrated is shape 0 (same table, no `user_version`): no real older shape exists. By-name checks for the formats session's change of the rule (the non-candidate lookup branch) are to be removed when it lands, as the spec says. Where work stopped: build and checks done; next is the app side's `Upload.ts`, a rerun of `check_uploads.mjs` on the real tree, then review and acceptance by a separate agent; criteria are not ticked.
 
 - 2026-11-25 · Orchestrator (merge session). Merged with the formats' direct connection (SPEC-022) into one local branch, `dev`: the service now decides which files it reads, so an upload is offered like a placed file and the host's non-candidate branch is gone; the recorded name still decides the hint (`registrationFor` with `nameFor`). Suites green on that branch; live pass in Chrome on a new data directory: an uploaded text shows its stage in the "Processing" column and its converted note in the "Note" panel (server log: HANDOFF_ENQUEUED origin=upload, SUBMITTED, OUTCOME). Still open: both reviews, the check as the person uses it, live acceptance of the other criteria, the owner's word.
+- 2026-11-26 · Orchestrator. The upload hand-off and its app-side call are published together in
+  `main`. The service decides the route; reconciliation uses the recorded upload name when present.
+  Live results from the integration include the deferred copy and the renamed WAV at worker start.
+  The original criteria and their amendments remain the acceptance record. [Publication and
+  checks](../../docs/STATE.md#published-in-main).
