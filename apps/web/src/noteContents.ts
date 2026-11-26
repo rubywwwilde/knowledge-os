@@ -1,4 +1,4 @@
-// The navigation subset of the compact v4 note wire. Only generated PPTX Contents rows
+// The navigation subset of the compact v4 note wire. Only generated Contents rows
 // get controls. All source text is stored and displayed as literal string content.
 
 interface Fragment {
@@ -36,6 +36,8 @@ interface Span {
 const encoder = new TextEncoder()
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 const compactPptx = /^---\n\{\n  kind: pptx, media_type: application\/vnd\.openxmlformats-officedocument\.presentationml\.presentation, converter: pptx-ooxml\/1,\n/
+const compactXlsx = /^---\n\{\n  kind: xlsx, media_type: application\/vnd\.(?:openxmlformats-officedocument\.spreadsheetml\.(?:sheet|template)|ms-excel\.(?:sheet|template)\.macroEnabled\.12), converter: xlsx-ooxml\/2,\n/
+const compactCsv = /^---\n\{\n  kind: csv, media_type: text\/csv, converter: csv-rfc4180\/1,\n/
 const compactDigest = /^  section_map_version: 4, evidence_version: 2, unmarked_body_sha256: ([a-f0-9]{64})$/gm
 const blockDigest = /^unmarked_body_sha256: ([a-f0-9]{64})$/gm
 const blockPptx = /^---\nkind: pptx\n/
@@ -86,13 +88,13 @@ function fragmentsOf(markdown: string, prefix: string, start: number, stop: numb
   return start === stop && fragments.length ? fragments : undefined
 }
 
-async function matchesBodyDigest(fragments: ReadonlyArray<Fragment>, expected: string): Promise<boolean> {
+async function verifiedBody(fragments: ReadonlyArray<Fragment>, expected: string): Promise<Uint8Array | undefined> {
   const subtle = globalThis.crypto?.subtle
-  if (!subtle) return false
+  if (!subtle) return undefined
   const body = new Uint8Array(fragments.at(-1)!.end)
   for (const fragment of fragments) body.set(fragment.bytes, fragment.start)
   const hash = new Uint8Array(await subtle.digest("SHA-256", body))
-  return Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("") === expected
+  return Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("") === expected ? body : undefined
 }
 
 function eligibleRuns(header: string, size: number, compact: boolean): Array<[number, number]> | undefined {
@@ -125,15 +127,20 @@ interface NavigationIndex {
 function navigationIndex(
   appendix: string,
   fragments: ReadonlyArray<Fragment>,
-  runs: ReadonlyArray<[number, number]>
+  runs: ReadonlyArray<[number, number]>,
+  allowIncomplete: boolean
 ): NavigationIndex | undefined {
   const spans = new Map<number, Span>()
   const bindings = new Map<string, Binding>()
   const credits = new Set<string>()
   const singletonRoles = new Set<string>()
   const ambiguous = new Set<string>()
+  const misnumberedSpans = new Set<number>()
+  const duplicateSpans = new Set<number>()
+  const unavailableSpans = new Set<number>()
   let fragment: Fragment | undefined
   let number = 0
+  let spanNumber = 0
   let run = 0
   let lastStart = -1
   let lastEnd = -1
@@ -164,22 +171,38 @@ function navigationIndex(
       for (const entry of annotations.spans) {
         if (!Array.isArray(entry) || entry.length !== 3 || !fragment) return undefined
         const [spanId, start, end] = entry as Array<unknown>
-        if (spanId !== spans.size + 1 || !position(start) || !positive(end) || start >= end ||
+        if (!positive(spanId) || !position(start) || !positive(end) || start >= end ||
           end > fragment.bytes.length || start < lastStart || (start === lastStart && end <= lastEnd) ||
           !byteBoundary(fragment.bytes, start) || !byteBoundary(fragment.bytes, end)) return undefined
+        if (spanId !== ++spanNumber) {
+          if (!allowIncomplete) return undefined
+          misnumberedSpans.add(spanId)
+          unavailableSpans.add(spanNumber)
+        }
         while (runs[run] && runs[run]![1] <= fragment.start + start) run++
         const eligible = runs[run]
         if (!eligible || fragment.start + start < eligible[0] || fragment.start + end > eligible[1]) return undefined
+        if (spans.has(spanId)) {
+          duplicateSpans.add(spanId)
+          unavailableSpans.add(spanId)
+        }
         spans.set(spanId, { fragment: number, start, end })
         lastStart = start
         lastEnd = end
       }
       continue
     }
-    guideRecords = true
+    if (!guideRecords) {
+      // A collision leaves its ID and the displaced ordinal unresolved. Byte geometry is still
+      // checked in physical order, including for the conflicting tuples.
+      for (const id of misnumberedSpans) if (id > spanNumber || !duplicateSpans.has(id)) return undefined
+      for (const id of unavailableSpans) spans.delete(id)
+      guideRecords = true
+    }
     if (tag === "credit") {
       if (active !== undefined || row.length !== 4 || typeof id !== "string" || typeof low !== "string" ||
-        !low || collapse(literalSpaces, low) !== low || !refs(high) || high.some((span) => !spans.has(span))) {
+        !low || collapse(literalSpaces, low) !== low || !refs(high) ||
+        high.some((span) => !spans.has(span) && !unavailableSpans.has(span))) {
         return undefined
       }
       const order = creditRoles.indexOf(id)
@@ -188,7 +211,7 @@ function navigationIndex(
       if (id !== "author") singletonRoles.add(id)
       creditOrder = order
       firstCreditSpan = high[0]!
-      credits.add(creditKey(id, low, high))
+      if (high.every((span) => spans.has(span))) credits.add(creditKey(id, low, high))
       continue
     }
     if (tag !== "guide" && tag !== "guide-more") return undefined
@@ -329,40 +352,162 @@ function fieldSpans(
   visible: NonNullable<ReturnType<typeof visibleFields>>,
   binding: Binding,
   index: NavigationIndex,
-  fragments: ReadonlyArray<Fragment>
-): Array<number> | undefined {
+  fragments: ReadonlyArray<Fragment>,
+  allowIncomplete: boolean
+): { ids: Array<number>; usable: ReadonlySet<number>; missing: number } | undefined {
   const keys = Object.keys(binding.fields)
   if (binding.kind !== visible.kind || keys.length !== visible.fields.length) return undefined
   const ids = new Set<number>()
+  const usable = new Set<number>()
+  const missing = new Set<number>()
   for (const [ordinal, [field, display]] of visible.fields.entries()) {
     if (keys[ordinal] !== field) return undefined
     const value = binding.fields[field]
     const groups: ReadonlyArray<unknown> = field === "keywords" && Array.isArray(value) ? value : [value]
     if (groups.length !== (Array.isArray(display) ? display.length : 1)) return undefined
     for (const group of groups) {
-      if (!refs(group) || group.some((id) => !index.spans.has(id))) return undefined
+      if (!refs(group)) return undefined
+      const resolved: Array<number> = []
+      for (const id of group) {
+        if (index.spans.has(id)) {
+          ids.add(id)
+          resolved.push(id)
+        } else {
+          if (!allowIncomplete) return undefined
+          missing.add(id)
+        }
+      }
+      const incomplete = resolved.length !== group.length
       if (visible.kind !== null && field !== "statement" && typeof display === "string") {
         const matchedCredit = visible.kind === "identity" && visible.fields.length === 1 &&
           index.credits.has(creditKey(field, display, group))
         if (!matchedCredit) {
-          const evidence = group.map((id) => {
+          const evidence = resolved.map((id) => {
             const span = index.spans.get(id)!
             return decoder.decode(fragments[span.fragment - 1]!.bytes.subarray(span.start, span.end))
           }).join(" ")
-          if (!holds(display, evidence)) return undefined
+          if (!holds(display, evidence)) {
+            if (incomplete) continue
+            return undefined
+          }
         }
       }
-      for (const id of group) ids.add(id)
+      for (const id of resolved) usable.add(id)
     }
   }
-  return [...ids].sort((a, b) => a - b)
+  return { ids: [...ids].sort((a, b) => a - b), usable, missing: missing.size }
+}
+
+type SpreadsheetKind = "xlsx" | "csv"
+
+interface AddressedRow {
+  readonly start: number
+  readonly end: number
+  readonly length: number
+  readonly label: string
+}
+
+const sheetHeading = /^## Sheet ([1-9][0-9]{0,3})(?: \((chart sheet(?:, (?:very )?hidden)?|(?:very )?hidden)\))? · ([^\n]*)$/u
+const sheetAnchor = /^ <a id="(mdfy-xlsx-(?:0|[1-9][0-9]{0,5})-)s([1-9][0-9]{0,3})"><\/a>$/u
+const sheetOpening = encoder.encode("## Sheet ")
+const cellPipe = /\\[!-\/:-@\[-\x60{-~]|\|/gu
+const inlineEscape = /\\([!-\/:-@\[-\x60{-~])/gu
+
+function tableRows(text: string, offset: number, address: string): Array<AddressedRow> {
+  const [header = "", delimiter, ...lines] = text.split("\n")
+  if (!/^\| # \|(?: [A-Z]{1,3} \|){1,64}$/u.test(header) || !lines.length) return []
+  const columns = header.slice(6, -2).split(" | ")
+  if (delimiter !== "|" + " --- |".repeat(columns.length + 1)) return []
+  let previous = ""
+  for (const column of columns) {
+    if (column.length < previous.length || (column.length === previous.length && column <= previous) ||
+      (column.length === 3 && column > "XFD")) return []
+    previous = column
+  }
+
+  const rows: Array<AddressedRow> = []
+  let start = offset + header.length + delimiter.length + 2
+  let last = 0
+  for (const line of lines) {
+    const row = Number(/^\| ([1-9][0-9]*) \| /u.exec(line)?.[1])
+    if (!positive(row) || row <= last || !line.endsWith(" |")) return []
+    let pipes = 0
+    for (const pipe of line.matchAll(cellPipe)) {
+      if (pipe[0] !== "|") continue
+      const at = pipe.index
+      if ((at > 0 && line[at - 1] !== " ") || (at + 1 < line.length && line[at + 1] !== " ")) return []
+      pipes++
+    }
+    if (pipes !== columns.length + 2) return []
+    const end = start + encoder.encode(line).length
+    rows.push({ start, end, length: line.length, label: address + " " + row })
+    start = end + 1
+    last = row
+  }
+  return rows
+}
+
+const startsBlock = (body: Uint8Array, start: number) => start === 0 ||
+  (body[start - 2] === 10 && body[start - 1] === 10)
+
+function workbookHeadings(body: Uint8Array, runs: ReadonlyArray<[number, number]>) {
+  const headings: Array<{ start: number; address: string | undefined }> = []
+  const eligible = new Map(runs)
+  let prefix: string | undefined
+  let lastSheet = 0
+  // The workbook begins with sheet 1. Its anchor prefix is absent from every source and
+  // picture reading. Follow those anchors even where a sheet contributes no eligible text.
+  for (let start = body.indexOf(35); start >= 0; start = body.indexOf(35, start + 1)) {
+    if (!startsBlock(body, start) || !sheetOpening.every((byte, i) => body[start + i] === byte)) continue
+    const end = body.indexOf(10, start)
+    if (end < 0) break
+    const line = decoder.decode(body.subarray(start, end))
+    const at = line.lastIndexOf(' <a id="mdfy-xlsx-')
+    if (at < 0) continue
+    const anchor = sheetAnchor.exec(line.slice(at))
+    if (!anchor || (prefix ? prefix !== anchor[1] : start !== 0 || anchor[2] !== "1")) continue
+    prefix = anchor[1]
+    const sheet = Number(anchor[2])
+    const heading = sheetHeading.exec(line.slice(0, at))
+    const headingEnd = end - (line.length - at) // The suffix is the ASCII anchor.
+    let address: string | undefined
+    if (heading && sheet === lastSheet + 1 && heading[1] === anchor[2] && eligible.get(start) === headingEnd &&
+      !heading[2]?.startsWith("chart sheet")) {
+      const name = heading[3]!.replace(inlineEscape, "$1")
+      address = `Sheet ${sheet}${name ? " · " + name : ""} · Row`
+    }
+    headings.push({ start, address })
+    lastSheet = sheet
+  }
+  return headings
+}
+
+function addressedRows(
+  kind: SpreadsheetKind,
+  body: Uint8Array,
+  runs: ReadonlyArray<[number, number]>
+): Array<AddressedRow> {
+  // The sheet renderer emits a complete addressed table as one eligible run, between generated
+  // blank separators. Escaped source pipes cannot supply its header, delimiter or cell boundaries.
+  const rows: Array<AddressedRow> = []
+  const headings = kind === "xlsx" ? workbookHeadings(body, runs) : []
+  let next = 0
+  let address = kind === "csv" ? "Record" : undefined
+  for (const [start, end] of runs) {
+    while (headings[next] && headings[next]!.start <= start) address = headings[next++]!.address
+    if (!address || !startsBlock(body, start) || body[end] !== 10) continue
+    const text = decoder.decode(body.subarray(start, end))
+    if (text.startsWith("| # | ")) rows.push(...tableRows(text, start, address))
+  }
+  return rows
 }
 
 function sourceCitations(
   markdown: string,
   limit: number,
   fragments: ReadonlyArray<Fragment>,
-  spans: ReadonlyMap<number, Span>
+  spans: ReadonlyMap<number, Span>,
+  rows?: ReadonlyArray<AddressedRow>
 ): Map<number, NoteCitation> {
   const citations = new Map<number, NoteCitation>()
   let number = 0
@@ -371,6 +516,7 @@ function sourceCitations(
   let character = 0
   let start = 0
   let displayedBytes = 0
+  let rowIndex = 0
   // The display cap counts UTF-16 code units. A partial surrogate does not display a whole character.
   const cut = markdown.charCodeAt(limit) >= 0xdc00 && markdown.charCodeAt(limit) <= 0xdfff ? limit - 1 : limit
   for (const [id, span] of spans) {
@@ -392,19 +538,32 @@ function sourceCitations(
     if (span.end > displayedBytes) continue
     const end = markdown.indexOf("\n", character)
     if (end <= start || end > limit) continue
+    let address = `Source ${id}`
+    if (rows) {
+      const fragment = fragments[number - 1]!
+      const absolute = fragment.start + span.start
+      while (rows[rowIndex] && rows[rowIndex]!.end <= absolute) rowIndex++
+      const row = rows[rowIndex]
+      // Check the whole destination in unmarked bytes before using its displayed character range.
+      // A fragment cut through the row can leave an apparently complete line next to a wrapper.
+      if (!row || absolute < row.start || fragment.start + span.end > row.end ||
+        row.start < fragment.start || row.end > fragment.end || end - start !== row.length) continue
+      address = row.label
+    }
     let excerptEnd = Math.min(span.end, span.start + 512)
     while (!byteBoundary(bytes, excerptEnd)) excerptEnd--
     const evidence = decoder.decode(bytes.subarray(span.start, excerptEnd))
     const excerpt = Array.from(evidence.trim().replace(/\s+/gu, " "))
     const label = excerpt.length > 80 ? excerpt.slice(0, 79).join("") + "…" : excerpt.join("")
-    if (label) citations.set(id, { line: { start, end }, position: character, label: `Source ${id} · ${label}` })
+    if (label) citations.set(id, { line: { start, end }, position: character, label: `${address} · ${label}` })
   }
   return citations
 }
 
 /** Resolve only canonical Contents rows and whole destinations in the displayed prefix. */
-export async function pptxContents(markdown: string, limit: number): Promise<ReadonlyArray<NoteContentsRow>> {
-  const compact = compactPptx.test(markdown)
+export async function noteContents(markdown: string, limit: number): Promise<ReadonlyArray<NoteContentsRow>> {
+  const kind = compactXlsx.test(markdown) ? "xlsx" : compactCsv.test(markdown) ? "csv" : undefined
+  const compact = Boolean(kind) || compactPptx.test(markdown)
   if (!compact && !blockPptx.test(markdown)) return []
   try {
     const headerEnd = markdown.indexOf("\n---\n\n")
@@ -424,10 +583,13 @@ export async function pptxContents(markdown: string, limit: number): Promise<Rea
     const indexEnd = `\n${prefix}index-end-->\n`
     if (guideEnd < 0 || indexStart < 0 || !markdown.endsWith(indexEnd)) return []
     const fragments = fragmentsOf(markdown, prefix, guideEnd + close.length, indexStart)
-    if (!fragments || !await matchesBodyDigest(fragments, declarations[0]![1]!)) return []
-    const runs = eligibleRuns(header, fragments.at(-1)!.end, compact)
+    if (!fragments) return []
+    const body = await verifiedBody(fragments, declarations[0]![1]!)
+    if (!body) return []
+    const runs = eligibleRuns(header, body.length, compact)
     if (!runs) return []
-    const index = navigationIndex(markdown.slice(indexStart + indexOpen.length, -indexEnd.length), fragments, runs)
+    const index = navigationIndex(markdown.slice(indexStart + indexOpen.length, -indexEnd.length),
+      fragments, runs, Boolean(kind))
     if (!index) return []
     const guide = markdown.slice(guideStart + open[0].length, guideEnd)
     if (!guide.startsWith("## Brief\n\n")) return []
@@ -441,7 +603,8 @@ export async function pptxContents(markdown: string, limit: number): Promise<Rea
       ` <!--${prefix}([tk][1-9][0-9]*)-->$`, "u")
     const linkPattern = new RegExp(`\\[§([1-9][0-9]*)\\]\\(#${prefix}f\\1\\)`, "gu")
     const rowMarker = new RegExp(` <!--${prefix}([tk][1-9][0-9]*)-->$`, "u")
-    const citations = sourceCitations(markdown, limit, fragments, index.spans)
+    const citations = sourceCitations(markdown, limit, fragments, index.spans,
+      kind ? addressedRows(kind, body, runs) : undefined)
     const candidates = new Map<string, NoteContentsRow>()
     const seen = new Set<string>()
     const counts = { t: 0, k: 0 }
@@ -468,22 +631,28 @@ export async function pptxContents(markdown: string, limit: number): Promise<Rea
       if (!visible || !binding) continue
       if (visible.kind === null) topicSeen = true
       else if (topicSeen === (visible.kind === "identity")) continue
-      const ids = fieldSpans(visible, binding, index, fragments)
-      if (!ids) continue
+      const evidence = fieldSpans(visible, binding, index, fragments, Boolean(kind))
+      if (!evidence) continue
       const byFragment = new Map<number, Array<number>>()
-      for (const id of ids) {
+      for (const id of evidence.ids) {
         const number = index.spans.get(id)!.fragment
         const inFragment = byFragment.get(number) ?? []
         inFragment.push(id)
         byFragment.set(number, inFragment)
       }
       const linkMatches = [...links!.matchAll(linkPattern)]
+      const linked = linkMatches.map((item) => Number(item[1]))
       if (linkMatches.map((item) => " " + item[0]).join("") !== links ||
-        linkMatches.map((item) => Number(item[1])).join() !== [...byFragment.keys()].join()) continue
-      const references = linkMatches.map((item) => {
-        const selected = byFragment.get(Number(item[1]))!
-        return { literal: selected.every((id) => citations.has(id)) ? "" : item[0],
-          citations: selected.flatMap((id) => citations.get(id) ?? []) }
+        !refs(linked) || linked.at(-1)! > fragments.length ||
+        linked.length > byFragment.size + evidence.missing) continue
+      const linkedSet = new Set(linked)
+      if ([...byFragment.keys()].some((number) => !linkedSet.has(number))) continue
+      const references = linkMatches.map((item, i) => {
+        const selected = byFragment.get(linked[i]!) ?? []
+        const resolved = selected.flatMap((id) => evidence.usable.has(id) ? citations.get(id) ?? [] : [])
+        // Missing IDs cannot identify a fragment. Keep the original references while allowing
+        // each independently resolved binding to open its own verified row.
+        return { literal: evidence.missing || selected.length !== resolved.length ? item[0] : "", citations: resolved }
       })
       if (references.some((ref) => ref.citations.length)) {
         candidates.set(rowId, { start, end, text: `${indent}- ${visible.text}`, references })

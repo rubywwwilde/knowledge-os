@@ -15,7 +15,7 @@ import pptx_fixtures
 import sheet_fixtures
 from memory_os import routes
 from memory_os.door import Door, DoorError, DoorHooks
-from memory_os.model_roles import ModelRoles, Role
+from memory_os.model_roles import ModelRoles
 from test_door import make_source, running
 from test_door_http import call, running as serving
 
@@ -49,12 +49,8 @@ def blocks(caplog, block):
     return [record.getMessage() for record in caplog.records if f"][{block}]" in record.getMessage()]
 
 
-def test_the_registry_names_the_five_kinds_with_the_reason_of_their_description():
+def test_the_registry_names_the_five_hinted_kinds():
     assert set(routes.FORMATS) == {"image", "docx", "pptx", "xlsx", "csv"}
-    assert routes.FORMATS["image"] is None
-    assert routes.FORMATS["docx"] is None
-    assert routes.FORMATS["pptx"] is None
-    assert {routes.FORMATS[kind] for kind in ("xlsx", "csv")} == {"description_not_built"}
     assert routes.HINTS == {"text", "media", *routes.FORMATS}
     assert routes.PROMOTABLE == {"text", "pdf", "media", *routes.FORMATS}
 
@@ -311,9 +307,8 @@ def test_the_four_events_of_a_format_carry_the_keys_of_their_sample(tmp_path, ca
     instance.mkdir()
     path, digest = place(tmp_path, "a.csv", b"Name,Count\nBeacon,3\n")
     plain, plain_digest = place(tmp_path, "b.zip", PLAIN)
-    roles = ModelRoles(text_role=Role("fictional.text", "http://127.0.0.1:9", ""))
     with running(instance) as door:
-        door.roles = roles
+        door.roles = ModelRoles()
         settle(door, door.submit(str(path), 60, "csv", format="csv", expected_sha256=digest)["sha256"])
         settle(door, door.submit(str(plain), 60, "zip")["sha256"])
     sample = {}
@@ -327,4 +322,4 @@ def test_the_four_events_of_a_format_carry_the_keys_of_their_sample(tmp_path, ca
         seen = [[fact.split("=")[0] for fact in message.split("] ", 1)[1].split()] for message in emitted]
         assert keys in seen, (block, seen)
     description = " ".join(blocks(caplog, "DESCRIPTION_SKIPPED"))
-    assert "reason=description_not_built" in description
+    assert "reason=model_not_configured" in description

@@ -116,6 +116,28 @@ INTERMEDIATE_PROMPT = """ This is a group description used in a later synthesis.
 specific claims and distinctions from across this whole group. Keep the compact serialized
 description comfortably below 6,000 characters including its code-assigned coverage range."""
 
+SHEET_EVIDENCE_PROMPT = """
+Spreadsheet rows begin with an authored row or logical record number. A generated table
+header gives column letters. An authored row can supply each column's meaning. Keep the
+subject, unit, context and role of each number, such as a measurement or a requirement.
+Use evidence covering the value on its own row and, when the role is named separately,
+use separate evidence for the authored label in that column on the same sheet. Report a
+comparison or assessment only when the source explicitly states it. Cite the wording of
+the assessment itself along with evidence for the related amounts and their roles. Never
+calculate a difference or imply an approval, cause or follow-up from the amounts alone.
+A profile describes a set of rows and cannot establish the value of any particular row.
+Each table quote should fit on one physical line. Copy the converter's punctuation,
+escapes and literal <br> as shown when they are part of a quote.
+"""
+
+SHEET_DISCOVERY_PROMPT = """
+Capture individually selectable passages for an authored column label, the related
+numbered value row and any stated assessment. Preserve enough adjacent text on the same
+row to distinguish repeated amounts or labels. Where the one-quote facts schema cannot
+also cite a separate label, state only what the fact's own quote supports. Keep the
+separate context in the fragment's passages for the guide.
+"""
+
 
 def _json_line(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
@@ -296,7 +318,19 @@ class SectionModels:
 
     def _ask_once(self, system, user, schema, **coverage):
         role = (self.roles.authorized_text_role(self.digest, kind=self.kind)
-                if self.kind in {"text", "docx", "image", "pptx"} else self.roles.authorized_text_role(self.digest))
+                if self.kind in {"text", "docx", "image", "pptx", "xlsx", "csv"}
+                else self.roles.authorized_text_role(self.digest))
+        sheet = self.kind in {"xlsx", "csv"}
+        if sheet:
+            system += SHEET_EVIDENCE_PROMPT
+            if coverage.get("phase") == "discovery":
+                system += SHEET_DISCOVERY_PROMPT
+                if self.kind == "xlsx":
+                    system += (
+                        "\nLeave the standalone quantity list empty. For each important workbook amount, "
+                        "keep the number and the separate text explaining its role in fragment passages "
+                        "so the guide can cite them together."
+                    )
         if self.calls >= TEXT_CALLS:
             raise ModelError("model_budget")
         self.check_deadline()
@@ -327,7 +361,7 @@ class SectionModels:
                 raise ModelError("model_budget") from None
             raise
         finally:
-            if self.kind == "pptx" and self.check_source is not None:
+            if (sheet or self.kind == "pptx") and self.check_source is not None:
                 self.check_source()
         self.check_deadline()
         self.trace(8, "SECTION_MODEL_RETURNED", **trace)

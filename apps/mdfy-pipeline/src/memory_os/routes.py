@@ -34,17 +34,11 @@ _ROUTES = {
 }
 
 
-# Kinds the host names by hint: each has an adapter that imports its converter on first use and
-# the reason its description is skipped, or None when it has a description route.
-FORMATS = {
-    "image": None,
-    "docx": None,
-    "pptx": None,
-    "xlsx": "description_not_built",
-    "csv": "description_not_built",
-}
-HINTS = frozenset({"text", "media"} | FORMATS.keys())
-PROMOTABLE = frozenset({"text", "pdf", "media"} | FORMATS.keys())
+# Kinds the host names by hint. Each adapter imports its converter on first use.
+SHEET_KINDS = frozenset({"xlsx", "csv"})
+FORMATS = frozenset({"image", "docx", "pptx"}) | SHEET_KINDS
+HINTS = FORMATS | {"text", "media"}
+PROMOTABLE = HINTS | {"pdf"}
 # Reasons that end a conversion `unsupported` where the converter's own code holds no set.
 _UNSUPPORTED = {
     "image": {"empty_source", "picture_unsupported"},

@@ -192,22 +192,26 @@ def convert_done(run, kind, name, data, *, pictures, formatted=None):
     assert header_of(snapshot["note"]["markdown"])["kind"] == kind
     note_sha = run.three_ways(digest, result, snapshot)
     describe = snapshot["stages"]["describe"]
+    reverified_event = {
+        "pptx": "PPTX_REVERIFIED",
+        "xlsx": "XLSX_REVERIFIED",
+        "csv": "CSV_REVERIFIED",
+    }.get(kind)
     if run.model:
         assert elapsed < 600
         counts = run.requests(name)
-        if kind == "docx" or (kind in {"image", "pptx"} and describe["state"] == "done"):
+        if kind == "docx" or describe["state"] == "done":
             assert describe["state"] == "done" and describe["model"] == MODEL, describe
             decoded = read_note(snapshot["note"]["markdown"])
             assert decoded["eligible_runs"] and counts["text"] >= 2, counts
             assert run.trace("PROVENANCE_VERIFIED", sha256=digest)
             assert run.trace("TEXT_NOTE_PACKAGED", sha256=digest)
-            if kind == "pptx":
-                reverified = run.trace("PPTX_REVERIFIED", sha256=digest, outcome="match")
-                assert reverified
+            if reverified_event:
+                assert run.trace(reverified_event, sha256=digest, outcome="match")
                 if not pictures:
                     expected = reference(run, kind, name, data)
                     assert decoded["source"] == split_note(expected.markdown)[1].encode()
-        elif kind == "pptx":
+        elif reverified_event:
             assert describe["state"] == "failed", describe
             assert run.trace("RESULT_COMMITTED", sha256=digest, step="describe", outcome="failed",
                              reason=describe["reason"]), describe
@@ -215,11 +219,9 @@ def convert_done(run, kind, name, data, *, pictures, formatted=None):
             if not pictures:
                 assert snapshot["note"]["markdown"] == reference(run, kind, name, data).markdown
         else:
-            assert describe["state"] == "skipped" and describe["reason"] == (
-                "no_eligible_text" if kind == "image" else "description_not_built"), describe
+            assert kind == "image" and (describe["state"], describe["reason"]) == ("skipped", "no_eligible_text"), describe
             assert counts["text"] == 0, counts
-            if kind == "image":
-                assert int(run.trace("PROVENANCE_VERIFIED", sha256=digest)[-1]["eligible_bytes"]) == 0
+            assert int(run.trace("PROVENANCE_VERIFIED", sha256=digest)[-1]["eligible_bytes"]) == 0
         if pictures:
             assert snapshot["stages"]["convert"].get("model") == MODEL, snapshot["stages"]["convert"]
             assert "Visual content" in snapshot["note"]["markdown"] or "picture" in snapshot["note"]["markdown"].lower()
@@ -233,7 +235,7 @@ def convert_done(run, kind, name, data, *, pictures, formatted=None):
             assert reader_requests > 0
             extra = {"reader_requests": reader_requests, "equal_to_reader": reader_requests == counts["page"]}
         summary = {"page_requests": counts["page"], "text_requests": counts["text"], "seconds": round(elapsed, 1),
-                   **({"describe": describe["reason"]} if kind == "pptx" else {}),
+                   **({"describe": describe["reason"]} if reverified_event else {}),
                    **(extra if pictures else {})}
     else:
         assert elapsed < 120
@@ -241,6 +243,8 @@ def convert_done(run, kind, name, data, *, pictures, formatted=None):
         assert snapshot["note"]["markdown"] == expected.markdown and note_sha == sha(expected.markdown.encode())
         assert "model" not in snapshot["stages"]["convert"] and describe["state"] in ("waiting", "skipped")
         assert describe["reason"] in ("not_described", "model_not_configured")
+        if kind in {"xlsx", "csv"}:
+            assert (describe["state"], describe["reason"]) == ("skipped", "model_not_configured"), describe
         summary = {"seconds": round(elapsed, 1), "describe": describe["reason"]}
     assert run.trace("CANDIDATE_SELECTED", digest=digest, kind=kind)
     assert any(row.get("route") == kind for row in run.trace("READER_RETURNED", sha256=digest))

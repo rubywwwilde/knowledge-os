@@ -18,7 +18,7 @@ from uuid import UUID, uuid7
 from . import door_steps
 from .door_source import (TAKE_MEDIA_SECONDS, MediaHashLane, SourceRefusal, check_document_source,
                           check_media_source, hash_source)
-from .routes import HINTS
+from .routes import HINTS, SHEET_KINDS
 from .door_store import MAX_ATTEMPTS, SCHEMA_VERSION, DoorStore, pending, timestamp
 from .model_roles import ModelError, ModelRoles
 from .reader import SourceError, check_source_identity
@@ -1065,9 +1065,11 @@ class Door:
                 if result.outcome == "done" and monotonic() >= started + door_steps.DESCRIBE_SECONDS:
                     trace(10, "PUBLICATION_REFUSED", reason="model_budget")
                     result = door_steps.StepResult(
-                        "failed", "model_budget", model=None if item["kind"] in ("text", "docx", "image", "media", "pptx") else result.model,
+                        "failed", "model_budget",
+                        model=None if item["kind"] in ({"text", "docx", "image", "media", "pptx"} | SHEET_KINDS)
+                        else result.model,
                     )
-                if item["kind"] == "pptx" and result.outcome == "done":
+                if item["kind"] in ({"pptx"} | SHEET_KINDS) and result.outcome == "done":
                     try:
                         if result.source_identity is None:
                             raise SourceError("source_changed")

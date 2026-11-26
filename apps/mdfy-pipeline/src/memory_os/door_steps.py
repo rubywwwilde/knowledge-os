@@ -14,7 +14,7 @@ from .model_roles import ModelError, ModelRoles
 from .notes import MAX_MARKDOWN_BYTES, enrich_note, render_note, split_note
 from .provenance import assemble_body
 from .reader import _identity, SourceError, check_source_identity, read_eligible_text
-from .routes import FORMATS, convert_format, convert_source, read_source_text, source_reason
+from .routes import FORMATS, SHEET_KINDS, convert_format, convert_source, read_source_text, source_reason
 from .facts import finish_pdf
 from .section_evidence import withheld_roles
 from .section_map import SectionMapError, build_section_map, document_credits
@@ -119,7 +119,7 @@ def convert(item: Row, roles: ModelRoles, trace, *, checkpoints=None, deadline=N
         converted = convert_format(item["kind"], item["source"], digest, roles)
         note = _note(converted["markdown"]) if converted["markdown"] is not None else None
         provenance = converted["provenance"]
-        if item["kind"] in {"image", "docx", "pptx"} and provenance is not None:
+        if provenance is not None:
             provenance = {**provenance, "epoch": item["epoch"]}
         trace(8, "READER_RETURNED", reader_operation=converted["operation_id"], outcome=converted["outcome"],
               reason=converted["reason"] or "-", route=item["kind"])
@@ -232,9 +232,8 @@ def _read_converted_for_description(item, invalid_reason):
     return base, reverify_docx(item["source"], item["sha256"], {**base, "provenance": saved})
 
 
-def _read_pptx_for_description(item, roles):
-    from .pptx_reader import reverify_pptx
-
+def _stored_base_for_description(item, invalid_reason):
+    """Read the stored conversion and verify its local digest and current or legacy epoch."""
     base = json.loads(item["note"])
     saved = json.loads(item["provenance"])
     if (type(base) is not dict or type(base.get("markdown")) is not str
@@ -242,9 +241,23 @@ def _read_pptx_for_description(item, roles):
             or saved["epoch"] not in (0, item["epoch"]) or base != _note(base["markdown"])
             or base["sha256"] != item["note_sha256"]
             or len(base["markdown"].encode("utf-8")) != item["note_bytes"]):
-        raise ValueError("pptx_note_invalid")
+        raise ValueError(invalid_reason)
+    return base, saved
+
+
+def _read_pptx_for_description(item, roles):
+    from .pptx_reader import reverify_pptx
+
+    base, saved = _stored_base_for_description(item, "pptx_note_invalid")
     return base, reverify_pptx(item["source"], item["sha256"], roles, base=base, provenance=saved,
                                model=item["convert_model"])
+
+
+def _read_sheet_for_description(item, roles, invalid_reason):
+    from .sheet_describe import reverify_sheet
+
+    base, saved = _stored_base_for_description(item, invalid_reason)
+    return base, reverify_sheet(item, roles, base, saved)
 
 
 def _transcription_spans(body, ranges):
@@ -305,12 +318,8 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
     docx = item["kind"] == "docx"
     image = item["kind"] == "image"
     pptx = item["kind"] == "pptx"
-    rederived = docx or image or pptx
-    skip_reason = FORMATS.get(item["kind"])
-    if skip_reason:
-        # Nothing of these kinds is sent to the text role before SPEC-013's description is built.
-        trace(9, "DESCRIPTION_SKIPPED", reason=skip_reason)
-        return StepResult("skipped", skip_reason)
+    sheet = item["kind"] in SHEET_KINDS
+    rederived = docx or image or pptx or sheet
     pdf = item["kind"] == "pdf"
     text = item["kind"] == "text"
     fragments_route = text or rederived
@@ -320,10 +329,12 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
 
     digest = item["sha256"]
     if rederived:
-        invalid_reason = "pptx_note_invalid" if pptx else "image_reading_invalid" if image else "docx_note_invalid"
+        invalid_reason = "image_reading_invalid" if image else f"{item['kind']}_note_invalid"
         try:
             if pptx:
                 base, source = _read_pptx_for_description(item, roles)
+            elif sheet:
+                base, source = _read_sheet_for_description(item, roles, invalid_reason)
             else:
                 base, source = _read_converted_for_description(item, invalid_reason)
         except (ValueError, KeyError, TypeError, yaml.YAMLError) as error:
@@ -336,7 +347,7 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
     trace(8, "READER_RETURNED", reader_operation=source.operation_id,
           outcome="failed" if reason else "verified", reason=reason or "-")
     if reason:
-        if pptx:
+        if pptx or sheet:
             trace(10, "DESCRIPTION_FAILED", phase="provenance", reason=reason)
         return StepResult("failed", reason)
 
@@ -374,8 +385,8 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
             ranges = [(start, end) for number, start, end in source.transcription_ranges
                       if roles.allowed_digest is None or number in roles.allowed_pages]
             spans = _transcription_spans(body, ranges)
-        elif pptx:
-            roles.authorized_text_role(digest, kind="pptx")
+        elif pptx or sheet:
+            roles.authorized_text_role(digest, kind=item["kind"])
             fragment_source = source.fragment_source
             body, spans = fragment_source.body, fragment_source.spans
         else:
@@ -407,6 +418,10 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
         phase = "discovery"
         if fragments_route:
             fragments, credits = build_fragments(body, spans, models, trace, source=fragment_source)
+            if item["kind"] == "xlsx":
+                from .sheet_describe import withhold_workbook_quantities
+
+                withhold_workbook_quantities(fragments, models, trace)
             models.check_deadline()
             phase = "synthesis"
             fields = synthesize_text(fragments, models, trace, body=body, spans=spans)
@@ -458,4 +473,4 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
               error_class=type(error).__name__, model=roles.text)
         return StepResult("failed", "section_map_invalid", model=None if fragments_route else roles.text)
     return StepResult("done", "described", note, model=roles.text,
-                      source_identity=source.identity if pptx else None)
+                      source_identity=source.identity if pptx or sheet else None)

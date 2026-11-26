@@ -1,12 +1,12 @@
 // The "Note" panel of a file's page, under "Content" (src/fileRows.tsx): the note of the version
 // the page shows, or that version's state when it has none. It reads only `noteOf`
 // (src/noteSource.ts), so its source can change without this file. The note is shown as text;
-// generated PPTX Contents citations can also focus specific source lines.
+// generated Contents citations can also focus specific source lines.
 import type { FileFacts } from "@knowledge-os/lake/queries"
 import * as Queries from "@knowledge-os/lake/queries"
 import { createMemo, createResource, type JSX, Match, Show, Switch } from "solid-js"
 import { live } from "./lake/live.ts"
-import { pptxContents } from "./noteContents.ts"
+import { noteContents } from "./noteContents.ts"
 import { NoteContents } from "./noteContentsView.tsx"
 import { ruleNameOf } from "./processing.ts"
 import { cutNote, noteOf, noteShown, type NoteView } from "./noteSource.ts"
@@ -64,7 +64,7 @@ function NoteOf(props: { readonly file: FileFacts; readonly contentId: string })
             const cut = () => cutNote(markdown())
             const [verifiedContents] = createResource(markdown, async (source) => ({
               source,
-              rows: await pptxContents(source, noteShown)
+              rows: await noteContents(source, noteShown)
             }))
             const contents = createMemo(() => {
               if (verifiedContents.state !== "ready") return undefined

@@ -253,7 +253,7 @@ class ModelRoles:
             raise ModelError("model_not_configured")
         if self.allowed_digest is not None and (role.endpoint != OPENAI_BASE or role.name != self.allowed_model):
             raise ModelError("invalid_model_config")
-        if self.allowed_digest is not None and (kind in {"pdf", "docx", "image", "pptx"}) != bool(self.allowed_pages):
+        if self.allowed_digest is not None and (kind in {"pdf", "docx", "image", "pptx", "xlsx"}) != bool(self.allowed_pages):
             raise ModelError("source_not_authorized")
         return role
 

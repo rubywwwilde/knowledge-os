@@ -4,7 +4,7 @@ title: Pictures and scans, DOCX, PPTX and XLSX/CSV reach the watched folder dire
 roadmap: R-06
 status: ready
 created: 2026-11-24
-updated: 2026-11-24
+updated: 2026-11-26
 ---
 
 Owner's decision: [Q-035](../../OWNER.md) (2026-11-24, «Directly first»): the four converters reach the watched folder now through today's mechanism, the module's route registry and the host's pipeline files, and the five slices of the converter contract ([SPEC-013](SPEC-013-one-registration-per-format.md)) follow as a refactor. His priority for these days: the finished pipeline from intake of a file to its Markdown, its status readable by API, failures shown, and an agreed set of formats. The converters are those accepted at stage A under [SPEC-014](SPEC-014-standalone-pictures-and-scans.md), [SPEC-015](SPEC-015-docx-to-source-linked-markdown.md), [SPEC-016](SPEC-016-read-pptx-slides-from-their-xml.md) and [SPEC-019](SPEC-019-read-xlsx-and-csv-into-addressed-sheet-tables.md), with their pinned dependencies in one regenerated lock (Q-036). Builds on [SPEC-030](SPEC-030-a-pipeline-view-for-other-server-code.md) (T-041: the one hand-off rule, the pipeline view) and lands after [SPEC-031](SPEC-031-a-status-screen-sees-every-item-queue-and-log.md) (T-040) by default. Paths are relative to the repository root; `MOD` is `apps/mdfy-pipeline`; `SRV` is `apps/server/src`.
@@ -41,7 +41,7 @@ A file placed in a registered folder is handed to the service; the service conve
 
 ### The kinds
 
-There are five kinds for the four formats; XLSX and CSV are two kinds (SPEC-019). The hint the host sends is the kind's name.
+There are five kinds for the four formats; XLSX and CSV are two kinds (SPEC-019). The hint the host sends is the kind's name. The table records the original direct-route contract. For new XLSX and CSV descriptions, [SPEC-025](SPEC-025-enrich-xlsx-and-csv-with-row-citations.md) replaces its configured-text-role skip. Stored terminal notes keep their original outcome.
 
 | Kind = hint | Host suffixes (any letter case) | Converter | Conversion ends `unsupported` for | Description with a text role |
 |---|---|---|---|---|
@@ -224,8 +224,8 @@ All runs go through the real watched folder of a running host started by `scenar
 ### AC-4 · Workbooks and CSV files end as final `xlsx` and `csv` items with their notes
 
 - **Verified by:** as AC-1, with SPEC-019's main workbook, picture workbook and 50,001-row workbook, a `.xlsm` copy of the main workbook with one changed cell (so its bytes differ), a `.tsv` in UTF-16LE and a Windows-1251 `.csv`, compared with `scenarios/read_host_sheet.py --kind xlsx|csv`.
-- **Passes when:** as AC-3, with kinds `xlsx` (the `.xlsm` too) and `csv`; the `.tsv` note says `delimiter: tab` and the Windows-1251 note `source_encoding: windows-1251`, as the stage-A reader's do. The 50,001-row workbook is final within 120 s in run A.
-- **Trace:** `CANDIDATE_SELECTED kind=xlsx|csv`, `read_host_xlsx` / `read_host_csv` events, `READER_RETURNED outcome=done route=xlsx|csv`.
+- **Passes when:** conversion is `done` with kind `xlsx` (including `.xlsm`) or `csv`. The `.tsv` note says `delimiter: tab` and the Windows-1251 note `source_encoding: windows-1251`, matching the stage-A reader. The 50,001-row workbook is final within 120 s in run A. In run B, [SPEC-025](SPEC-025-enrich-xlsx-and-csv-with-row-citations.md) governs description. A successful description carries a reversible compact guide with verified eligibility. A failed description records the actual reason and leaves the conversion readable. Run A still preserves the exact conversion bytes and records `model_not_configured`.
+- **Trace:** `CANDIDATE_SELECTED kind=xlsx|csv`, `read_host_xlsx` / `read_host_csv` events, `READER_RETURNED outcome=done route=xlsx|csv`, and for run B the matching re-verification and description outcome events under SPEC-025.
 
 ### AC-5 · A file that is not what its name says ends with its kind's stable reason, and the bytes decide over the name
 
