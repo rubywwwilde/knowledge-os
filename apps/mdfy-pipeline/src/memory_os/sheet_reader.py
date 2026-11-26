@@ -18,6 +18,7 @@ from .converters import csv_table, xlsx
 from .converters.pptx_package import PptxError
 from .converters.xlsx_package import XlsxError, translate
 from .language import language_hint
+from .markdown_escape import escape_block
 from .model_roles import ModelError, ModelRoles
 from .notes import MAX_MARKDOWN_BYTES
 from .reader import MAX_SOURCE_BYTES, SourceError, _confirm_source, _identity, _regular_file
@@ -282,7 +283,7 @@ def _matches(saved: dict, markdown: str, spans: list, summary: dict, provenance:
 
 
 def _read_pictures(native, book, roles, digest, visual, event):
-    """Decide every numbered picture in source order; reads are one request each, in `mixed` mode."""
+    """Decide pictures in source order and transcribe when a mixed reading abstains."""
     readings: dict[int, str] = {}
     unread: dict[int, str] = {}
     accepted: dict[str, int] = {}
@@ -347,6 +348,10 @@ def _read_pictures(native, book, roles, digest, visual, event):
             language = language_hint(book.language_text()) or session.roles.visual_language
             computed = True
         outcome = session.reuse(data, 1, MODE, picture.sheet, event, language=language)
+        scanned = False
+        if outcome is None:
+            outcome = session.reuse(data, 1, "scan", picture.sheet, event, language=language)
+            scanned = outcome is not None
         if outcome is None:
             normalized = module.normalize_picture(data, picture.declared_type, session=session)
             del data
@@ -361,8 +366,13 @@ def _read_pictures(native, book, roles, digest, visual, event):
             decided(picture, "read")
             outcome = module.read_visual(UNIT, picture.sheet, normalized, picture.native_text, session, event,
                                          mode=MODE, language=language)
+            if _refusal(outcome) == "model_abstained":
+                scanned = True
+                outcome = module.read_visual(UNIT, picture.sheet, normalized, "", session, event,
+                                             mode="scan", language=language)
             del normalized
         else:
+            del data
             announced.add(picture.number)
             decided(picture, "read")
         reason = _refusal(outcome)
@@ -374,6 +384,8 @@ def _read_pictures(native, book, roles, digest, visual, event):
             if reason in ("model_budget", "model_output_limit"):
                 stopped = reason
             continue
+        if scanned:
+            text = escape_block(text)
         readings[picture.number] = text
         accepted[picture.media_part] = picture.number
         event(9, "XLSX_PICTURE_READ", sheet=picture.sheet, picture=picture.number, characters=len(text),

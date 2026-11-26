@@ -43,6 +43,8 @@ Added by the pre-integration review (SPEC-019, amended 2026-11-24):
 - [ ] AC-17
 - [x] AC-18 (added 2026-11-24: pictures read in the document's language)
 
+- [x] AC-19 (transcribe an embedded scan after a mixed abstention, added 2026-11-26)
+
 ## Evidence
 
 **Stage A, checked 2026-11-23 by a Verifier (Opus)** on the code before this change (the PPTX converter with its escaping fixes) plus the new stage-A files (SHA-256 of the untracked files concatenated in name order `ba5ce4b6…f9d2bd`). Tracked changes are only `pyproject.toml` (`openpyxl==3.1.5` in `dev`) and `uv.lock` (`openpyxl`, `et-xmlfile`); `git diff` against the code before this change shows nothing else. PPTX unchanged: the 28 decks of `pptx_fixtures.py` give identical results (minus `operation_id`) with and without the change. `uv run --locked pytest`: 816 passed (auxiliary). The full scenario, per criterion, with numbers is in the converter's `scenarios/T-025-read-xlsx-and-csv-in-place.md`, "Observed on".
@@ -96,6 +98,16 @@ Every run went through `scenarios/read_host_sheet.py --kind xlsx|csv` under `/us
 
 **Verdict:** stage A accepted, AC-1 to AC-11.
 
+**AC-19 accepted on 2026-11-26.** On the isolated build at `0a9bb65` plus the XLSX patch, an
+independent Chrome upload showed the pixel-only code after one mixed abstention and one scan
+of the same PNG. The previous build showed the unread picture line. The Chrome panel, public
+note route, service state, host outcome and SQLite matched. A separate watched-folder run
+forwarded both requests to `gpt-6.1-terra` and recovered the second fixture's three printed lines.
+The SQLite record matched the note at epoch 0 and kept one reading wholly outside the eligible
+text spans, with zero unread pictures. The independent checks covered refusals, budget boundaries, authorization before distinct-part
+reuse, literal Markdown and historical re-verification. The CSV and unaffected XLSX cases
+matched their baselines. [Recorded scenario and results](../../scenarios/T-025-read-xlsx-and-csv-in-place.md#embedded-scan-fallback-ac-19).
+
 ## Work log
 
 - 2026-11-23 · Orchestrator. Started on the owner's word ([Q-025](../../OWNER.md)) while the shared picture requests are built (T-024). Built like the other formats: new files only, registered after the contract slices. An Architect (Opus) writes the specification. The task moves to `tasks/active/` when the specification is ready.
@@ -124,3 +136,33 @@ Every run went through `scenarios/read_host_sheet.py --kind xlsx|csv` under `/us
   CSV are published in `main`. These routes produce conversion notes. The earlier performance
   measurements and remaining criteria stay with this task. [Publication and
   checks](../../docs/STATE.md#published-in-main).
+- 2026-11-26 · Orchestrator. The owner approved starting the raw Markdown check with XLSX
+  and CSV in the reliability worktree. The fetched base for this slice is
+  `0a9bb655a7289630eff3916fbb2fcb357eefc38d`. The tracked tree matched it before the branch
+  pointer moved. The watched-folder driver passed its `xlsx --run A` group on seven fictional
+  inputs, including Windows-1251 CSV, with zero dropped trace lines.
+- 2026-11-26 · Baseline. The independent Verifier uploaded a fictional workbook and a
+  Windows-1251 CSV in Chrome and compared the Note panel, service response, host outcome
+  and SQLite. The workbook kept sheet order, read the labeled hidden sheet and disclosed
+  the unread dialog sheet. Its cached formula displayed `12.35`, the uncached formula cell
+  was empty, and the counters accounted for both. The CSV kept semicolons inside quoted
+  cells, decimal commas, Cyrillic, the escaped pipe and the multiline field. The workbook
+  scan issued a single `mixed` request with `language=ru`. The controlled provider
+  abstained and the note disclosed the unread picture. The text printed only inside the
+  image was absent. A separate watched-folder probe reproduced the same result through the
+  service and SQLite. On a second fictional scan the real page model also abstained in
+  `mixed` mode and the reader stored an unread picture. These results follow the
+  one-request rule in the published SPEC-019.
+- 2026-11-26 · Specification. The Architect drafted AC-19 and addressed three findings
+  from the independent reading, including one blocking trace contradiction. The Verifier
+  marked the amendment ready before implementation. See the
+  [specification reading](../../docs/specs/SPEC-019-read-xlsx-and-csv-into-addressed-sheet-tables.md#open-questions).
+- 2026-11-26 · Independent Verifier. Accepted AC-19 after the Chrome upload, the real-model
+  watched-folder run and the XLSX/CSV compatibility checks. Read the stored real-model note
+  directly in SQLite and verified the transcript's ineligible UTF-8 range. Recorded the
+  [observations](../../scenarios/T-025-read-xlsx-and-csv-in-place.md#embedded-scan-fallback-ac-19).
+- 2026-11-26 · Orchestrator. The watched-folder XLSX/CSV group passed again on all
+  seven inputs with zero dropped trace lines. The focused Python run passed 110 tests.
+  The full locked run passed 2,614 tests, with two skipped and one deselected, exit 0.
+  The Verifier checked those counts against the run outputs. The patch is in the
+  reliability worktree for integration review.

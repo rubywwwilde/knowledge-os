@@ -191,3 +191,97 @@ provider key came from the environment and was never printed or written.
 ### Verdict
 
 AC-18 met. No defect found.
+
+## Embedded scan fallback (AC-19)
+
+### Run
+
+Use an isolated Knowledge OS instance and the [browser procedure](../../../docs/development.md#checking-a-change-in-the-running-app).
+Start with empty data and blob directories, a new Chrome profile and a free loopback port. Repeat with
+the same fictional file bytes on the baseline and on the patched reader.
+
+1. Build the web app from the repository root and set `WEB_DIR` to that build when starting the host.
+   Upload the workbook and CSV through **Upload file**, wait for **Not enriched**, then open each **Note**.
+   Compare the displayed Markdown with `GET /notes/<content ID>`, the service item and its change feed,
+   the host outcome and the stored note at the same digest and epoch.
+2. Build the workbook with the `Book`, `row`, `c`, `pic` and `anchor` helpers in
+   `sheet_fixtures.py`. Use a visible sheet with Russian text cells (at least 200 letters), an ordinary
+   hidden sheet, an unread dialog sheet and one qualifying text-only PNG attached to the first sheet.
+   Put a formula with cached value `12.345` and built-in number format 2 in B2. Put an uncached
+   formula in C2 and leave its cached value out. Use a hidden row, a hidden column and a header
+   whose text should be counted and omitted. The PNG shows three lines ending in `ПЛОМБА 418573`.
+   Confirm that `418573` is absent from the workbook XML. Write a Windows-1251 CSV with semicolon
+   separators, Cyrillic fields, decimal commas, a quoted semicolon, a pipe and one quoted multiline field.
+3. Set just the page role to a controlled Chat Completions endpoint on loopback. Return a valid empty
+   reading for the mixed prompt and the three printed lines for a scan prompt. Observe that each request
+   contains one normalized PNG and the ordinary prompt for that mode, with no native worksheet text,
+   alt text or previous answer. Retain the mode, language, image count and PNG digest.
+   Repeat through a watched folder with the approved real page role and a second fictional scan. Its
+   PNG shows `ORCHID TRANSFER MEMO 4732` and two lines of instructions. The recording pass-through
+   forwards both requests and records modes, language, PNG digest and upstream status.
+4. From the pipeline module, save a result using the read command and verify the saved result with
+   the page role unset. Run the watched-folder spreadsheet regressions on a fresh directory.
+   For exact picture ranges and decode counts, call the existing `read_host_xlsx` and
+   `reverify_xlsx` functions. Wrap the real normalizer to count its calls and compare
+   `SheetResult.reading_ranges` with the corresponding UTF-8 slices of the Markdown body.
+
+```sh
+uv run --locked python -B scenarios/read_host_sheet.py "$XLSX" "$SHA256" --kind xlsx > "$EVIDENCE/sheet.json"
+env -u MEMORY_OS_PAGE_MODEL -u MEMORY_OS_PAGE_ENDPOINT -u OPENAI_API_KEY \
+  uv run --locked python -B scenarios/read_host_sheet.py "$XLSX" "$SHA256" --kind xlsx \
+  --reverify "$EVIDENCE/sheet.json"
+uv run --locked python -B scenarios/check_watched_formats.py "$EVIDENCE/watched-formats" xlsx --run A
+```
+
+### Observed on 2026-11-26
+
+The baseline was `0a9bb655a7289630eff3916fbb2fcb357eefc38d`. The final isolated build used
+that base and the scoped `sheet_reader.py` patch. The patched reader's SHA-256 was
+`5e3b7319348d88b1d6120191647848c5447ce86e8e053c439d756c348e8c1453`.
+
+- In Chrome 158.0.8127.88, the baseline sent one mixed request with `language=ru` and
+  recorded `model_abstained`. Its picture line said "not read" and the code was absent.
+  The new build sent `mixed` and `scan`, both in Russian with identical normalized PNG
+  digests. The browser showed all three printed lines, including `ПЛОМБА 418573`, between
+  the delimiters for Picture 1. The browser, public note response, pipeline item and feed,
+  host outcome and SQLite agreed on the note of epoch 0. The census was one model reading
+  and zero unread pictures. The app's panel displayed wrapped raw Markdown, including
+  the table pipes, escapes and picture delimiters.
+- Both browser runs showed the sheets in order, the hidden sheet labeled and populated,
+  and the dialog sheet disclosed as unread. The cached formula displayed `12.35`.
+  The uncached cell was empty, the census recorded two formulas and one missing cache,
+  and neither formula expression appeared. The CSV note matched byte for byte. It recorded
+  `windows-1251` and `semicolon`, kept the Cyrillic, semicolon and decimal commas in their
+  fields and showed the escaped pipe and the embedded `<br>`.
+- A separate real-model baseline sent only `mixed` to `gpt-6.1-terra` on the second fictional
+  workbook and stored one unread picture with no transcription. After the change, the
+  watched-folder run on the same source digest `8cf4998f80ac648c563ff7617071c69f306357d1704a50ac936bd616666b82b2`
+  sent both requests to the real model. Both returned HTTP 200 and used the same normalized
+  PNG digest. The trace recorded sheet 1, `language=ru` and `transcription=none` for both
+  requests. The mixed result was `model_abstained`. The scan result put `4732` and both
+  printed instructions in the picture block. The trace recorded one `XLSX_PICTURE_READ`
+  with 94 characters and omitted the source text. Independent read-only SQLite inspection reproduced the
+  note hash, the accepted reading, model name, conversion status, epoch 0 and wholly
+  ineligible reading span.
+- Sixteen controlled cases covered normal reading, literal Markdown, two kinds of blank
+  answer, mixed and scan refusals, a malformed mixed reply, native text repetition,
+  same-part repeats and distinct-part reuse with a denied sheet, retry after refusal,
+  workbook language fallback and no hint, and the request, decode, time and output
+  limits. A successful mixed-then-scan pair normalized once. Fifteen accepted mixed
+  requests followed by one mixed abstention exhausted the 16-request allowance. The
+  attempted fallback and subsequent qualifying picture recorded `model_budget`, with
+  no further dispatch. With 15 unsupported decodes before a qualifying picture, the
+  16th decode could still use both reading modes and the 17th was refused. Reuse on
+  another admitted sheet made no additional request or decode.
+- The literal fixture placed a heading, link and delimiter lookalike as text. An
+  independent CommonMark parse found the genuine delimiters and the transcribed text
+  and line breaks in the picture span. Re-verification reproduced Markdown, spans,
+  reading ranges and provenance. Changing a saved reading alone returned
+  `xlsx_note_invalid`. Saved historical mixed and unread notes re-verified against their
+  original bytes. Fresh picture-free, no-role and mixed-accepted XLSX and the CSV
+  matched their baseline Markdown, spans and provenance.
+
+Evidence retained outside the repository includes the browser screenshots, raw note and
+summary, both real-model request and trace records, and the controlled case assertions
+and direct-reader trace. The recorded [task criterion](../tasks/active/T-025-convert-spreadsheets.md#evidence)
+is accepted for the isolated build.
