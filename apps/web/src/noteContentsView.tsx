@@ -1,0 +1,108 @@
+import { For, type JSX, Show } from "solid-js"
+import type { NoteCitation, NoteContentsRow, NoteSourceLine } from "./noteContents.ts"
+
+type Mark = { readonly kind: "contents"; readonly row: NoteContentsRow } |
+  { readonly kind: "source"; readonly line: NoteSourceLine; readonly positions: ReadonlySet<number> }
+
+type Part = Mark | { readonly kind: "text"; readonly text: string }
+
+function layout(markdown: string, contents: ReadonlyArray<NoteContentsRow>): Array<Part> {
+  const marks: Array<{ start: number; end: number; mark: Mark }> = []
+  const lines = new Map<number, { line: NoteSourceLine; positions: Set<number> }>()
+  for (const row of contents) {
+    marks.push({ start: row.start, end: row.end, mark: { kind: "contents", row } })
+    for (const reference of row.references) {
+      for (const citation of reference.citations) {
+        const line = lines.get(citation.line.start) ?? { line: citation.line, positions: new Set<number>() }
+        line.positions.add(citation.position)
+        lines.set(citation.line.start, line)
+      }
+    }
+  }
+  for (const entry of lines.values()) marks.push({ ...entry.line, mark: { kind: "source", ...entry } })
+  marks.sort((a, b) => a.start - b.start)
+
+  const parts: Array<Part> = []
+  let end = 0
+  for (const next of marks) {
+    if (next.start > end) parts.push({ kind: "text", text: markdown.slice(end, next.start) })
+    parts.push(next.mark)
+    end = next.end
+  }
+  if (end < markdown.length) parts.push({ kind: "text", text: markdown.slice(end) })
+  return parts
+}
+
+function sourceParts(text: string, { line, positions }: Extract<Mark, { kind: "source" }>) {
+  const parts: Array<{ text: string; position?: number }> = []
+  let cursor = line.start
+  for (const position of [...positions].sort((a, b) => a - b)) {
+    if (cursor < position) parts.push({ text: text.slice(cursor, position) })
+    const width = (text.codePointAt(position) ?? 0) > 0xffff ? 2 : 1
+    const end = Math.min(position + width, line.end)
+    parts.push({ position, text: text.slice(position, end) })
+    cursor = end
+  }
+  if (cursor < line.end) parts.push({ text: text.slice(cursor, line.end) })
+  return parts
+}
+
+export function NoteContents(props: {
+  readonly text: string
+  readonly rows: ReadonlyArray<NoteContentsRow>
+}): JSX.Element {
+  const lines = new Map<number, HTMLSpanElement>()
+  const positions = new Map<number, HTMLSpanElement>()
+  const parts = () => layout(props.text, props.rows)
+  const follow = (citation: NoteCitation) => {
+    lines.get(citation.line.start)?.focus({ preventScroll: true })
+    positions.get(citation.position)?.scrollIntoView({ block: "nearest", inline: "nearest" })
+  }
+
+  return (
+    <pre class="kos-file-text" aria-label="Note" tabindex="0">
+      <For each={parts()}>
+        {(part) => {
+          if (part.kind === "text") return part.text
+          if (part.kind === "source") {
+            return (
+              <span tabindex="-1" ref={(element) => lines.set(part.line.start, element)}>
+                <For each={sourceParts(props.text, part)}>
+                  {(source) => source.position === undefined ? source.text : (
+                    <span ref={(element) => positions.set(source.position!, element)}>{source.text}</span>
+                  )}
+                </For>
+              </span>
+            )
+          }
+          return (
+            <>
+              {part.row.text}
+              <For each={part.row.references}>
+                {(reference) => (
+                  <>
+                    <Show when={reference.literal}>{" " + reference.literal}</Show>
+                    <For each={reference.citations}>
+                      {(citation) => (
+                        <>
+                          {" "}
+                          <button
+                            type="button"
+                            class="cursor-pointer underline underline-offset-2"
+                            onClick={() => follow(citation)}
+                          >
+                            {citation.label}
+                          </button>
+                        </>
+                      )}
+                    </For>
+                  </>
+                )}
+              </For>
+            </>
+          )
+        }}
+      </For>
+    </pre>
+  )
+}

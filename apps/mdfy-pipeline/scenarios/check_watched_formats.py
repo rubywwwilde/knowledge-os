@@ -43,6 +43,7 @@ from counting_proxy import CountingProxy
 from memory_os.image_reader import read_host_image
 from memory_os.converters.docx import read_host_docx
 from memory_os.model_roles import ModelRoles, Role
+from memory_os.notes import split_note
 from memory_os.pptx_reader import read_host_pptx
 from memory_os.sheet_reader import read_host_csv, read_host_xlsx
 
@@ -194,12 +195,25 @@ def convert_done(run, kind, name, data, *, pictures, formatted=None):
     if run.model:
         assert elapsed < 600
         counts = run.requests(name)
-        if kind == "docx" or (kind == "image" and describe["state"] == "done"):
+        if kind == "docx" or (kind in {"image", "pptx"} and describe["state"] == "done"):
             assert describe["state"] == "done" and describe["model"] == MODEL, describe
             decoded = read_note(snapshot["note"]["markdown"])
             assert decoded["eligible_runs"] and counts["text"] >= 2, counts
             assert run.trace("PROVENANCE_VERIFIED", sha256=digest)
             assert run.trace("TEXT_NOTE_PACKAGED", sha256=digest)
+            if kind == "pptx":
+                reverified = run.trace("PPTX_REVERIFIED", sha256=digest, outcome="match")
+                assert reverified
+                if not pictures:
+                    expected = reference(run, kind, name, data)
+                    assert decoded["source"] == split_note(expected.markdown)[1].encode()
+        elif kind == "pptx":
+            assert describe["state"] == "failed", describe
+            assert run.trace("RESULT_COMMITTED", sha256=digest, step="describe", outcome="failed",
+                             reason=describe["reason"]), describe
+            assert "section_map_version" not in header_of(snapshot["note"]["markdown"])
+            if not pictures:
+                assert snapshot["note"]["markdown"] == reference(run, kind, name, data).markdown
         else:
             assert describe["state"] == "skipped" and describe["reason"] == (
                 "no_eligible_text" if kind == "image" else "description_not_built"), describe
@@ -219,6 +233,7 @@ def convert_done(run, kind, name, data, *, pictures, formatted=None):
             assert reader_requests > 0
             extra = {"reader_requests": reader_requests, "equal_to_reader": reader_requests == counts["page"]}
         summary = {"page_requests": counts["page"], "text_requests": counts["text"], "seconds": round(elapsed, 1),
+                   **({"describe": describe["reason"]} if kind == "pptx" else {}),
                    **(extra if pictures else {})}
     else:
         assert elapsed < 120

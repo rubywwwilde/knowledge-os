@@ -39,7 +39,7 @@ _ROUTES = {
 FORMATS = {
     "image": None,
     "docx": None,
-    "pptx": "description_not_built",
+    "pptx": None,
     "xlsx": "description_not_built",
     "csv": "description_not_built",
 }

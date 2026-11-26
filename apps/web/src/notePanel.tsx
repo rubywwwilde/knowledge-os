@@ -1,13 +1,15 @@
 // The "Note" panel of a file's page, under "Content" (src/fileRows.tsx): the note of the version
 // the page shows, or that version's state when it has none. It reads only `noteOf`
-// (src/noteSource.ts), so its source can change without this file. The note is shown as text, as a
-// text file is in `TextShown`: no Markdown is rendered and no HTML is run.
+// (src/noteSource.ts), so its source can change without this file. The note is shown as text;
+// generated PPTX Contents citations can also focus specific source lines.
 import type { FileFacts } from "@knowledge-os/lake/queries"
 import * as Queries from "@knowledge-os/lake/queries"
-import { type JSX, Match, Show, Switch } from "solid-js"
+import { createMemo, createResource, type JSX, Match, Show, Switch } from "solid-js"
 import { live } from "./lake/live.ts"
+import { pptxContents } from "./noteContents.ts"
+import { NoteContents } from "./noteContentsView.tsx"
 import { ruleNameOf } from "./processing.ts"
-import { cutNote, noteOf, type NoteView } from "./noteSource.ts"
+import { cutNote, noteOf, noteShown, type NoteView } from "./noteSource.ts"
 
 const sentence = (view: Extract<NoteView, { processing: unknown }>): string =>
   view.processing === undefined ? "" : view.processing.title
@@ -58,11 +60,25 @@ function NoteOf(props: { readonly file: FileFacts; readonly contentId: string })
         </Match>
         <Match when={view().status === "shown" && (view() as Extract<NoteView, { status: "shown" }>)}>
           {(shown) => {
-            const cut = () => cutNote(shown().markdown)
+            const markdown = createMemo(() => shown().markdown)
+            const cut = () => cutNote(markdown())
+            const [verifiedContents] = createResource(markdown, async (source) => ({
+              source,
+              rows: await pptxContents(source, noteShown)
+            }))
+            const contents = createMemo(() => {
+              if (verifiedContents.state !== "ready") return undefined
+              const verified = verifiedContents()
+              return verified.source === markdown() && verified.rows.length ? verified.rows : undefined
+            })
             return (
               <>
                 <div class="kos-file-show">
-                  <pre class="kos-file-text" aria-label="Note" tabindex="0">{cut().text}</pre>
+                  <Show when={contents()} keyed fallback={
+                    <pre class="kos-file-text" aria-label="Note" tabindex="0">{cut().text}</pre>
+                  }>
+                    {(rows) => <NoteContents text={cut().text} rows={rows} />}
+                  </Show>
                 </div>
                 <Show when={remark(shown())}>{(line) => <p class="kos-file-note kos-file-more">{line()}</p>}</Show>
                 <Show when={cut().more}>{(line) => <p class="kos-file-note kos-file-more">{line()}</p>}</Show>

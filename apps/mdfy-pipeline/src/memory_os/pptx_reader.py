@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib
+import json
 import logging
 import os
 import re
@@ -15,6 +16,7 @@ from .language import language_hint
 from .model_roles import ModelError, ModelRoles
 from .notes import MAX_MARKDOWN_BYTES
 from .reader import MAX_SOURCE_BYTES, SourceError, _confirm_source, _identity, _regular_file
+from .section_windows import SectionMapError, SectionSource
 
 logger = logging.getLogger(__name__)
 FUNCTION = "read_host_pptx"
@@ -37,6 +39,14 @@ class PptxResult:
     model: str | None = None
 
 
+@dataclass(frozen=True)
+class PptxReverification(PptxResult):
+    """Additional source checks and compact-guide input for the service's describe unit."""
+
+    identity: tuple[int, int, int, int, int] | None = None
+    fragment_source: SectionSource | None = None
+
+
 def _load_visual():
     """Import the shared picture input only when a page role is configured."""
     return importlib.import_module("memory_os.visual_input")
@@ -54,6 +64,19 @@ def read_host_pptx(path, expected_sha256: str, *, roles: ModelRoles | None = Non
     `roles` defaults to `ModelRoles.from_env()`. `visual` lets a caller supply the picture-input
     module; it is imported lazily, and only when the page role is set, otherwise.
     """
+    return _read_host_pptx(path, expected_sha256, roles=roles, saved=saved, visual=visual)
+
+
+def reverify_pptx(path, digest: str, roles: ModelRoles, *, base: dict, provenance: dict,
+                 model: str | None) -> PptxReverification:
+    """Re-derive the service's stored conversion after the caller verifies its epoch binding."""
+    saved = {"sha256": digest, "markdown": base["markdown"], "model": model,
+             "provenance": {**provenance, "epoch": 0}}
+    return _read_host_pptx(path, digest, roles=roles, saved=saved, for_description=True)
+
+
+def _read_host_pptx(path, expected_sha256: str, *, roles: ModelRoles | None, saved: dict | None,
+                    visual=None, for_description=False):
     operation_id = uuid4().hex
     start = monotonic()
     sha256 = None
@@ -157,7 +180,14 @@ def read_host_pptx(path, expected_sha256: str, *, roles: ModelRoles | None = Non
                                      if decision == "unread"}}
             if saved is not None:
                 stage = "reverify"
-                match = _matches(saved, markdown, rendered, provenance, sha256, readings)
+                match = _matches(saved, markdown, rendered, provenance, sha256, readings,
+                                 for_description=for_description)
+                if match and for_description:
+                    allowed = roles.allowed_pages if roles.allowed_digest is not None else None
+                    try:
+                        fragment_source = _description_source(native, rendered, allowed)
+                    except SectionMapError:
+                        raise pptx.NoteInvalid() from None
                 reverified = True
                 event(9, "PPTX_REVERIFIED", outcome="match" if match else "mismatch", spans=len(rendered.spans))
                 if not match:
@@ -193,11 +223,15 @@ def read_host_pptx(path, expected_sha256: str, *, roles: ModelRoles | None = Non
             event(9, "PPTX_REVERIFIED", outcome="mismatch", spans=0)
         event(10, "FAILED", stage=stage, reason=reason, error_class=type(error).__name__, **extra)
         event(7, "FINISHED", outcome="failed", reason=reason, duration_ms=int((monotonic() - start) * 1000))
-        return PptxResult(operation_id, sha256, reader, None, reason)
+        result_type = PptxReverification if for_description else PptxResult
+        return result_type(operation_id, sha256, reader, None, reason)
 
     event(9, "FINISHED", outcome="success", duration_ms=int((monotonic() - start) * 1000))
     # A re-derivation makes no call: the model is the one the saved result names, already checked against its readings.
     model = saved.get("model") if saved is not None else (roles.page if readings else None)
+    if for_description:
+        return PptxReverification(operation_id, sha256, reader, markdown, None, rendered.summary, rendered.spans,
+                                  provenance, model, _identity(initial), fragment_source)
     return PptxResult(operation_id, sha256, reader, markdown, None, rendered.summary, rendered.spans,
                       provenance, model)
 
@@ -214,18 +248,67 @@ def _saved_readings(saved: dict) -> tuple[dict[int, str], dict[int, str]]:
         raise pptx.NoteInvalid() from None
     if not all(isinstance(text, str) for text in readings.values()):
         raise pptx.NoteInvalid()
+    if not all(isinstance(reason, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", reason)
+               for reason in unread.values()):
+        raise pptx.NoteInvalid()
     return readings, unread
 
 
-def _matches(saved: dict, markdown: str, rendered, provenance: dict, sha256: str, readings: dict) -> bool:
+def _matches(saved: dict, markdown: str, rendered, provenance: dict, sha256: str, readings: dict, *,
+             for_description: bool) -> bool:
     """Require the stored note, spans, summary and provenance to equal the re-derived ones."""
     stored = saved.get("provenance")
     named = saved.get("model")
     if not (named is None or isinstance(named, str)) or (named is not None) != bool(readings):
         return False
     return (saved.get("sha256") == sha256 and saved.get("markdown") == markdown
-            and saved.get("spans") == rendered.spans and saved.get("slides") == rendered.summary
-            and stored == provenance)
+            and (for_description or (saved.get("spans") == rendered.spans and saved.get("slides") == rendered.summary))
+            and json.dumps(stored, sort_keys=True) == json.dumps(provenance, sort_keys=True))
+
+
+def _description_source(native, rendered, allowed) -> SectionSource:
+    """Project verified native spans onto authorized slides for the compact guide."""
+    spans = []
+    headings = {}
+    raw = rendered.body.encode("utf-8")
+    previous_slide = character = 0
+
+    def append(start, end, eligible):
+        if spans and spans[-1]["eligible"] == eligible:
+            spans[-1]["end_byte"] = end
+        else:
+            spans.append({"start_byte": start, "end_byte": end, "eligible": eligible})
+
+    for span in rendered.spans:
+        start, end, slide = span["start_byte"], span["end_byte"], span["slide"]
+        eligible = span["eligible"] and (allowed is None or slide in allowed)
+        if slide != previous_slide:
+            # The conversion deliberately includes the generated slide number in its heading span.
+            # For description, the native title starts after the heading syntax, if a title exists.
+            authored = native.slides[slide - 1]
+            if eligible and authored.title:
+                prefix = f"## Slide {slide}" + (" (hidden)" if authored.hidden else "") + " · "
+                title_byte = start + len(prefix.encode("utf-8"))
+                headings[character] = (start, character + len(prefix))
+                append(start, title_byte, False)
+                append(title_byte, end, True)
+            else:
+                append(start, end, False)
+        elif eligible and start in rendered.generated_native_ranges:
+            bounds = rendered.generated_native_ranges[start]
+            if bounds is None:
+                append(start, end, False)
+            else:
+                native_start, native_end = bounds
+                append(start, native_start, False)
+                append(native_start, native_end, True)
+                if native_end < end:
+                    append(native_end, end, False)
+        else:
+            append(start, end, eligible)
+        character += len(raw[start:end].decode("utf-8"))
+        previous_slide = slide
+    return SectionSource(rendered.body, spans, paginated=False, heading_starts=headings)
 
 
 # -- pictures ------------------------------------------------------------------------------

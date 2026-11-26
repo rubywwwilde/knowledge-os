@@ -238,6 +238,15 @@ class Picture:
 class Generated(str):
     """A text item that code writes: a chart block or the speaker-notes label. The language hint never reads it."""
 
+    def __new__(cls, text, native_range=None):
+        value = str.__new__(cls, text)
+        value.native_range = native_range
+        return value
+
+
+class EmptyTable(str):
+    """The Markdown layout of an authored table with no cell text."""
+
 
 @dataclass
 class Slide:
@@ -284,6 +293,7 @@ class Rendered:
     decisions: dict[int, tuple[str, str | None]]
     reading_ranges: dict[int, tuple[int, int]]
     prefix: str
+    generated_native_ranges: dict[int, tuple[int, int] | None]
 
 
 # -- inspection ----------------------------------------------------------------------------
@@ -630,7 +640,8 @@ class _SlideWalker:
         lines = ["| " + " | ".join(rows[0]) + " |", "|" + " --- |" * width]
         lines.extend("| " + " | ".join(row) + " |" for row in rows[1:])
         self.counts["tables"] += 1
-        self.add("text", "\n".join(lines))
+        block = "\n".join(lines)
+        self.add("text", block if any(any(row) for row in rows) else EmptyTable(block))
 
     def chart(self, data):
         node = data.find(C + "chart")
@@ -654,7 +665,7 @@ class _SlideWalker:
             return
         shared.chart_number += 1
         self.counts["charts"] += 1
-        self.add("text", Generated(outcome.block(shared.chart_number)))
+        self.add("text", outcome.source_block(shared.chart_number))
 
     def smartart(self, data):
         ids = data.find(DGM + "relIds")
@@ -854,7 +865,8 @@ def _data(reference):
     return None
 
 
-def _series_name(series, number):
+def _series_name(series):
+    """The stored name, or None when the renderer supplies a series number."""
     reference = series.find(C + "tx")
     if reference is not None:
         cache = _data(reference)
@@ -868,7 +880,7 @@ def _series_name(series, number):
         node = reference.find(C + "v")
         if node is not None:
             return node.text or ""
-    return f"Series {number}"
+    return None
 
 
 @dataclass
@@ -878,9 +890,19 @@ class ChartRead:
     labels: list[str]
     titles: list[str]
     table: str
+    has_native_table: bool
 
     def block(self, number: int) -> str:
         return "\n".join([f"**Chart {number}** · {', '.join(self.labels)}", *self.titles]) + "\n\n" + self.table
+
+    def source_block(self, number: int) -> Generated:
+        """Render the usual chart but record where its native title or table content starts and ends."""
+        block = self.block(number)
+        if not self.titles and not self.has_native_table:
+            return Generated(block)
+        start = block.index("\n") + (1 if self.titles else 2)
+        end = len(block) if self.has_native_table else len(block) - len(self.table) - 2
+        return Generated(block, (start, end))
 
 
 def _category_labels(levels, count):
@@ -921,6 +943,7 @@ def read_chart_part(root, remaining: int) -> ChartRead | None:
         return None
     spent = 0
     rows = []
+    has_native_table = False
     if all(category):
         levels = None      # the levels of a multi-level category cache, as stored
         categories = []
@@ -951,7 +974,9 @@ def read_chart_part(root, remaining: int) -> ChartRead | None:
                     return None
             values = _values(count, items)
             if values:
-                rows.append((_series_name(item, ordinal), values, count))
+                name = _series_name(item)
+                has_native_table |= bool(single_line([name or ""])) or any(values.values())
+                rows.append((name if name is not None else f"Series {ordinal}", values, count))
         if not rows:
             return None
         width = max([cat_count] + [count for _, _, count in rows])
@@ -970,6 +995,7 @@ def read_chart_part(root, remaining: int) -> ChartRead | None:
                 headers[index] = " / ".join(labels[index] for labels in filled if labels[index])
         else:
             headers = _values(cat_count, categories)
+        has_native_table |= any(headers.values())
         header = [escape_cell(headers.get(i, "") if have_categories else str(i + 1)) for i in range(width)]
         table = ["| " + " | ".join(["Series", *header]) + " |", "|" + " --- |" * (width + 1)]
         for name, values, _ in rows:
@@ -986,7 +1012,9 @@ def read_chart_part(root, remaining: int) -> ChartRead | None:
             if xs or ys:
                 pairs = [f"({xs.get(i, '')}, {ys.get(i, '')})" for i in range(max(x_count, y_count))
                          if xs.get(i) or ys.get(i)]
-                rows.append((_series_name(item, ordinal), "; ".join(pairs)))
+                name = _series_name(item)
+                has_native_table |= bool(single_line([name or ""]) or pairs)
+                rows.append((name if name is not None else f"Series {ordinal}", "; ".join(pairs)))
         if not rows:
             return None
         table = ["| Series | Points (x, y) |", "| --- | --- |"]
@@ -1004,7 +1032,7 @@ def read_chart_part(root, remaining: int) -> ChartRead | None:
     for axis in plot:
         if axis.tag in AXES:
             titles.extend(rich_lines(axis.find(C + "title")))
-    return ChartRead(labels, titles, "\n".join(table))
+    return ChartRead(labels, titles, "\n".join(table), has_native_table)
 
 
 def smartart_lines(root, spend=None) -> list[str]:
@@ -1264,12 +1292,19 @@ def render(native: Native, readings: dict[int, str], unread: dict[int, str]) -> 
                 _place_picture(payload, decisions[payload.number], placed, first, prefix, put)
     put("\n", False, len(native.slides))
 
-    body_parts, spans, ranges = [], [], {}
+    body_parts, spans, ranges, generated_native_ranges = [], [], {}, {}
     offset = 0
     for text, eligible, slide, reading in pieces:
         if not text:
             continue
         end = offset + len(text.encode("utf-8"))
+        if isinstance(text, Generated):
+            native_range = text.native_range
+            generated_native_ranges[offset] = None if native_range is None else (
+                offset + len(text[:native_range[0]].encode("utf-8")),
+                offset + len(text[:native_range[1]].encode("utf-8")))
+        elif isinstance(text, EmptyTable):
+            generated_native_ranges[offset] = None
         if reading is not None:
             ranges[reading] = (offset, end)
         if spans and spans[-1]["slide"] == slide and spans[-1]["eligible"] == eligible:
@@ -1287,7 +1322,7 @@ def render(native: Native, readings: dict[int, str], unread: dict[int, str]) -> 
         if decision in names:
             summary[names[decision]] += 1
     summary["linked"] += sum(1 for p in native.pictures if p.linked)
-    return Rendered("".join(body_parts), spans, summary, decisions, ranges, prefix)
+    return Rendered("".join(body_parts), spans, summary, decisions, ranges, prefix, generated_native_ranges)
 
 
 def _place_picture(picture, decision, placed, first, prefix, put):

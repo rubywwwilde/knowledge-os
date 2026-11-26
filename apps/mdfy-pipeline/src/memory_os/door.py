@@ -1065,8 +1065,16 @@ class Door:
                 if result.outcome == "done" and monotonic() >= started + door_steps.DESCRIBE_SECONDS:
                     trace(10, "PUBLICATION_REFUSED", reason="model_budget")
                     result = door_steps.StepResult(
-                        "failed", "model_budget", model=None if item["kind"] in ("text", "docx", "image", "media") else result.model,
+                        "failed", "model_budget", model=None if item["kind"] in ("text", "docx", "image", "media", "pptx") else result.model,
                     )
+                if item["kind"] == "pptx" and result.outcome == "done":
+                    try:
+                        if result.source_identity is None:
+                            raise SourceError("source_changed")
+                        check_source_identity(item["source"], result.source_identity)
+                    except SourceError as error:
+                        trace(10, "PUBLICATION_REFUSED", reason=str(error), error_class=type(error).__name__)
+                        result = door_steps.StepResult("failed", str(error))
                 model = result.model
                 if media and result.outcome != "done" and self.store.describe_only(item):
                     # The note kept as current keeps its model (none for a base note).

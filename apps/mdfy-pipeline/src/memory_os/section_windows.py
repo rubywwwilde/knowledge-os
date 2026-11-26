@@ -156,13 +156,16 @@ def split_window(window: Window, after: int) -> tuple[Window, Window]:
 
 
 class SectionSource:
-    def __init__(self, body: str, spans: list[dict], *, paginated: bool = True):
+    def __init__(self, body: str, spans: list[dict], *, paginated: bool = True,
+                 heading_starts: dict[int, tuple[int, int]] | None = None):
         self.body = body
         self.raw = body.encode("utf-8")
         self.spans = spans
         self.paginated = paginated
         self.slices = []
         self._block_bytes = {}
+        # Physical heading character -> (physical byte, first native character), for an authenticated prefix.
+        self._heading_starts = heading_starts or {}
         # Set by `windows()` for native text: long paragraphs, their line candidates, and the block layout
         # that names the cause when a window has no cut.
         self.paragraph_lines = []
@@ -265,6 +268,12 @@ class SectionSource:
         return None
 
     def _block_start(self, physical: int) -> int | None:
+        if heading := self._heading_starts.get(physical):
+            start, native = heading
+            position = self._stream_position(native)
+            if position is not None:
+                self._block_bytes[position] = start
+            return position
         position = self._stream_position(physical)
         if position is None:
             index = bisect_right(self.body_starts, physical)

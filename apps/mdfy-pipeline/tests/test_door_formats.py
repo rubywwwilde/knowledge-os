@@ -53,7 +53,8 @@ def test_the_registry_names_the_five_kinds_with_the_reason_of_their_description(
     assert set(routes.FORMATS) == {"image", "docx", "pptx", "xlsx", "csv"}
     assert routes.FORMATS["image"] is None
     assert routes.FORMATS["docx"] is None
-    assert {routes.FORMATS[kind] for kind in ("pptx", "xlsx", "csv")} == {"description_not_built"}
+    assert routes.FORMATS["pptx"] is None
+    assert {routes.FORMATS[kind] for kind in ("xlsx", "csv")} == {"description_not_built"}
     assert routes.HINTS == {"text", "media", *routes.FORMATS}
     assert routes.PROMOTABLE == {"text", "pdf", "media", *routes.FORMATS}
 

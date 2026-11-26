@@ -296,7 +296,7 @@ class SectionModels:
 
     def _ask_once(self, system, user, schema, **coverage):
         role = (self.roles.authorized_text_role(self.digest, kind=self.kind)
-                if self.kind in {"text", "docx", "image"} else self.roles.authorized_text_role(self.digest))
+                if self.kind in {"text", "docx", "image", "pptx"} else self.roles.authorized_text_role(self.digest))
         if self.calls >= TEXT_CALLS:
             raise ModelError("model_budget")
         self.check_deadline()
@@ -326,6 +326,9 @@ class SectionModels:
             if reason == "model_timeout" and remaining <= limit:
                 raise ModelError("model_budget") from None
             raise
+        finally:
+            if self.kind == "pptx" and self.check_source is not None:
+                self.check_source()
         self.check_deadline()
         self.trace(8, "SECTION_MODEL_RETURNED", **trace)
         return result

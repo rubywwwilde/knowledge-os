@@ -63,3 +63,7 @@ Every live acceptance of the pipeline and of the app's processing screen placed 
 ## 2026-11-24 · A refusal recorded as a boundary can be the defect the person meets first
 
 A text file that was not valid UTF-8 had been refused before any model request since the text route was accepted; an earlier private file of that kind was transcoded by hand, and the refusal was written down as a boundary of the reader. On the stand the owner put in a 47,535-byte text with a single byte outside UTF-8 (a copyright sign in an older encoding) and lost the whole text to it. He decided it is to be read, not refused ([Q-047](../OWNER.md)). When a limit is found on real material, ask how often a person will meet it and what it costs them; record a frequent, costly one as a defect with a task, not as a boundary in the state.
+
+## 2026-11-26 · Check where a citation actually lands in the viewport
+
+The PPTX guide put two distinct pieces of evidence in one physical fragment. In a wrapped source line, focusing the correct line could also leave the cited words offscreen. Check each citation's UTF-8 range and measure whether its first character becomes visible after pointer and keyboard activation. [T-035](../tasks/done/T-035-enrich-pptx-through-the-app.md)
