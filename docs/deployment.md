@@ -126,6 +126,12 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist
 
 The server creates `DATA_DIR` on first start. It refuses to start when `WEB_DIR` holds no `index.html`, and the log says why.
 
+### Local HTML and EPUB conversion
+
+Install Pandoc to process `.html`, `.htm` and `.epub` from uploads or watched folders. Add `MEMORY_OS_LOCAL_DOCUMENT_PANDOC` to the LaunchAgent's `EnvironmentVariables` with the absolute path to the executable. The bundled pipeline uses this setting alongside its [usual runtime and model settings](development.md#the-pipeline).
+
+The Docling trial for PDF and DOCX is off by default. Leave `MEMORY_OS_DOCLING_PYTHON` and `MEMORY_OS_DOCLING_ALLOWED_SHA256` unset in a normal installation.
+
 ### The watched folders
 
 Add a folder in the web app: open `#folder` in the sidebar, press "Add folder" and pick the folder. The server starts watching it at once and watches it again after every start. The web app can't stop a watch yet. To put the bytes elsewhere than `DATA_DIR`, add `BLOB_DIR` to `EnvironmentVariables` in the plist before the first folder, then load the agent again.
