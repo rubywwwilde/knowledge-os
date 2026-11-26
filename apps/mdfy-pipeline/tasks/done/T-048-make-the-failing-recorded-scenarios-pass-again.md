@@ -1,7 +1,7 @@
 ---
 id: T-048
 title: Make the failing recorded scenarios pass again
-status: backlog
+status: done
 roadmap: R-05
 created: 2026-11-24
 updated: 2026-11-26
@@ -9,18 +9,20 @@ updated: 2026-11-26
 
 ## Goal
 
-Five recorded scenarios of this module fail on the published base, independently of the format converters' work: a recovery of watched text versions, two cases of the standalone HTTP service, an interrupted long recording and a failure case of the text acceptance. Each is diagnosed to its root cause and fixed in the product or, where the product is right and the scenario is stale, in the scenario, with the reason recorded.
+Five recorded scenarios of this module failed when replayed on the published baseline `1659baf`, independently of the format converters' work: a recovery of watched text versions, two cases of the standalone HTTP service, an interrupted long recording and a failure case of the text acceptance. Each is diagnosed to its root cause and fixed in the product or, where the product is right and the scenario is stale, in the scenario, with the reason recorded.
 
 ## Acceptance criteria
 
-- [ ] `scenarios/check_text_host_versions.py --only recovery` passes (it times out at "watched version outcome").
-- [ ] `scenarios/check_http_service.py` case `one` passes (its SQL-write audit lists `unexpected` twice).
-- [ ] `scenarios/check_http_service.py` case `three` passes (the restart `again` assertion, about line 501).
-- [ ] `scenarios/check_watched_speech.py <recording> interrupt --after-core 72` passes (it times out at "owned child ready").
-- [ ] `scenarios/check_text_acceptance.py --only failure` passes (index 5: description `model_unreachable`).
-- [ ] For each: the cause is written in the Work log, and a change of a scenario says why the product is right.
+- [x] `scenarios/check_text_host_versions.py --only recovery` passes.
+- [x] `scenarios/check_http_service.py` case `one` passes.
+- [x] `scenarios/check_http_service.py` case `three` passes.
+- [x] `scenarios/check_watched_speech.py <recording> interrupt --after-core 72` passes.
+- [x] `scenarios/check_text_acceptance.py --only failure` passes.
+- [x] For each: the cause is written in the Work log, and a change of a scenario says why the product is right.
 
 ## Evidence
+
+All five corrected commands returned success. The [reliability replay](#2026-11-26--reliability-replay) records each cause, the expected behavior from the relevant specification, and the independent checks of caller output, traces and stored state. The published change contains the four corrected drivers.
 
 ## Work log
 
@@ -84,3 +86,5 @@ the working patch and this journal for integration review.
 read-only `status` variable, so the wrapper could not append a separate exit line.
 `git diff --check` passed. `python3 methodology/gm.py check .` reported zero errors and
 two existing notes.
+
+- 2026-11-26 · Publication and reconciliation. The four corrected scenario drivers were published in `origin/main` as [`0a9bb65`](https://github.com/rubywwwilde/knowledge-os/commit/0a9bb655a7289630eff3916fbb2fcb357eefc38d). The archived independent acceptance and recorded causes support all six criteria. The corrected replays used `1659baf` with the driver patch applied. The later published revision [`0c56327`](https://github.com/rubywwwilde/knowledge-os/commit/0c56327cebe12b643b3cfb45d17c9ea62aecaa98) includes that commit and passed [GitHub Actions CI](https://github.com/rubywwwilde/knowledge-os/actions/runs/45857627435) on its first attempt.

@@ -74,3 +74,4 @@ application steps, correlated identifiers, evidence bytes and checked runtime fi
   original body recovered byte for byte. The measurement and instruction citations
   focused the corresponding source lines. The [final live record](../../scenarios/T-035-enrich-pptx-through-the-app.md#final-real-model-recheck-after-pre-commit-review)
   carries the runtime fingerprint and correlated evidence.
+- 2026-11-26 · Publication. PowerPoint enrichment was published in `origin/main` as [`bedca9d`](https://github.com/rubywwwilde/knowledge-os/commit/bedca9dc4200605ad5b88a04227ee3523f03b903). The combined revision [`0c56327`](https://github.com/rubywwwilde/knowledge-os/commit/0c56327cebe12b643b3cfb45d17c9ea62aecaa98) passed [GitHub Actions CI](https://github.com/rubywwwilde/knowledge-os/actions/runs/45857627435) on its first attempt.
