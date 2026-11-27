@@ -1,12 +1,21 @@
 // The sync server on a real port, with devices that run packages/lake and
 // connect through LiveStore's own WebSocket client, as the browser does.
-import { NodeCrypto, NodeHttpServer } from "@effect/platform-node"
+import { NodeCrypto, NodeFileSystem, NodeHttpServer, NodePath } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import * as LakeStore from "@knowledge-os/lake/LakeStore"
-import { allRows, lakeOn, type Provided } from "@knowledge-os/lake/testing"
+import {
+  allRows,
+  has,
+  lakeOn,
+  type Provided,
+  sayingOfBackendHead,
+  settled,
+  stopPullHalfway,
+  timesCreated
+} from "@knowledge-os/lake/testing"
 import { makeAdapter } from "@livestore/adapter-node"
 import { makeWsSync } from "@livestore/sync-cf/client"
-import { Context, Duration, Effect, Layer, Schedule } from "effect"
+import { Context, Duration, Effect, FileSystem, Layer, Schedule } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import { createServer as createHttpServer } from "node:http"
 import { createConnection, createServer as createTcpServer, type Socket } from "node:net"
@@ -68,9 +77,11 @@ const network = Effect.fnUntraced(function*(serverPort: number) {
   }
 })
 
-const device = Effect.fnUntraced(function*(clientId: string, port: number) {
+// A device on the server at `port`. Its Lake is in memory, or in `dir` when given, where a device
+// started later with the same client ID finds it.
+const device = Effect.fnUntraced(function*(clientId: string, port: number, dir?: string) {
   const adapter = makeAdapter({
-    storage: { type: "in-memory" },
+    storage: dir === undefined ? { type: "in-memory" } : { type: "fs", baseDirectory: dir },
     clientId,
     sync: { backend: makeWsSync({ url: `ws://127.0.0.1:${port}/sync` }), onBackendIdMismatch: "shutdown" }
   })
@@ -126,4 +137,51 @@ describe("Sync server", () => {
       yield* eventually(Effect.map(renames, (clients) => JSON.stringify(clients) === JSON.stringify(["phone", "laptop"])))
       assert.deepStrictEqual(yield* renames, ["phone", "laptop"])
     }).pipe(Effect.scoped), 60_000)
+
+  // A pull stopped after saving the backend head and before its events, as when a page is
+  // reloaded then (patches/@livestore__common@0.5.0.patch). The laptop's last events are its own,
+  // and the server has them, but LiveStore 0.5 kept no sync metadata on them, having rebased the
+  // first of them on the laptop's first pull. So the laptop sends them again, the server refuses
+  // them, and they come back from the pull as equal: each is in the history once. packages/lake's Restart.test.ts
+  // covers the other cases on LiveStore's mock backend.
+  it.live("a device whose pull was stopped halfway starts, and its own events end in the history once", () =>
+    Effect.gen(function*() {
+      const { history, port } = yield* server
+      // How many times the server's history creates an object named `name`.
+      const timesInHistory = (name: string) =>
+        history.read(LakeStore.firstSpaceId, 0, 100_000).pipe(
+          Effect.map(({ events }) =>
+            events.filter(({ event }) =>
+              event.name === "v1.ObjectCreated" && (event.args as { readonly name?: unknown }).name === name
+            ).length
+          )
+        )
+      const fs = yield* FileSystem.FileSystem
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "knowledge-os-restart-" })
+      const phone = yield* device("phone", port)
+      const dune = yield* phone(Objects.create({ name: "Dune" }))
+      const lastFromPhone = (yield* settled(phone)).upstreamHead.global
+      yield* Effect.scoped(Effect.gen(function*() {
+        const laptop = yield* device("laptop", port, dir)
+        yield* eventually(has(laptop, dune.id))
+        yield* laptop(Objects.create({ name: "Notes on Dune" }))
+        yield* settled(laptop)
+      }))
+
+      const messiah = yield* phone(Objects.create({ name: "Dune Messiah" }))
+      yield* stopPullHalfway(dir, (yield* settled(phone)).upstreamHead.global)
+
+      const { said } = yield* sayingOfBackendHead(Effect.scoped(Effect.gen(function*() {
+        const laptop = yield* device("laptop", port, dir)
+        yield* eventually(has(laptop, messiah.id))
+        yield* settled(laptop)
+      })))
+      assert.strictEqual(said.length, 1)
+      assert.include(said[0], `moved it back to ${lastFromPhone}, the last event known to be on the backend`)
+      assert.include(said[0], "rebuilding the state")
+      assert.strictEqual(yield* timesInHistory("Notes on Dune"), 1)
+      assert.strictEqual(yield* timesInHistory("Dune Messiah"), 1)
+      // And the laptop, which pulled the whole history again, has each once too.
+      assert.strictEqual(yield* timesCreated(dir, "Notes on Dune"), 1)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer))), 60_000)
 })

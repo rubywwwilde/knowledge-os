@@ -228,7 +228,7 @@ The data stays as it is. A newer version may have written events that the older 
 
 ## A new device
 
-The first time a device opens the app, it downloads the whole history. Let it finish before reloading. A reload in the middle can leave that device's copy empty for good (MAR-137).
+The first time a device opens the app, it downloads the whole history, which can take minutes for a large Lake. A reload in the middle stops the download, and the device picks it up again on its next open. Changes made on that device before the download finished can be lost by such a reload, though (`docs/architecture.md`, "Starting after a pull stopped halfway"), so let it finish before making changes there.
 
 Agents connect to `/mcp` on the same address, for example Claude Code:
 

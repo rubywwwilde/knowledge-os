@@ -1,0 +1,89 @@
+diff --git a/dist/leader-thread/make-leader-thread-layer.js b/dist/leader-thread/make-leader-thread-layer.js
+index 3daf9ec656481470e45dcbda60404d0f5ae3a116..6f87c7118da3e259e79b8e945169b6ea696be54e 100644
+--- a/dist/leader-thread/make-leader-thread-layer.js
++++ b/dist/leader-thread/make-leader-thread-layer.js
+@@ -19,6 +19,9 @@ export const makeLeaderThreadLayer = ({ schema, storeId, clientId, syncPayloadSc
+         yield* Queue.offer(bootStatusQueue, bootWarning);
+     }
+     const dbEventlogMissing = !hasEventlogTables(dbEventlog);
++    // Knowledge OS patch (patches/@livestore__common@0.5.0.patch, see `repairBackendHead`).
++    if (dbEventlogMissing === false)
++        repairBackendHead({ dbEventlog, dbState, clientId });
+     const stateNeedsRebuild = !hasCompletedState(dbState);
+     if (stateNeedsRebuild === true) {
+         // Import also clears hook-created objects while preserving the open connection.
+@@ -133,6 +136,43 @@ const hasEventlogTables = (db) => {
+     const tableNames = new Set(db.select(sql `select name from sqlite_master`).map((_) => _.name));
+     return ReadonlyArray.every(SystemTables.eventlogSystemTables, (_) => tableNames.has(_.sqliteDef.name));
+ };
++// Knowledge OS patch (patches/@livestore__common@0.5.0.patch). A pull saves the backend head before
++// the events it brought, in a separate write, so a stop between the two leaves the head ahead of the
++// eventlog, and `getInitialSyncState` refused to start the store again, on every start
++// (livestorejs/livestore#1532). This moves the head back to the last event known to be on the
++// backend, which the backend has with everything before it: one another client made, since this
++// eventlog has those only from a pull, or one with sync metadata, which only the backend gives.
++// LiveStore 0.5 doesn't record metadata on this client's events every time a pull confirms them
++// (a device that rebased its own on its first pull has none on any, Knowledge OS's
++// apps/server/src/SyncServer.test.ts), so the first rule does most of it. The store then pulls from there,
++// and this client's events after it are pending again: those the backend already has come back
++// from the pull equal and are confirmed, and the rest are rebased and sent.
++//
++// The state is rebuilt from the eventlog, which also makes the events' changesets again, when any
++// event other than a client-only one is pending: a rebase rolls them back by their changesets, and the stopped pull may have
++// been in the middle of that rollback, with the state rolled back but not the eventlog, or the
++// changesets gone. And when the state is ahead of the eventlog: a pull commits the state before the
++// eventlog, and a stop between the two would have the pull apply its events to the state again.
++// The state is marked incomplete before the head moves, so a stop between the two still leaves the
++// rebuild to the next start. Unsent events the stopped rollback had already deleted from the
++// eventlog are lost before this runs; nothing here can bring them back.
++const repairBackendHead = ({ dbEventlog, dbState, clientId }) => {
++    const backendHead = Eventlog.getBackendHeadFromDb(dbEventlog);
++    const localHead = Eventlog.getClientHeadFromDb(dbEventlog);
++    if (backendHead <= localHead.global)
++        return;
++    const confirmed = dbEventlog.select(`SELECT max(seqNumGlobal) AS head FROM ${SystemTables.EVENTLOG_META_TABLE} WHERE seqNumClient = 0 AND (clientId != ? OR json_extract(syncMetadataJson, '$._tag') = 'Some')`, [clientId])[0]?.head ?? EventSequenceNumber.Client.ROOT.global;
++    const pending = dbEventlog.select(`SELECT count(*) AS count FROM ${SystemTables.EVENTLOG_META_TABLE} WHERE seqNumClient = 0 AND seqNumGlobal > ?`, [confirmed])[0]?.count ?? 0;
++    const stateComplete = hasCompletedState(dbState);
++    const stateHead = stateComplete === true
++        ? dbState.select(`SELECT seqNumGlobal FROM ${SystemTables.STATE_HEAD_META_TABLE}`)[0]?.seqNumGlobal ?? EventSequenceNumber.Client.ROOT.global
++        : EventSequenceNumber.Client.ROOT.global;
++    const rebuild = pending > 0 || stateHead > localHead.global;
++    if (rebuild === true && stateComplete === true)
++        dbState.execute(`DELETE FROM ${SystemTables.REBUILD_META_TABLE}`);
++    Eventlog.updateBackendHead(dbEventlog, { global: confirmed });
++    console.warn(`[@livestore/common] The backend head (${backendHead}) was ahead of the eventlog (${localHead.global}); moved it back to ${confirmed}, the last event known to be on the backend, with ${pending} pending after it${rebuild === true ? `; rebuilding the state (at ${stateHead}) from the eventlog` : ''}.`);
++};
+ const getInitialSyncState = ({ dbEventlog, dbState, dbEventlogMissing, }) => {
+     const initialBackendHead = dbEventlogMissing === true ? EventSequenceNumber.Client.ROOT.global : Eventlog.getBackendHeadFromDb(dbEventlog);
+     const initialLocalHead = dbEventlogMissing === true ? EventSequenceNumber.Client.ROOT : Eventlog.getClientHeadFromDb(dbEventlog);
+diff --git a/dist/sync/syncstate.js b/dist/sync/syncstate.js
+index 9eecb32e87cb7ede4f93e2026f6034d53f2bd5ab..825af5dfb59435a2a3b9053801ad1db24f84b68b 100644
+--- a/dist/sync/syncstate.js
++++ b/dist/sync/syncstate.js
+@@ -334,17 +334,24 @@ export const merge = Effect.fnUntraced(function* ({ syncState, payload, isClient
+  */
+ export const findDivergencePoint = ({ existingEvents, incomingEvents, isEqualEvent, isClientOnlyEvent, ignoreClientOnlyEvents, }) => {
+     if (ignoreClientOnlyEvents === true) {
++        // Knowledge OS patch (patches/@livestore__common@0.5.0.patch): both sides are compared
++        // without their client-only events, and the index found among the existing events without
++        // them is looked up among those same events. LiveStore 0.5 left the incoming side as it was
++        // and looked the index up among all existing events, so each client-only event before the
++        // point moved it one event earlier. Pending events the backend already has, as
++        // `repairBackendHead` in leader-thread/make-leader-thread-layer.js makes pending again,
++        // were then written or sent a second time.
+         const filteredExistingEvents = existingEvents.filter((event) => !isClientOnlyEvent(event));
+         const divergencePointWithoutClientOnlyEvents = findDivergencePoint({
+             existingEvents: filteredExistingEvents,
+-            incomingEvents,
++            incomingEvents: incomingEvents.filter((event) => !isClientOnlyEvent(event)),
+             isEqualEvent,
+             isClientOnlyEvent,
+             ignoreClientOnlyEvents: false,
+         });
+         if (divergencePointWithoutClientOnlyEvents === -1)
+             return -1;
+-        const divergencePointEventSequenceNumber = existingEvents[divergencePointWithoutClientOnlyEvents].seqNum;
++        const divergencePointEventSequenceNumber = filteredExistingEvents[divergencePointWithoutClientOnlyEvents].seqNum;
+         // Now find the divergence point in the original array
+         return existingEvents.findIndex((event) => EventSequenceNumber.Client.isEqual(event.seqNum, divergencePointEventSequenceNumber));
+     }

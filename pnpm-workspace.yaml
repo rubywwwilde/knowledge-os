@@ -49,3 +49,14 @@ minimumReleaseAgeExclude:
   - '@effect/tsgo-win32-arm64@0.52.0'
   - '@effect/tsgo-win32-x64@0.52.0'
   - '@effect/tsgo@0.52.0'
+
+# Changes to dependencies until their own releases have them. Each patch changes the built files
+# the package runs (`dist/`), not its sources, and says why in a comment beside what it changes;
+# check that it still applies, and whether it is still needed, when the dependency is upgraded.
+# - @livestore/common: a browser whose saved backend head got ahead of its eventlog, because a pull
+#   was stopped between saving the two, starts again instead of failing on every start
+#   (livestorejs/livestore#1532); and a pull's pending events are lined up with the pulled ones
+#   correctly when client-only events are among them (docs/architecture.md, "Starting after a pull
+#   stopped halfway").
+patchedDependencies:
+  '@livestore/common@0.5.0': patches/@livestore__common@0.5.0.patch

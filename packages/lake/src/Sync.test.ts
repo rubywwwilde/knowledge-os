@@ -4,50 +4,12 @@
 // runs outside production, so LiveStore also checks that every materializer
 // returns the same statements the second time (docs/events.md, "The clock").
 import { assert, describe, it } from "@effect/vitest"
-import { makeAdapter } from "@livestore/adapter-node"
-import { IsOfflineError, type SyncBackend } from "@livestore/common"
-import { makeMockSyncBackend, type MockSyncBackend } from "@livestore/common/sync"
-import { Duration, Effect, Layer, Schedule, Stream, SubscriptionRef } from "effect"
+import { makeMockSyncBackend } from "@livestore/common/sync"
+import { Duration, Effect } from "effect"
 import { fromKey, isLater } from "./Hlc.ts"
-import { allRows, lakeOn, type Provided, reading } from "./testing.ts"
+import { allRows, eventually, reading, syncedDevice as device } from "./testing.ts"
 import { Objects } from "./operations/index.ts"
 import { Reads } from "./queries/index.ts"
-
-// A device on `backend` that can go offline by itself. While it is offline,
-// its pushes fail as a real connection's would, and the events it would pull
-// wait until it is back.
-const device = Effect.fnUntraced(function*(backend: MockSyncBackend, clientId: string) {
-  const online = yield* SubscriptionRef.make(true)
-  const untilOnline = SubscriptionRef.changes(online).pipe(Stream.filter((up) => up), Stream.runHead)
-  const connection = (sync: SyncBackend.SyncBackend): SyncBackend.SyncBackend => ({
-    ...sync,
-    isConnected: online,
-    connect: Effect.void,
-    push: (batch) =>
-      Effect.flatMap(
-        SubscriptionRef.get(online),
-        (up) => up ? sync.push(batch) : Effect.fail(new IsOfflineError({ cause: "offline" }))
-      ),
-    pull: (cursor, options) => sync.pull(cursor, options).pipe(Stream.tap(() => untilOnline))
-  })
-  const adapter = makeAdapter({
-    storage: { type: "in-memory" },
-    clientId,
-    sync: { backend: () => Effect.map(backend.makeSyncBackend, connection), onSyncError: "shutdown" }
-  })
-  const context = yield* Layer.build(lakeOn(adapter))
-  return {
-    run: <A, E>(effect: Effect.Effect<A, E, Provided>) => Effect.provideContext(effect, context),
-    online: (up: boolean) => SubscriptionRef.set(online, up)
-  }
-})
-
-// Waits until `check` holds, for at most ten seconds.
-const eventually = <E, R>(check: Effect.Effect<boolean, E, R>) =>
-  check.pipe(
-    Effect.repeat({ until: (holds) => holds, schedule: Schedule.spaced(Duration.millis(10)) }),
-    Effect.timeout(Duration.seconds(10))
-  )
 
 describe("Sync", () => {
   // The laptop renames Dune offline, then the phone renames it. The laptop's

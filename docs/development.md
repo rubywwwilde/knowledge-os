@@ -175,7 +175,7 @@ This is `pnpm dev` on the copy, except that the server doesn't restart when a fi
 
 **In a real browser.** Drive the installed Chrome with the web app's Playwright, loaded from `apps/web` (`createRequire("<repository>/apps/web/package.json")("@playwright/test")`, `channel: "chrome"`), with a persistent profile in a temporary directory.
 
-- A new address is a new origin, so the browser first pulls the whole history from the server. For a Lake of tens of thousands of files that takes many minutes. Stay on one page until what it counts stops changing: a reload during the first pull can stop it (MAR-137). Keep the profile and the port for the next check, and the browser has the history already.
+- A new address is a new origin, so the browser first pulls the whole history from the server. For a Lake of tens of thousands of files that takes many minutes. Stay on one page until what it counts stops changing: a reload during the first pull starts it over from what the browser has saved ([architecture.md](architecture.md), "Starting after a pull stopped halfway"). Keep the profile and the port for the next check, and the browser has the history already.
 - Listen to `pageerror` and console errors from the first load.
 - Measure what the change is about: the time until the rows show, the main thread's long tasks (a `PerformanceObserver` for `longtask`), whether a scroll or a key answers. Say which browser, machine and data each number is from.
 - Take a screenshot of each page checked, and look at it.
