@@ -67,3 +67,13 @@ A text file that was not valid UTF-8 had been refused before any model request s
 ## 2026-11-26 · Check where a citation actually lands in the viewport
 
 The PPTX guide put two distinct pieces of evidence in one physical fragment. In a wrapped source line, focusing the correct line could also leave the cited words offscreen. Check each citation's UTF-8 range and measure whether its first character becomes visible after pointer and keyboard activation. [T-035](../tasks/done/T-035-enrich-pptx-through-the-app.md)
+
+## 2026-11-27 · Count what a header revision restores and what it loses
+
+A paired Luna review restored the green mark required to open the east desk
+and the shift limit of 28 issued sets, excluding printing rejects, in the
+catalog summary. The revised Contents lost
+the explicit status of a comparison as a proposal. Both versions preserved
+the source bytes. Freeze one draft for both review variants. Score each
+section independently, and account for lost full answers as well as restored
+ones. [Summary review](../tasks/backlog/T-064-preserve-decisive-rules-in-note-summaries.md)

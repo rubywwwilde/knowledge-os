@@ -1,5 +1,5 @@
 ---
-updated: 2026-11-26
+updated: 2026-11-27
 audited: 2026-11-24
 ---
 
@@ -77,4 +77,4 @@ The [measurement task](../tasks/active/T-020-measure-enrichment-across-kinds-of-
 
 ## Next step
 
-Continue the remaining [speech-guide checks](../tasks/active/T-012-improve-timed-note-reading.md) under the roadmap’s current R-04 and the scripted voice and disputed seam checks in [T-011](../tasks/active/T-011-watched-speech-to-timed-markdown.md). The format work in R-06 retains the full [spreadsheet qualification](../tasks/active/T-025-convert-spreadsheets.md) and the common converter contract.
+The 27 November checkpoint keeps direct Luna as the research comparator after the [distillation study](../tasks/done/T-065-compare-distilled-and-direct-note-headers.md). On four paired drafts, the unpublished review candidate improved full summary answers from 1/12 to 7/12, kept Brief at 12/12 and tied Contents at 10/12 while losing one previously full answer there. [Header polish](../tasks/backlog/T-064-preserve-decisive-rules-in-note-summaries.md) and [long Markdown and PDF Enrich verification](../tasks/backlog/T-066-verify-enrich-on-long-markdown-and-pdf.md) are deferred. Continue the remaining [speech-guide checks](../tasks/active/T-012-improve-timed-note-reading.md) and the [scripted voice and disputed seam checks](../tasks/active/T-011-watched-speech-to-timed-markdown.md) under R-04. Format work in R-06 includes the full [spreadsheet qualification](../tasks/active/T-025-convert-spreadsheets.md) and the common converter contract.
