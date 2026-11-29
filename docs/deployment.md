@@ -75,6 +75,22 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
+### The pipeline's tools
+
+The server converts files to Markdown with the Python pipeline in `apps/mdfy-pipeline`, which it starts through `uv` ([development.md](development.md), "The pipeline"). Install `uv` ([docs.astral.sh/uv](https://docs.astral.sh/uv/)); nothing converts without it. For audio and video also install `ffmpeg`, which brings `ffprobe`, for example with Homebrew. Then, in a new terminal, so that a newly installed `uv` is found, print the folder each one is in, for the plist's `PATH` below. A `.` instead of a folder means the program isn't installed; leave that one out of `PATH`:
+
+```sh
+dirname "$(command -v uv)"
+dirname "$(command -v ffmpeg)"   # only with audio and video
+```
+
+Install the pipeline's environment once by hand, while the Mac is online. It downloads Python 3.14 when the Mac has none, and the pipeline's packages, which takes minutes. Without this step the server's first start does the same download, logs only `ENVIRONMENT_SYNC_STARTED` while it waits, and, if that takes more than 10 minutes, gives up and starts over:
+
+```sh
+cd ~/Applications/knowledge-os/apps/mdfy-pipeline
+uv sync --locked
+```
+
 ### The LaunchAgent
 
 A LaunchAgent starts the server when the user's session starts (`RunAtLoad`) and starts it again whenever it stops (`KeepAlive`). Save this as `~/Library/LaunchAgents/<label>.plist`, with your own label, user name and host name:
@@ -103,6 +119,8 @@ A LaunchAgent starts the server when the user's session starts (`RunAtLoad`) and
     <string>/Users/USER/Applications/knowledge-os/apps/web/dist</string>
     <key>ALLOWED_HOST</key>
     <string>knowledge.example.com</string>
+    <key>PATH</key>
+    <string>/Users/USER/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -116,19 +134,81 @@ A LaunchAgent starts the server when the user's session starts (`RunAtLoad`) and
 </plist>
 ```
 
+launchd gives a LaunchAgent only `/usr/bin:/bin:/usr/sbin:/sbin` as its `PATH`, and expands neither `~` nor `$HOME`. So write `PATH` out in full: the folders printed in "The pipeline's tools", then those four. The example has the usual folders of `uv`'s own installer and of Homebrew; use the ones printed instead. Without `uv` on it the server runs and takes files in, but converts none: the log repeats `STARTUP_FAILED` with the reason `environment_sync_failed` and no `detail`.
+
 Create the log folder, then load the agent:
 
 ```sh
 mkdir -p ~/Library/Logs/Knowledge\ OS
-plutil -lint ~/Library/LaunchAgents/<label>.plist
+plutil -lint ~/Library/LaunchAgents/<label>.plist &&
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist
 ```
 
 The server creates `DATA_DIR` on first start. It refuses to start when `WEB_DIR` holds no `index.html`, and the log says why.
 
+launchd keeps the plist as it was when the agent was loaded, and `launchctl kickstart -k` restarts it with those old settings. After any change to the plist, such as the conversion settings below, load the agent again. These commands check the plist first, and stop the running server only when it is valid. `bootout` returns before launchd has removed the agent, so they wait for it before `bootstrap`, which otherwise fails with `5: Input/output error` and leaves the server stopped:
+
+```sh
+plutil -lint ~/Library/LaunchAgents/<label>.plist &&
+launchctl bootout gui/$(id -u)/<label> &&
+while launchctl print gui/$(id -u)/<label> >/dev/null 2>&1; do sleep 1; done &&
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist
+```
+
+### Conversion settings
+
+With none of these set, the pipeline converts PDF, text, Word, PowerPoint and spreadsheets on the Mac, without a description, and nothing leaves it. Pictures, including pictures inside documents, stay unread, and audio and video aren't converted. Each setting below adds something, and goes into `EnvironmentVariables` in the plist.
+
+| Setting | What it adds |
+|---|---|
+| `MEMORY_OS_TEXT_MODEL` and `MEMORY_OS_TEXT_ENDPOINT` | A description at the top of each note: a summary, contents and facts. The note's text goes to that endpoint. |
+| `MEMORY_OS_PAGE_MODEL` and `MEMORY_OS_PAGE_ENDPOINT` | Reading pictures: scans, photos and diagrams in documents. Pictures go to that endpoint; so does every PDF page that is a scan or holds a picture or a drawn shape, such as a chart, a framed table or a shaded box, as one image of the whole page, text and all; and for HTML and EPUB the text near each picture. |
+| `MEMORY_OS_WHISPER_MODEL` | Audio and video, recognised on the Mac. The absolute path of whisper.cpp's `ggml-large-v3-turbo.bin`, downloaded as below: exactly 1,624,555,275 bytes, SHA-256 `1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69`. The pipeline refuses any other file. |
+| `MEMORY_OS_WHISPER_GPU` set to `1` | Recognition on the Mac's GPU. Without it a recording near two hours doesn't finish inside the pipeline's 20-minute limit. |
+| `MEMORY_OS_SPEECH_TEXT_MODEL` and `MEMORY_OS_SPEECH_TEXT_ENDPOINT`, the same values as the text model's | A description of recordings too: a recording's transcript goes to the text model's endpoint. By default only recordings whose SHA-256 is listed in `MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256`, comma-separated; `shasum -a 256 <file>` prints a recording's. `MEMORY_OS_SPEECH_TEXT_AUTO` set to `1`, with no list, sends every recording; set it only when the owner has agreed to that for this recipient. Without these a recording gets its transcript only. |
+
+Download the Whisper file into the install's own folder, next to its Node, and check its digest. The last line prints `OK`:
+
+```sh
+F=~/.local/share/knowledge-os/models/ggml-large-v3-turbo.bin
+mkdir -p "$(dirname "$F")"
+curl -fL -o "$F" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
+echo "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69  $F" | shasum -a 256 -c -
+```
+
+Then `MEMORY_OS_WHISPER_MODEL` is `/Users/USER/.local/share/knowledge-os/models/ggml-large-v3-turbo.bin`.
+
+An endpoint is a Chat Completions address, such as `https://api.openai.com/v1`, or `http://127.0.0.1:<port>/v1` for a model that runs on the same Mac (`localhost` is refused: write `127.0.0.1`). `OPENAI_API_KEY` goes with every request to an `https` endpoint, whichever company runs it. Set both of a pair or neither. A setting the pipeline can't accept, such as a model without its endpoint or an `https` endpoint without `OPENAI_API_KEY`, stops the pipeline at its start, and then nothing converts ("Check it before the other devices use it" below says how the log shows it). The [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) describe every setting.
+
+A text model sees the text of every file in the watched folders: the files already there at the first start, every later version, and every upload, and with `MEMORY_OS_SPEECH_TEXT_AUTO` the transcript of every recording. A page model sees the pages and pictures above, of the same files. Agree with the owner which recipient each one is before you set it.
+
+Once these are in the plist, load the agent again, as in "The LaunchAgent" above. With an `https` endpoint, first add the key as below.
+
+An `https` endpoint also needs `OPENAI_API_KEY`; a model on `127.0.0.1` needs none. Keep the key out of the plist: the plist gets edited, copied and shown to others while a Mac is set up. Put the key in a file outside the clone that only the server's user can read, and have Node load it. These commands ask for the key without showing it, so it stays out of the shell's history, and leave the file readable by its user only:
+
+```sh
+mkdir -p ~/.config/knowledge-os
+printf 'Key: '; read -rs KEY; echo
+(umask 077; printf 'OPENAI_API_KEY="%s"\n' "$KEY" > ~/.config/knowledge-os/secrets.env)
+chmod 600 ~/.config/knowledge-os/secrets.env
+unset KEY
+```
+
+Then add `--env-file` to `ProgramArguments`, before the script:
+
+```xml
+  <array>
+    <string>/Users/USER/.local/share/knowledge-os/node/bin/node</string>
+    <string>--env-file=/Users/USER/.config/knowledge-os/secrets.env</string>
+    <string>apps/server/src/main.ts</string>
+  </array>
+```
+
+Then load the agent again, as in "The LaunchAgent" above. Node refuses to start when that file is missing, and the log says so.
+
 ### Local HTML and EPUB conversion
 
-Install Pandoc to process `.html`, `.htm` and `.epub` from uploads or watched folders. Add `MEMORY_OS_LOCAL_DOCUMENT_PANDOC` to the LaunchAgent's `EnvironmentVariables` with the absolute path to the executable. The bundled pipeline uses this setting alongside its [usual runtime and model settings](development.md#the-pipeline).
+Install Pandoc to process `.html`, `.htm` and `.epub` from uploads or watched folders. Add `MEMORY_OS_LOCAL_DOCUMENT_PANDOC` to the LaunchAgent's `EnvironmentVariables` with the absolute path to the executable. The bundled pipeline uses this setting alongside the conversion settings above. Then load the agent again.
 
 The Docling trial for PDF and DOCX is off by default. Leave `MEMORY_OS_DOCLING_PYTHON` and `MEMORY_OS_DOCLING_ALLOWED_SHA256` unset in a normal installation.
 
@@ -165,7 +245,30 @@ After a folder's first pass the log has one line such as `Folder watch: 1204 fil
 
 On the Mac, `curl -s -o /dev/null -w "%{http_code}\n" -H "accept: text/html" http://127.0.0.1:8100/` prints 200. From another machine, an SSH tunnel (`ssh -L 8100:127.0.0.1:8100 <mac>`) lets you open `http://localhost:8100` and try the pages, sync between two browser profiles, and MCP before any address points at the server.
 
-Changes made during this check stay in the history. To start empty, stop the agent with `launchctl bootout gui/$(id -u)/<label>`, delete `DATA_DIR`, and load the agent again. Then clear the site data of every browser that synced during the check: a browser that synced with the old history stops syncing until its copy is cleared ([development.md](development.md), "Data").
+Then check the pipeline. Within a minute of the start the log has, for the text model and the page model when they are set, `MODEL_ROLE_CONFIGURED`, whose `recipient` (`openai`, `loopback` or `other`) says where its requests go and `key_sent` whether the key goes with them; then `READY_VALIDATED`; then `WORKER_STATUS`, whose `text_model` and `page_model` say whether a text model and a page model are set. A repeated `STARTUP_FAILED` instead says what is wrong:
+
+- `environment_sync_failed` without `detail`: the server couldn't start `uv`, most often because its folder isn't on the plist's `PATH`.
+- `environment_sync_failed` with a `detail`: `uv` ran and failed, for example without network; `detail` says why.
+- `child_exited`, after a line `START_REFUSED` with `invalid_model_config`: a text or page model setting, or `MEMORY_OS_SPEECH_TEXT_AUTO`, is wrong, or `OPENAI_API_KEY` is missing for an `https` endpoint (check `--env-file` in `ProgramArguments`, and that the agent was loaded again). `AUTO` set to `1` together with an allow-list is refused too.
+
+Whisper, and the speech model and endpoint, are checked only when a recording arrives, not at the start.
+
+Last, add a folder holding one small PDF with selectable text and, with Whisper set, one short recording. Each row's "Processing" column reaches "Ready", or "Not enriched" without a text model, and the file's page shows the note. "Not enriched" with a text model set means the description didn't run or failed; hovering the label shows why. With a text model set, a recording without the speech settings shows "Not enriched" too, and its hover says it isn't approved for the text model. A recording shown as "Not read" whose hover says `media_not_configured` means the running agent has no `MEMORY_OS_WHISPER_MODEL`; `media_dependency_unavailable` means the Whisper file, `ffmpeg` or `ffprobe` is wrong.
+
+Changes made during this check stay in the history. To start empty, stop the agent, wait until it is gone, delete `DATA_DIR`, and load the agent again. Replace `<DATA_DIR>` with the `DATA_DIR` value from the plist, such as `/Users/USER/Library/Application Support/Knowledge OS`, and keep the quotes: the path has spaces. With `BLOB_DIR` set to a folder outside `DATA_DIR`, replace `<BLOB_DIR>` the same way; otherwise leave out its line. Each line runs only when the one before it succeeded, so a wrong label stops everything before anything is deleted. The `chmod` lets `rm` delete blobs of read-only files without asking:
+
+```sh
+plutil -lint ~/Library/LaunchAgents/<label>.plist &&
+launchctl bootout gui/$(id -u)/<label> &&
+while launchctl print gui/$(id -u)/<label> >/dev/null 2>&1; do sleep 1; done &&
+chmod -R u+w "<DATA_DIR>" && rm -r "<DATA_DIR>" &&
+chmod -R u+w "<BLOB_DIR>" && rm -r "<BLOB_DIR>" &&
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist
+```
+
+If `bootout` says `No such process`, the rest doesn't run and nothing is deleted. Either `<label>` isn't the `Label` in the plist (`plutil -extract Label raw -o - ~/Library/LaunchAgents/<label>.plist` prints it), or the agent isn't loaded: load it with the commands under "Create the log folder, then load the agent", and run the block again. If a line after `bootout` fails, the server stays stopped; fix that line and run the remaining lines by hand.
+
+The server then watches no folder: add the folders again. Then clear the site data of every browser that synced during the check: a browser that synced with the old history stops syncing until its copy is cleared ([development.md](development.md), "Data").
 
 ### HTTPS and the reverse proxy
 
@@ -215,10 +318,11 @@ cd ~/Applications/knowledge-os
 git log --oneline -1                       # the running commit
 git fetch && git checkout <commit>
 pnpm install --frozen-lockfile && pnpm build
+(cd apps/mdfy-pipeline && uv sync --locked)  # quick unless uv.lock changed
 launchctl kickstart -k gui/$(id -u)/<label>
 ```
 
-The server restarts in a few seconds. Every device loads the new version the next time it reloads the page, because the server asks browsers to check every file for changes.
+The server restarts in a few seconds. When `apps/mdfy-pipeline/uv.lock` changed, the `uv sync` line downloads the pipeline's new packages, which needs the network and can take minutes; without it, the server's start would do that download. Every device loads the new version the next time it reloads the page, because the server asks browsers to check every file for changes.
 
 ## Going back
 
