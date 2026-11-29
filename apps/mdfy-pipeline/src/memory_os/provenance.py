@@ -60,6 +60,31 @@ def assemble_body(pages: tuple[NativePage, ...], visual_answers: dict[int, str],
     return "".join(parts), spans
 
 
+def scan_ocr_spans(spans: list[dict], ranges: dict[int, tuple[int, int]]) -> list[dict]:
+    """Keep the verified page coverage and make only the selected OCR answers eligible."""
+    eligible_spans = []
+    uncovered = set(ranges)
+    for span in spans:
+        page = span["page"]
+        start, end = span["start_byte"], span["end_byte"]
+        ocr = ranges.get(page)
+        if ocr is None or ocr[0] >= end or ocr[1] <= start:
+            eligible_spans.append(span)
+            continue
+        first, last = ocr
+        if not start <= first < last <= end or span["eligible"]:
+            raise ValueError("invalid scan transcription range")
+        uncovered.remove(page)
+        if start < first:
+            eligible_spans.append(dict(span, end_byte=first))
+        eligible_spans.append({"start_byte": first, "end_byte": last, "page": page, "eligible": True})
+        if last < end:
+            eligible_spans.append({"start_byte": last, "end_byte": end, "page": page, "eligible": False})
+    if uncovered:
+        raise ValueError("missing scan transcription range")
+    return eligible_spans
+
+
 def native_fragments(body: str, inspected: list[tuple[str, bool, bool]]) -> tuple[tuple[str, bool, bool], ...]:
     """Match bounded rendering against inspected glyphs without treating layout spaces as glyphs."""
     body = body.replace("\r\n", "\n").replace("\r", "\n")

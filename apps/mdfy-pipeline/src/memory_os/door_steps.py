@@ -14,7 +14,7 @@ import yaml
 from .direct_summary import INPUT_LIMIT as DIRECT_SUMMARY_LIMIT, build_guide as build_direct_guide, has_visible_text
 from .model_roles import ModelError, ModelRoles
 from .notes import MAX_MARKDOWN_BYTES, enrich_note, render_note, split_note
-from .provenance import assemble_body
+from .provenance import assemble_body, scan_ocr_spans
 from .reader import _identity, SourceError, check_source_identity, read_eligible_text
 from .routes import FORMATS, SHEET_KINDS, convert_format, convert_source, read_source_text, source_reason
 from .facts import finish_pdf
@@ -201,7 +201,9 @@ def convert(item: Row, roles: ModelRoles, trace, *, checkpoints=None, deadline=N
     return StepResult(outcome, reason, note, result.reader, result.pages, model, provenance)
 
 
-def _verified_body(item: Row, source, base: dict) -> tuple[str, list[dict], list[dict], list[dict]]:
+def _verified_body(
+    item: Row, source, base: dict,
+) -> tuple[str, list[dict], list[dict], list[dict], dict[int, tuple[int, int]] | None]:
     """Reproduce precisely the spans and the body with the freshly verified native layer."""
     saved = json.loads(item["provenance"])
     header, body = split_note(base["markdown"])
@@ -224,9 +226,11 @@ def _verified_body(item: Row, source, base: dict) -> tuple[str, list[dict], list
             raise ValueError("section_map_invalid")
         answers[page] = value
     raw = saved.get("visual_evidence", {})
-    current_body, current_spans = assemble_body(source.native_pages, answers)
+    visual_ranges = {}
+    current_body, current_spans = assemble_body(source.native_pages, answers, visual_ranges=visual_ranges)
     saved_spans = json.dumps(saved["spans"], sort_keys=True)
     verified = source
+    original_spans = current_spans
     if current_body != body or json.dumps(current_spans, sort_keys=True) != saved_spans:
         # A pending conversion can predate visible line-ending hyphens. Authenticate the entire old
         # rendering before using the current one. A real control code can occur in either rendering.
@@ -237,8 +241,9 @@ def _verified_body(item: Row, source, base: dict) -> tuple[str, list[dict], list
             raise ModelError(_source_reason(verified.reason))
         if verified.identity != source.identity:
             raise ModelError("source_changed")
-        old_body, old_spans = assemble_body(verified.native_pages, answers)
-        if old_body != body or json.dumps(old_spans, sort_keys=True) != saved_spans:
+        visual_ranges.clear()
+        old_body, original_spans = assemble_body(verified.native_pages, answers, visual_ranges=visual_ranges)
+        if old_body != body or json.dumps(original_spans, sort_keys=True) != saved_spans:
             raise ValueError("section_map_invalid")
 
     claims, credits = visual_records(verified.native_pages, answers, raw) if raw != {} else ([], [])
@@ -247,9 +252,18 @@ def _verified_body(item: Row, source, base: dict) -> tuple[str, list[dict], list
         markdown = enrich_note(markdown, additions)
     if markdown != base["markdown"]:
         raise ValueError("section_map_invalid")
+    routes = {page.route for page in source.native_pages + verified.native_pages}
+    if ("scan" in routes and routes.isdisjoint({"text", "mixed"})
+            and not any(span["eligible"] for span in current_spans)
+            and not any(span["eligible"] for span in original_spans)):
+        if base["sha256"] != item["note_sha256"] or len(markdown.encode("utf-8")) != item["note_bytes"]:
+            raise ValueError("section_map_invalid")
+        # Use the saved body and ranges after the conversion has been reverified. Its evidence offsets
+        # still refer to that body, including when an older converter wrote it.
+        return body, original_spans, claims, credits, visual_ranges
     if verified is not source and raw:
         claims, credits = visual_records(source.native_pages, answers, raw)
-    return current_body, current_spans, claims, credits
+    return current_body, current_spans, claims, credits, None
 
 
 def _verified_text_body(item: Row, source, base: dict) -> str:
@@ -460,10 +474,17 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
         if not rederived:
             base = json.loads(item["note"])
         fragment_source = None
+        scan_ranges = None
         if docling or local:
             fragment_source = SectionSource(body, spans, paginated=False)
         elif pdf:
-            body, spans, page_claims, page_credits = _verified_body(item, source, base)
+            body, spans, page_claims, page_credits, scan_ranges = _verified_body(item, source, base)
+            if scan_ranges is not None:
+                if roles.allowed_digest is not None:
+                    roles.authorized_text_role(digest)
+                    scan_ranges = {page: bounds for page, bounds in scan_ranges.items()
+                                   if page in roles.allowed_pages}
+                spans = scan_ocr_spans(spans, scan_ranges)
         elif text:
             body = _verified_text_body(item, source, base)
             spans = source.spans
@@ -504,6 +525,7 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
               eligible_bytes=sum(len(value.encode("utf-8")) for value in eligible),
               eligible_characters=sum(map(len, eligible)), body_bytes=len(encoded),
               base_note_sha256=base["sha256"],
+              **({"route": "scan"} if scan_ranges is not None else {}),
               **({"pages": len(source.native_pages)} if pdf
                  else {"body_sha256": hashlib.sha256(encoded).hexdigest()}))
         if not rederived and source.frontmatter_unclosed:
@@ -542,15 +564,26 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
             fields, marked_body = publish_text(body, spans, fragments, credits, fields, trace,
                                                counts=models.fact_counts, kind=item["kind"])
         else:
-            toc, marked_body = build_section_map(body, spans, models.discover, trace, recover=True, models=models)
+            scan = scan_ranges is not None
+            toc, marked_body = build_section_map(
+                body, spans, models.discover, trace, recover=True, models=models, native_evidence=not scan,
+            )
             phase = "reduction"
             fields = models.synthesize(toc)
-            attach_visual_evidence(toc, page_claims, page_credits)
-            credits = document_credits(toc)
-            withheld = withheld_roles(toc)
+            if scan:
+                attach_visual_evidence(toc, page_claims, [], scan_pages=scan_ranges.keys())
+                # Keep the original page-model records in the note header, with their saved offsets.
+                if "page_evidence" in base["header"]:
+                    fields["page_evidence"] = base["header"]["page_evidence"]
+                credits = base["header"].get("document_credits", {})
+                identity = finish_pdf(toc, {}, set(), models.fact_counts, trace)
+            else:
+                attach_visual_evidence(toc, page_claims, page_credits)
+                credits = document_credits(toc)
+                withheld = withheld_roles(toc)
+                identity = finish_pdf(toc, credits, withheld, models.fact_counts, trace)
             for section in toc.values():
                 section.pop("credits")
-            identity = finish_pdf(toc, credits, withheld, models.fact_counts, trace)
             marked_body = render_sections(body.encode("utf-8"), section_prefix(body), toc,
                                           navigation=contents_text(section_prefix(body), toc, identity))
             trace(9, "DOCUMENT_EVIDENCE_PACKAGED", sections=len(toc),
@@ -586,4 +619,5 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
               error_class=type(error).__name__, model=roles.text)
         return StepResult("failed", "section_map_invalid", model=None if fragments_route else roles.text)
     return StepResult("done", "described", note, model=roles.text,
-                      source_identity=source_identity if direct or pptx or sheet or local or docling else None)
+                      source_identity=source_identity if (
+                          direct or pptx or sheet or local or docling or scan_ranges is not None) else None)

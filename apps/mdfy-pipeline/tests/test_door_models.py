@@ -201,17 +201,25 @@ def test_upgrade_schema_one_preserves_final_no_model_note(tmp_path):
         assert role.inputs == []
 
 
-def test_scan_can_convert_without_eligible_source_for_description(tmp_path):
+def test_scan_describes_the_recovered_text_without_repeating_page_reading(tmp_path):
+    from memory_os.notes import split_note
     from test_pdf_routes import HIDDEN, IMAGE, fixture_pdf, text
+
+    transcription = "Échelle du scan : 683."
 
     class PageAndText(TextRole):
         page = "fictional.page"
+        allowed_digest = None
+
+        def __init__(self):
+            super().__init__()
+            self.page_calls = []
 
         def page_reader(self, digest):
             def read(number, png, mode):
-                assert (number, mode) == (1, "scan")
                 assert png.startswith(b"\x89PNG\r\n\x1a\n")
-                return "Fictional scan transcription."
+                self.page_calls.append((digest, number, mode))
+                return transcription
 
             return read
 
@@ -221,15 +229,24 @@ def test_scan_can_convert_without_eligible_source_for_description(tmp_path):
     role = PageAndText()
     with running(instance, role) as door:
         item = door.submit(str(source), 3, "submit-scan")
-        assert item["final"] and item["state"] == "done" and item["reason"] == "no_eligible_text"
+        assert item["final"] and item["state"] == "done" and item["reason"] == "described"
         assert item["stages"]["convert"]["model"] == role.page
         assert item["stages"]["convert"]["pages"]["scan"] == 1
         assert item["stages"]["convert"]["pages"]["model_read"] == 1
-        assert item["note"]["markdown"].endswith("\nFictional scan transcription.\n")
-        assert "model" not in item["stages"]["describe"] and role.inputs == []
+        assert item["stages"]["describe"]["model"] == role.text
+        assert role.page_calls == [(digest, 1, "scan")]
+        assert role.inputs == [(digest, transcription)]
+        assert len(role.reductions) == 1
+        header, marked = split_note(item["note"]["markdown"])
+        section, = header["section_toc"].values()
+        assert section["eligible_bytes"] == len(transcription.encode())
+        assert section["local_bytes"] == 1
+        assert section["keywords"] == ["Échelle"]
+        assert section["claims"] == [] and "facts" not in section
+        assert "\n## Contents\n" in marked and f"\n{transcription}\n" in marked
         events = door.changes(0, 200, digest, "feed")["items"]
-        assert [event["change"] for event in events[-3:]] == [
-            "step_started", "description_skipped", "step_finished",
+        assert [event["change"] for event in events[-4:]] == [
+            "step_started", "described", "note_written", "step_finished",
         ]
 
 

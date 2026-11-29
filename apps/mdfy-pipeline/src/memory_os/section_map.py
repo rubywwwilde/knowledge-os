@@ -56,7 +56,7 @@ def _section_keywords(proposed, pieces, index, tags, reject, omitted):
     return kept
 
 
-def _validated_sections(result, source: SectionSource, window: Window, number, trace, references, tags=None):
+def _validated_sections(result, source: SectionSource, window: Window, number, trace, references, tags, native_evidence):
     tags = tags or {}
 
     def reject(check, index, field, rule):
@@ -111,7 +111,7 @@ def _validated_sections(result, source: SectionSource, window: Window, number, t
         keywords = _section_keywords(entry["keywords"], pieces, index, tags, reject, reject_evidence)
         credits, claims = validate_evidence(
             source, start, end, entry["credits"], claims_by_section[index - 1], reject_evidence, references,
-        )
+        ) if native_evidence else ([], [])
         yield source.byte_at(start), {
             "title": entry["title"], "summary": entry["summary"], "keywords": keywords,
             "credits": credits, "claims": claims,
@@ -152,6 +152,7 @@ def _grounded_facts(result, source, window, number, trace, tags):
 
 def build_section_map(
     body: str, spans: list[dict], discover: Discovery, trace=None, *, recover: bool, paginated: bool = True, models=None,
+    native_evidence: bool = True,
 ) -> tuple[dict, str]:
     """Return the canonical mapping and marked body, or ({}, body) without eligible text.
 
@@ -178,8 +179,11 @@ def build_section_map(
         if isinstance(result, list) and len(sections) + len(result) > MAX_SECTIONS:
             raise SectionMapError("section_map_limit")
         # Validate the whole answer before any of it is kept.
-        sections_parsed = list(_validated_sections(result, source, unit, number, trace, references, tags))
-        return sections_parsed, _grounded_facts(result, source, unit, number, trace, tags)
+        sections_parsed = list(
+            _validated_sections(result, source, unit, number, trace, references, tags, native_evidence)
+        )
+        found = _grounded_facts(result, source, unit, number, trace, tags) if native_evidence else []
+        return sections_parsed, found
 
     pending = []
     fact_counts = getattr(models, "fact_counts", None)

@@ -328,14 +328,17 @@ def visual_records(pages: tuple[NativePage, ...], visual_answers: dict[int, str]
     return grounded["claims"], grounded["credits"]
 
 
-def attach_visual_evidence(toc: dict, claims: list[dict], credits: list[dict]) -> None:
+def attach_visual_evidence(toc: dict, claims: list[dict], credits: list[dict], *, scan_pages=None) -> None:
     """Attach each observation to the section covering its exact quote bytes."""
     for field, records in (("claims", claims), ("credits", credits)):
         for record in records:
             evidence = record["evidence"]
+            if scan_pages is not None and evidence["page"] not in scan_pages:
+                continue
             for section in toc.values():
                 if section["start_byte"] <= evidence["start_byte"] < evidence["end_byte"] <= section["end_byte"]:
                     section.setdefault(field, []).append(record)
                     break
             else:
-                raise ValueError("invalid_visual_evidence")
+                if scan_pages is None:
+                    raise ValueError("invalid_visual_evidence")
