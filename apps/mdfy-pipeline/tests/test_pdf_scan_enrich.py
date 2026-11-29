@@ -57,21 +57,24 @@ class Transport:
             self.discovery.append(rows)
             if self.failure:
                 raise ModelError(self.failure)
-            facts = {key: [] for key in READ_ORDER}
-            sent = "".join(row["text"] for row in rows)
-            quote = sent.split("\n\n")[0]
-            credit = {"role": "title", "value": "Glacier Observatory", "quote": quote}
-            facts["identity"] = [{"field": "title", "value": credit["value"], "role": "", "quote": quote}]
-            return {"sections": [
-                {"start": start, "title": rows[start - 1]["text"].split()[0],
-                 "summary": "A fictional report.", "keywords": [rows[start - 1]["text"].split()[0]],
-                 "credits": [credit], "claims": [claim(quote)]}
-                for start in self.starts
-            ], "facts": facts}
+            return self.discover(rows)
         self.reductions.append(rows)
         return {"doc_type": "note", "topic": "A fictional report",
                 "summary": "The report summarizes the scanned measurements.",
                 "tags": ["fixture"], "people": [], "organizations": [], "places": []}
+
+    def discover(self, rows):
+        facts = {key: [] for key in READ_ORDER}
+        sent = "".join(row["text"] for row in rows)
+        quote = sent.split("\n\n")[0]
+        credit = {"role": "title", "value": "Glacier Observatory", "quote": quote}
+        facts["identity"] = [{"field": "title", "value": credit["value"], "role": "", "quote": quote}]
+        return {"sections": [
+            {"start": start, "title": rows[start - 1]["text"].split()[0],
+             "summary": "A fictional report.", "keywords": [rows[start - 1]["text"].split()[0]],
+             "credits": [credit], "claims": [claim(quote)]}
+            for start in self.starts
+        ], "facts": facts}
 
     def discovered_text(self):
         return ["".join(row["text"] for row in request) for request in self.discovery]
@@ -247,18 +250,18 @@ def test_wholly_unread_scan_keeps_the_existing_conversion_failure(tmp_path, monk
 @pytest.mark.parametrize("mixed", [False, True])
 def test_native_and_mixed_pdfs_keep_existing_discovery_and_local_visuals(tmp_path, monkeypatch, mixed):
     native = text(NATIVE.encode(), y=250)
-    pages = [native + b" " + IMAGE, IMAGE] if mixed else [native]
+    pages = [native + b" " + IMAGE] if mixed else [native]
     instance, source, _ = source_pdf(tmp_path, pages)
-    transport = Transport(monkeypatch, [reading(MIXED_VISUAL), reading(OTHER_OCR)] if mixed else [])
+    transport = Transport(monkeypatch, [reading(MIXED_VISUAL)] if mixed else [])
     with running(instance, ModelRoles(page_role=ROLE, text_role=ROLE)) as door:
         final = door.submit(str(source), 3, "submit")
     assert final["reason"] == "described"
     assert transport.discovered_text() == [NATIVE] and len(transport.reductions) == 1
-    assert len(transport.page_requests) == (2 if mixed else 0)
+    assert len(transport.page_requests) == int(mixed)
     note = read_note(final["note"]["markdown"])
     expected = NATIVE + "\n"
     if mixed:
-        expected = f"{NATIVE}\n\n### Visual content (page 1)\n\n{MIXED_VISUAL}\n\n{OTHER_OCR}\n"
+        expected = f"{NATIVE}\n\n### Visual content (page 1)\n\n{MIXED_VISUAL}\n"
     assert note["body"] == expected.encode()
 
 
@@ -269,8 +272,10 @@ def test_native_and_mixed_pdfs_keep_existing_discovery_and_local_visuals(tmp_pat
     ("call_limit", "model_budget"),
     ("publication", "source_changed"),
 ])
-def test_failed_scan_description_retains_the_complete_conversion(tmp_path, monkeypatch, caplog, mode, reason):
-    instance, source, digest = source_pdf(tmp_path, [IMAGE, IMAGE])
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_failed_scan_description_retains_the_complete_conversion(tmp_path, monkeypatch, caplog, mode, reason, hybrid):
+    pages = [IMAGE, text(NATIVE.encode()), IMAGE] if hybrid else [IMAGE, IMAGE]
+    instance, source, digest = source_pdf(tmp_path, pages)
     transport = Transport(monkeypatch, [reading(OCR), ModelError("model_refused")])
     base = saved_conversion(instance, source, digest)
     if mode in {"refusal", "timeout"}:
@@ -301,9 +306,9 @@ def test_failed_scan_description_retains_the_complete_conversion(tmp_path, monke
     assert [event["note_sha256"] for event in writes] == [base["note"]["sha256"]]
     assert len(transport.page_requests) == 2
     attempted = transport.discovered_text()
-    assert attempted[0] == OCR
+    assert attempted[0] == (f"{OCR}\n\n{NATIVE}" if hybrid else OCR)
     if mode == "timeout":
-        assert len(attempted) == 2 and OCR.startswith(attempted[1]) and attempted[1] != OCR
+        assert len(attempted) == 2 and attempted[0].startswith(attempted[1]) and attempted[1] != attempted[0]
     else:
         assert len(attempted) == 1
     assert len(transport.reductions) == (1 if mode == "publication" else 0)

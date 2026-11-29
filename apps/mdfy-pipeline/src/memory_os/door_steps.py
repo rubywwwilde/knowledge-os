@@ -203,7 +203,7 @@ def convert(item: Row, roles: ModelRoles, trace, *, checkpoints=None, deadline=N
 
 def _verified_body(
     item: Row, source, base: dict,
-) -> tuple[str, list[dict], list[dict], list[dict], dict[int, tuple[int, int]] | None]:
+) -> tuple[str, list[dict], list[dict], list[dict], str | None, set[int], dict[int, tuple[int, int]]]:
     """Reproduce precisely the spans and the body with the freshly verified native layer."""
     saved = json.loads(item["provenance"])
     header, body = split_note(base["markdown"])
@@ -230,7 +230,6 @@ def _verified_body(
     current_body, current_spans = assemble_body(source.native_pages, answers, visual_ranges=visual_ranges)
     saved_spans = json.dumps(saved["spans"], sort_keys=True)
     verified = source
-    original_spans = current_spans
     if current_body != body or json.dumps(current_spans, sort_keys=True) != saved_spans:
         # A pending conversion can predate visible line-ending hyphens. Authenticate the entire old
         # rendering before using the current one. A real control code can occur in either rendering.
@@ -241,8 +240,7 @@ def _verified_body(
             raise ModelError(_source_reason(verified.reason))
         if verified.identity != source.identity:
             raise ModelError("source_changed")
-        visual_ranges.clear()
-        old_body, original_spans = assemble_body(verified.native_pages, answers, visual_ranges=visual_ranges)
+        old_body, original_spans = assemble_body(verified.native_pages, answers)
         if old_body != body or json.dumps(original_spans, sort_keys=True) != saved_spans:
             raise ValueError("section_map_invalid")
 
@@ -252,18 +250,20 @@ def _verified_body(
         markdown = enrich_note(markdown, additions)
     if markdown != base["markdown"]:
         raise ValueError("section_map_invalid")
-    routes = {page.route for page in source.native_pages + verified.native_pages}
-    if ("scan" in routes and routes.isdisjoint({"text", "mixed"})
-            and not any(span["eligible"] for span in current_spans)
-            and not any(span["eligible"] for span in original_spans)):
+    original_scans = {number for number, page in enumerate(verified.native_pages, 1) if page.route == "scan"}
+    current_scans = {number for number, page in enumerate(source.native_pages, 1) if page.route == "scan"}
+    scan_pages = original_scans | current_scans
+    route = None
+    if scan_pages:
         if base["sha256"] != item["note_sha256"] or len(markdown.encode("utf-8")) != item["note_bytes"]:
             raise ValueError("section_map_invalid")
-        # Use the saved body and ranges after the conversion has been reverified. Its evidence offsets
-        # still refer to that body, including when an older converter wrote it.
-        return body, original_spans, claims, credits, visual_ranges
+        routes = {page.route for page in source.native_pages + verified.native_pages}
+        route = "scan" if routes.isdisjoint({"text", "mixed"}) else "hybrid"
     if verified is not source and raw:
         claims, credits = visual_records(source.native_pages, answers, raw)
-    return current_body, current_spans, claims, credits, None
+    verified_scans = original_scans & current_scans
+    scans = {page: bounds for page, bounds in visual_ranges.items() if page in verified_scans}
+    return current_body, current_spans, claims, credits, route, scan_pages, scans
 
 
 def _verified_text_body(item: Row, source, base: dict) -> str:
@@ -474,17 +474,20 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
         if not rederived:
             base = json.loads(item["note"])
         fragment_source = None
-        scan_ranges = None
+        pdf_route = None
+        approved_scans = {}
         if docling or local:
             fragment_source = SectionSource(body, spans, paginated=False)
         elif pdf:
-            body, spans, page_claims, page_credits, scan_ranges = _verified_body(item, source, base)
-            if scan_ranges is not None:
+            body, spans, page_claims, page_credits, pdf_route, scan_pages, scan_ranges = _verified_body(
+                item, source, base,
+            )
+            if pdf_route is not None:
                 if roles.allowed_digest is not None:
                     roles.authorized_text_role(digest)
-                    scan_ranges = {page: bounds for page, bounds in scan_ranges.items()
-                                   if page in roles.allowed_pages}
-                spans = scan_ocr_spans(spans, scan_ranges)
+                approved_scans = {page: bounds for page, bounds in scan_ranges.items()
+                                  if roles.allowed_digest is None or page in roles.allowed_pages}
+                spans = scan_ocr_spans(spans, approved_scans)
         elif text:
             body = _verified_text_body(item, source, base)
             spans = source.spans
@@ -525,7 +528,7 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
               eligible_bytes=sum(len(value.encode("utf-8")) for value in eligible),
               eligible_characters=sum(map(len, eligible)), body_bytes=len(encoded),
               base_note_sha256=base["sha256"],
-              **({"route": "scan"} if scan_ranges is not None else {}),
+              **({"route": pdf_route} if pdf_route is not None else {}),
               **({"pages": len(source.native_pages)} if pdf
                  else {"body_sha256": hashlib.sha256(encoded).hexdigest()}))
         if not rederived and source.frontmatter_unclosed:
@@ -564,23 +567,30 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
             fields, marked_body = publish_text(body, spans, fragments, credits, fields, trace,
                                                counts=models.fact_counts, kind=item["kind"])
         else:
-            scan = scan_ranges is not None
+            scan = pdf_route == "scan"
             toc, marked_body = build_section_map(
                 body, spans, models.discover, trace, recover=True, models=models, native_evidence=not scan,
+                scan_pages=approved_scans.keys(),
             )
             phase = "reduction"
             fields = models.synthesize(toc)
+            visual_header = {}
+            if pdf_route is not None:
+                attach_visual_evidence(toc, page_claims, [], scan_pages=approved_scans.keys())
+                visual_header = _page_header(page_claims, page_credits)
+                if visual_header:
+                    fields["page_evidence"] = visual_header["page_evidence"]
             if scan:
-                attach_visual_evidence(toc, page_claims, [], scan_pages=scan_ranges.keys())
-                # Keep the original page-model records in the note header, with their saved offsets.
-                if "page_evidence" in base["header"]:
-                    fields["page_evidence"] = base["header"]["page_evidence"]
-                credits = base["header"].get("document_credits", {})
+                credits = visual_header.get("document_credits", {})
                 identity = finish_pdf(toc, {}, set(), models.fact_counts, trace)
             else:
-                attach_visual_evidence(toc, page_claims, page_credits)
-                credits = document_credits(toc)
-                withheld = withheld_roles(toc)
+                mixed_claims = [row for row in page_claims if row["evidence"]["page"] not in scan_pages]
+                mixed_credits = [row for row in page_credits if row["evidence"]["page"] not in scan_pages]
+                attach_visual_evidence(toc, mixed_claims, mixed_credits)
+                scan_credits = [row for row in page_credits if row["evidence"]["page"] in approved_scans]
+                credit_sections = {**toc, None: {"credits": scan_credits}} if scan_credits else toc
+                credits = document_credits(credit_sections)
+                withheld = withheld_roles(credit_sections)
                 identity = finish_pdf(toc, credits, withheld, models.fact_counts, trace)
             for section in toc.values():
                 section.pop("credits")
@@ -620,4 +630,4 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
         return StepResult("failed", "section_map_invalid", model=None if fragments_route else roles.text)
     return StepResult("done", "described", note, model=roles.text,
                       source_identity=source_identity if (
-                          direct or pptx or sheet or local or docling or scan_ranges is not None) else None)
+                          direct or pptx or sheet or local or docling or pdf_route is not None) else None)

@@ -56,7 +56,8 @@ def _section_keywords(proposed, pieces, index, tags, reject, omitted):
     return kept
 
 
-def _validated_sections(result, source: SectionSource, window: Window, number, trace, references, tags, native_evidence):
+def _validated_sections(result, source: SectionSource, window: Window, number, trace, references, tags,
+                        native_evidence, native_source, scan_pages):
     tags = tags or {}
 
     def reject(check, index, field, rule):
@@ -111,6 +112,7 @@ def _validated_sections(result, source: SectionSource, window: Window, number, t
         keywords = _section_keywords(entry["keywords"], pieces, index, tags, reject, reject_evidence)
         credits, claims = validate_evidence(
             source, start, end, entry["credits"], claims_by_section[index - 1], reject_evidence, references,
+            native_source=native_source, scan_pages=scan_pages,
         ) if native_evidence else ([], [])
         yield source.byte_at(start), {
             "title": entry["title"], "summary": entry["summary"], "keywords": keywords,
@@ -118,7 +120,7 @@ def _validated_sections(result, source: SectionSource, window: Window, number, t
         }
 
 
-def _grounded_facts(result, source, window, number, trace, tags):
+def _grounded_facts(result, source, window, number, trace, tags, scan_pages):
     """The facts of a discovery answer, grounded; each carries the local ordinal of its section as `owner`."""
     raw = getattr(result, "facts", None)
     if raw is None:
@@ -137,11 +139,13 @@ def _grounded_facts(result, source, window, number, trace, tags):
                   check=check, **tags)
 
     def find(quote):
-        match = _find_quote(quote, runs)
+        match = _find_quote(quote, runs, scan_pages=scan_pages)
         if match is None:
             return None
         evidence = match[1]
         owner = max(i for i, lo in enumerate(starts) if lo <= evidence["start_byte"])
+        if owner + 1 < len(starts) and evidence["end_byte"] > starts[owner + 1]:
+            return None
         return owner, dict(evidence)
 
     grounded = []
@@ -152,7 +156,7 @@ def _grounded_facts(result, source, window, number, trace, tags):
 
 def build_section_map(
     body: str, spans: list[dict], discover: Discovery, trace=None, *, recover: bool, paginated: bool = True, models=None,
-    native_evidence: bool = True,
+    native_evidence: bool = True, scan_pages=(),
 ) -> tuple[dict, str]:
     """Return the canonical mapping and marked body, or ({}, body) without eligible text.
 
@@ -166,7 +170,11 @@ def build_section_map(
     if not source.stream.strip():
         return {}, body
     sections = []
-    references = reference_heading(source.stream)
+    native_source = None
+    if native_evidence and scan_pages:
+        native_spans = [dict(span, eligible=False) if span["page"] in scan_pages else span for span in spans]
+        native_source = SectionSource(body, native_spans, paginated=paginated)
+    references = reference_heading((native_source or source).stream)
 
     def candidates_of(unit):
         stops = (*unit.positions[1:], unit.end)
@@ -180,9 +188,10 @@ def build_section_map(
             raise SectionMapError("section_map_limit")
         # Validate the whole answer before any of it is kept.
         sections_parsed = list(
-            _validated_sections(result, source, unit, number, trace, references, tags, native_evidence)
+            _validated_sections(result, source, unit, number, trace, references, tags,
+                                native_evidence, native_source, scan_pages)
         )
-        found = _grounded_facts(result, source, unit, number, trace, tags) if native_evidence else []
+        found = _grounded_facts(result, source, unit, number, trace, tags, scan_pages) if native_evidence else []
         return sections_parsed, found
 
     pending = []

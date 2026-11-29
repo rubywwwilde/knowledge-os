@@ -53,7 +53,7 @@ def _text(value, max_length, *, quote=False):
     return text_fault(value, max_length, quote=quote) is None
 
 
-def _find_quote(quote, runs):
+def _find_quote(quote, runs, *, scan_pages=()):
     # A line wrap may replace existing whitespace. It cannot insert whitespace
     # into a word or turn a paragraph boundary into a continuous quote.
     if not _text(quote, 800, quote=True) or re.search(r"\n[^\S\r\n]*\r?\n", quote):
@@ -67,7 +67,7 @@ def _find_quote(quote, runs):
             if ((words[0][0].isalnum() and left and text[left - 1].isalnum())
                     or (words[-1][-1].isalnum() and right < len(text) and text[right].isalnum())):
                 continue
-            if found is not None:
+            if found is not None or page in scan_pages:
                 return None
             original = match[1]
             start = body_byte + len(text[:left].encode("utf-8"))
@@ -243,24 +243,28 @@ def reference_heading(text):
     return match.start() if match else None
 
 
-def validate_evidence(source: SectionSource, start, end, credits, claims, rejected, references):
+def validate_evidence(source: SectionSource, start, end, credits, claims, rejected, references, *,
+                      native_source: SectionSource | None = None, scan_pages=()):
     if not credits and not claims:
         return [], []
     runs = tuple(source.evidence_runs(start, end))
     grounded_credits = []
     grounded_claims = []
     for row in credits:
-        match = _find_quote(row["quote"], runs)
+        match = _find_quote(row["quote"], runs, scan_pages=scan_pages)
         if match is None:
             rejected("credit_quote")
             continue
-        credit = _credit(source, row["role"], row["value"], *match, references)
+        position, evidence = match
+        if native_source is not None:
+            position = native_source.position_at_byte(evidence["start_byte"])
+        credit = _credit(native_source or source, row["role"], row["value"], position, evidence, references)
         if credit is None:
             rejected("credit_role_or_value")
         elif credit not in grounded_credits:
             grounded_credits.append(credit)
     for row in claims:
-        match = _find_quote(row["quote"], runs)
+        match = _find_quote(row["quote"], runs, scan_pages=scan_pages)
         if match is None:
             rejected("claim_quote")
             continue

@@ -219,6 +219,7 @@ class SectionSource:
         self.stream = "".join(parts)
         self.starts = tuple(part.start for part in self.slices)
         self.body_starts = tuple(part.body_character for part in self.slices)
+        self.byte_starts = tuple(part.body_byte for part in self.slices)
         self.span_ends = tuple(span["end_byte"] for span in spans)
 
     def _slice_at(self, position: int) -> EligibleSlice | None:
@@ -234,6 +235,17 @@ class SectionSource:
         if part is None:
             raise SectionMapError()
         return part.body_byte + len(part.text[:position - part.start].encode("utf-8"))
+
+    def position_at_byte(self, offset: int) -> int:
+        """Locate a grounded body offset in this projection of the source."""
+        index = bisect_right(self.byte_starts, offset) - 1
+        if index < 0:
+            raise SectionMapError()
+        part = self.slices[index]
+        position = part.start + len(self.raw[part.body_byte:offset].decode("utf-8"))
+        if position >= part.end:
+            raise SectionMapError()
+        return position
 
     def source_parts(self, start: int, end: int) -> Iterator[str]:
         first = max(0, bisect_right(self.starts, start) - 1)
