@@ -92,3 +92,19 @@ has native pages. Let its terms appear in the summary and Contents.
   271 tests and one skip. One unrelated HTTP test was deselected
   after local socket binding was refused by the sandbox.
   Deviations: none.
+- 2026-11-29 · Orchestrator. Published
+  [`0bb92c7`](https://github.com/rubywwwilde/knowledge-os/commit/0bb92c76b5a93f497406c94688ad181ba8b74e98)
+  on main after two independent re-reviews.
+  [CI passed](https://github.com/rubywwwilde/knowledge-os/actions/runs/46309281666).
+  The working instance was updated and verified on the published revision.
+- 2026-11-29 · Independent Verifier. On the working instance, used Upload file once in
+  installed Chrome to add a fresh fictional two-page PDF with a native page and a scan.
+  The row advanced through Converting, Enriching and Ready without reloading or
+  reprocessing. Ready appeared after 24.9 seconds. The summary and the Signed release
+  card Contents entry both said to open the display only if humidity stays below 46
+  percent for two consecutive hours. The tentative Friday 14:30 viewing time from the
+  native page and the scanned REED-3847 code were retained. The original download
+  matched its SHA-256 digest, both export anchors resolved, and the reader recovered
+  all 359 body bytes. The same note digest was returned by the host and stored in
+  SQLite. The first epoch committed Convert and Describe with 356 eligible bytes, one
+  page-model request and two text-model requests.
