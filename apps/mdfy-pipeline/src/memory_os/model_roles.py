@@ -14,6 +14,7 @@ from time import monotonic
 from urllib.parse import urlsplit
 
 from .description import DESCRIPTION_SCHEMA, validate_description
+from .direct_summary import MODEL as DIRECT_TERRA_MODEL
 from .language import LANGUAGES
 from .visual_evidence import (DESCRIBE_SCHEMA, MAX_CLAIMS, MAX_CREDITS, PAGE_SCHEMA, normalize_describe_answer,
                               validate_describe_shape, validate_visual_shape)
@@ -163,6 +164,7 @@ class ModelRoles:
     speech_model: str | None = None
     visual_language: str | None = None
     speech_automatic: bool = False
+    direct_terra_summary: bool = False
 
     def configured(self):
         """Where each configured role's requests go: `(role, recipient, key_sent)`. No host or key is named."""
@@ -182,6 +184,12 @@ class ModelRoles:
     def text(self):
         return self.text_role.name if self.text_role else None
 
+    @property
+    def direct_terra_configured(self):
+        role = self.text_role
+        return self.direct_terra_summary and role is not None and (
+            role.name, role.endpoint) == (DIRECT_TERRA_MODEL, OPENAI_BASE)
+
     @classmethod
     def from_env(cls, environment=None):
         env = os.environ if environment is None else environment
@@ -196,6 +204,10 @@ class ModelRoles:
         if speech_auto not in ("0", "1") or (speech_auto == "1" and speech.get("speech_allowlist")):
             raise ModelError("invalid_model_config")
         automatic = speech_auto == "1"
+        direct_summary = env.get("MEMORY_OS_DIRECT_TERRA_SUMMARY", "0")
+        if direct_summary not in ("0", "1"):
+            raise ModelError("invalid_model_config")
+        direct_terra = direct_summary == "1"
         # An instance default for the language of picture descriptions, used when the source gives no hint.
         language = env.get("MEMORY_OS_VISUAL_LANGUAGE")
         if language is not None and language not in LANGUAGES:
@@ -204,7 +216,8 @@ class ModelRoles:
         numbers = env.get("MEMORY_OS_ALLOWED_PAGES")
         restricted = env.get("MEMORY_OS_RESTRICT_MODEL_ACCESS", "0")
         if restricted == "0" and digest is None and numbers is None:
-            return cls(page, text, visual_language=language, speech_automatic=automatic, **speech)
+            return cls(page, text, visual_language=language, speech_automatic=automatic,
+                       direct_terra_summary=direct_terra, **speech)
         if (restricted != "1" or not re.fullmatch(r"[a-f0-9]{64}", digest or "")
                 or (numbers is None and page is not None)
                 or (numbers is not None and not re.fullmatch(r"[1-9][0-9]{0,3}(,[1-9][0-9]{0,3}){0,15}", numbers))):
@@ -215,7 +228,8 @@ class ModelRoles:
                                      for r in (page, text)):
             raise ModelError("invalid_model_config")
         pages = frozenset(map(int, numbers.split(","))) if numbers else frozenset()
-        return cls(page, text, digest, pages, approved_model, visual_language=language, speech_automatic=automatic, **speech)
+        return cls(page, text, digest, pages, approved_model, visual_language=language, speech_automatic=automatic,
+                   direct_terra_summary=direct_terra, **speech)
 
     def authorized_speech_role(self, digest):
         """Authorize the recording by digest or instance setting and bind every dispatch to its recipient."""

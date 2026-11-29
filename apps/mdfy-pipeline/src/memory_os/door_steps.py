@@ -11,6 +11,7 @@ from subprocess import SubprocessError
 
 import yaml
 
+from .direct_summary import INPUT_LIMIT as DIRECT_SUMMARY_LIMIT, build_guide as build_direct_guide, has_visible_text
 from .model_roles import ModelError, ModelRoles
 from .notes import MAX_MARKDOWN_BYTES, enrich_note, render_note, split_note
 from .provenance import assemble_body
@@ -507,7 +508,11 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
                  else {"body_sha256": hashlib.sha256(encoded).hexdigest()}))
         if not rederived and source.frontmatter_unclosed:
             raise SectionMapError("source_frontmatter_unclosed")
-        if local:
+        direct = (text and roles.direct_terra_configured
+                  and len(eligible) == 1 and len(eligible[0]) <= DIRECT_SUMMARY_LIMIT)
+        if direct:
+            has_native_text = has_visible_text(eligible[0])
+        elif local:
             has_native_text = local_native_text
         else:
             has_native_text = source.has_native_text if docx else any(value.strip() for value in eligible)
@@ -519,14 +524,20 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
                                kind=item["kind"])
         phase = "discovery"
         if fragments_route:
-            fragments, credits = build_fragments(body, spans, models, trace, source=fragment_source)
-            if item["kind"] == "xlsx":
-                from .sheet_describe import withhold_workbook_quantities
+            if direct:
+                phase = "direct_summary"
+                answer = models.direct_summary(eligible[0])
+                fragments, fields = build_direct_guide(body, eligible[0], spans[-1]["start_byte"], answer, trace)
+                credits = {}
+            else:
+                fragments, credits = build_fragments(body, spans, models, trace, source=fragment_source)
+                if item["kind"] == "xlsx":
+                    from .sheet_describe import withhold_workbook_quantities
 
-                withhold_workbook_quantities(fragments, models, trace)
-            models.check_deadline()
-            phase = "synthesis"
-            fields = synthesize_text(fragments, models, trace, body=body, spans=spans)
+                    withhold_workbook_quantities(fragments, models, trace)
+                models.check_deadline()
+                phase = "synthesis"
+                fields = synthesize_text(fragments, models, trace, body=body, spans=spans)
             phase = "packaging"
             fields, marked_body = publish_text(body, spans, fragments, credits, fields, trace,
                                                counts=models.fact_counts, kind=item["kind"])
@@ -575,4 +586,4 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
               error_class=type(error).__name__, model=roles.text)
         return StepResult("failed", "section_map_invalid", model=None if fragments_route else roles.text)
     return StepResult("done", "described", note, model=roles.text,
-                      source_identity=source_identity if pptx or sheet or local or docling else None)
+                      source_identity=source_identity if direct or pptx or sheet or local or docling else None)

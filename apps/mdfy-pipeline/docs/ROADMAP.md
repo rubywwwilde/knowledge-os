@@ -29,7 +29,7 @@ At the 27 November checkpoint, the [paired distillation study](../tasks/done/T-0
 
 The [paired source-review study](../tasks/done/T-071-compare-three-enrich-source-review-routes.md) and the [field-scoped replay](../tasks/done/T-072-test-field-scoped-enrich-corrections.md) found that additional review could restore omissions and introduce regressions. The short-source comparisons measured [one-call Luna](../tasks/done/T-073-compare-one-call-direct-summary.md) and [one-call Terra](../tasks/done/T-074-compare-terra-and-luna-direct-summaries.md) against a recorded Enrich candidate. The [fresh Markdown comparison](../tasks/done/T-075-compare-direct-terra-on-fresh-short-and-long-markdown.md) found that one-call Terra retained 17 of 18 late checkpoints, including all six conditions. Both Enrich models exhausted the time limit before final synthesis on both dense long inputs.
 
-Close the summary prompt experiments. One-call Terra is the candidate for summary generation. A future integration check through the running app needs to confirm that the summary appears, evidence leads to the intended passages, and Contents and the original remain available.
+The summary prompt experiments are closed. The [opt-in direct Terra integration](../tasks/done/T-076-connect-direct-terra-summary-to-enrich.md) passed the isolated Chrome check on short and long Markdown. Each note included a cited summary, the source-heading Contents and its original text. The direct route is disabled by default. An instance can opt in with its configured OpenAI Terra text role.
 
 ### R-05 · Knowledge OS exposes the correct note or processing outcome for each file version
 

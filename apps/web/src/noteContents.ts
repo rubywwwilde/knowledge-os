@@ -1,5 +1,5 @@
-// The navigation subset of the compact v4 note wire. Only generated Contents rows
-// get controls. All source text is stored and displayed as literal string content.
+// The navigation subset of the compact v4 note wire. Generated Contents rows and
+// direct Terra Brief rows get controls. The source is displayed as literal text.
 
 interface Fragment {
   readonly at: number
@@ -38,12 +38,12 @@ const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 const compactPptx = /^---\n\{\n  kind: pptx, media_type: application\/vnd\.openxmlformats-officedocument\.presentationml\.presentation, converter: pptx-ooxml\/1,\n/
 const compactXlsx = /^---\n\{\n  kind: xlsx, media_type: application\/vnd\.(?:openxmlformats-officedocument\.spreadsheetml\.(?:sheet|template)|ms-excel\.(?:sheet|template)\.macroEnabled\.12), converter: xlsx-ooxml\/2,\n/
 const compactCsv = /^---\n\{\n  kind: csv, media_type: text\/csv, converter: csv-rfc4180\/1,\n/
+const compactText = /^---\n\{\n  kind: text, media_type: text\/plain, converter: utf8,\n/
 const compactDigest = /^  section_map_version: 4, evidence_version: 2, unmarked_body_sha256: ([a-f0-9]{64})$/gm
 const blockDigest = /^unmarked_body_sha256: ([a-f0-9]{64})$/gm
 const blockPptx = /^---\nkind: pptx\n/
 const punct = new Set(`!"#$%&'()*+,-./:;<=>?@[\\]^_\`{|}~·`)
 const topic = /^t[1-9][0-9]*$/
-const fact = /^k[1-9][0-9]*$/
 const factFields = ["title", "force", "target", "value", "amount", "date", "author", "period", "party", "role"]
 const creditRoles = ["title", "author", "date"]
 const creditKey = (role: string, value: string, ids: ReadonlyArray<number>) => JSON.stringify([role, value, ids])
@@ -128,6 +128,7 @@ function navigationIndex(
   appendix: string,
   fragments: ReadonlyArray<Fragment>,
   runs: ReadonlyArray<[number, number]>,
+  rowId: RegExp,
   allowIncomplete: boolean
 ): NavigationIndex | undefined {
   const spans = new Map<number, Span>()
@@ -218,7 +219,7 @@ function navigationIndex(
     if (typeof id !== "string") return undefined
     if (tag === "guide") {
       active = id
-      if (!topic.test(id) && !fact.test(id)) continue
+      if (!rowId.test(id)) continue
       if (bindings.has(id) || row.length !== 4 || !record(high)) {
         ambiguous.add(id)
         continue
@@ -226,7 +227,7 @@ function navigationIndex(
       bindings.set(id, { kind: low, fields: { ...high }, continued: Object.keys(high).length === 0 })
       continue
     }
-    if (!topic.test(id) && !fact.test(id)) continue
+    if (!rowId.test(id)) continue
     const binding = bindings.get(id)
     if (row.length !== 5 || active !== id || !binding?.continued || typeof low !== "string" || !refs(sections)) {
       ambiguous.add(id)
@@ -249,8 +250,10 @@ function navigationIndex(
   return number === fragments.length ? { spans, bindings, credits } : undefined
 }
 
-function plain(value: string): string | undefined {
-  if (!value || value.trim() !== value || /[^\S ]| {2}/u.test(value)) return undefined
+function plain(value: string, directText = false): string | undefined {
+  const canonical = directText ? collapse(literalSpaces, value) === value :
+    value.trim() === value && !/[^\S ]| {2}/u.test(value)
+  if (!value || !canonical) return undefined
   let valid = true
   const output = value.replace(/&#([0-9]+);|./gu, (match: string, numeric?: string) => {
     if (numeric === undefined) {
@@ -265,18 +268,22 @@ function plain(value: string): string | undefined {
   return valid ? output : undefined
 }
 
-function visibleFields(indent: string, body: string, id: string): {
+function visibleFields(indent: string, body: string, id: string, directText: boolean): {
   kind: string | null
   fields: ReadonlyArray<readonly [string, string | Array<string>]>
   text: string
 } | undefined {
+  if (id.startsWith("b")) {
+    const statement = plain(body, directText)
+    return !indent && statement ? { kind: null, fields: [["statement", statement]], text: statement } : undefined
+  }
   const [first, ...parts] = body.split(" · ")
   if (topic.test(id)) {
     if (indent || !first || parts.length < 1 || parts.length > 2) return undefined
-    const title = plain(first)
-    const description = plain(parts[0]!)
+    const title = plain(first, directText)
+    const description = plain(parts[0]!, directText)
     if (!title || !description) return undefined
-    const keywords = parts[1]?.split(/(?<!&#[0-9]+); /u).map(plain)
+    const keywords = parts[1]?.split(/(?<!&#[0-9]+); /u).map((keyword) => plain(keyword, directText))
     if (keywords && !keywords.every((word): word is string => word !== undefined)) return undefined
     return { kind: null, fields: [["title", title], ["description", description],
       ...(keywords ? [["keywords", keywords] as const] : [])],
@@ -502,11 +509,45 @@ function addressedRows(
   return rows
 }
 
+function outlineLineNumbers(
+  body: Uint8Array,
+  fragments: ReadonlyArray<Fragment>,
+  spans: ReadonlyMap<number, Span>
+): ReadonlyMap<number, number> {
+  const numbers = new Map<number, number>()
+  let line = 1
+  let lineStart = 0
+  let lineEnd = body.indexOf(10)
+  let firstText: number | undefined
+  // The index orders spans by source byte position. Count each original LF once,
+  // without including the compact guide or fragment wrappers.
+  for (const [id, span] of spans) {
+    const offset = fragments[span.fragment - 1]!.start
+    const start = offset + span.start
+    while (lineEnd !== -1 && lineEnd < start) {
+      line++
+      lineStart = lineEnd + 1
+      lineEnd = body.indexOf(10, lineStart)
+      firstText = undefined
+    }
+    const end = lineEnd === -1 ? body.length : lineEnd
+    if (offset + span.end !== end) continue
+    if (firstText === undefined) {
+      const text = decoder.decode(body.subarray(lineStart, end))
+      const leading = /^[\p{White_Space}\u001c-\u001f]+/u.exec(text)?.[0] ?? ""
+      firstText = lineStart + encoder.encode(leading).length
+    }
+    if (start === firstText) numbers.set(id, line)
+  }
+  return numbers
+}
+
 function sourceCitations(
   markdown: string,
   limit: number,
   fragments: ReadonlyArray<Fragment>,
   spans: ReadonlyMap<number, Span>,
+  directText: boolean,
   rows?: ReadonlyArray<AddressedRow>
 ): Map<number, NoteCitation> {
   const citations = new Map<number, NoteCitation>()
@@ -536,8 +577,11 @@ function sourceCitations(
     spanAt = span.start
 
     if (span.end > displayedBytes) continue
-    const end = markdown.indexOf("\n", character)
-    if (end <= start || end > limit) continue
+    const lineEnd = markdown.indexOf("\n", character)
+    if (lineEnd > limit || (!directText && lineEnd <= start)) continue
+    // A verbatim native excerpt can begin at the line feed, including on a blank line.
+    const end = directText ? Math.min(lineEnd + 1, fragments[number - 1]!.textEnd, cut) : lineEnd
+    if (directText && character >= end) continue
     let address = `Source ${id}`
     if (rows) {
       const fragment = fragments[number - 1]!
@@ -553,22 +597,30 @@ function sourceCitations(
     let excerptEnd = Math.min(span.end, span.start + 512)
     while (!byteBoundary(bytes, excerptEnd)) excerptEnd--
     const evidence = decoder.decode(bytes.subarray(span.start, excerptEnd))
-    const excerpt = Array.from(evidence.trim().replace(/\s+/gu, " "))
+    const preview = directText && !evidence.trim() && excerptEnd < span.end
+      ? decoder.decode(bytes.subarray(excerptEnd, span.end))
+      : evidence
+    const excerpt = Array.from(preview.trim().replace(/\s+/gu, " "))
     const label = excerpt.length > 80 ? excerpt.slice(0, 79).join("") + "…" : excerpt.join("")
     if (label) citations.set(id, { line: { start, end }, position: character, label: `${address} · ${label}` })
   }
   return citations
 }
 
-/** Resolve only canonical Contents rows and whole destinations in the displayed prefix. */
+/** Resolve canonical guide rows and whole destinations in the displayed prefix. */
 export async function noteContents(markdown: string, limit: number): Promise<ReadonlyArray<NoteContentsRow>> {
   const kind = compactXlsx.test(markdown) ? "xlsx" : compactCsv.test(markdown) ? "csv" : undefined
-  const compact = Boolean(kind) || compactPptx.test(markdown)
+  const directText = compactText.test(markdown)
+  const compact = directText || Boolean(kind) || compactPptx.test(markdown)
   if (!compact && !blockPptx.test(markdown)) return []
   try {
     const headerEnd = markdown.indexOf("\n---\n\n")
     if (headerEnd < 0 || headerEnd >= limit) return []
     const header = markdown.slice(0, headerEnd)
+    if (directText) {
+      const methods = [...header.matchAll(/^  summary_method: (.*),$/gm)]
+      if (methods.length !== 1 || methods[0]![1] !== "direct_terra_v1") return []
+    }
     if (!compact && !(/^section_map_version: 4$/m.test(header) && /^evidence_version: 2$/m.test(header))) return []
     const declarations = [...header.matchAll(compact ? compactDigest : blockDigest)]
     if (declarations.length !== 1) return []
@@ -588,51 +640,64 @@ export async function noteContents(markdown: string, limit: number): Promise<Rea
     if (!body) return []
     const runs = eligibleRuns(header, body.length, compact)
     if (!runs) return []
+    const rowLetters = directText ? "[bt]" : "[tk]"
+    const rowIdPattern = `${rowLetters}[1-9][0-9]*`
     const index = navigationIndex(markdown.slice(indexStart + indexOpen.length, -indexEnd.length),
-      fragments, runs, Boolean(kind))
+      fragments, runs, new RegExp(`^${rowIdPattern}$`, "u"), Boolean(kind))
     if (!index) return []
-    const guide = markdown.slice(guideStart + open[0].length, guideEnd)
-    if (!guide.startsWith("## Brief\n\n")) return []
+    const guideAt = guideStart + open[0].length
+    const guide = markdown.slice(guideAt, guideEnd)
+    const briefHeading = "## Brief\n\n"
+    if (!guide.startsWith(briefHeading)) return []
     const contentsAt = guide.indexOf("\n\n## Contents\n\n")
     if (contentsAt < 0) return []
-    const firstRow = contentsAt + "\n\n## Contents\n\n".length
-    const lastRow = guide.indexOf("\n\n", firstRow)
+    const contentsStart = contentsAt + "\n\n## Contents\n\n".length
+    const lastRow = guide.indexOf("\n\n", contentsStart)
     if (lastRow < 0 || !["", "## Outcomes\n\n"].some((ending) =>
       ending ? guide.startsWith(ending, lastRow + 2) : lastRow + 2 === guide.length)) return []
     const rowPattern = new RegExp(`^(  )?- (.+?)((?: \\[§[1-9][0-9]*\\]\\(#${prefix}f[1-9][0-9]*\\))+)` +
-      ` <!--${prefix}([tk][1-9][0-9]*)-->$`, "u")
+      ` <!--${prefix}(${rowIdPattern})-->$`, "u")
     const linkPattern = new RegExp(`\\[§([1-9][0-9]*)\\]\\(#${prefix}f\\1\\)`, "gu")
-    const rowMarker = new RegExp(` <!--${prefix}([tk][1-9][0-9]*)-->$`, "u")
-    const citations = sourceCitations(markdown, limit, fragments, index.spans,
+    const rowMarker = new RegExp(` <!--${prefix}(${rowIdPattern})-->$`, "u")
+    const citations = sourceCitations(markdown, limit, fragments, index.spans, directText,
       kind ? addressedRows(kind, body, runs) : undefined)
+    const outlineLines = directText ? outlineLineNumbers(body, fragments, index.spans) : undefined
     const candidates = new Map<string, NoteContentsRow>()
     const seen = new Set<string>()
-    const counts = { t: 0, k: 0 }
+    const counts = { b: 0, t: 0, k: 0 }
     let topicSeen = false
-    let at = guideStart + open[0].length + firstRow
+    const firstRow = directText ? briefHeading.length : contentsStart
+    let at = guideAt + firstRow
     for (const line of guide.slice(firstRow, lastRow).split("\n")) {
       const start = at
       const end = start + line.length
       at = end + 1
       const rowId = rowMarker.exec(line)?.[1]
       if (!rowId) continue
+      const letter = rowId[0] as "b" | "t" | "k"
+      if (directText && (start < guideAt + contentsAt) !== (letter === "b")) continue
       if (seen.has(rowId)) {
         candidates.delete(rowId)
         continue
       }
       seen.add(rowId)
-      const letter = rowId[0] as "t" | "k"
       if (rowId !== `${letter}${++counts[letter]}`) continue
       const match = rowPattern.exec(line)
       if (!match || end >= limit) continue
       const [, indent = "", display, links] = match
-      const visible = visibleFields(indent, display!, rowId)
+      const visible = visibleFields(indent, display!, rowId, directText)
       const binding = index.bindings.get(rowId)
       if (!visible || !binding) continue
-      if (visible.kind === null) topicSeen = true
-      else if (topicSeen === (visible.kind === "identity")) continue
+      if (letter === "t") topicSeen = true
+      else if (letter === "k" && topicSeen === (visible.kind === "identity")) continue
       const evidence = fieldSpans(visible, binding, index, fragments, Boolean(kind))
       if (!evidence) continue
+      if (outlineLines && letter === "t") {
+        const sourceLine = outlineLines.get(evidence.ids[0]!)
+        if (evidence.ids.length !== 1 || sourceLine === undefined || visible.fields[1]?.[1] !== `Строка ${sourceLine}`) {
+          continue
+        }
+      }
       const byFragment = new Map<number, Array<number>>()
       for (const id of evidence.ids) {
         const number = index.spans.get(id)!.fragment

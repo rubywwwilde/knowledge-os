@@ -24,7 +24,8 @@ _PROSE_LABELS = {"abstract", "answer", "author", "background", "conclusion", "da
                  "figure", "footer", "header", "important", "note", "objective", "question",
                  "references", "remark", "source", "speaker unknown", "summary", "table", "title",
                  "open question", "unknown", "warning"}
-_CATALOG_FIELDS = ("doc_type", "topic", "summary", "tags", "people", "organizations", "places", "enriched_by")
+_CATALOG_FIELDS = ("doc_type", "topic", "summary", "tags", "people", "organizations", "places",
+                   "enriched_by", "summary_method")
 
 
 def _speaker(text, explicit):
@@ -401,4 +402,4 @@ def publish_text(body, spans, fragments, credits, fields, trace, counts=None, *,
               unmarked_body_sha256=digest)
     return {**{key: fields[key] for key in _CATALOG_FIELDS if key in fields},
             "section_map_version": 4, "evidence_version": 2, "unmarked_body_sha256": digest,
-            **({"eligible_runs": index.runs} if kind != "text" else {})}, marked
+            **({"eligible_runs": index.runs} if kind != "text" or "summary_method" in fields else {})}, marked

@@ -8,6 +8,7 @@ from time import monotonic
 
 from .facts import FACTS_PROMPT, FACTS_SCHEMA, bound_note
 from .description import DESCRIPTION_SCHEMA, LIST_FIELDS, validate_description
+from .direct_summary import PROMPT as DIRECT_SUMMARY_PROMPT, SCHEMA as DIRECT_SUMMARY_SCHEMA
 from .model_roles import CALL_SECONDS, DISCOVERY_CALL_SECONDS, ModelError, ModelRoles
 from .section_windows import Rejection, SectionMapError, split_window
 
@@ -304,6 +305,9 @@ class SectionModels:
     def check_deadline(self):
         if monotonic() >= self.deadline:
             raise ModelError("model_budget")
+
+    def direct_summary(self, eligible):
+        return self._ask_once(DIRECT_SUMMARY_PROMPT, eligible, DIRECT_SUMMARY_SCHEMA, phase="direct_summary")
 
     def _ask(self, system, user, schema, **coverage):
         try:

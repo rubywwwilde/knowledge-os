@@ -162,6 +162,169 @@ describe("PPTX Contents", () => {
   })
 })
 
+const protectedText = "---\ntitle: Закрытые сведения 🔒\n---\n"
+const nativeHeading = "## Повтор 🚀"
+const multiline = "🧪 точная цитата\nсо второй строки"
+const startsAtBlankLine = "\nЗаключение"
+const setextHeading = "Следующий\ufeff раздел"
+const lastSourceLine = "Исходник доступен."
+const nativeBody = protectedText + [
+  `  ${nativeHeading}  `, `🚧 До цитаты, ${multiline}`, "", "Заключение о проверке.",
+  nativeHeading, "", setextHeading, "=================", lastSourceLine
+].join("\n")
+const firstHeadingBinding = '["guide","t1",null,{"title":[1],"description":[1]}]'
+
+function directWire(body: string, eligibleStart: number, guide: {
+  readonly ranges: ReadonlyArray<readonly [string, number]>
+  readonly brief: string
+  readonly contents: ReadonlyArray<string>
+  readonly bindings: ReadonlyArray<string>
+}) {
+  const spans = guide.ranges.map(([quote, offset], index) => {
+    const start = size(body.slice(0, offset))
+    return [index + 1, start, start + size(quote)]
+  })
+  const digest = createHash("sha256").update(body).digest("hex")
+  return [
+    "---", "{", "  kind: text, media_type: text/plain, converter: utf8,",
+    "  summary_method: direct_terra_v1,",
+    `  eligible_runs: [[${eligibleStart}, ${size(body)}]],`,
+    `  section_map_version: 4, evidence_version: 2, unmarked_body_sha256: ${digest}`,
+    "}", "---", "", `<!--${prefix}guide-->`, "", "## Brief", "",
+    `- ${guide.brief} ${link} <!--${prefix}b1-->`, "", "## Contents", "",
+    ...guide.contents.map((heading, index) => `- ${heading} ${link} <!--${prefix}t${index + 1}-->`), "",
+    `<!--${prefix}guide-end-->`, `<!--${prefix}open-f1--><a id="${prefix}f1"></a>`,
+    body, "", `<!--${prefix}close-f1-->`, `<!--${prefix}index`,
+    JSON.stringify(["fragment", 1, 0, size(body), { spans }]), ...guide.bindings, `${prefix}index-end-->`, ""
+  ].join("\n")
+}
+
+function nativeWire() {
+  return directWire(nativeBody, size(protectedText), {
+    ranges: [
+      [`${nativeHeading}  `, nativeBody.indexOf(nativeHeading)],
+      [multiline, nativeBody.indexOf(multiline)],
+      [startsAtBlankLine, nativeBody.indexOf(startsAtBlankLine)],
+      [nativeHeading, nativeBody.lastIndexOf(nativeHeading)],
+      [setextHeading, nativeBody.indexOf(setextHeading)],
+      [lastSourceLine, nativeBody.indexOf(lastSourceLine)]
+    ],
+    brief: "Два фрагмента &#60;em&#62;вместе&#60;&#47;em&#62;&#46;",
+    contents: ["Повтор 🚀 · Строка 4", "Повтор 🚀 · Строка 9", `${setextHeading} · Строка 11`],
+    bindings: [
+      '["guide","b1",null,{"statement":[2,3]}]', firstHeadingBinding,
+      '["guide","t2",null,{"title":[4],"description":[4]}]',
+      '["guide","t3",null,{"title":[5],"description":[5]}]'
+    ]
+  })
+}
+
+describe("direct Terra native navigation", () => {
+  test("opens each verbatim Brief excerpt and repeated Contents heading at its own UTF-16 position", async () => {
+    const markdown = nativeWire()
+    const [brief, ...contents] = await noteContents(markdown, markdown.length)
+    expect(brief?.text).toBe("- Два фрагмента <em>вместе</em>.")
+    const excerpts = brief?.references[0]?.citations ?? []
+    expect(excerpts.map(({ position }, index) =>
+      markdown.slice(position, position + [multiline, startsAtBlankLine][index]!.length)))
+      .toEqual([multiline, startsAtBlankLine])
+    expect(excerpts.map(({ line }) => markdown.slice(line.start, line.end)))
+      .toEqual(["🚧 До цитаты, 🧪 точная цитата\n", "\n"])
+    expect(excerpts.map(({ label }) => label)).toEqual([
+      "Source 2 · 🧪 точная цитата со второй строки", "Source 3 · Заключение"
+    ])
+    expect(contents.map((row) => row.references[0]?.citations[0]?.position)).toEqual([
+      markdown.indexOf(nativeHeading), markdown.lastIndexOf(nativeHeading), markdown.lastIndexOf(setextHeading)
+    ])
+  })
+
+  test("opens a heading-free fallback on its indented final source line without a trailing LF", async () => {
+    const lead = "\n\t \u00a0"
+    const line = "\ufeffПервый видимый фрагмент 🚧"
+    const body = lead + line
+    const markdown = directWire(body, 0, {
+      ranges: [[line, lead.length]],
+      brief: "\ufeffТочный пересказ",
+      contents: ["Начало текста · Строка 2"],
+      bindings: ['["guide","b1",null,{"statement":[1]}]', firstHeadingBinding]
+    })
+    const rows = await noteContents(markdown, markdown.length)
+    expect(rows.map(({ text }) => text)).toEqual(["- \ufeffТочный пересказ", "- Начало текста · Строка 2"])
+    const positions = rows.map((row) => row.references[0]?.citations[0]?.position)
+    expect(positions).toEqual([markdown.indexOf(line), markdown.indexOf(line)])
+  })
+
+  test("recognizes only marked notes with explicit eligible bytes and a verified body digest", async () => {
+    const markdown = nativeWire()
+    const variants = [
+      markdown.replace("  summary_method: direct_terra_v1,\n", ""),
+      markdown.replace("summary_method: direct_terra_v1,", "summary_method: other_v1,"),
+      markdown.replace("summary_method: direct_terra_v1,", "summary_method: other_v1,\n  summary_method: direct_terra_v1,"),
+      markdown.replace(/^  eligible_runs:.*\n/m, ""),
+      markdown.replace(`[[${size(protectedText)},`, `[[${size(protectedText) + 3},`),
+      markdown.replace("Закрытые сведения", "Скрытые сведения "),
+      markdown.replace("section_map_version: 4,", "section_map_version: 3,")
+    ]
+    for (const variant of variants) expect(await noteContents(variant, variant.length)).toEqual([])
+  })
+
+  test("leaves malformed Brief bindings and mismatched Contents destinations literal", async () => {
+    const markdown = nativeWire()
+    const variants = [
+      markdown.replace('"statement":[2,3]', '"statement":[2,999]'),
+      markdown.replace('"statement":[2,3]', '"statement":[2,2]'),
+      markdown.replace('"b1",null', '"b1","proposal"'),
+      markdown.replace(`#${prefix}f1) <!--${prefix}b1-->`, `#${prefix}f2) <!--${prefix}b1-->`),
+      markdown.replace(`<!--${prefix}b1-->`, `<!--${prefix}b1-->\n- Duplicate <!--${prefix}b1-->`)
+    ]
+    for (const variant of variants) {
+      const rows = await noteContents(variant, variant.length)
+      expect(rows.map(({ text }) => text)).toEqual(["- Повтор 🚀 · Строка 4", "- Повтор 🚀 · Строка 9",
+        `- ${setextHeading} · Строка 11`])
+    }
+    const duplicateKey = markdown.replace('"statement":[2,3]', '"statement":[2],"statement":[2,3]')
+    expect(await noteContents(duplicateKey, duplicateKey.length)).toEqual([])
+    const mismatch = markdown.replace('"title":[1],"description":[1]', '"title":[1],"description":[4]')
+    expect((await noteContents(mismatch, mismatch.length)).map(({ text }) => text))
+      .toEqual(["- Два фрагмента <em>вместе</em>.", "- Повтор 🚀 · Строка 9", `- ${setextHeading} · Строка 11`])
+  })
+
+  test("checks the displayed outline line against full source byte coordinates", async () => {
+    const markdown = nativeWire()
+    const start = size(nativeBody.slice(0, nativeBody.indexOf(nativeHeading)))
+    const end = start + size(`${nativeHeading}  `)
+    const span = JSON.stringify([1, start, end])
+    const variants = [
+      // Keep both fields and the fragment link consistent while pointing them at another heading or prose line.
+      markdown.replace(firstHeadingBinding, firstHeadingBinding.replaceAll("[1]", "[4]")),
+      markdown.replace(firstHeadingBinding, firstHeadingBinding.replaceAll("[1]", "[6]")),
+      markdown.replace("Строка 4", "Строка 9"),
+      markdown.replace("Строка 4", "Строка 04"),
+      markdown.replace(span, JSON.stringify([1, start + 1, end])),
+      markdown.replace(span, JSON.stringify([1, start - 1, end])),
+      markdown.replace(span, JSON.stringify([1, start, end - 1])),
+      markdown.replace(span, JSON.stringify([1, start, end + 1]))
+    ]
+    for (const variant of variants) {
+      const rows = await noteContents(variant, variant.length)
+      expect(rows.map(({ text }) => text))
+        .toEqual(["- Два фрагмента <em>вместе</em>.", "- Повтор 🚀 · Строка 9", `- ${setextHeading} · Строка 11`])
+    }
+  })
+
+  test("leaves the literal fragment link beside visible excerpts when another excerpt is beyond the display cap", async () => {
+    const markdown = nativeWire()
+    const quoteStart = markdown.indexOf(multiline)
+    const [beforeQuote] = await noteContents(markdown, quoteStart + 1)
+    expect(beforeQuote?.text).toBe("- Повтор 🚀 · Строка 4")
+    const [insideQuote] = await noteContents(markdown, quoteStart + multiline.length - 1)
+    expect(insideQuote).toEqual(beforeQuote)
+    const [afterQuote] = await noteContents(markdown, quoteStart + multiline.length)
+    expect(afterQuote?.references[0]?.literal).toBe(link)
+    expect(afterQuote?.references[0]?.citations.map(({ position }) => position)).toEqual([quoteStart])
+  })
+})
+
 const header = "| # | A | B | C |"
 const delimiter = "| --- | --- | --- | --- |"
 const table = (...rows: Array<string>) => [header, delimiter, ...rows].join("\n")
