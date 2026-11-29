@@ -1,5 +1,5 @@
 ---
-updated: 2026-11-27
+updated: 2026-11-29
 audited: 2026-11-24
 ---
 
@@ -77,4 +77,4 @@ The [measurement task](../tasks/active/T-020-measure-enrichment-across-kinds-of-
 
 ## Next step
 
-The 27 November checkpoint keeps direct Luna as the research comparator after the [distillation study](../tasks/done/T-065-compare-distilled-and-direct-note-headers.md). On four paired drafts, the unpublished review candidate improved full summary answers from 1/12 to 7/12, kept Brief at 12/12 and tied Contents at 10/12 while losing one previously full answer there. [Header polish](../tasks/backlog/T-064-preserve-decisive-rules-in-note-summaries.md) and [long Markdown and PDF Enrich verification](../tasks/backlog/T-066-verify-enrich-on-long-markdown-and-pdf.md) are deferred. Continue the remaining [speech-guide checks](../tasks/active/T-012-improve-timed-note-reading.md) and the [scripted voice and disputed seam checks](../tasks/active/T-011-watched-speech-to-timed-markdown.md) under R-04. Format work in R-06 includes the full [spreadsheet qualification](../tasks/active/T-025-convert-spreadsheets.md) and the common converter contract.
+The summary prompt experiments are complete. The [fresh Markdown comparison](../tasks/done/T-075-compare-direct-terra-on-fresh-short-and-long-markdown.md) retained 17 of 18 late checkpoints with one-call Terra. Eleven of 71 exact citations matched multiple source locations. Terra is the candidate for summary generation and awaits integration and a live check. The compared Enrich candidate remains unpublished. The [27 November distillation study](../tasks/done/T-065-compare-distilled-and-direct-note-headers.md) used direct Luna as its research comparator. On four paired drafts, the [unpublished review candidate](../tasks/backlog/T-064-preserve-decisive-rules-in-note-summaries.md#evidence) improved full summary answers from 1/12 to 7/12, kept Brief at 12/12 and tied Contents at 10/12 while losing one previously full answer there. [Header polish](../tasks/backlog/T-064-preserve-decisive-rules-in-note-summaries.md) and [long Markdown and PDF Enrich verification](../tasks/backlog/T-066-verify-enrich-on-long-markdown-and-pdf.md) are deferred. Continue the remaining [speech-guide checks](../tasks/active/T-012-improve-timed-note-reading.md) and the [scripted voice and disputed seam checks](../tasks/active/T-011-watched-speech-to-timed-markdown.md) under R-04. Format work in R-06 includes the full [spreadsheet qualification](../tasks/active/T-025-convert-spreadsheets.md) and the common converter contract.
