@@ -25,6 +25,8 @@ Start with the [speech guide task](../tasks/active/T-012-improve-timed-note-read
 
 [Hybrid PDF enrichment](../tasks/done/T-078-enrich-hybrid-pdfs.md) is on main at [`0bb92c7`](https://github.com/rubywwwilde/knowledge-os/commit/0bb92c76b5a93f497406c94688ad181ba8b74e98). In Chrome on the working instance, a new mixed PDF reached Ready after one upload. The scan-only opening condition appeared in both the summary and Contents.
 
+[Long-recording Enrich](../tasks/done/T-080-describe-a-two-hour-recording-within-the-enrich-budget.md) describes the invented 1:53:24 recording inside the 1,200 s limit through the app (703.7 s and 732.0 s, 21 requests each): on a long transcript, source review cites evidence by row ([SPEC-062](specs/SPEC-062-describe-a-long-recording-within-the-enrich-budget.md)). Its reading findings continue in the [speech guide task](../tasks/active/T-012-improve-timed-note-reading.md).
+
 At the 27 November checkpoint, the [paired distillation study](../tasks/done/T-065-compare-distilled-and-direct-note-headers.md) retained direct Luna as the research comparator. Direct input gave 16/18 full decisive answers and 44/47 literal search phrases. Distilled input gave 15/18 and 29/48. The built-in review trial restored more summary conditions on the same drafts and still lost some material that the drafts had right.
 
 [Header polish](../tasks/backlog/T-064-preserve-decisive-rules-in-note-summaries.md) and [long Markdown and PDF verification](../tasks/backlog/T-066-verify-enrich-on-long-markdown-and-pdf.md) are in the backlog. The long-document check has separate criteria for comparison with the original and for the existing Enrich time budget.

@@ -636,8 +636,8 @@ it("ranks the other fields of a fact row for the third timecode, in index field 
 // The golden version-3 notes of the module: one set of bytes pins both languages.
 const goldenV3 = (name: string) =>
   readFileSync(new URL("../../mdfy-pipeline/tests/fixtures/speech_v3/" + name + ".md", import.meta.url), "utf8")
-const v3Names = ["brief_typed", "brief_untyped", "contents_later_return", "facts_all", "guide_more", "meeting_editorial",
-  "outcome_qualifiers", "three_timecodes"]
+const v3Names = ["brief_typed", "brief_untyped", "contents_later_return", "facts_all", "guide_more", "keywords_escaped",
+  "meeting_editorial", "outcome_qualifiers", "three_timecodes"]
 const header = (markdown: string, key: string) => new RegExp("^" + key + ": (.+)$", "m").exec(markdown)![1]!
 const acceptV3 = (markdown: string) =>
   verifyNote({markdown, sha256: hash(markdown)}, header(markdown, "sha256"), "media",
@@ -649,6 +649,28 @@ it("accepts every golden version-3 note the module keeps, as it stands", () => {
     expect(header(markdown, "speech_guide_version")).toBe("3")
     expect(acceptV3(markdown).markdown).toBe(markdown)
   }
+})
+
+// SPEC-062 AC-5: keywords with escaped punctuation. The note holds every character the writer escapes, each before
+// a space and at a keyword's end; `;` closes an entity ("&#44;") and must not split the keyword.
+it("reads the keywords of the escaped-punctuation note as the writer wrote them, and refuses non-canonical writing", () => {
+  const markdown = goldenV3("keywords_escaped")
+  const line = markdown.split("\n").find((text) => text.startsWith("- Escaped words"))!
+  expect(line).toContain("observations&#44; not procedures; ")
+  for (const char of "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~·") {
+    expect(line).toContain(`p&#${char.charCodeAt(0)}; q&#${char.charCodeAt(0)};`)
+  }
+  const accepted = acceptV3(markdown)
+  expect(accepted.markdown).toBe(markdown)
+  const change = (to: string) => {
+    const changed = markdown.replace(line, to)
+    expect(changed).not.toBe(markdown)
+    expect(() => acceptV3(changed)).toThrow(expect.objectContaining({reason: "invalid_speech_timeline"}))
+  }
+  change(line.replace("&#44;", "&#044;"))
+  change(line.replace("&#44;", "&#x2c;"))
+  change(line.replace("procedures; ", "procedures; ; "))
+  change(line.replace("procedures; ", "procedures;"))
 })
 
 it("refuses the golden fact note when it is changed the ways a version-3 reader must refuse", () => {

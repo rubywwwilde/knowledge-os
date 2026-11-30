@@ -24,6 +24,7 @@ from .timeline import (
 _ROW = re.compile(r"(?P<indent>  )?- (?P<text>.+?) (?P<links>\[[^\]\n]*\]\(#speech-s[1-9][0-9]*\)"
                   r"(?: \[[^\]\n]*\]\(#speech-s[1-9][0-9]*\))*) <!--mdfy-speech-(?P<id>[btok][1-9][0-9]*)-->")
 _TYPED = re.compile(r"\*\*([a-z_]+)\*\* (.+)")
+_KEYWORD_TOKEN = re.compile(r"&#[0-9]+;|; ")
 _HEADINGS = {"b": "Brief", "t": "Contents", "k": "Contents", "o": "Outcomes"}
 _ALLOWED = {"b": {"statement"}, "t": {"title", "description", "keywords"}, "o": {"statement", *QUALIFIERS}}
 _REQUIRED = {"b": {"statement"}, "t": {"title", "description"}, "o": {"statement"}}
@@ -173,6 +174,18 @@ def _decode(value):
     return text
 
 
+def _keywords(value):
+    """Split a Contents row's keywords at `; `, except at a `;` that closes a decimal entity."""
+    fields = []
+    start = 0
+    for token in _KEYWORD_TOKEN.finditer(value):
+        if token[0] == "; ":
+            fields.append(_decode(value[start:token.start()]))
+            start = token.end()
+    fields.append(_decode(value[start:]))
+    return fields
+
+
 def _fact_values(text):
     """The kind and the decoded visible values of a fact row, in visible order."""
     first, *parts = text.split(" · ")
@@ -215,7 +228,7 @@ def _values(group, text, version):
             _fail()
         values = {"title": _decode(first), "description": _decode(parts[0])}
         if len(parts) == 2:
-            values["keywords"] = [_decode(item) for item in parts[1].split("; ")]
+            values["keywords"] = _keywords(parts[1])
         return None, values
     if not typed or typed[1] not in KINDS:
         _fail()

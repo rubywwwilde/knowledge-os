@@ -11,8 +11,13 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from ..text_source_review import SCHEMA as REVIEW_SCHEMA
+from ..text_source_review import row_selector_schema
 from ..text_synthesis import EDITORIAL_SCHEMA, FINAL_SCHEMA, OUTCOME_KINDS
 from .brief_rules import caps, matched_kinds  # noqa: F401  (re-exported)
+
+# Above this many transcript bytes (B) review cites evidence by row only. Its own constant: it
+# equals the request limit's number today, but counts bytes of the transcript, not characters.
+ROW_SELECTOR_BYTES = 60_000
 
 _KIND = {"anyOf": [{"type": "null"}, {"type": "string", "enum": list(OUTCOME_KINDS)}]}
 
@@ -31,8 +36,8 @@ def _capped(schema, brief, contents):
     return schema
 
 
-def _reviewed():
-    schema = deepcopy(REVIEW_SCHEMA)
+def _reviewed(row_selectors):
+    schema = row_selector_schema() if row_selectors else deepcopy(REVIEW_SCHEMA)
     changes = schema["properties"]["overview"]["items"]["properties"]["row"]["anyOf"]
     changes[1] = _typed(changes[1])
     return schema
@@ -67,10 +72,11 @@ _KIND_RULE = (
 class SpeechBrief:
     brief_cap: int
     contents_cap: int
+    review_row_selectors: bool = False
 
     @classmethod
     def for_transcript(cls, transcript_bytes):
-        return cls(*caps(transcript_bytes))
+        return cls(*caps(transcript_bytes), review_row_selectors=transcript_bytes > ROW_SELECTOR_BYTES)
 
     @property
     def limits(self):
@@ -87,7 +93,7 @@ class SpeechBrief:
 
     @cached_property
     def review_schema(self):
-        return _reviewed()
+        return _reviewed(self.review_row_selectors)
 
     @property
     def final_prompt(self):

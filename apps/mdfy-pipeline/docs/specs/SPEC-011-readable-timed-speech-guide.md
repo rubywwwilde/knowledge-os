@@ -4,7 +4,7 @@ title: Put the agreements of a recording in its Brief and show a few playback ti
 roadmap: R-04
 status: ready
 created: 2026-11-23
-updated: 2026-11-23
+updated: 2026-11-30
 ---
 
 ## What we build
@@ -91,10 +91,9 @@ Private recordings, the question card and exports stay outside the repository; o
   - **Interview:** new, 3–5 minutes, two voices, questions and answers, advice and habits worded like instructions, no agreed or assigned action. A figure is stated and later corrected, with at least 60 s of other speech between the two; the oracle expects one Contents row about that figure citing both. It also serves as the conversation without commitments.
   - **Voice message:** new, 15–30 s, one voice, one first-person commitment and one open question.
   - **Long reading:** the text of the native `LONG` case of `scenarios/semantic_text_fixtures.py` without its Markdown markers (168,861 bytes, about 26,000 words), spoken by `say -r 270`: 113 min 25 s, inside SPEC-010's 120-minute limit. Its existing gold and forbidden list are the oracle. A failure on the 1,200 s description budget (`model_budget`) or the call bound means the criterion is not met and is reported against SPEC-010's limits, not worked around.
-    - **Why it no longer requires the editorial path.** The clause exists to show that a long recording is described well within the limits. In the measured run the 20 fragment records came to 26,417 characters, under half of the 60,000 that one final request holds; the editorial path starts only above that.
-    - At that density, about 0.16 characters of fragment record per transcript byte, crossing the bound would need about 380,000 transcript bytes. That is roughly twice what any natural speaking rate puts into 120 minutes.
-    - So the speech option's editorial request is not reachable live at SPEC-010's limits with ordinary speech. The earlier fallback is removed. Its description failed for a separate reason, tracked in [T-021](../../tasks/done/T-021-absorb-an-invalid-discovery-answer.md).
-  - **The live editorial request of the speech route remains unverified.** The controlled pass below is a controlled substitute, not acceptance of the live path.
+    - **Either synthesis path is accepted.** The clause exists to show that a long recording is described within the limits. Which path runs depends on the fragment records the transcript yields: the 23 November run's 20 records came to 26,417 characters and took one final request; the 27 November run on published `main` (`4d8e8ee`) grouped its records and sent a live editorial request at level 2, which passed validation before source review exhausted the budget; the unpublished candidate's replay later that night (row selectors) took one final request of 59,496 characters, just under the 60,000-character bound.
+    - The earlier fallback is removed. Its description failed for a separate reason, tracked in [T-021](../../tasks/done/T-021-absorb-an-invalid-discovery-answer.md).
+  - **The live editorial request of the speech route** has been sent and validated once (27 November), but no guide from it was published. The controlled pass below stays as the check of that path end to end.
   - **Controlled editorial pass** (acceptance tooling, built by the Implementer as a module test, run and recorded by the Verifier):
     - In the test process, a stored base of the invented meeting goes through the shipped speech description entry (`door_steps.describe` for a media item) with a scripted model role. In that process only, the grouping that `text_synthesis` imports as `_groups` is replaced by a stand-in that does nothing but split the ordered records into two groups, so the editorial request runs at level 2. No later step is replaced: not `_reduce_intermediate`, `_editorial`, `restore_choices`, source review, the guide builder or the writer and its read-back.
     - The service reads no setting for this, and nothing in the product changes.

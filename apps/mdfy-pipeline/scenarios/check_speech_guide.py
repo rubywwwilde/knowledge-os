@@ -659,7 +659,9 @@ def parse_log_line(line):
 
 
 def command_logcounts(args):
-    """SPEECH_REFERENCES_SELECTED against the export, by the definitions of SPEC-011 "Logs"."""
+    """SPEECH_REFERENCES_SELECTED against the export, by the definitions of SPEC-011 "Logs".
+
+    With `--epoch E` both this event and `SPEECH_GUIDE_VALIDATED` are those of epoch E (SPEC-062)."""
     raw, note = load(args.note)
     counts = reader.counts(note, raw)
     events, validated = [], []
@@ -669,7 +671,7 @@ def command_logcounts(args):
             continue
         if e.get("block") == "SPEECH_REFERENCES_SELECTED" and (args.epoch is None or e.get("epoch") == args.epoch):
             events.append(e)
-        if e.get("block") == "SPEECH_GUIDE_VALIDATED":
+        if e.get("block") == "SPEECH_GUIDE_VALIDATED" and (args.epoch is None or e.get("epoch") == args.epoch):
             validated.append(e)
     if not events:
         return [verdict("event_found", False)]

@@ -77,3 +77,11 @@ the explicit status of a comparison as a proposal. Both versions preserved
 the source bytes. Freeze one draft for both review variants. Score each
 section independently, and account for lost full answers as well as restored
 ones. [Summary review](../tasks/backlog/T-064-preserve-decisive-rules-in-note-summaries.md)
+
+## 2026-11-30 · Find where the budget goes before asking for a larger one
+
+A 1:53 recording ran out of its 1,200 s description limit on published `main`. The limit looked too small, but the log showed source review spending 672.8 s in 31 of 52 calls: it rejected 20 answers, 16 of them for a copied quote that was not found (12) or not unique (4), and each rejection costs another call. Citing evidence by row instead of copying it removed the rejections: review took 113 s and 153 s and the whole description 704 s and 732 s, inside the same limit. Count the rejections and repeats per stage before raising a limit or cutting the input. [T-080](../tasks/done/T-080-describe-a-two-hour-recording-within-the-enrich-budget.md)
+
+## 2026-11-30 · A separator can also occur inside escaped text
+
+The speech guide writes each punctuation character of a Contents keyword as a decimal entity (`,` becomes `&#44;`) and joins keywords with `; `. Both readers split on every `; `, so a keyword such as "observations, not procedures" was cut at the `;` closing `&#44;`; the read-back failed and a valid description was lost, at any length. When a format escapes characters, test each separator against its own escaped form, in every reader of the format. [T-080](../tasks/done/T-080-describe-a-two-hour-recording-within-the-enrich-budget.md)

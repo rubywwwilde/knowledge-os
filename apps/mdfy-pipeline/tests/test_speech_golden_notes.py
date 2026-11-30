@@ -10,6 +10,7 @@ the code under test.
 import hashlib
 import json
 import re
+import string
 from pathlib import Path
 from time import monotonic
 
@@ -18,11 +19,11 @@ import pytest
 from memory_os import door_steps, text_synthesis
 from memory_os.speech import guide
 from memory_os.speech.brief import caps
-from memory_os.speech.guide_wire import read_note
+from memory_os.speech.guide_wire import SpeechWireError, read_note
 from memory_os.speech.timeline import build_base, read_base
 from memory_os.text_fragments import FRAGMENT_SCHEMA
-from speech_golden_cases import CASES, FIXTURES, V2, build
-from speech_guide_harness import CATALOG, chapter, outcome, refs_for, roles
+from speech_golden_cases import CASES, DURATION, FIXTURES, V2, build, head, recording
+from speech_guide_harness import CATALOG, chapter, final_answer, outcome, refs_for, roles, run
 
 D = "–"
 
@@ -94,7 +95,7 @@ def shown(text):
 
 
 def test_there_is_a_golden_note_for_every_case_and_no_other():
-    assert sorted(CASES) == sorted(EXPECTED) == sorted(path.stem for path in FIXTURES.glob("*.md") if path.stem != "meeting_editorial")
+    assert sorted(CASES) == sorted(EXPECTED) == sorted(path.stem for path in FIXTURES.glob("*.md") if path.stem not in {"meeting_editorial", "keywords_escaped"})
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED))
@@ -143,6 +144,67 @@ def test_the_typed_golden_note_keeps_one_kind_and_drops_the_other():
     note = read_note((FIXTURES / "brief_typed.md").read_text(encoding="utf-8"))
     assert [(row.row_id, row.kind) for row in note.rows] == [
         ("b1", "action"), ("b2", None), ("t1", None), ("o1", "action")]
+
+
+# --- Keywords with escaped punctuation (SPEC-062, AC-5) --------------------------------------------------
+# One Contents row whose keywords hold every character the writer escapes, each followed by a space (`p! q!`
+# has its `!` before a space and at the keyword's end) and the keyword of the specification's example. The
+# host reads the same bytes (`apps/server/src/PipelineSpeech.test.ts`). To rewrite the fixture after an
+# intended change run `python -B tests/test_speech_golden_notes.py` from the module directory.
+
+ESCAPED = list(string.punctuation + "·")
+KEYWORDS = ["observations, not procedures", *(f"p{char} q{char}" for char in ESCAPED)]
+KEYWORDS_NOTE = FIXTURES / "keywords_escaped.md"
+
+
+def build_keywords_note(monkeypatch):
+    segments = recording([0, 60, 120])
+    texts = [head(n) for n in range(3)]
+
+    def final(rows):
+        concepts = [{"label": label, "evidence": refs_for(rows, texts, [n % 3])} for n, label in enumerate(KEYWORDS)]
+        return final_answer(rows, texts, [{**chapter(rows, texts, [0, 2], "Escaped words"), "concepts": concepts}],
+                            [("The harbor plan", [0], None)])
+
+    state, reason, markdown, _, _ = run(monkeypatch, segments, [(0, [0, 1, 2])], final, duration_ms=DURATION)
+    assert (state, reason) == ("done", "described")
+    return markdown
+
+
+def keyword_line(markdown):
+    return next(line for line in markdown.splitlines() if line.startswith("- Escaped words"))
+
+
+def test_the_writer_reproduces_the_escaped_keywords_note(monkeypatch):
+    assert build_keywords_note(monkeypatch) == KEYWORDS_NOTE.read_text(encoding="utf-8")
+
+
+def test_the_reader_returns_each_keyword_as_written_and_the_fixture_holds_every_escape():
+    markdown = KEYWORDS_NOTE.read_text(encoding="utf-8")
+    line = keyword_line(markdown)
+    assert "observations&#44; not procedures; " in line
+    for char in ESCAPED:
+        # the escaped character before a space, and at the keyword's end (before the separator or the links)
+        assert f"p&#{ord(char)}; q&#{ord(char)};" in line
+        assert re.search(rf"q&#{ord(char)};(?:; | \[)", line)
+    row, = (row for row in read_note(markdown).rows if row.row_id == "t1")
+    assert row.values["keywords"] == KEYWORDS
+    assert read_note(markdown, expected_digest=re.search(r"^sha256: (.+)$", markdown, re.M)[1]).version == 3
+
+
+@pytest.mark.parametrize("mutation", ["&#044;", "&#x2c;", "empty", "no space"])
+def test_the_reader_refuses_non_canonical_keyword_writing(mutation):
+    markdown = KEYWORDS_NOTE.read_text(encoding="utf-8")
+    line = keyword_line(markdown)
+    changed = {
+        "&#044;": line.replace("&#44;", "&#044;", 1),
+        "&#x2c;": line.replace("&#44;", "&#x2c;", 1),
+        "empty": line.replace("procedures; ", "procedures; ; ", 1),
+        "no space": line.replace("procedures; ", "procedures;", 1),
+    }[mutation]
+    assert changed != line
+    with pytest.raises(SpeechWireError, match="media_timeline_invalid"):
+        read_note(markdown.replace(line, changed))
 
 
 # --- Controlled editorial pass (SPEC-011, AC-2) ---------------------------------------------------------
@@ -330,6 +392,9 @@ def test_the_pass_bites_without_the_two_group_stand_in(tmp_path, monkeypatch):
 if __name__ == "__main__":
     import tempfile
 
+    with pytest.MonkeyPatch.context() as patch:
+        KEYWORDS_NOTE.write_text(build_keywords_note(patch), encoding="utf-8")
+        print("wrote", KEYWORDS_NOTE.name)
     with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as patch:
         outcome_, *_ = describe_entry(Path(directory), patch)
         assert outcome_.outcome == "done", outcome_

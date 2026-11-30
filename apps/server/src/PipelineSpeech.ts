@@ -51,6 +51,19 @@ function literal(value: string) {
   return value.replace(punctuation, (char) => "&#" + char.charCodeAt(0) + ";")
 }
 
+// Split at "; " except where the ";" closes a decimal entity such as "&#44;".
+function readKeywords(value: string) {
+  const fields: Array<string> = []
+  let start = 0
+  for (const token of value.matchAll(/&#[0-9]+;|; /g)) {
+    if (token[0] !== "; ") continue
+    fields.push(value.slice(start, token.index))
+    start = token.index + 2
+  }
+  fields.push(value.slice(start))
+  return fields.map(readLiteral)
+}
+
 function readLiteral(value: string) {
   const text = value.replace(/&#[0-9]{1,4};/g, (entity) => String.fromCharCode(Number(entity.slice(2, -1))))
   need(text && !/[\x00-\x1f\x7f]/.test(text) && text.replace(whitespace, " ").replace(/^ | $/g, "") === text &&
@@ -224,7 +237,7 @@ function readGuide(visible: string, version: 1 | 2 | 3): GuideRow[] {
         need(parts.length === 1 || parts.length === 2)
         values.title = readLiteral(first)
         values.description = readLiteral(parts[0]!)
-        if (parts[1] !== undefined) values.keywords = parts[1].split("; ").map(readLiteral)
+        if (parts[1] !== undefined) values.keywords = readKeywords(parts[1])
       } else {
         const outcome = /^\*\*([a-z_]+)\*\* (.+)$/.exec(first)
         need(outcome && outcomeKinds.has(outcome[1]!))

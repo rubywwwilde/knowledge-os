@@ -5,7 +5,7 @@ status: active
 roadmap: R-04
 spec: SPEC-011
 created: 2026-11-23
-updated: 2026-11-23
+updated: 2026-11-30
 ---
 
 ## Goal
@@ -132,3 +132,27 @@ After the directive-row clause was settled and the recognizer fix (T-014) was ap
 - 2026-11-23 · Implementer (host). A host test (`PipelineDescribe.test.ts`, last test) accepts `apps/server/src/fixtures/speech-meeting-editorial.md` as it stands (SHA-256 `d36557df…1999b`, 9,339 bytes, source digest from its header, description `done` with model `speech-fixture`) and checks the returned bytes equal the file. The fixture was not edited.
   Deviations: none.
 - 2026-11-23 · Verifier (Sonnet). Controlled editorial pass run as auxiliary evidence: `tests/test_speech_golden_notes.py` 18 passed; host test "accepts the note of the controlled editorial pass as it stands" passed. The live editorial request of the speech route remains unverified.
+- 2026-11-30 · Orchestrator (T-080, working copy `formats/speech-budget`). Record fix of a
+  ready specification that changes nothing built (`methodology/08-specification.md`,
+  "Changing a ready specification"): SPEC-011 AC-2's long-reading sub-bullets no longer say
+  the speech editorial request is unreachable live. On 27 November the published route
+  (`4d8e8ee`) sent one at level 2 and it passed validation before source review exhausted
+  the 1,200 s budget, so no guide from it was published; either synthesis path is accepted
+  and the controlled pass stays. The long-meeting budget fix is
+  [T-080](../done/T-080-describe-a-two-hour-recording-within-the-enrich-budget.md) under
+  [SPEC-062](../../docs/specs/SPEC-062-describe-a-long-recording-within-the-enrich-budget.md),
+  which carries to this task, as findings against AC-2's long-reading clause, the coil
+  caveat in a separate Contents row and the stray `goal` outcome, with the data its runs
+  record for placing a fix.
+- 2026-11-30 · Orchestrator (T-080). Data for the two AC-2 long-reading findings from
+  T-080's two live descriptions on the selector route (`gpt-6-luna`, same frozen
+  recording; details in the
+  [T-080 scenario](../../scenarios/T-080-describe-a-two-hour-recording-within-the-enrich-budget.md)):
+  `topic:coil` failed in the first run (no draft chapter cited both ends; `t1` reached the
+  opening and `t7` the late caveat) and passed in the second (draft `c1` cited both ends);
+  `zero_outcomes` and `zero_typed_brief` passed in both (synthesis typed nothing, no
+  window edited an outcome). Two Contents rows per run repeat a keyword label.
+- 2026-11-30 · Orchestrator (T-080). A further finding from T-080's pre-commit live
+  re-check: the invented English voice message, described with system prompts and schemas
+  identical (equal digests) to the accepted run's, got its catalog and part of its guide in French in one run of two. The
+  language of a speech guide is not tied to the transcript's language.

@@ -1,6 +1,7 @@
 """Review a synthesized guide against ordered native source passages."""
 
 from collections import Counter
+from copy import deepcopy
 from dataclasses import dataclass
 import re
 
@@ -52,6 +53,16 @@ SCHEMA = _object({
         "topic": _string(TOPIC_LIMIT), "summary": _string(SUMMARY_LIMIT), "evidence": _LINKS,
     })]},
 })
+
+
+def row_selector_schema():
+    """The review schema whose every evidence quote is exactly the literal `@row`."""
+    copies = {}
+    schema = deepcopy(SCHEMA, copies)
+    # Every evidence field shares this quote shape, qualifiers and the catalog included.
+    copies[id(_QUOTE)]["properties"]["quote"] = {"type": "string", "enum": ["@row"]}
+    return schema
+
 
 PROMPT = """Verify a draft reader guide against native source. The ordered JSON Lines
 contain native text passages with row and fragment IDs and then the relevant draft guide
@@ -134,6 +145,35 @@ exchange when attribution or scope depends on context. For local concepts, keep 
 support in the one fragment where each concept is expressed. Use empty edit arrays
 when the draft is already faithful for this batch.
 """
+
+
+_COPIED_CONCEPT_RULE = "Quote the actual words describing the substance."
+_COPIED_QUOTE_RULE = """Use one or more exact contiguous quotes for
+each edited field. For a short, relevant native paragraph select its row ID and use the literal
+`@row` as its quote. Code will recover that whole original paragraph, including
+any authored speaker label. Prefer this selector for turns, avoiding transcription
+errors or ambiguous short quotations. For long or mixed-topic passages, select
+a precise excerpt instead. Specify the native row ID and copy each excerpt's original
+punctuation, casing and spaces. Choose uniquely identifiable words in that row.
+Keep each quote inside one paragraph. If speaker and statement are on separate
+paragraphs, cite two excerpts."""
+_ROW_CONCEPT_RULE = ("For each local concept use rows from just one fragment listed in the "
+                     "local_concepts map. A fragment outside that map provides context only.")
+_ROW_QUOTE_RULE = """For each edited field cite the shortest provided native row that
+establishes it. Use that row's ID and the literal `@row` as the quote. Code recovers the
+exact source text of the selected row. Cite multiple rows when support depends on
+separated turns. Omit an edit if the supplied rows cannot establish it."""
+
+assert PROMPT.count(_COPIED_CONCEPT_RULE) == 1 and PROMPT.count(_COPIED_QUOTE_RULE) == 1
+# The review instruction of a long speech transcript: the native PROMPT with these two replacements.
+ROW_PROMPT = (PROMPT.replace(_COPIED_CONCEPT_RULE, _ROW_CONCEPT_RULE)
+              .replace(_COPIED_QUOTE_RULE, _ROW_QUOTE_RULE))
+
+_RETRY = "\nA proposed edit failed validation. Double-check every edit target and "
+RETRY = (_RETRY + "verify every quote against its exact native row, with original whitespace. Use unique "
+         "complete words from one paragraph. Omit an edit if precise support cannot be supplied.")
+ROW_RETRY = (_RETRY + "check that each evidence row ID supports the field. For a local concept, use only "
+             "rows from one fragment in local_concepts. Omit an edit without support.")
 
 
 AGREEMENT_REVIEW = """
@@ -464,6 +504,7 @@ def review_guide(body, spans, fragments, result, models, trace, order, options=N
     unreviewed = {}  # passage ordinal -> (passage, 1 if first exhausted in the agreement pass)
 
     schema = SCHEMA if options is None else options.review_schema
+    row_selectors = options is not None and options.review_row_selectors
 
     def leave_unreviewed(passage, window, agreement_check):
         """The indivisible unit failed twice: leave its passage unreviewed, within the limit."""
@@ -501,15 +542,13 @@ def review_guide(body, spans, fragments, result, models, trace, order, options=N
         first, last = min(order[key] for key in active), max(order[key] for key in active)
         retry_detail = ""
         for attempt in (1, 2):
-            system = PROMPT + AGREEMENT_REVIEW if agreement_check else PROMPT
+            system = ROW_PROMPT if row_selectors else PROMPT
+            if agreement_check:
+                system += AGREEMENT_REVIEW
             if options is not None:
                 system += options.review_prompt
             if attempt == 2:
-                system += (
-                    "\nA proposed edit failed validation. Double-check every edit target and verify "
-                    "every quote against its exact native row, with original whitespace. Use unique "
-                    "complete words from one paragraph. Omit an edit if precise support cannot be supplied."
-                )
+                system += ROW_RETRY if row_selectors else RETRY
                 system += retry_detail
             check = None
             try:
@@ -545,6 +584,13 @@ def review_guide(body, spans, fragments, result, models, trace, order, options=N
             except ValueError as error:
                 if str(error) == "review prose ended at the output limit":
                     retry_detail = " Rewrite the affected prose as short, complete sentences well within the character limit."
+                elif row_selectors and str(error) in {"unsupported literal actor", "unsupported literal due"}:
+                    retry_detail = (
+                        f" The {str(error).split()[-1]} value must appear literally in a row you cite for it. "
+                        "Cite the row that holds it, or leave this field null when no supplied row establishes it."
+                    )
+                elif row_selectors:
+                    pass  # a quote hint would ask for copied text, which this route forbids
                 elif str(error).startswith("quote not found in "):
                     retry_detail = f" quote mismatch in {str(error).split()[-1]}. Find a short, unique verbatim clause in that native row."
                 elif str(error).startswith("quote ambiguous in "):
