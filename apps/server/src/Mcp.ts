@@ -3,6 +3,9 @@
 // so an agent's change reaches the browsers through sync, and theirs reach it.
 // Each write tool calls one operation, which commits once. The rules are the
 // operations'; a tool only shapes inputs and results for an agent.
+// Two tools read beside the Lake: `processing` and `read_note` say where the file pipeline
+// stands and give its Markdown notes, which are outside the Lake (McpPipeline.ts). They only read,
+// through PipelineView.
 // docs/mcp-schema.md describes the tools.
 //
 // The inputs are written here rather than in packages/lake: they are shaped
@@ -28,6 +31,7 @@ import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Context, Effect, Layer, Schema } from "effect"
 import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
 import * as LocalOnly from "./LocalOnly.ts"
+import { PipelineToolHandlers, PipelineTools, ReadNoteTool } from "./McpPipeline.ts"
 import { ReadFileTool } from "./ReadFile.ts"
 
 const Id = (description: string) => Schema.String.annotate({ description })
@@ -113,7 +117,7 @@ const Refusal = Schema.Union([ObjectNotFound, ChangeRefused, InvalidName, Invali
 const dependencies = [McpSchema.McpRequestContext]
 
 // MCP hints. Effect's defaults are "destructive" and "open world". Every tool
-// works only on the Lake, so none is open world. Strict tools refuse unknown
+// works only on the Lake and the pipeline's view of its files, so none is open world. Strict tools refuse unknown
 // input fields, so an agent can't believe it set something a tool ignores.
 const closed = Context.make(Tool.Strict, true).pipe(Context.add(Tool.OpenWorld, false))
 // Only reads.
@@ -502,11 +506,11 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
 // record, or an existing property across types, and which calls create on every call. An agent that has only the
 // address is pointed here by the front page and apps/web/public/llms.txt.
 export const instructions = [
-  "Knowledge OS is a personal knowledge base. These tools read and change its Knowledge Lake: records of " +
+  "Knowledge OS is a personal knowledge base. Most of these tools read and change its Knowledge Lake: records of " +
   "individual things such as books and people, the types that class them, and properties, whose values are other " +
   "objects such as people, numbers, dates and texts. The books and people themselves are in the world, not in the " +
   "Lake. The owner's web app changes the same Lake through the same operations, so the owner sees every change " +
-  "you make.",
+  "you make. Two tools, processing and read_note, only read what the file pipeline makes of the owner's files.",
   "",
   "- Tools find everything by ID, never by name, and names can repeat. Read the IDs you need before you change " +
   "anything: start with list_types, then list_objects and get_properties for the types you work with.",
@@ -525,18 +529,26 @@ export const instructions = [
   `with typeId ${SystemTypeId.file} lists them, each with its path and current version under file, and read_file ` +
   "gives a file's bytes. Only the server records files and their bytes: no tool creates a file or changes its " +
   "bytes, though rename, set_type and trash work on a file as on any object.",
+  "- The pipeline makes a Markdown note from a file's current version. The note is not a text of the Lake: it is " +
+  "kept outside it for now. processing says where the pipeline stands with files, by file ID, or with contents, by " +
+  "content ID: each version's state, whether it is final and the note's content ID. read_note gives the note in " +
+  "pages: its answer says where the next page starts (next), so call again with that as the offset, and pass the " +
+  "first page's note content ID as noteContentId with every later page. If the note changed meanwhile, the call is " +
+  "refused: start again from offset 0. A note that is not final may still change.",
   "- create_object, create_type and create_property make something new on every call, and so does add_value with " +
   "a text. So look before you create, and after an unclear result, read before creating again.",
   "- A refused call changes nothing, and its message names what was wrong."
 ].join("\n")
 
-// The MCP endpoint without the Lake and the blob store, so tests and main.ts can provide them. Only the
+// The MCP endpoint without the Lake, the blob store and the pipeline view, so tests and main.ts can provide them. Only the
 // owner's devices reach it (see LocalOnly.ts). On top of that, `allowedOrigins: []`
 // rejects every request that carries an Origin header, so no web page can call the
 // tools, not even one on this machine; CLI clients such as Claude Code send none.
 export const McpRoutes = Layer.mergeAll(
   McpServer.toolkit(LakeTools),
+  McpServer.toolkit(PipelineTools),
   ReadFileTool,
+  ReadNoteTool,
   McpServer.layerHttp({
     name: "knowledge-os",
     version: "0.0.0",
@@ -545,4 +557,4 @@ export const McpRoutes = Layer.mergeAll(
     protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26],
     allowedOrigins: []
   })
-).pipe(Layer.provide([LakeToolHandlers, LocalOnly.layer]))
+).pipe(Layer.provide([LakeToolHandlers, PipelineToolHandlers, LocalOnly.layer]))

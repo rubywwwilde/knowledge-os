@@ -1,10 +1,10 @@
 # MCP tools
 
-An agent over MCP reads and changes the same Knowledge Lake as the web app, through the same operations (`packages/lake/src/operations/`): each tool that changes the Lake calls one, and where the web app makes the same change, its screen command calls the same one ([architecture.md](architecture.md)). The tools work on the server's own copy of the Lake, which syncs with the browsers like any device, so an agent's change shows in every browser and a browser's change shows in the agent's next read. The words below are the ones in [the model](model.md).
+An agent over MCP reads and changes the same Knowledge Lake as the web app, through the same operations (`packages/lake/src/operations/`): each tool that changes the Lake calls one, and where the web app makes the same change, its screen command calls the same one ([architecture.md](architecture.md)). The tools work on the server's own copy of the Lake, which syncs with the browsers like any device, so an agent's change shows in every browser and a browser's change shows in the agent's next read. Two tools, `processing` and `read_note`, read what the file pipeline makes of the files, which is outside the Lake: where the pipeline stands with each file, and the Markdown note it made. They only read, through the pipeline's view (`PipelineView`). The words below are the ones in [the model](model.md).
 
 The endpoint and the Claude Code setup are in [development.md](development.md#connect-claude-code).
 
-When an agent connects, the server sends `instructions` in its `initialize` result: a short overview of how the tools fit together, written in `apps/server/src/Mcp.ts`. Each tool's own rules stay in its description, and the instructions say only what no single description can: where to start, how to find an existing record or property before creating one, and which tools create on every call. The field is optional in MCP, so whether the model sees it is up to the client; Claude Code puts it in the model's context.
+When an agent connects, the server sends `instructions` in its `initialize` result: a short overview of how the tools fit together, written in `apps/server/src/Mcp.ts`. Each tool's own rules stay in its description, and the instructions say only what no single description can: where to start, how to find an existing record or property before creating one, which tools create on every call, and how the two pipeline tools fit. The field is optional in MCP, so whether the model sees it is up to the client; Claude Code puts it in the model's context.
 
 ## A concrete example
 
@@ -40,6 +40,8 @@ Tools take IDs, never names. Names may repeat; an ID identifies exactly one obje
 | `trash` | `id` | The object, marked as in the trash |
 | `restore` | `id` | The object, back from the trash |
 | `read_file` | `id` of a file | The file as JSON, then the bytes of its current version: as text, a picture or an embedded resource (below) |
+| `processing` | `fileIds` and/or `contentIds`: 1 to 200 IDs in all | `pipeline`, and per version its `state`, `final`, `note` and `stages`; `notHeld` (below) |
+| `read_note` | `fileId` or `contentId`; optional `offset`, `maxBytes`, `noteContentId` | The answer as JSON, then one page of the pipeline's note as text (below) |
 
 An object in a result has its `id`, `name`, `typeIds` in order, `supertypeId` (set for types only), `text` (set for texts only), `file` (set for files only) and `trashed`. A property has its `propertyId`, `name` and `expectedTypeIds`; with values, each value has the `relationId` that links it and the value's object.
 
@@ -71,9 +73,42 @@ A file that is gone from its folder reads too: its bytes stay in the blob store.
 
 `read_file` isn't in the toolkit with the other tools (`apps/server/src/ReadFile.ts`): a toolkit tool answers with JSON only, so this one is registered on the MCP server directly, with the same strict input and hints.
 
+## The pipeline's processing and notes
+
+A file the folder watch or an upload records is handed to the file pipeline, which makes one Markdown **note** of each **content** (the bytes a version's content ID names). The note is not a text of the Lake: the pipeline keeps it, outside the Lake, for now. Two tools read it. They hold no pipeline logic: a version's state is the one the web app's Processing column shows, from the same function, and neither tool writes anything, to the Lake, the data directory or the pipeline. They name only file IDs, content IDs, note content IDs and epochs, never the pipeline's own item IDs or event numbers. A **note content ID** is `sha256:` and the SHA-256 of the note's UTF-8 bytes. The **epoch** counts the pipeline's runs on a content: processing again starts a new epoch and writes a new note. Only the owner's devices reach the tools, and they already reach any content's note through `GET /notes/<content ID>` and its bytes through `GET /content/<content ID>`.
+
+**`processing`** says where the pipeline stands. `fileIds` ask for those files' current versions (a file in the trash too); `contentIds` ask for every file whose current version has that content, files in the trash included, ordered by file ID. A file ID that names no object, an object that isn't a file, or a file with no version yet refuses the whole call (`isError: true`, with the ID, what is wrong and the call's `operationId`), and so do more than 200 versions after the content IDs are resolved. A refused file ID is named in the message by its place in the list, such as `fileIds[1]` (counted from zero, as the log's `index`). The versions come as the file IDs' first, then the content IDs', each as asked. A content ID no file's current version has goes into `notHeld`; its note can still be read with `read_note`. The answer is `structuredContent`:
+
+- `operationId`: this call's operation in the server's log.
+- `pipeline`: `{"state": "ready"}`, `starting`, `stopping`, or `{"state": "down", "reason"}`. A pipeline that is not running is an answer, not an error: each version then reads what the mapping gives it: `unavailable` with the pipeline's state as `why`, or its hand-off state (a file gone from its watched folder stays `not_watched`).
+- `versions`: per version, `fileId` and `contentId`; `state`, one of the Processing column's ten (`queued`, `converting`, `enriching`, `ready`, `ready_base`, `not_read`, `not_supported`, `not_handed_over`, `not_watched`, `unavailable`); `why`, the reason code, when there is one; `final` (true: the state changes only when the content is processed again); `running` (the worker is on this version in the step the state names); `note`, `{contentId, bytes, epoch}` of the note the pipeline holds now, or null; and `stages`, the pipeline's own answer for the content, `{epoch, convert, describe}` with each stage `{state, reason?, model?, at?}`, or null while the pipeline has none. `ready_base` is a note that is final without enrichment, and `why` says why (such as `model_not_configured`). `stages` can show the previous run's finished stages while `state` says `queued`, for a version the host is handing over again.
+- `notHeld`: the content IDs asked for that no file holds.
+
+For the same versions at the same moment, `processing` and `POST /processing` give the same availability and the same `state`, `why`, `final` and `running`. They count their own 60 seconds for a version the pipeline doesn't know yet, so one may say `queued` while the other says `not_handed_over`.
+
+**`read_note`** gives the note of a file's current version (`fileId`) or of a content, whatever file holds it (`contentId`, as `GET /notes/<content ID>`; it reads an earlier version's note too). Give exactly one of them. Its result has no `structuredContent`, for the reason `read_file` has none, and so is registered on the MCP server directly (`apps/server/src/McpPipeline.ts`). It has a `text` item with the answer as JSON, and, when a note is found, a second `text` item with the page.
+
+The note is read in **pages** counted in the note's UTF-8 bytes. `offset` (from 0) is where the page starts and `maxBytes` (1,024 to 1,000,000; 32,000 by default, sized for a model to read through Claude Code) the most it holds; it ends at the last character boundary that fits, so no character is split and a page may be up to 3 bytes short. The JSON with a note has `operationId`, `pipeline`, `fileId` (null when asked by content), `contentId` (the source version's), `found: true`, `note: {contentId, bytes, epoch}`, `state`, `why` and `final` as `GET /notes` gives them, `describe` (the enrichment stage), and `page: {offset, bytes, next}`, where `next` is the offset of the next page or null at the end. `state` tells an enriched note (`ready`) from a base one: `ready_base` is final without enrichment, `enriching` is the base note with enrichment still to come (`final: false`). The pages joined in order from offset 0 are the note's bytes, and their SHA-256 is the digest in the note content ID.
+
+**A note that changes.** Pass the first page's `note.contentId` as `noteContentId` with each later page. If the note now has another note content ID, because the content was processed again or the file has a new version, the call is refused (`isError: true`) and the message names the current note content ID, its epoch and its source content ID: start again from offset 0. Without `noteContentId` the page is given and carries the note's own content ID, so a caller can see that pages belong to two notes. A note with `final: false` may still change; keep a note when `final` is true.
+
+Without a note the JSON is `{operationId, pipeline, fileId, contentId, found: false, reason}` with `isError: false` and no second item. `reason` is `no_note` (the pipeline has none for the content now; `processing` says why), `pipeline_unavailable` (the pipeline is not ready; `pipeline` says how), or a read failure that passes by itself (`transport_failed`, `request_timeout`, `door_busy`, `queue_full`, `stopping`). It is answered whatever `offset` and `noteContentId` say. A read that doesn't pass by itself (`note_digest_mismatch`, `invalid_response`, a code the service refused the read with), an `offset` at or past the end of the note (offset 0 always reads) or inside a character, and a file ID refused as in `processing` are `isError: true`.
+
+**Cost.** Every page reads the whole note once from the pipeline (up to 16 MiB) and keeps nothing; a note of 16 MiB in pages of 1,000,000 bytes costs 17 reads. At most two `read_note` calls hold a note at once, and a third waits. The web app's `GET /notes` route is outside that limit, and so is the view's read for a call that was interrupted.
+
+**Failures inside the server.** Each comes back as `isError: true` with a message that names the operation ID, never a generic text, and the server's log has an event with that ID:
+
+- a pipeline view that answers another number of versions than asked: "The server couldn't tell where these versions stand.";
+- a pipeline view that refuses the list of versions (which the tool's own input checks make unreachable): "The pipeline view can't take this list of versions.";
+- an error nobody foresaw in either tool: a message that says an error inside the server stopped the call.
+
+**What stays when the note's storage moves.** The note is kept in the pipeline's store. If a record of it is later added to the Lake, with its bytes in the blob store, neither tool changes: the inputs (file IDs, content IDs, `offset`, `maxBytes`, `noteContentId`) and the outputs above stay, and the note content ID is the content ID the note's bytes would have in the blob store. Only where `read_note` learns which note belongs to a content, and where it reads the bytes, would change. `state`, `why`, `final`, `running` and `stages` come from the pipeline in either case, so `read_note` answers `found: false` with `pipeline_unavailable` while the pipeline isn't ready. Which note is given while a version isn't final may differ if the note is recorded in the Lake.
+
+**No feed.** The pipeline's change feed has no tool. No MCP client polls: an agent asks when it works, and `processing` says which versions are final and their note content IDs. Its positions are the pipeline's own event numbers and its events name the pipeline's item IDs, which would mean nothing once notes are recorded in the Lake. A reader that needs a "new note" signal, such as the next pipeline, is a program the server starts, and gets one record per verified final note (file ID, source content ID, note content ID, epoch) fixed together with the note's home.
+
 ## Success, refusals and malformed input
 
-A successful call has `isError: false` and a `structuredContent` object; the text content holds the same result as JSON. `read_file` is the exception: its JSON is in its first text item only (above).
+A successful call has `isError: false` and a `structuredContent` object; the text content holds the same result as JSON. `read_file` and `read_note` are the exception: their JSON is in the first text item only (above).
 
 When an operation refuses a change, for an unknown ID, a type that isn't `#thing`, `#text` or under them, an object in the trash, or a number that isn't one, the result has `isError: true` and a text message that names what was wrong. Nothing is committed.
 
@@ -85,7 +120,7 @@ Every event an MCP call commits records the channel `mcp`, the client's name as 
 
 ## Repeating a call
 
-The tool hints say which tools only read, which only add, and which change nothing more when repeated. The read tools, `read_file` among them, change nothing. `add_property`, `rename`, `set_type`, `remove_value`, `set_text`, `trash` and `restore` can be repeated safely: renaming to the current name, or setting the words a text has, commits nothing. `replace_value` isn't marked so: after it, the old relation is in the trash, and a second call is refused. Nor is `add_value`: adding an object, a number or a date the property already has where it stands commits nothing, but a text is new on every call.
+The tool hints say which tools only read, which only add, and which change nothing more when repeated. The read tools, `read_file`, `processing` and `read_note` among them, change nothing. `add_property`, `rename`, `set_type`, `remove_value`, `set_text`, `trash` and `restore` can be repeated safely: renaming to the current name, or setting the words a text has, commits nothing. `replace_value` isn't marked so: after it, the old relation is in the trash, and a second call is refused. Nor is `add_value`: adding an object, a number or a date the property already has where it stands commits nothing, but a text is new on every call.
 
 `create_object`, `create_type` and `create_property` make a new object each time, and so does `add_value` with a text. So an agent looks before it creates: `list_objects` for a record of the same thing, `list_types` for the type, `get_properties` for the property. Each thing has at most one record ([model.md](model.md), under Object), nothing refuses a second one, and no tool merges two. After an unclear result, read the same way before creating again.
 
@@ -94,4 +129,7 @@ The tool hints say which tools only read, which only add, and which change nothi
 - The server's copy can be a moment behind a browser, so a rule checked over MCP can pass while a browser makes a conflicting change. The merge then applies both (see "What a merge can break" in [events.md](events.md)).
 - There are no tools yet to reorder values or properties, to move a type under another type, to add or remove one of several types on an object, or to find objects by words in their names (MAR-99).
 - Duplicate names get no warning yet (MAR-115).
-- `read_file` reads only a file's current version. An earlier version's bytes are in the blob store, but no tool lists a file's versions or reads one of them yet (MAR-164 shows them on the file's page).
+- `read_file` reads only a file's current version. An earlier version's bytes are in the blob store, but no tool lists a file's versions or reads one of them yet (MAR-164 shows them on the file's page). `read_note` by content ID does give an earlier version's note.
+- The pipeline's notes are outside the Lake: another device sees them only through the server, and no tool finds a note by its words.
+- Every page of `read_note` reads the whole note from the pipeline, so a long note costs one read per page; nothing is cached.
+- No tool gives the pipeline's change feed (above).
