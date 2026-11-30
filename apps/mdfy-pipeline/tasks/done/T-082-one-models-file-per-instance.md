@@ -1,7 +1,7 @@
 ---
 id: T-082
 title: One models file per instance, with keys by reference and declared egress
-status: active
+status: done
 roadmap: R-06
 spec: SPEC-064
 created: 2026-11-30
@@ -40,6 +40,8 @@ From [SPEC-064](../../docs/specs/SPEC-064-one-models-file-per-instance-with-keys
 - [x] AC-15 · A job's request parameters reach every request of that job and no other, and an unknown or reserved parameter refuses the start
 
 ## Evidence
+
+- Published: `f93f7e9` on `main`, fast-forward from `06517fd`; CI passed ([run 46511860628](https://github.com/rubywwwilde/knowledge-os/actions/runs/46511860628), 2026-11-30).
 
 Verifier (Sonnet), 2026-11-30, independent pass on the running app. Code state: the uncommitted working copy of `app/models-config` on base `06517fd`. Recorded scenario with expected and observed per criterion: [T-082-one-models-file-per-instance.md](../../scenarios/T-082-one-models-file-per-instance.md). Raw evidence (logs per run, store reads, stub records, screenshots) was kept outside the repository with the stand.
 
@@ -164,4 +166,10 @@ Findings (numbered, non-blocking):
   sides (no key reference may name one; the host refuses a check answer listing one; a test shows no
   step passes one). Both reviewers' seventh round found nothing. pytest 3,007 passed; server 563.
   SHA-256 over the changed and new files now `1129caf5…e41b5`.
+- 2026-11-30 · Orchestrator: committed as `f93f7e9` and pushed to `main` as a fast-forward from
+  `06517fd` on the owner's word (asked in the product session: "Yes, T-082 first"; the push allowed
+  by him in this session). CI passed on `f93f7e9`
+  ([run 46511860628](https://github.com/rubywwwilde/knowledge-os/actions/runs/46511860628)). Task done.
+  The read-only Models panel in the web app is a separate task to be created, with a notice to the
+  app's author.
 
