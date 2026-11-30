@@ -14,7 +14,7 @@ from .routes import PROMOTABLE
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 MAX_ATTEMPTS = 3
 DATABASE_NAME = "door.sqlite3"
 DUE = "(convert = 'waiting' OR describe = 'waiting')"
@@ -113,7 +113,7 @@ class DoorStore:
                     PRAGMA user_version = 3;
                     COMMIT;
                 """)
-            elif version not in {0, 3, 4, 5, SCHEMA_VERSION}:
+            elif version not in {0, 3, 4, 5, 6, SCHEMA_VERSION}:
                 raise ValueError("unsupported schema version")
             if version < 4:
                 self.db.executescript("""
@@ -150,6 +150,8 @@ class DoorStore:
                 """)
             if version < 6:
                 self._migrate_to_6()
+            if version < 7:
+                self._migrate_to_7()
             self._status_indexes()
             if migrating:
                 self.migrated = True
@@ -187,6 +189,17 @@ class DoorStore:
             COMMIT;
         """)
 
+    def _migrate_to_7(self) -> None:
+        """Schema 7: the units a model job was due to read and did not, kept with the convert stage (SPEC-064)."""
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(items)")}
+        added = "" if "convert_jobs_not_run" in columns else "ALTER TABLE items ADD COLUMN convert_jobs_not_run TEXT;\n"
+        self.db.executescript(f"""
+            BEGIN;
+            {added}
+            PRAGMA user_version = 7;
+            COMMIT;
+        """)
+
     def _status_indexes(self) -> None:
         with self.db:
             # Covering partial indexes: what is due and what failed is read without touching the rows, whose
@@ -212,7 +225,7 @@ class DoorStore:
 
     # Every column but the bodies (`note`, `previous_note`, `provenance`).
     ROW = ("item_id, sha256, source, received_at, kind, receipt, epoch, convert, reason, stage_at, convert_pages, "
-           "convert_model, describe, describe_reason, describe_at, describe_model, legacy_description, "
+           "convert_model, convert_jobs_not_run, describe, describe_reason, describe_at, describe_model, legacy_description, "
            "previous_epoch, note_sha256, note_bytes, previous_note_sha256")
 
     def has_item(self, ref: str) -> bool:
@@ -354,7 +367,7 @@ class DoorStore:
             """UPDATE items SET epoch = ?, convert = 'waiting', reason = NULL,
                previous_epoch = CASE WHEN note IS NOT NULL THEN epoch ELSE previous_epoch END,
                previous_note = COALESCE(note, previous_note), previous_note_sha256 = COALESCE(note_sha256, previous_note_sha256),
-               stage_at = ?, note = NULL, note_sha256 = NULL, note_bytes = NULL, convert_pages = NULL, convert_model = NULL,
+               stage_at = ?, note = NULL, note_sha256 = NULL, note_bytes = NULL, convert_pages = NULL, convert_model = NULL, convert_jobs_not_run = NULL,
                describe = NULL, describe_reason = NULL, describe_at = NULL, describe_model = NULL,
                provenance = NULL, legacy_description = 0
                WHERE item_id = ?""",
@@ -464,7 +477,8 @@ class DoorStore:
     def finish(self, item: sqlite3.Row, unit: str, outcome: str, reason: str | None,
                route: str | None, note: dict | None, duration: int, *,
                pages: dict | None = None, model: str | None = None,
-               describe_due: bool = False, provenance: dict | None = None) -> int:
+               describe_due: bool = False, provenance: dict | None = None,
+               jobs_not_run: list | None = None) -> int:
         at = timestamp()
         with self.db:
             if item["kind"] == "media":
@@ -474,7 +488,8 @@ class DoorStore:
                                 (item["item_id"], item["epoch"]))
             changed = self.db.execute(
                 """UPDATE items SET convert = ?, reason = ?, stage_at = ?, note = ?, note_sha256 = ?, note_bytes = ?,
-                   convert_pages = ?, convert_model = ?, describe = ?, describe_at = ?, provenance = ?,
+                   convert_pages = ?, convert_model = ?, convert_jobs_not_run = ?, describe = ?, describe_at = ?,
+                   provenance = ?,
                    previous_note = CASE WHEN ? THEN NULL ELSE previous_note END,
                    previous_note_sha256 = CASE WHEN ? THEN NULL ELSE previous_note_sha256 END,
                    previous_epoch = CASE WHEN ? THEN NULL ELSE previous_epoch END
@@ -482,6 +497,7 @@ class DoorStore:
                 (outcome, reason, at, json.dumps(note, ensure_ascii=False) if note else None,
                  *self._note_size(note),
                  json.dumps(pages) if pages is not None else None, model,
+                 json.dumps(list(jobs_not_run)) if jobs_not_run else None,
                  "waiting" if describe_due else None, at if describe_due else None,
                  json.dumps(provenance, ensure_ascii=False) if provenance is not None else None,
                  note is not None, note is not None, note is not None,

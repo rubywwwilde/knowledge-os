@@ -1,0 +1,143 @@
+# models.toml: which model does which job, with which key, and what may leave this Mac.
+#
+# Copy this file to <DATA_DIR>/models.toml and edit it. The server passes its path to the pipeline; the file is read
+# once at each start. It must be a regular file owned by the user who runs the app, and neither the group nor others
+# may be able to write it (chmod 600). It holds no secret: a key is only ever a reference, below.
+#
+# Check a copy without starting anything:
+#   uv run --locked memory-os config check --config /Users/USER/path/to/models.toml
+#   uv run --locked memory-os config check --config /Users/USER/path/to/models.toml --json
+# The check prints every reason a file is refused, says which model does each job and what leaves this Mac, and never
+# prints a key, a key file's path, a Keychain name, a weights path or an address.
+
+version = 1
+
+[instance]
+# Whose material this instance holds: "synthetic" (invented), "owner" or "customer".
+# The customer's material never goes to a provider declared "cloud": the start is refused.
+layer = "synthetic"
+
+# ---- providers: named places a job's requests go --------------------------------------------------------------
+
+# A cloud provider, key from an environment variable of the server. A name must match [a-z][a-z0-9_]{0,29}.
+# Provider names `env_embed`, `env_rerank`, `env_whisper` and any beginning `legacy_` are reserved (the variables make them).
+# A rule that names `queries` (below) applies to the search jobs only; chat jobs on the same provider need their own rules.
+[providers.openai]
+protocol = "chat-completions"
+locality = "cloud"
+base_url = "https://api.openai.com/v1"
+key = { env = "OPENAI_API_KEY" }
+
+# A cloud provider that serves chat, embeddings and reranking with one account, one address and one key. Search's
+# jobs (embed, rerank) take the key by file or Keychain only: the search child reads it itself, and the server never
+# hands it a key. The file is a regular file, mode 600, lines NAME=value.
+[providers.openrouter]
+protocol = ["chat-completions", "embeddings", "rerank"]
+locality = "cloud"
+base_url = "https://openrouter.ai/api/v1"
+key = { file = "/Users/USER/secrets/models.env", var = "OPENROUTER_API_KEY" }
+
+# A cloud provider reached through a forwarding proxy on this Mac: the proxy is declared "cloud", names the provider it
+# forwards to, and may have a key of its own, here from the macOS Keychain (the item must let /usr/bin/security read
+# it without a prompt).
+[providers.proxy_to_openrouter]
+protocol = "chat-completions"
+locality = "cloud"
+base_url = "http://127.0.0.1:9002/v1"
+forwards_to = "openrouter"
+key = { keychain = { service = "KEYCHAIN_SERVICE", account = "KEYCHAIN_ACCOUNT" } }
+
+# A model served on this Mac. A "local" provider must be on loopback and never has a key.
+[providers.mac_llm]
+protocol = "chat-completions"
+locality = "local"
+base_url = "http://127.0.0.1:9001/v1"
+
+# Local speech recognition: the pinned Whisper weights.
+[providers.whisper_local]
+protocol = "whisper-cpp"
+locality = "local"
+weights = "/Users/USER/models/whisper/ggml-large-v3-turbo.bin"
+gpu = true
+
+# A local runtime for search is the alternative to the cloud models below: one provider per runtime, `weights` a path.
+# [providers.embedder_local]
+# protocol = "sentence-transformers"
+# locality = "local"
+# weights = "/Users/USER/models/embedder"
+# ...and `[jobs.embed]` with `use = ["embedder_local"]`; the same for `rerank`.
+
+# ---- jobs: which model does what (one entry in each list for now) ---------------------------------------------
+
+[jobs.read_pages]
+use = ["openai:gpt-6.1-terra"]
+language = "ru"            # "ru", "kk" or "en": the language used when a document's text gives none
+
+[jobs.enrich_text]
+use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+
+# Extra parameters of the Chat Completions body for every request of this job. A closed set: reasoning,
+# reasoning_effort, provider, chat_template_kwargs. model, messages and response_format are set by the pipeline.
+[jobs.enrich_text.request]
+reasoning = { enabled = false }
+provider = { order = ["example-upstream"], allow_fallbacks = false }
+
+# A recording's description uses the text job's model unless this says otherwise. Leaving the section out means
+# the same as:
+#   [jobs.summarize_speech]
+#   same_as = "enrich_text"
+# A transcript reaches any model, local or cloud, only by a rule below that names "transcripts".
+
+# The direct summary of a native Markdown or text file in one request. Off unless configured; `use = []` is off.
+[jobs.direct_summary]
+use = ["openai:gpt-6-luna"]
+
+[jobs.recognize_speech]
+use = ["whisper_local"]
+
+# Search on a cloud provider is for the synthetic layer only (invented material); for the owner's or the customer's
+# layer use a local runtime. `dimensions` is the size of the vectors; the search child sets `top_n` and the inputs itself.
+[jobs.embed]
+use = ["openrouter:qwen/qwen3-embedding-8b"]
+
+[jobs.embed.request]
+dimensions = 1024
+
+[jobs.rerank]
+use = ["openrouter:qwen/qwen3-reranker-8b"]
+
+# ---- egress: what may leave this Mac, to which provider and model ---------------------------------------------
+
+# Material: "pages" (page and picture images), "text", "transcripts". A job on a cloud provider needs a rule that
+# can match it, or the start is refused.
+[[egress]]
+to = "openai"
+layers = ["synthetic"]
+material = ["pages", "text"]
+sources = "all"
+
+# A rule for an owner's material names the models and where the owner's consent is written, and lists the sources:
+# [[egress]]
+# to = "openai"
+# layers = ["owner"]
+# material = ["text"]
+# models = ["gpt-6.1-terra"]
+# sources = "listed"
+# recorded = "where the owner's consent is written"
+# listed = [ { sha256 = "<64 hex digits of the file's bytes>", pages = [1, 2] } ]   # pages is optional
+
+[[egress]]
+to = "openrouter"
+layers = ["synthetic"]
+material = ["text", "transcripts"]
+models = ["deepseek/deepseek-v4.1-flash"]
+sources = "all"
+
+# A rule for search: it names every kind of material search sends (every passage and every query of the instance) and
+# every source, because search judges no rule itself.
+[[egress]]
+to = "openrouter"
+layers = ["synthetic"]
+material = ["text", "transcripts", "queries"]
+models = ["qwen/qwen3-embedding-8b", "qwen/qwen3-reranker-8b"]
+sources = "all"

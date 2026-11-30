@@ -15,6 +15,7 @@ import pypdfium2
 from pypdfium2 import raw
 
 from ..language import language_hint
+from ..not_run import note_not_run
 from ..provenance import NativePage, assemble_body, native_fragments
 from ..visual_evidence import MAX_PAGE_ANSWER, validate_visual_answer
 from .pdf_geometry import InspectionLimit, area, contains, overlap, page_objects, union_area, visible_paint
@@ -333,6 +334,7 @@ def extract_text(source: bytes, event, *, page_reader: PageReader | None = None,
                         del png
                 if visual_reason != "none":
                     summary["visual_unread"] += 1
+                    note_not_run(visual_reason)
                 event(8, "PAGE_FINISHED", function="extract_text", page=number, route=layer.route,
                       outcome=("read" if visual_reason == "none" else "partial" if native else "unread"),
                       reason=visual_reason, duration_ms=int((monotonic() - started) * 1000))

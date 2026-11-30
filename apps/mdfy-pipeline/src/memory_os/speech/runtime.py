@@ -11,7 +11,7 @@ import stat
 import time
 
 from .probe_decode import Clock, Decode, MAX_SOURCE, MediaFailure, RATE, probe, tool_prefix
-from .recognizer import COUNTS, MODEL_SHA256, WHISPER_VERSION, check_model, identity, start_recognition
+from .recognizer import COUNTS, MODEL_SHA256, WHISPER_VERSION, check_model, identity, start_recognition, use_gpu
 from .windows import (
     CONTEXT, CORE, FRAME, MAX_WINDOWS, Partition, View, active_span, ms, overlaps, reconcile,
     reconcile_bridge, stamp, voice_frames,
@@ -336,7 +336,7 @@ def transcribe(source_path, digest, checkpoints, trace, *, deadline=None, cancel
     """Transcribe a verified host source through an optional epoch-fenced staging adapter."""
     clock = Clock(time.monotonic() + 1200 if deadline is None else deadline, cancelled)
     model = check_model(clock)
-    gpu = os.environ.get("MEMORY_OS_WHISPER_GPU") == "1"
+    gpu = use_gpu()
     tools = tool_prefix()
     with verified_source(source_path, digest, clock, trace) as source:
         parsed = probe(source, tools, clock)

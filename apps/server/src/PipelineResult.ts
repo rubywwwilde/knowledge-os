@@ -158,7 +158,19 @@ const serviceReasons = new Set([
   "csv_note_invalid", "text_setting_invalid",
   "pandoc_not_configured", "pandoc_unavailable", "pandoc_timeout", "pandoc_failed",
   "html_malformed", "epub_malformed", "epub_unsafe_archive", "epub_archive_limit",
-  "local_document_limit", "local_document_note_invalid"
+  "local_document_limit", "local_document_note_invalid",
+  // The reasons of the models file and of a job that did not run (SPEC-064; the module's `host_vocabulary.json`).
+  "config_file_unsafe", "config_unreadable", "config_unparsable", "unknown_key", "field_missing",
+  "field_type_invalid", "config_version_unsupported", "layer_invalid", "provider_name_invalid",
+  "protocol_unsupported", "locality_invalid", "field_not_for_protocol", "endpoint_invalid", "key_literal_refused",
+  "key_reference_invalid", "job_unknown", "job_not_built", "use_entry_invalid", "language_invalid",
+  "request_param_reserved", "request_param_unknown", "request_param_invalid", "egress_rule_invalid",
+  "local_provider_not_loopback", "proxy_without_forwards_to", "forwards_to_invalid", "key_on_local_provider",
+  "customer_layer_cloud", "job_provider_unknown", "job_protocol_mismatch", "job_must_be_local",
+  "fallback_crosses_locality", "fallback_not_built", "same_as_invalid", "direct_summary_needs_text_job",
+  "job_without_egress", "legacy_variable_with_file", "override_invalid", "override_provider_unknown", "key_missing",
+  "key_file_unsafe", "egress_not_allowed", "legacy_pair_mismatch", "off",
+  "config_file_too_large", "config_file_missing", "job_layer_not_allowed", "search_rule_invalid", "override_provider_mismatch"
 ])
 
 export function serviceReason(reason: string | undefined): string {
@@ -170,7 +182,7 @@ export function serviceReason(reason: string | undefined): string {
 
 function descriptionSkipped(reason: string | undefined) {
   return reason === "no_eligible_text" || reason === "description_not_built" || reason === "model_not_configured" || reason === "section_map_unavailable" ||
-    reason === "speech_text_not_authorized"
+    reason === "speech_text_not_authorized" || reason === "egress_not_allowed"
 }
 
 export function checkedSnapshot(snapshot: Snapshot, digest: string, itemId?: string): Snapshot {

@@ -15,6 +15,7 @@ from time import monotonic
 from uuid import uuid4
 
 from .converters import csv_table, xlsx
+from .not_run import note_not_run
 from .converters.pptx_package import PptxError
 from .converters.xlsx_package import XlsxError, translate
 from .language import language_hint
@@ -304,6 +305,7 @@ def _read_pictures(native, book, roles, digest, visual, event):
 
     def refuse(picture, reason):
         unread[picture.number] = reason
+        note_not_run(reason)
         if picture.number not in announced:  # a tried picture was announced as read; it is logged once
             decided(picture, "unread", reason)
 

@@ -13,7 +13,8 @@ from uuid import uuid4
 from .converters import pptx
 from .converters.pptx_package import PptxError
 from .language import language_hint
-from .model_roles import ModelError, ModelRoles
+from .not_run import note_not_run
+from .model_roles import ModelError, ModelRoles, text_limit_of
 from .notes import MAX_MARKDOWN_BYTES
 from .reader import MAX_SOURCE_BYTES, SourceError, _confirm_source, _identity, _regular_file
 from .section_windows import SectionMapError, SectionSource
@@ -183,7 +184,7 @@ def _read_host_pptx(path, expected_sha256: str, *, roles: ModelRoles | None, sav
                 match = _matches(saved, markdown, rendered, provenance, sha256, readings,
                                  for_description=for_description)
                 if match and for_description:
-                    allowed = roles.allowed_pages if roles.allowed_digest is not None else None
+                    allowed = text_limit_of(roles, sha256)
                     try:
                         fragment_source = _description_source(native, rendered, allowed)
                     except SectionMapError:
@@ -333,6 +334,7 @@ def _read_pictures(native, package, roles, digest, visual, event):
 
     def refuse(picture, reason):
         unread[picture.number] = reason
+        note_not_run(reason)
         decided(picture, "unread", reason)
 
     slide_text = {slide.ordinal: native.slide_text(slide) for slide in native.slides}

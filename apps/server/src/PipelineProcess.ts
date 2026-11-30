@@ -7,6 +7,8 @@ import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { Schema } from "effect"
+import { checkOutputLimit, decodeModelConfigCheck } from "./ModelConfigCheck.ts"
+import { stepEnvironment, type Step, type StepExtras } from "./PipelineEnvironment.ts"
 
 const ps = promisify(execFile)
 const contract = "memory-os-door/2"
@@ -40,7 +42,7 @@ const reservedKeys = new Set(["timestamp", "importance", "function", "block", "s
 const childEvent = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}) \[IMP:(\d{1,2})\]\[([a-z_]{1,32})\]\[([A-Z_]{1,32})\] (.+?) *$/
 const operation = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/
 const identifiers = new Set(["operation", "operation_id", "worker_operation", "queued_operation", "reader_operation", "item_id", "unit", "submission_id"])
-const digests = new Set(["sha256", "verified", "note_sha256", "base_note_sha256", "body_sha256", "unmarked_body_sha256", "model_sha256"])
+const digests = new Set(["config_sha256", "request_sha256", "sha256", "verified", "note_sha256", "base_note_sha256", "body_sha256", "unmarked_body_sha256", "model_sha256"])
 const counters = new Set([
   "call", "window", "candidates", "sections", "total_sections", "source_characters", "stream_start", "stream_end",
   "claims", "credits", "dropped_claims", "dropped_credits", "grounded_credits", "grounded_claims",
@@ -80,14 +82,18 @@ const counters = new Set([
   "slide", "slides", "smartart", "steps", "streamed_parts", "strings", "tables", "text_boxes", "titled",
   "tracked_deletions", "tracked_insertions", "uncompressed_bytes", "units", "values", "warnings", "xml_bytes",
   // The weighing of two older text encodings (SPEC-023); a reading that does not decode has `-`.
-  "words_1251", "odd_1251", "words_1252", "odd_1252"
+  "words_1251", "odd_1251", "words_1252", "odd_1252",
+  // The models file's start lines (SPEC-064).
+  "config_version", "jobs", "cloud_jobs", "env_overrides", "request_params", "line"
 ])
 const codes = new Set(["address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient",
   // The codes of the five formats (SPEC-022).
   "decision", "delimiter", "description", "fallback", "form", "format", "limit_kind", "main_type", "memory_guard",
   "transcription", "type",
   // The text encodings' basis and the veto on the Windows-1251 reading (SPEC-023).
-  "basis", "veto_1251"
+  "basis", "veto_1251",
+  // The models file's start lines (SPEC-064): which job, which provider, where it runs, where its key comes from.
+  "job", "provider", "locality", "key_source", "egress", "layer", "same_as"
 ])
 const flags = new Set(["final", "more", "recovering", "page_configured", "text_configured", "describe_due", "text_hint", "promoted", "recovered", "voiced", "key_sent", "released"])
 // Keys of the five formats whose values have a form of their own (SPEC-022): each is matched in full.
@@ -96,14 +102,17 @@ const keyForms: Readonly<Record<string, RegExp>> = {
   encoding: /^(?:utf-8|utf-8-bom|utf-16-le|utf-16-be|windows-1251|windows-1252)$/,
   media_type: /^(?:[a-z0-9][a-z0-9.+-]{0,60}\/[a-z0-9][a-z0-9.+-]{0,60}|other)$/,
   pixel_mode: /^[A-Za-z0-9;]{1,8}$/,
-  state: /^(?:visible|hidden|veryHidden|other)$/
+  state: /^(?:visible|hidden|veryHidden|other)$/,
+  // The models file's refusals (SPEC-064): where in the file, and which environment variable.
+  config_path: /^[a-z?][a-z0-9_.?[\]]{0,99}$/,
+  variable: /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 }
 const nullableCounters = new Set(["duration_ms", "previous_epoch", "words_1251", "odd_1251", "words_1252", "odd_1252"])
 const versions = new Set(["binding", "ffprobe_version", "ffmpeg_version"])
 const mediaFacts: Readonly<Record<string, ReadonlySet<string>>> = {
   container: new Set(["ogg", "wav", "mp3", "mov", "aac", "flac", "matroska"]),
   media_kind: new Set(["audio", "video"]),
-  origin: new Set(["format", "stream", "sample_clock", "opus_packet_clock"])
+  origin: new Set(["format", "stream", "sample_clock", "opus_packet_clock", "file", "env", "built_in"])
 }
 
 type Decoded =
@@ -334,7 +343,11 @@ export interface Launch {
   readonly serve: (instance: string) => readonly [string, ...Array<string>]
   /** The store's migration, between the sync and the service (uv: `uv run --locked --no-sync memory-os migrate --instance …`). */
   readonly migrate: (instance: string) => readonly [string, ...Array<string>]
+  /** What the models file says, before the migration (uv: `uv run --locked --no-sync memory-os config check --json --defer-env-keys`). */
+  readonly check: readonly [string, ...Array<string>]
   readonly syncLimitMs: number
+  /** The check's own limit. */
+  readonly checkLimitMs: number
   /** The migration's own limit; it reads every stored note once, so it must not count against `startupMs`. */
   readonly migrateLimitMs: number
   /** The window of `serve` alone, from its spawn to a valid status. */
@@ -350,7 +363,9 @@ export const defaultLaunch: Launch = {
   sync: ["uv", "sync", "--locked"],
   serve: (instance) => ["uv", "run", "--locked", "--no-sync", "memory-os", "serve", "--instance", instance],
   migrate: (instance) => ["uv", "run", "--locked", "--no-sync", "memory-os", "migrate", "--instance", instance],
+  check: ["uv", "run", "--locked", "--no-sync", "memory-os", "config", "check", "--json", "--defer-env-keys"],
   syncLimitMs: 10 * 60_000,
+  checkLimitMs: 60_000,
   migrateLimitMs: 10 * 60_000,
   startupMs: 30_000
 }
@@ -397,7 +412,8 @@ export function disabledPipelineProcess(): PipelineProcess {
 export function startPipelineProcess(options: {
   readonly dataDir: string
   readonly blobDir: string
-  readonly modelNames: ReadonlySet<string>
+  /** The models file's check has been read at a start: whether a page or text job is configured (the queue's document limit). */
+  readonly configured?: (modelsConfigured: boolean) => void
   readonly ready: (ready: ReadyPipeline) => void
   /** The worker is gone: it exited after it was ready, or it failed to start. A restart follows. */
   readonly exited: (reason: string) => void
@@ -459,7 +475,12 @@ export function startPipelineProcess(options: {
     return done
   }
 
-  const environment = () => ({ ...(options.env ?? process.env), PYTHONDONTWRITEBYTECODE: "1" })
+  // One named environment per step (PipelineEnvironment.ts); the names it holds, never a value, go to the log.
+  const environment = (step: Step, extras: StepExtras = {}) => {
+    const { env, names } = stepEnvironment(step, options.env ?? process.env, extras)
+    trace("STEP_ENVIRONMENT", { step, names: `[${names.join(",")}]` })
+    return env
+  }
 
   // Wait up to `EXIT_WAIT_MS` for `seen` (the exit of the process a failed step started), unless the host is stopping.
   const awaitExit = async (seen: Promise<unknown>) => {
@@ -478,19 +499,24 @@ export function startPipelineProcess(options: {
   const runStep = async (step: {
     readonly command: readonly [string, ...Array<string>]
     readonly limitMs: number
-    readonly name: "ENVIRONMENT_SYNC" | "MIGRATE"
+    readonly name: "ENVIRONMENT_SYNC" | "CONFIG_CHECK" | "MIGRATE"
+    /** The event of a step that ended cleanly. */
+    readonly done: "ENVIRONMENT_SYNCED" | "CONFIG_CHECKED" | "MIGRATED"
+    readonly env: Record<string, string>
+    /** Read the step's stdout (at most `checkOutputLimit` bytes; more fails the step) and return it. */
+    readonly capture?: boolean
     readonly failed: string
     readonly timedOut: string
     /** A reason for a particular exit status, where it is not the general one (the migration's 3: instance in use). */
     readonly byStatus?: Readonly<Record<number, string>>
     /** Relay the step's own trace lines (the migration's `MIGRATION_*` events) into the server log, as for `serve`. */
     readonly relay?: boolean
-  }): Promise<{ readonly failed: string | undefined; readonly exit: ExitKeys }> => {
+  }): Promise<{ readonly failed: string | undefined; readonly exit: ExitKeys; readonly stdout: string }> => {
     const started = performance.now()
     syncDetail = undefined
     const [command, ...args] = step.command
     const child = spawn(command, args, {
-      cwd: launch.cwd, detached: true, env: environment(), stdio: ["ignore", "ignore", "pipe"]
+      cwd: launch.cwd, detached: true, env: step.env, stdio: ["ignore", step.capture === true ? "pipe" : "ignore", "pipe"]
     })
     // The last of the tool's own words says why a step failed (a lock that is out of date, no network); only a
     // bounded, cleaned tail is ever logged.
@@ -507,13 +533,34 @@ export function startPipelineProcess(options: {
     let exit: ExitKeys | undefined
     let seenExit: () => void = () => undefined
     const exitSeen = new Promise<void>((resolve) => { seenExit = resolve })
+    let output = Buffer.alloc(0)
+    let overflowed = false
+    // The exit can be seen before the last of the output is read: a clean exit waits for the stream to end.
+    const drained = new Promise<void>((resolve) => {
+      if (child.stdout === null) return resolve()
+      child.stdout.once("close", () => resolve())
+    })
     const outcome = await new Promise<string | undefined>((resolve) => {
+      const onOutput = (chunk: Buffer) => {
+        output = Buffer.concat([output, chunk])
+        if (output.length <= checkOutputLimit) return
+        // Once: stop reading, say so, and end the step at once; its process is stopped with the group below, without the
+        // wait a failed step gives to be seen exiting.
+        output = Buffer.alloc(0)
+        overflowed = true
+        child.stdout?.off("data", onOutput)
+        child.stdout?.destroy()
+        trace(`${step.name}_OUTPUT_TOO_LONG`, { launcher_pid: group, limit: checkOutputLimit }, 10)
+        resolve(step.failed)
+      }
+      child.stdout?.on("data", onOutput)
       child.once("error", () => resolve(step.failed))
       child.once("exit", (code, signal) => {
         exit = exitReading(code, signal)
         seenExit()
-        if (code === 0) return resolve(undefined)
-        syncDetail = syncReason(tail)
+        if (code === 0) return void drained.then(() => resolve(undefined))
+        // The models file's check says why in its own relayed lines; the tail of its stderr is not logged.
+        syncDetail = step.name === "CONFIG_CHECK" ? undefined : syncReason(tail)
         trace(`${step.name}_EXIT`, { launcher_pid: group, exit_code: code, signal, detail: syncDetail }, 10)
         resolve(code !== null ? step.byStatus?.[code] ?? step.failed : step.failed)
       })
@@ -523,7 +570,7 @@ export function startPipelineProcess(options: {
     })
     // A step that failed without its exit seen yet (a limit reached, a process still running) gets a moment to be
     // seen exiting, before the host's own termination of it, which is part of the stop and is not recorded.
-    if (outcome !== undefined && exit === undefined && group !== undefined) await awaitExit(exitSeen)
+    if (outcome !== undefined && exit === undefined && group !== undefined && !overflowed) await awaitExit(exitSeen)
     // What the report says is fixed here, before the host ends the process itself.
     const reported: ExitKeys = exit ?? noExit
     if (group !== undefined) {
@@ -532,13 +579,13 @@ export function startPipelineProcess(options: {
       live.delete(group)
     }
     if (outcome === undefined) {
-      trace(step.name === "MIGRATE" ? "MIGRATED" : "ENVIRONMENT_SYNCED", { launcher_pid: group, elapsed_ms: Math.round(performance.now() - started) })
+      trace(step.done, { launcher_pid: group, elapsed_ms: Math.round(performance.now() - started) })
     }
-    return { failed: outcome, exit: reported }
+    return { failed: outcome, exit: reported, stdout: output.toString("utf8") }
   }
 
   const syncEnvironment = () => runStep({
-    command: launch.sync, limitMs: launch.syncLimitMs, name: "ENVIRONMENT_SYNC",
+    command: launch.sync, limitMs: launch.syncLimitMs, name: "ENVIRONMENT_SYNC", done: "ENVIRONMENT_SYNCED", env: environment("sync"),
     failed: "environment_sync_failed", timedOut: "environment_sync_failed"
   })
 
@@ -554,6 +601,8 @@ export function startPipelineProcess(options: {
     let reason = "instance_setup_failed"
     let exitedWith: ExitKeys | undefined
     let exitedSeen: Promise<unknown> | undefined
+    // The model names the relay may show: what the check of this start said, none before it.
+    let models: ReadonlySet<string> = new Set()
     try {
       const instancePath = join(await realpath(options.dataDir), "mdfy-pipeline")
       const blobDir = await realpath(options.blobDir)
@@ -570,10 +619,40 @@ export function startPipelineProcess(options: {
         throw new Error(reason)
       }
       startup.throwIfAborted()
+      // What the models file says, read by the pipeline itself (SPEC-064): exit 2 is a refusal of the file, which the
+      // step's relayed stderr has already named; any other failure, or an answer that is not the one JSON object, is
+      // `model_config_check_failed`. The host never parses the file and never resolves a key.
+      const configPath = join(await realpath(options.dataDir), "models.toml")
+      const checking = await runStep({
+        command: launch.check, limitMs: launch.checkLimitMs, name: "CONFIG_CHECK", done: "CONFIG_CHECKED",
+        env: environment("config_check", { configPath }), capture: true,
+        failed: "model_config_check_failed", timedOut: "model_config_check_failed", byStatus: { 2: "invalid_model_config" }, relay: true
+      })
+      if (checking.failed !== undefined) {
+        reason = checking.failed
+        exitedWith = checking.exit
+        throw new Error(reason)
+      }
+      const checked = decodeModelConfigCheck(checking.stdout)
+      if (checked === undefined) {
+        reason = "model_config_check_failed"
+        trace("CONFIG_CHECK_INVALID", { reason }, 10)
+        throw new Error(reason)
+      }
+      models = checked.models
+      options.configured?.(checked.modelsConfigured)
+      // A key the file refers to by name must be in this server's environment before `serve` is spawned (names only).
+      const hostEnvironment = options.env ?? process.env
+      const missing = checked.envNames.find((name) => (hostEnvironment[name] ?? "") === "")
+      if (missing !== undefined) {
+        reason = "invalid_model_config"
+        trace("MODEL_CONFIG_REFUSED", { reason: "key_missing", variable: missing }, 10)
+        throw new Error(reason)
+      }
       // The store's migration, outside the service's window. A failure or timeout is this start's failure, with the
       // exit of the migrate process.
       const migration = await runStep({
-        command: launch.migrate(instance), limitMs: launch.migrateLimitMs, name: "MIGRATE",
+        command: launch.migrate(instance), limitMs: launch.migrateLimitMs, name: "MIGRATE", done: "MIGRATED", env: environment("migrate"),
         failed: "migration_failed", timedOut: "migration_timeout", byStatus: { 3: "instance_in_use" }, relay: true
       })
       if (migration.failed !== undefined) {
@@ -588,7 +667,7 @@ export function startPipelineProcess(options: {
       const child: ChildProcess = spawn(command, args, {
         cwd: launch.cwd,
         detached: true,
-        env: { ...environment(), MEMORY_OS_DOOR_TOKEN: token },
+        env: environment("serve", { configPath, doorToken: token, envNames: checked.envNames }),
         stdio: ["ignore", "pipe", "pipe"]
       })
       group = child.pid
@@ -603,11 +682,11 @@ export function startPipelineProcess(options: {
             note("exited", { reason: code === 4 ? "worker_aborted" : "child_exited", ...exitedWith })
             workerStartedAt = null
           }
-          resolve(code === 3 && !ready ? "instance_in_use" : code === 4 ? "worker_aborted" : "child_exited")
+          resolve(code === 3 && !ready ? "instance_in_use" : code === 6 && !ready ? "invalid_model_config" : code === 4 ? "worker_aborted" : "child_exited")
         })
       })
       exitedSeen = exited
-      child.stderr!.on("data", pipelineStderr(token, pipelineTrace, options.modelNames, { operationId }))
+      child.stderr!.on("data", pipelineStderr(token, pipelineTrace, models, { operationId }))
 
       reason = "invalid_readiness"
       const line = new Promise<string>((resolve, reject) => {

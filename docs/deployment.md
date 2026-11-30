@@ -157,15 +157,24 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist
 
 ### Conversion settings
 
-With none of these set, the pipeline converts PDF, text, Word, PowerPoint and spreadsheets on the Mac, without a description, and nothing leaves it. Pictures, including pictures inside documents, stay unread, and audio and video aren't converted. Each setting below adds something, and goes into `EnvironmentVariables` in the plist.
+With no models file and none of the variables below set, the pipeline converts PDF, text, Word, PowerPoint and spreadsheets on the Mac, without a description, and nothing leaves it. Pictures, including pictures inside documents, stay unread, and audio and video aren't converted. Which model does which job, with which key, and what may leave the Mac, is one file per instance: `<DATA_DIR>/models.toml`. `docs/models.example.toml` in this repository holds every section with comments and placeholders; copy it to `<DATA_DIR>/models.toml` and edit it. The server passes its absolute path to the pipeline, reads it at each start of the pipeline, and a change takes effect at the next start (the server starts the pipeline again within a minute after a refusal, so a corrected file is taken without restarting the app).
 
-| Setting | What it adds |
+The file must be a regular file owned by the user who runs the server, and neither the group nor others may be able to write it:
+
+```sh
+chmod 600 "<DATA_DIR>/models.toml"
+```
+
+| Section | What it says |
 |---|---|
-| `MEMORY_OS_TEXT_MODEL` and `MEMORY_OS_TEXT_ENDPOINT` | A description at the top of each note: a summary, contents and facts. The note's text goes to that endpoint. |
-| `MEMORY_OS_PAGE_MODEL` and `MEMORY_OS_PAGE_ENDPOINT` | Reading pictures: scans, photos and diagrams in documents. Pictures go to that endpoint; so does every PDF page that is a scan or holds a picture or a drawn shape, such as a chart, a framed table or a shaded box, as one image of the whole page, text and all; and for HTML and EPUB the text near each picture. |
-| `MEMORY_OS_WHISPER_MODEL` | Audio and video, recognised on the Mac. The absolute path of whisper.cpp's `ggml-large-v3-turbo.bin`, downloaded as below: exactly 1,624,555,275 bytes, SHA-256 `1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69`. The pipeline refuses any other file. |
-| `MEMORY_OS_WHISPER_GPU` set to `1` | Recognition on the Mac's GPU. Without it a recording near two hours doesn't finish inside the pipeline's 20-minute limit. |
-| `MEMORY_OS_SPEECH_TEXT_MODEL` and `MEMORY_OS_SPEECH_TEXT_ENDPOINT`, the same values as the text model's | A description of recordings too: a recording's transcript goes to the text model's endpoint. By default only recordings whose SHA-256 is listed in `MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256`, comma-separated; `shasum -a 256 <file>` prints a recording's. `MEMORY_OS_SPEECH_TEXT_AUTO` set to `1`, with no list, sends every recording; set it only when the owner has agreed to that for this recipient. Without these a recording gets its transcript only. |
+| `[instance] layer` | Whose material the instance holds: `synthetic` (invented), `owner` or `customer`. With `customer`, a provider declared `cloud` refuses the start. |
+| `[providers.NAME]` | A place requests go: `protocol`, `locality` (`local` on this Mac, on `127.0.0.1`, or `cloud`), `base_url` (a Chat Completions address such as `https://api.openai.com/v1`, or `http://127.0.0.1:<port>/v1`; `localhost` is refused), and a key as a reference. A local provider has no key. A cloud provider on `127.0.0.1` is a forwarding proxy and names `forwards_to`. |
+| `[jobs.NAME]` | `read_pages` (pictures: scans, photos and diagrams in documents, every PDF page that is a scan or holds a picture or a drawn shape, as one image of the whole page, and for HTML and EPUB the text near each picture), `enrich_text` (a description at the top of each note: a summary, contents and facts; the note's text goes to the provider), `summarize_speech` (a description of recordings; follows `enrich_text` unless it says otherwise), `direct_summary` (one request for a short TXT or Markdown file), `recognize_speech` (audio and video, recognised on the Mac) and `embed` (search). `use = ["provider:model"]` names one entry; `use = []` turns the job off. |
+| `[[egress]]` | What may leave the Mac: to which provider and model, for which layers, which material (`text`, `pages`, `transcripts`), from `all` or `listed` sources (raw SHA-256 digests; `shasum -a 256 <file>` prints one). A job on a cloud provider needs a rule that can match it, or the start is refused. A recording's transcript reaches any model, a local one too, only by a rule that names `transcripts`; without one the recording keeps its transcript and its description ends `speech_text_not_authorized`. |
+
+Run `uv run --locked memory-os config check --config "<DATA_DIR>/models.toml"` in `apps/mdfy-pipeline` before the start: it says which model does each job, whether each key is found, and what leaves the Mac ("Nothing leaves this Mac." when nothing does), and it prints every reason the file is refused. It never prints a key, a key file's path, a Keychain name, a weights path or an address.
+
+A job that is not configured, or that a rule does not allow, is logged with its reason, never hidden: `MODEL_JOB_NOT_CONFIGURED` at the start, and `MODEL_JOB_NOT_RUN` for an item. Agree with the owner which recipient each job's provider is before you write the file: a text model sees the text of every file in the watched folders (the files already there at the first start, every later version, and every upload), a page model the pages and pictures above of the same files, and a model that describes recordings the transcripts the rules allow.
 
 Download the Whisper file into the install's own folder, next to its Node, and check its digest. The last line prints `OK`:
 
@@ -176,15 +185,12 @@ curl -fL -o "$F" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-
 echo "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69  $F" | shasum -a 256 -c -
 ```
 
-Then `MEMORY_OS_WHISPER_MODEL` is `/Users/USER/.local/share/knowledge-os/models/ggml-large-v3-turbo.bin`.
+Then the weights of the local provider of `recognize_speech` are `/Users/USER/.local/share/knowledge-os/models/ggml-large-v3-turbo.bin` (`protocol = "whisper-cpp"`, `weights = "..."`, and `gpu = true` to recognise on the Mac's GPU: without it a recording near two hours doesn't finish inside the pipeline's 20-minute limit). The pipeline refuses any other file than exactly 1,624,555,275 bytes with SHA-256 `1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69`.
 
-An endpoint is a Chat Completions address, such as `https://api.openai.com/v1`, or `http://127.0.0.1:<port>/v1` for a model that runs on the same Mac (`localhost` is refused: write `127.0.0.1`). `OPENAI_API_KEY` goes with every request to an `https` endpoint, whichever company runs it. Set both of a pair or neither. A setting the pipeline can't accept, such as a model without its endpoint or an `https` endpoint without `OPENAI_API_KEY`, stops the pipeline at its start, and then nothing converts ("Check it before the other devices use it" below says how the log shows it). The [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) describe every setting.
+Keys are never written in the file, the plist or a command line. A provider names where its key is kept, and a key written as a string is refused (`key_literal_refused`). Each provider's key goes only with that provider's requests; a local provider has none. Three references:
 
-A text model sees the text of every file in the watched folders: the files already there at the first start, every later version, and every upload, and with `MEMORY_OS_SPEECH_TEXT_AUTO` the transcript of every recording. A page model sees the pages and pictures above, of the same files. Agree with the owner which recipient each one is before you set it.
-
-Once these are in the plist, load the agent again, as in "The LaunchAgent" above. With an `https` endpoint, first add the key as below.
-
-An `https` endpoint also needs `OPENAI_API_KEY`; a model on `127.0.0.1` needs none. Keep the key out of the plist: the plist gets edited, copied and shown to others while a Mac is set up. Put the key in a file outside the clone that only the server's user can read, and have Node load it. These commands ask for the key without showing it, so it stays out of the shell's history, and leave the file readable by its user only:
+- `key = { keychain = { service = "KEYCHAIN_SERVICE", account = "KEYCHAIN_ACCOUNT" } }`: the macOS Keychain, on a Mac with a logged-in user. Create the item so that `/usr/bin/security` may read it without a prompt. `security add-generic-password -s KEYCHAIN_SERVICE -a KEYCHAIN_ACCOUNT -w -T /usr/bin/security` asks for the key without showing it; an item that needs an access prompt is read as missing after 5 seconds, at every start, until it allows `/usr/bin/security`.
+- `key = { file = "/Users/USER/.config/knowledge-os/secrets.env", var = "OPENAI_API_KEY" }`: a file with lines `NAME=value`, outside the clone, a regular file owned by the server's user with mode 600. Use this on a Mac that runs with no logged-in user. These commands ask for the key without showing it, so it stays out of the shell's history:
 
 ```sh
 mkdir -p ~/.config/knowledge-os
@@ -194,17 +200,11 @@ chmod 600 ~/.config/knowledge-os/secrets.env
 unset KEY
 ```
 
-Then add `--env-file` to `ProgramArguments`, before the script:
+- `key = { env = "OPENAI_API_KEY" }`: a variable in the server's own environment, such as one in the plist's `EnvironmentVariables`. The server hands the pipeline only the variables the file names, and no install step sees it; but the plist is edited, copied and shown to others while a Mac is set up, so prefer the Keychain or a file. `node --env-file` is no longer needed for a key: the file a key reference names is read by the pipeline itself.
 
-```xml
-  <array>
-    <string>/Users/USER/.local/share/knowledge-os/node/bin/node</string>
-    <string>--env-file=/Users/USER/.config/knowledge-os/secrets.env</string>
-    <string>apps/server/src/main.ts</string>
-  </array>
-```
+Load the agent again after a change, as in "The LaunchAgent" above. A key that can't be obtained refuses the start, and the log says which job and provider.
 
-Then load the agent again, as in "The LaunchAgent" above. Node refuses to start when that file is missing, and the log says so.
+With **no** `models.toml`, the older variables still work and nothing changes for an install that uses them: `MEMORY_OS_TEXT_MODEL` and `MEMORY_OS_TEXT_ENDPOINT`, `MEMORY_OS_PAGE_MODEL` and `MEMORY_OS_PAGE_ENDPOINT`, `MEMORY_OS_WHISPER_MODEL`, `MEMORY_OS_WHISPER_GPU`, `MEMORY_OS_SPEECH_TEXT_*` and `OPENAI_API_KEY` for an `https` endpoint, set in the plist's `EnvironmentVariables` (the server passes `OPENAI_API_KEY` to the pipeline only when a role has an `https` endpoint). The start log then says so (`origin=env`). With a file, some of them override one job each and are logged `origin=env`; the restricted-mode and speech-consent variables are refused beside a file. The [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) describe every setting.
 
 ### Local HTML and EPUB conversion
 
@@ -227,6 +227,7 @@ Add a folder in the web app: open `#folder` in the sidebar, press "Add folder" a
   - A clone also keeps the mark of a file that was left out of Time Machine, with `tmutil addexclusion` or by an app. So a blob taken from such a file is left out of the backup, as the file is. Nothing in the app or the log says which blobs these are. Until the blob store takes the mark off its own copies, take it off by hand: `xattr -d com.apple.metadata:com_apple_backup_excludeItem <blob>` (it fails on a blob that doesn't have the mark, and changes nothing).
 - Neither `DATA_DIR` nor the blob store can be inside a watched folder. Such a folder is refused in the app, with the reason.
 - Back up the blob store together with `DATA_DIR`: the Lake names a file's bytes by their hash, and the bytes of earlier versions are nowhere else.
+- Keep a copy of `DATA_DIR` before you update. This version migrates the pipeline's store (`mdfy-pipeline/door.sqlite3` in `DATA_DIR`) to schema 7 at its first start (`MIGRATION_STARTED` and `MIGRATION_FINISHED` in the log). A rollback to an earlier version then refuses that store (`unsupported_schema`) and the pipeline stays down: restore the copy of `DATA_DIR` taken before the update, as for any earlier schema change.
 - A watched folder is an object in the Lake, under `#folder`, and every file is in it. The server remembers which object stands for which folder, and which of them it was asked to watch, in `watched-folders.json` in `DATA_DIR`. A folder that is no longer watched stays in the Lake with its files as they were.
 - A folder you rename or move on the same disk stays the same folder once you add it at its new path. The log says which folder the server took it for: `the server hasn't watched ... before. It is a new folder in the Lake.`, `the folder that was at ... is at ... now.` or `another directory is at ... than when the server last watched it.`
 - A folder copied or moved to another disk would be taken for a new folder, and every file recorded a second time. To keep it the same folder, stop the server, change the folder's `path` in `watched-folders.json` to the new one, and start the server.
@@ -245,23 +246,25 @@ After a folder's first pass the log has one line such as `Folder watch: 1204 fil
 
 On the Mac, `curl -s -o /dev/null -w "%{http_code}\n" -H "accept: text/html" http://127.0.0.1:8100/` prints 200. From another machine, an SSH tunnel (`ssh -L 8100:127.0.0.1:8100 <mac>`) lets you open `http://localhost:8100` and try the pages, sync between two browser profiles, and MCP before any address points at the server.
 
-Then check the pipeline. Within a minute of the start the log has, for the text model and the page model when they are set, `MODEL_ROLE_CONFIGURED`, whose `recipient` (`openai`, `loopback` or `other`) says where its requests go and `key_sent` whether the key goes with them; then `READY_VALIDATED`; then `WORKER_STATUS`, whose `text_model` and `page_model` say whether a text model and a page model are set. A repeated `STARTUP_FAILED` instead says what is wrong:
+Then check the pipeline. Each start runs four steps, and the log has a line for each: `ENVIRONMENT_SYNC_STARTED` and `ENVIRONMENT_SYNCED`; `CONFIG_CHECK_STARTED` and `CONFIG_CHECKED` (the pipeline read `models.toml`); `MIGRATE_STARTED` and `MIGRATED`; then `SPAWN`. Before each step a `STEP_ENVIRONMENT` line (`step=sync`, `config_check`, `migrate`, `serve`) lists the names of the variables that step was given, never a value: the install steps hold no key and no model setting. Within a minute of the start the log has `MODEL_CONFIG_LOADED` (`origin=file`, the file's `config_sha256`, the layer), one `MODEL_JOB_CONFIGURED` for each configured job and one `MODEL_JOB_NOT_CONFIGURED`, with its reason, for each job that isn't; then, for the text model and the page model when they are set, `MODEL_ROLE_CONFIGURED`, whose `recipient` (`openai`, `loopback` or `other`) says where its requests go and `key_sent` whether the key goes with them; then `READY_VALIDATED`; then `WORKER_STATUS`, whose `text_model` and `page_model` say whether a text model and a page model are set. A repeated `STARTUP_FAILED` instead says what is wrong:
 
 - `environment_sync_failed` without `detail`: the server couldn't start `uv`, most often because its folder isn't on the plist's `PATH`.
 - `environment_sync_failed` with a `detail`: `uv` ran and failed, for example without network; `detail` says why.
-- `child_exited`, after a line `START_REFUSED` with `invalid_model_config`: a text or page model setting, or `MEMORY_OS_SPEECH_TEXT_AUTO`, is wrong, or `OPENAI_API_KEY` is missing for an `https` endpoint (check `--env-file` in `ProgramArguments`, and that the agent was loaded again). `AUTO` set to `1` together with an allow-list is refused too.
+- `invalid_model_config`, after one or more `MODEL_CONFIG_REFUSED` lines: the models file is wrong, or a key can't be obtained. Each line has a `reason` and, where it helps, a `config_path` (where in the file) or a `variable`. For example `key_literal_refused` (a key written as a string), `config_file_unsafe` (the file isn't a regular file owned by the server's user, or the group or others can write it), `customer_layer_cloud`, `job_without_egress` (a cloud job with no rule that allows it), `legacy_variable_with_file` (an older setting beside a file) or `key_missing` (a key the file refers to isn't in the Keychain, the file, or the server's environment; a server line with `variable=NAME` names a missing environment variable). `STARTUP_FAILED` for it comes with no `MIGRATE` or `SPAWN` for that start when the check or the key was the cause. Without a file, a wrong text or page model setting, or `MEMORY_OS_SPEECH_TEXT_AUTO`, or `OPENAI_API_KEY` missing for an `https` endpoint, is the same refusal (`START_REFUSED` with `invalid_model_config` from the pipeline, exit status 6). The app keeps serving files, folders and the Lake meanwhile; its "Processing" column shows "Pipeline not running" with the reason in the hover.
+- `model_config_check_failed`: the step that reads the file didn't end with a valid answer (a failure other than a refusal, more than 60 seconds, or output that isn't the expected JSON). `CONFIG_CHECK_EXIT` has the exit status. Run `uv run --locked memory-os config check --json --defer-env-keys` in `apps/mdfy-pipeline`, with `KOS_MODELS_CONFIG` set to the file's path, to see it.
 
-Whisper, and the speech model and endpoint, are checked only when a recording arrives, not at the start.
+Whisper, and the weights it needs, are checked only when a recording arrives, not at the start.
 
-Last, add a folder holding one small PDF with selectable text and, with Whisper set, one short recording. Each row's "Processing" column reaches "Ready", or "Not enriched" without a text model, and the file's page shows the note. "Not enriched" with a text model set means the description didn't run or failed; hovering the label shows why. With a text model set, a recording without the speech settings shows "Not enriched" too, and its hover says it isn't approved for the text model. A recording shown as "Not read" whose hover says `media_not_configured` means the running agent has no `MEMORY_OS_WHISPER_MODEL`; `media_dependency_unavailable` means the Whisper file, `ffmpeg` or `ffprobe` is wrong.
+Last, add a folder holding one small PDF with selectable text and, with Whisper set, one short recording. Each row's "Processing" column reaches "Ready", or "Not enriched" without a text model, and the file's page shows the note. "Not enriched" with a text model set means the description didn't run or failed; hovering the label shows why. With a text model set, a recording that no `transcripts` rule allows shows "Not enriched" too, and its hover says it isn't approved for the text model. A file that no rule allows shows "Not enriched" with `egress_not_allowed` in the hover. A recording shown as "Not read" whose hover says `media_not_configured` means the models file has no `recognize_speech` job (or, with no file, the running agent has no `MEMORY_OS_WHISPER_MODEL`); `media_dependency_unavailable` means the Whisper file, `ffmpeg` or `ffprobe` is wrong.
 
-Changes made during this check stay in the history. To start empty, stop the agent, wait until it is gone, delete `DATA_DIR`, and load the agent again. Replace `<DATA_DIR>` with the `DATA_DIR` value from the plist, such as `/Users/USER/Library/Application Support/Knowledge OS`, and keep the quotes: the path has spaces. With `BLOB_DIR` set to a folder outside `DATA_DIR`, replace `<BLOB_DIR>` the same way; otherwise leave out its line. Each line runs only when the one before it succeeded, so a wrong label stops everything before anything is deleted. The `chmod` lets `rm` delete blobs of read-only files without asking:
+Changes made during this check stay in the history. To start empty, stop the agent, wait until it is gone, delete what `DATA_DIR` holds except `models.toml` (the file is yours, not history, and the agent needs it at its next start), and load the agent again. Replace `<DATA_DIR>` with the `DATA_DIR` value from the plist, such as `/Users/USER/Library/Application Support/Knowledge OS`, and keep the quotes: the path has spaces. With `BLOB_DIR` set to a folder outside `DATA_DIR`, replace `<BLOB_DIR>` the same way; otherwise leave out its line. Each line runs only when the one before it succeeded, so a wrong label stops everything before anything is deleted. The `chmod` lets `rm` delete blobs of read-only files without asking:
 
 ```sh
 plutil -lint ~/Library/LaunchAgents/<label>.plist &&
 launchctl bootout gui/$(id -u)/<label> &&
 while launchctl print gui/$(id -u)/<label> >/dev/null 2>&1; do sleep 1; done &&
-chmod -R u+w "<DATA_DIR>" && rm -r "<DATA_DIR>" &&
+chmod -R u+w "<DATA_DIR>" &&
+find "<DATA_DIR>" -mindepth 1 -maxdepth 1 ! -name models.toml -exec rm -r {} + &&
 chmod -R u+w "<BLOB_DIR>" && rm -r "<BLOB_DIR>" &&
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist
 ```

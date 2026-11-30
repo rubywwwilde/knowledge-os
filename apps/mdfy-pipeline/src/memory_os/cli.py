@@ -13,13 +13,15 @@ from uuid import uuid7
 from .door import CONTRACT, Door, DoorHooks, parse_fault
 from .door_http import DoorServer
 from .door_store import DATABASE_NAME, SCHEMA_VERSION, DoorStore
-from .model_roles import ModelError, ModelRoles
+from . import model_config
+from .model_roles import ModelConfigRefused, ModelError, ModelRoles
 
 logger = logging.getLogger(__name__)
 
 
 ABORTED_STATUS = 4
 MIGRATION_FAILED_STATUS = 5
+INVALID_MODEL_CONFIG_STATUS = 6   # a refusal of `serve` for its model configuration (SPEC-064); `config check` uses 2
 
 
 class StartupRefused(Exception):
@@ -71,8 +73,11 @@ def serve(instance: Path, port: int, operation: str, *, hooks: DoorHooks | None 
     token = _token()
     try:
         roles = ModelRoles.from_env()
+    except ModelConfigRefused as error:
+        model_config.log_refused(error.reasons, operation, "serve")
+        raise StartupRefused(INVALID_MODEL_CONFIG_STATUS, "invalid_model_config") from None
     except ModelError as error:
-        raise StartupRefused(2, str(error)) from None
+        raise StartupRefused(INVALID_MODEL_CONFIG_STATUS, str(error)) from None
     try:
         fault = parse_fault()
     except ValueError:
@@ -155,6 +160,26 @@ def migrate(instance: Path, operation: str) -> int:
     return 0
 
 
+def config_check(arguments, operation: str) -> int:
+    """Say which model does each job and what leaves this Mac, exactly as `serve` would load it; sends nothing.
+
+    Exit 0 when valid, 2 when not. The words or the JSON go to standard output, the log to standard error.
+    """
+    environment = dict(os.environ)
+    mode = "defer" if arguments.defer_env_keys else "check"
+    effective = model_config.load(environment, config_path=arguments.config, keys=mode)
+    answer = model_config.report(effective)
+    if effective.errors:
+        model_config.log_refused(effective.errors, operation, "config")
+    else:
+        model_config.log_loaded(effective, operation, "config")
+    if arguments.json:
+        print(json.dumps(answer, ensure_ascii=False, sort_keys=False))
+    else:
+        print("\n".join(model_config.render_words(effective, answer)))
+    return 0 if effective.valid else 2
+
+
 def main(argv: list[str] | None = None, *, hooks: DoorHooks | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     operation = str(uuid7())
@@ -166,8 +191,16 @@ def main(argv: list[str] | None = None, *, hooks: DoorHooks | None = None) -> in
     command.add_argument("--port", type=_port, default=0)
     migration = commands.add_parser("migrate", help="Bring a local instance's store to the current schema")
     migration.add_argument("--instance", required=True, type=Path)
+    configuration = commands.add_parser("config", help="Inspect the models configuration")
+    config_commands = configuration.add_subparsers(dest="config_command", required=True)
+    check = config_commands.add_parser("check", help="Say which model does each job and what leaves this Mac")
+    check.add_argument("--config", type=str, default=None)
+    check.add_argument("--json", action="store_true")
+    check.add_argument("--defer-env-keys", action="store_true")
     try:
         arguments = parser.parse_args(argv)
+        if arguments.command == "config":
+            return config_check(arguments, operation)
         if arguments.command == "migrate":
             status = migrate(arguments.instance, operation)
             if status == 0:

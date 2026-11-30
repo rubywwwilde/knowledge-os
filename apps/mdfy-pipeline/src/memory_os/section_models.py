@@ -307,7 +307,8 @@ class SectionModels:
             raise ModelError("model_budget")
 
     def direct_summary(self, eligible):
-        return self._ask_once(DIRECT_SUMMARY_PROMPT, eligible, DIRECT_SUMMARY_SCHEMA, phase="direct_summary")
+        return self._ask_once(DIRECT_SUMMARY_PROMPT, eligible, DIRECT_SUMMARY_SCHEMA, phase="direct_summary",
+                              direct=True)
 
     def _ask(self, system, user, schema, **coverage):
         try:
@@ -320,8 +321,9 @@ class SectionModels:
         self.trace(8, "SECTION_MODEL_RETRY", call=self.calls, reason="model_unreachable", **coverage)
         return self._ask_once(system, user, schema, **coverage)
 
-    def _ask_once(self, system, user, schema, **coverage):
-        role = (self.roles.authorized_text_role(self.digest, kind=self.kind)
+    def _ask_once(self, system, user, schema, *, direct=False, **coverage):
+        role = (self.roles.authorized_direct_role(self.digest) if direct
+                else self.roles.authorized_text_role(self.digest, kind=self.kind)
                 if self.kind in {"text", "docx", "image", "pptx", "xlsx", "csv", "html", "epub"}
                 else self.roles.authorized_text_role(self.digest))
         sheet = self.kind in {"xlsx", "csv"}

@@ -216,7 +216,7 @@ def _int(node, constants):
 
 # The returns of `main` and `serve` that carry a status computed elsewhere in the same file: a refusal's own status
 # (read from the `StartupRefused(...)` calls) and `serve`'s result.
-DERIVED = {"refusal.status", "status"}
+DERIVED = {"refusal.status", "status", "config_check(arguments, operation)"}   # the last one is read below
 
 
 def _statuses():
@@ -239,12 +239,17 @@ def _statuses():
                         found.append((path.name, name, _int(branch, constants), node.lineno))
         if path.name == "cli.py":
             for node in tree.body:
-                if isinstance(node, ast.FunctionDef) and node.name in {"main", "serve", "migrate"}:
+                if isinstance(node, ast.FunctionDef) and node.name in {"main", "serve", "migrate", "config_check"}:
                     for inner in ast.walk(node):
                         if isinstance(inner, ast.Return) and inner.value is not None and node.name == "main":
                             if ast.unparse(inner.value) in DERIVED:
                                 continue
                             found.append((path.name, "main return", _int(inner.value, constants), inner.lineno))
+                    if node.name == "config_check":
+                        for inner in ast.walk(node):
+                            if isinstance(inner, ast.Return) and inner.value is not None:
+                                for branch in _branches(inner.value):
+                                    found.append((path.name, "main return", _int(branch, constants), inner.lineno))
                     if node.name == "migrate":
                         for inner in ast.walk(node):
                             if isinstance(inner, ast.Return) and inner.value is not None:
@@ -269,8 +274,8 @@ def test_every_exit_status_in_the_module_is_a_literal_below_128():
 
 
 def test_the_statuses_are_the_ones_the_spec_lists():
-    # The service's own statuses (SPEC-031 C), plus 77: the status of a picture child the watchdog ended (SPEC-014).
-    assert {status for _f, _n, status, _l in _statuses()} <= {0, 1, 2, 3, 4, 5, 70, 77}
+    # The service's own statuses (SPEC-031 C), 6 for a refused model configuration (SPEC-064), plus 77: the status of a picture child the watchdog ended (SPEC-014).
+    assert {status for _f, _n, status, _l in _statuses()} <= {0, 1, 2, 3, 4, 5, 6, 70, 77}
 def test_the_picture_route_writes_only_listed_keys_forms_and_reasons():
     data, forms = load()
     assert "zero_one_none" in forms and data["keys"]["declared_matches"] == "zero_one_none"

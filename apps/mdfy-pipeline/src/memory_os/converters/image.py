@@ -7,6 +7,7 @@ import yaml
 
 from ..language import language_hint
 from ..markdown_escape import escape_block
+from ..not_run import note_not_run
 from ..notes import enrich_note
 from ..section_evidence import document_credits
 from ..visual_evidence import validate_visual_answer
@@ -319,6 +320,8 @@ def convert_picture(content: bytes, sha256: str, roles, event, *, describe_mode:
                          "fallback": "none" if isinstance(described, str) else described.fallback})
         provenance_readings[str(number)] = dict(texts[number])
         accepted = sum(value == "accepted" for value in status.values())
+        if not accepted:
+            note_not_run(status["transcription"])
         settled = sum(value in ("accepted", "model_abstained") for value in status.values())
         if number in admitted:
             event(9, "PICTURE_FINISHED", picture=number,

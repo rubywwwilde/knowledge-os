@@ -137,7 +137,7 @@ def test_authorized_request_frozen_shape_exact_quotations_and_compact_recovery(t
     restored = read_note(export)
     assert restored["source"] == normalized
     assert restored["header"]["sha256"] == digest
-    assert restored["header"]["summary_method"] == "direct_terra_v1"
+    assert restored["header"]["summary_method"] == "direct_v1"
     assert restored["eligible_runs"] == [[len(metadata.encode()), len(normalized)]]
     brief = [item for item in restored["guide"] if item["id"].startswith("b")]
     statements = [item["fields"]["statement"] for item in brief]

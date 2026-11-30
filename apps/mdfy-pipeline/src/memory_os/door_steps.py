@@ -5,14 +5,15 @@ import json
 import os
 import stat
 from time import monotonic
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from sqlite3 import Row
 from subprocess import SubprocessError
 
 import yaml
 
+from . import not_run
 from .direct_summary import INPUT_LIMIT as DIRECT_SUMMARY_LIMIT, build_guide as build_direct_guide, has_visible_text
-from .model_roles import ModelError, ModelRoles
+from .model_roles import (ModelError, ModelRoles, direct_allowed_of, text_allowed_of, text_limit_of)
 from .notes import MAX_MARKDOWN_BYTES, enrich_note, render_note, split_note
 from .provenance import assemble_body, scan_ocr_spans
 from .reader import _identity, SourceError, check_source_identity, read_eligible_text
@@ -43,6 +44,13 @@ class StepResult:
     model: str | None = None
     provenance: dict | None = None
     source_identity: tuple | None = None
+    jobs_not_run: tuple | None = None
+
+
+def _not_run(trace, job, reason, digest, units=1):
+    """The item-level record that a model job did not run (SPEC-064): job, reason and units; the unit's own trace
+    carries the item's digest (`sha256`) and the operation identifiers."""
+    trace(9, "MODEL_JOB_NOT_RUN", job=job, reason=reason, units=units)
 
 
 def _note(markdown: str) -> dict:
@@ -105,6 +113,8 @@ def _speech_convert(item, trace, checkpoints, deadline, cancelled):
     except (MediaFailure, SourceError, SpeechWireError) as error:
         trace(10, "MEDIA_BOUNDARY_FAILED", stage=getattr(error, "stage", "assembly"),
               reason=str(error), error_class=getattr(error, "diagnostic", type(error).__name__))
+        if str(error) == "media_not_configured":
+            _not_run(trace, "recognize_speech", "media_not_configured", item["sha256"])
         return StepResult("failed", str(error), route="whisper")
 
 
@@ -150,7 +160,21 @@ def _local_document_convert(item, roles, trace):
 
 def convert(item: Row, roles: ModelRoles, trace, *, checkpoints=None, deadline=None,
             cancelled=None) -> StepResult:
-    """Read the verified source and prepare the base result of this unit."""
+    """Read the verified source and prepare the base result of this unit.
+
+    The units the page job was due to read and did not are counted by reason, logged as `MODEL_JOB_NOT_RUN` and
+    stored with the stage (SPEC-064).
+    """
+    with not_run.collecting() as ledger:
+        result = _convert(item, roles, trace, checkpoints=checkpoints, deadline=deadline, cancelled=cancelled)
+    entries = not_run.entries(ledger)
+    for entry in entries:
+        _not_run(trace, entry["job"], entry["reason"], item["sha256"], entry["units"])
+    return replace(result, jobs_not_run=tuple(entries)) if entries else result
+
+
+def _convert(item: Row, roles: ModelRoles, trace, *, checkpoints=None, deadline=None,
+             cancelled=None) -> StepResult:
     digest = item["sha256"]
     if item["kind"] == "media":
         return _speech_convert(item, trace, checkpoints, deadline, cancelled)
@@ -160,7 +184,8 @@ def convert(item: Row, roles: ModelRoles, trace, *, checkpoints=None, deadline=N
         return StepResult("skipped", "unsupported_source")
     if item["kind"] in local_document.KINDS:
         return _local_document_convert(item, roles, trace)
-    if (python := docling_dev.interpreter(item["kind"], digest)) and roles.allowed_digest is None:
+    # A page-limited item (restricted mode, or a listed rule with pages) keeps to the standard readers.
+    if (python := docling_dev.interpreter(item["kind"], digest)) and text_limit_of(roles, digest) is None:
         return _docling_convert(item, roles, python, trace)
     if item["kind"] in FORMATS:
         converted = convert_format(item["kind"], item["source"], digest, roles)
@@ -399,12 +424,26 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
                   error_class=type(error).__name__)
             return StepResult("failed", reason)
     docling = _is_docling_base(item)
-    if docling and roles.allowed_digest is not None:
+    if docling and text_limit_of(roles, item["sha256"]) is not None:
+        if getattr(roles, "policy", None) is not None:
+            # With a models file the rules decide: this item's text may not go whole, so it is not described.
+            trace(9, "DESCRIPTION_SKIPPED", reason="egress_not_allowed")
+            _not_run(trace, "enrich_text", "egress_not_allowed", item["sha256"])
+            return StepResult("skipped", "egress_not_allowed")
         trace(10, "DESCRIPTION_FAILED", phase="provenance", reason="source_not_authorized")
         return StepResult("failed", "source_not_authorized")
     if not roles.text:
         trace(9, "DESCRIPTION_SKIPPED", reason="model_not_configured")
+        _not_run(trace, "enrich_text", "model_not_configured", item["sha256"])
         return StepResult("skipped", "model_not_configured")
+    if not text_allowed_of(roles, item["sha256"], item["kind"]) and not (
+            item["kind"] == "text" and getattr(roles, "direct_summary_role", None) is not None
+            and direct_allowed_of(roles, item["sha256"])):
+        # (A native text item whose own direct job is allowed goes on: that job's rule decides, below.)
+        # A file's rules do not let this item's text reach the model: skipped, not retried, no request made.
+        trace(9, "DESCRIPTION_SKIPPED", reason="egress_not_allowed")
+        _not_run(trace, "enrich_text", "egress_not_allowed", item["sha256"])
+        return StepResult("skipped", "egress_not_allowed")
     docx = item["kind"] == "docx" and not docling
     image = item["kind"] == "image"
     pptx = item["kind"] == "pptx"
@@ -483,10 +522,11 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
                 item, source, base,
             )
             if pdf_route is not None:
-                if roles.allowed_digest is not None:
+                limit = text_limit_of(roles, digest)
+                if limit is not None:
                     roles.authorized_text_role(digest)
                 approved_scans = {page: bounds for page, bounds in scan_ranges.items()
-                                  if roles.allowed_digest is None or page in roles.allowed_pages}
+                                  if limit is None or page in limit}
                 spans = scan_ocr_spans(spans, approved_scans)
         elif text:
             body = _verified_text_body(item, source, base)
@@ -506,8 +546,9 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
                 raise SectionMapError("docx_note_invalid") from None
         elif image:
             body = source.body
+            limit = text_limit_of(roles, digest)
             ranges = [(start, end) for number, start, end in source.transcription_ranges
-                      if roles.allowed_digest is None or number in roles.allowed_pages]
+                      if limit is None or number in limit]
             spans = _transcription_spans(body, ranges)
         elif pptx or sheet:
             roles.authorized_text_role(digest, kind=item["kind"])
@@ -535,6 +576,14 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
             raise SectionMapError("source_frontmatter_unclosed")
         direct = (text and roles.direct_terra_configured
                   and len(eligible) == 1 and len(eligible[0]) <= DIRECT_SUMMARY_LIMIT)
+        if direct and not direct_allowed_of(roles, digest):
+            # Configured, but the file's rules keep this item's text from that model: the standard route follows.
+            _not_run(trace, "direct_summary", "egress_not_allowed", digest)
+            direct = False
+        if not direct and not text_allowed_of(roles, digest, item["kind"]):
+            trace(9, "DESCRIPTION_SKIPPED", reason="egress_not_allowed")
+            _not_run(trace, "enrich_text", "egress_not_allowed", digest)
+            return StepResult("skipped", "egress_not_allowed")
         if direct:
             has_native_text = has_visible_text(eligible[0])
         elif local:
@@ -552,7 +601,8 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
             if direct:
                 phase = "direct_summary"
                 answer = models.direct_summary(eligible[0])
-                fragments, fields = build_direct_guide(body, eligible[0], spans[-1]["start_byte"], answer, trace)
+                fragments, fields = build_direct_guide(body, eligible[0], spans[-1]["start_byte"], answer, trace,
+                                                       model=roles.direct_summary_role.name)
                 credits = {}
             else:
                 fragments, credits = build_fragments(body, spans, models, trace, source=fragment_source)
@@ -628,6 +678,7 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
         trace(10, "DESCRIPTION_FAILED", reason="section_map_invalid", phase=phase,
               error_class=type(error).__name__, model=roles.text)
         return StepResult("failed", "section_map_invalid", model=None if fragments_route else roles.text)
-    return StepResult("done", "described", note, model=roles.text,
+    return StepResult("done", "described", note,
+                      model=roles.direct_summary_role.name if direct else roles.text,
                       source_identity=source_identity if (
                           direct or pptx or sheet or local or docling or pdf_route is not None) else None)

@@ -23,6 +23,7 @@ import zlib
 
 from .. import visual_input as visual
 from ..language import language_hint
+from ..not_run import note_not_run
 from ..notes import MAX_MARKDOWN_BYTES, render_note, split_note
 from ..reader import SourceError, _confirm_source, _identity, _regular_file, check_source_identity
 from .docx import shown_media_type
@@ -719,7 +720,7 @@ def read_pictures(document, roles, path, digest, trace):
         trace(8, "PICTURE_FOUND", picture=number, bytes=len(picture.data), media_type=shown_media_type(picture.media_type),
               placements=rendered.placements[number])
         reason = picture.reason
-        if reason is None and roles.allowed_digest is not None:
+        if reason is None and roles.allowed_digest is not None and roles.policy is None:
             reason = "source_not_authorized"
         if reason is None:
             refusal = session.admit("picture", number, "mixed")
@@ -769,6 +770,7 @@ def finish(document, outcomes, kind, digest, trace):
         elif type(result) is dict and result.keys() == {"reason"} and (
                 type(reason := result["reason"]) is str and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", reason)):
             unread[number] = PICTURE_WORDS.get(reason, f"the picture could not be read ({reason})")
+            note_not_run(reason)
         else:
             raise LocalDocumentError("local_document_note_invalid", "provenance")
     if not rendered.has_native_text and not readings:

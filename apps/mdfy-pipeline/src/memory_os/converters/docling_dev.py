@@ -14,6 +14,7 @@ from time import monotonic
 from .. import visual_input as visual
 from ..language import language_hint
 from ..markdown_escape import escape_block
+from ..not_run import note_not_run
 from ..notes import MAX_MARKDOWN_BYTES, render_note
 from ..reader import SourceError, _identity, check_source_identity
 
@@ -141,6 +142,7 @@ def read_pictures(blocks, roles, digest, confirm_source, trace):
             readings.append({"text": answer.text})
         else:
             trace(9, "PICTURE_UNREAD", picture=number, reason=answer.reason)
+            note_not_run(answer.reason)
             readings.append({"reason": answer.reason})
     session.summarize(trace)
     return readings

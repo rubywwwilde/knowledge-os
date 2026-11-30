@@ -1,10 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
-  defaultBackoff, disabledPipelineProcess, exitReading, pipelineStderr, startPipelineProcess, syncReason, type Backoff, type Launch, type ReadyPipeline
+  defaultBackoff, defaultLaunch, disabledPipelineProcess, exitReading, pipelineStderr, startPipelineProcess, syncReason, type Backoff, type Launch, type ReadyPipeline
 } from "./PipelineProcess.ts"
+
+// Every start now spawns four processes (sync, check, migrate, service); a loaded machine needs more than the default 5 s for three starts.
+vi.setConfig({ testTimeout: 30_000 })
 
 let records: Array<Record<string, unknown>> = []
 let spy: ReturnType<typeof vi.spyOn>
@@ -25,10 +28,13 @@ afterEach(() => spy.mockRestore())
 // that died as its status read failed") exits 200 ms after its failing answer, and that test accepts either order.
 const stub = `
 import { createServer } from "node:http"
+import { writeFileSync } from "node:fs"
 // The second argument is a delay in ms after the failing answer for "die", the one timer-ended worker; "exit" and "term"
 // end on SIGUSR2 and ignore it.
 const [mode, delay, code] = process.argv.slice(2)
 if (mode === "refuse") process.exit(Number(code))
+// What the service was given, by name only: the tests compare it with what the host said it gave.
+writeFileSync("serve-env.json", JSON.stringify(Object.keys(process.env).filter((name) => !name.startsWith("__CF")).sort()))
 const server = createServer((request, response) => {
   response.setHeader("content-type", "application/json")
   if (mode === "unready" || mode === "die") response.statusCode = 500
@@ -56,13 +62,21 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(directory, { recursive: true, force: true }))
 
+/** What `config check --json` prints: the shape of the specification, with the fields the host does not use left out. */
+const checkJson = (over: Record<string, unknown> = {}) => JSON.stringify({
+  version: 1, valid: true, models_configured: false, models: [], env_names: [], errors: [], ...over
+})
+const printing = (text: string) => ["node", "-e", `process.stdout.write(${JSON.stringify(text)})`] as const
+
 const launch = (over: Partial<Launch> & { serveArgs?: Array<string> } = {}): Launch => ({
   cwd: directory,
   sync: ["node", "-e", "0"],
   serve: () => ["node", script, ...(over.serveArgs ?? ["stay"])],
   // The migration of a real start is `memory-os migrate`; the stub writes a file in the instance and ends.
   migrate: (instance) => ["node", "-e", "require('node:fs').writeFileSync(process.argv[1] + '/migrated', '')", instance],
+  check: printing(checkJson()),
   syncLimitMs: 10_000,
+  checkLimitMs: 10_000,
   migrateLimitMs: 10_000,
   startupMs: 10_000,
   ...over
@@ -101,13 +115,15 @@ const handClock = () => {
 
 const begin = (over: {
   launch?: Launch; backoff?: Backoff; stopAfter: number; ready?: (ready: ReadyPipeline) => void; exited?: (reason: string) => void
-  now?: () => number
+  now?: () => number; configured?: (modelsConfigured: boolean) => void; env?: NodeJS.ProcessEnv
 }) => {
   const waits = sleeper(over.stopAfter)
   const ready: Array<ReadyPipeline> = []
   const exited: Array<string> = []
   const child = startPipelineProcess({
-    dataDir: join(directory, "data"), blobDir: join(directory, "blobs"), modelNames: new Set(),
+    dataDir: join(directory, "data"), blobDir: join(directory, "blobs"),
+    ...(over.configured === undefined ? {} : { configured: over.configured }),
+    ...(over.env === undefined ? {} : { env: over.env }),
     ready: (value) => { ready.push(value); over.ready?.(value) },
     exited: (reason) => { exited.push(reason); over.exited?.(reason) },
     launch: over.launch ?? launch(), backoff: over.backoff ?? defaultBackoff, sleep: waits.sleep,
@@ -291,7 +307,7 @@ else {
       return Promise.resolve()
     }
     child = startPipelineProcess({
-      dataDir: join(directory, "data"), blobDir: join(directory, "blobs"), modelNames: new Set(),
+      dataDir: join(directory, "data"), blobDir: join(directory, "blobs"),
       ready: (ready) => { seen.push({ at: "ready", phase: child.phase() }); endWorker(ready) },
       exited: () => seen.push({ at: "exited", phase: child.phase() }),
       launch: launch({ sync: ["node", "-e", syncScript], serve: () => ["node", chooser], startupMs: 2_000 }),
@@ -318,7 +334,7 @@ else {
     await child.close()
     expect(child.phase()).toEqual({ state: "stopping" })
     expect(child.health().events.at(-1)).toMatchObject({ event: "stopping" })
-  })
+  }, 30_000)
 
   it("tells a killed worker from a failed start in the supervisor's history,", async () => {
     const run = begin({ launch: launch(), stopAfter: 99 })
@@ -582,5 +598,283 @@ describe("relayed lines that are dropped", () => {
     const { write, logged } = relay()
     write(Buffer.from(`${stamp} [IMP:8][convert][KNOWN] operation_id=${operation} count=3\n`))
     expect(logged).toHaveLength(0)
+  })
+})
+
+// A PATH that finds the stubs' interpreter and nothing else the host's environment might hold.
+const nodePath = `${dirname(process.execPath)}:/usr/bin:/bin`
+const operationOf = "0192f5a47a2b7c3d8e9f0a1b2c3d4e5f"
+const stampOf = "2026-11-30 00:00:00,000"
+
+describe("the step that reads the models file (SPEC-064)", () => {
+  const events = (run: ReturnType<typeof begin>, event: string) => run.child.health().events.filter((entry) => entry.event === event)
+
+  it("runs between the sync and the migration, with a 60-second limit and the pipeline's own command", async () => {
+    expect(defaultLaunch.checkLimitMs).toBe(60_000)
+    expect(defaultLaunch.check).toEqual(["uv", "run", "--locked", "--no-sync", "memory-os", "config", "check", "--json", "--defer-env-keys"])
+    const run = begin({ launch: launch(), stopAfter: 99 })
+    await wait(() => run.ready.length === 1, "a ready worker")
+    await run.child.close()
+    const order = records.map((record) => record.block).filter((block) =>
+      ["ENVIRONMENT_SYNCED", "CONFIG_CHECK_STARTED", "CONFIG_CHECKED", "MIGRATED", "SPAWN"].includes(block as string))
+    expect(order.slice(0, 5)).toEqual(["ENVIRONMENT_SYNCED", "CONFIG_CHECK_STARTED", "CONFIG_CHECKED", "MIGRATED", "SPAWN"])
+  }, 30_000)
+
+  it("gives the queue whether a model job is configured, taken from each start's check", async () => {
+    for (const configured of [true, false]) {
+      const seen: Array<boolean> = []
+      const run = begin({
+        launch: launch({ check: printing(checkJson({ models_configured: configured })) }), stopAfter: 99,
+        configured: (value) => seen.push(value)
+      })
+      await wait(() => run.ready.length === 1, "a ready worker")
+      await run.child.close()
+      expect(seen).toEqual([configured])
+      records = []
+    }
+  }, 30_000)
+
+  it("reads exit 2 as invalid_model_config, starts no migration and no service, and tries again after the backoff", async () => {
+    const run = begin({ launch: launch({ check: ["node", "-e", "process.exit(2)"] }), stopAfter: 2 })
+    await wait(() => run.delays.length >= 2, "two refusals")
+    await run.child.close()
+    expect(blocks("STARTUP_FAILED").map((record) => record.reason)).toEqual(["invalid_model_config", "invalid_model_config"])
+    expect(blocks("CONFIG_CHECK_EXIT")).toEqual([
+      expect.objectContaining({ exit_code: 2, importance: 10 }), expect.objectContaining({ exit_code: 2 })
+    ])
+    expect(run.delays).toEqual([1_000, 2_000])
+    expect(run.exited).toEqual(["invalid_model_config", "invalid_model_config"])
+    expect(run.child.phase()).toEqual({ state: "stopping" })
+    expect(events(run, "start_failed")[0]).toMatchObject({ reason: "invalid_model_config", exitCode: 2 })
+    expect(blocks("MIGRATE_STARTED")).toHaveLength(0)
+    expect(blocks("SPAWN")).toHaveLength(0)
+    expect(run.ready).toHaveLength(0)
+  }, 30_000)
+
+  it("starts as soon as the file is fixed, without restarting the host", async () => {
+    const marker = join(directory, "fixed")
+    const program = `const fs = require("node:fs"); if (fs.existsSync(${JSON.stringify(marker)})) process.stdout.write(${JSON.stringify(checkJson())}); else process.exit(2)`
+    const run = begin({ launch: launch({ check: ["node", "-e", program] }), stopAfter: 99 })
+    await wait(() => run.exited.length >= 1, "a refusal")
+    expect(run.child.phase()).toEqual({ state: "down", reason: "invalid_model_config" })
+    writeFileSync(marker, "")
+    await wait(() => run.ready.length === 1, "a ready worker after the fix")
+    await run.child.close()
+  }, 30_000)
+
+  it("relays the check's own lines, with the new keys, and drops one it does not know", async () => {
+    const lines = [
+      `${stampOf} [IMP:10][model_config][MODEL_CONFIG_REFUSED] operation_id=${operationOf} reason=key_literal_refused config_path=providers.openai.key`,
+      `${stampOf} [IMP:10][model_config][MODEL_CONFIG_REFUSED] operation_id=${operationOf} reason=legacy_variable_with_file variable=MEMORY_OS_TEXT_MODEL`,
+      `${stampOf} [IMP:10][model_config][MODEL_CONFIG_REFUSED] operation_id=${operationOf} reason=config_unparsable line=3`,
+      `${stampOf} [IMP:10][model_config][MODEL_CONFIG_REFUSED] operation_id=${operationOf} reason=x key=sk-invented-value`
+    ]
+    const program = `process.stderr.write(${JSON.stringify(lines.join("\n") + "\n")}); process.exit(2)`
+    const run = begin({ launch: launch({ check: ["node", "-e", program] }), stopAfter: 1 })
+    await wait(() => run.delays.length >= 1, "a refusal")
+    await run.child.close()
+    expect(blocks("MODEL_CONFIG_REFUSED")).toEqual([
+      expect.objectContaining({ source: "python", reason: "key_literal_refused", config_path: "providers.openai.key", importance: 10 }),
+      expect.objectContaining({ reason: "legacy_variable_with_file", variable: "MEMORY_OS_TEXT_MODEL" }),
+      expect.objectContaining({ reason: "config_unparsable", line: 3 })
+    ])
+    expect(blocks("RELAY_DROPPED")).toEqual([expect.objectContaining({ dropped_lines: 1 })])
+    expect(JSON.stringify(records)).not.toContain("sk-invented-value")
+  }, 30_000)
+
+  it("calls any other failure of the check, a time-out, a status that is not 0 or 2, and an unusable answer model_config_check_failed", async () => {
+    const answers: Array<Partial<Launch>> = [
+      { check: ["node", "-e", "process.exit(1)"] },
+      { check: ["node", "-e", "process.exit(5)"] },
+      { check: ["node", "-e", "setTimeout(() => {}, 30000)"], checkLimitMs: 300, exitWaitMs: 50 },
+      { check: printing("not json at all") },
+      { check: printing("") },
+      { check: printing(checkJson({ valid: false })) },
+      { check: printing(checkJson({ version: 2 })) },
+      { check: printing(checkJson({ models: ["bad name with spaces"] })) },
+      { check: printing(checkJson({ env_names: ["1BAD"] })) },
+      { check: printing(checkJson({ models_configured: "yes" })) },
+      // Oversized: the host stops reading and does not decode what it cut.
+      { check: ["node", "-e", `process.stdout.write(" ".repeat(300 * 1024) + ${JSON.stringify(checkJson())})`] }
+    ]
+    for (const over of answers) {
+      const run = begin({ launch: launch(over), stopAfter: 1 })
+      await wait(() => run.delays.length >= 1, "a failed start")
+      await run.child.close()
+      expect(blocks("STARTUP_FAILED").map((record) => record.reason), JSON.stringify(over.check)).toEqual(["model_config_check_failed"])
+      expect(run.exited).toEqual(["model_config_check_failed"])
+      expect(blocks("MIGRATE_STARTED")).toHaveLength(0)
+      expect(blocks("SPAWN")).toHaveLength(0)
+      records = []
+    }
+  }, 60_000)
+
+  it("stops a check that keeps printing at its first overflow: one line in the log, no wait for the process to be seen exiting", async () => {
+    const program = `const chunk = " ".repeat(64 * 1024); setInterval(() => process.stdout.write(chunk), 1)`
+    const run = begin({ launch: launch({ check: ["node", "-e", program], exitWaitMs: 60_000 }), stopAfter: 1 })
+    const began = Date.now()
+    await wait(() => run.delays.length >= 1, "a failed start")
+    await run.child.close()
+    expect(Date.now() - began).toBeLessThan(10_000)
+    expect(blocks("CONFIG_CHECK_OUTPUT_TOO_LONG")).toHaveLength(1)
+    expect(blocks("STARTUP_FAILED").map((record) => record.reason)).toEqual(["model_config_check_failed"])
+  }, 30_000)
+
+  it("shows the model names the check lists, and no others, on the service's lines", async () => {
+    const program = `process.stdout.write(${JSON.stringify(checkJson({ models_configured: true, models: ["gpt-test-1"] }))})`
+    const lines = [
+      `${stampOf} [IMP:8][convert][KNOWN] operation_id=${operationOf} model=gpt-test-1`,
+      `${stampOf} [IMP:8][convert][OTHER] operation_id=${operationOf} model=gpt-other`
+    ]
+    const serve = join(directory, "noisy.mjs")
+    writeFileSync(serve, `${stub}\nprocess.stderr.write(${JSON.stringify(lines.join("\n") + "\n")})`)
+    const run = begin({ launch: launch({ check: ["node", "-e", program], serve: () => ["node", serve, "stay"] }), stopAfter: 99 })
+    await wait(() => run.ready.length === 1, "a ready worker")
+    await wait(() => blocks("KNOWN").length === 1, "the relayed line")
+    await run.child.close()
+    expect(blocks("KNOWN")).toEqual([expect.objectContaining({ model: "gpt-test-1" })])
+    expect(blocks("OTHER")).toEqual([])
+  }, 30_000)
+
+  it("refuses to spawn the service when a variable the file refers to is not set, naming the variable and never a value", async () => {
+    const env = { PATH: nodePath, NAME_B: "an-invented-secret-value", NAME_A: "" }
+    const run = begin({
+      launch: launch({ check: printing(checkJson({ models_configured: true, env_names: ["NAME_B", "NAME_A"] })) }), stopAfter: 1, env
+    })
+    await wait(() => run.delays.length >= 1, "a refused start")
+    await run.child.close()
+    expect(blocks("MODEL_CONFIG_REFUSED")).toEqual([expect.objectContaining({ reason: "key_missing", variable: "NAME_A", importance: 10 })])
+    expect(blocks("STARTUP_FAILED").map((record) => record.reason)).toEqual(["invalid_model_config"])
+    expect(blocks("SPAWN")).toHaveLength(0)
+    expect(JSON.stringify(records)).not.toContain("an-invented-secret-value")
+    expect(run.exited).toEqual(["invalid_model_config"])
+  }, 30_000)
+
+  it("reads the service's exit 6 before it is ready as invalid_model_config, with the same backoff", async () => {
+    const run = begin({ launch: launch({ serveArgs: ["refuse", "0", "6"] }), stopAfter: 3 })
+    await wait(() => run.delays.length >= 3, "three refusals")
+    await run.child.close()
+    expect(blocks("STARTUP_FAILED").map((record) => record.reason)).toEqual(["invalid_model_config", "invalid_model_config", "invalid_model_config"])
+    expect(run.delays).toEqual([1_000, 2_000, 4_000])
+    expect(run.exited).toEqual(["invalid_model_config", "invalid_model_config", "invalid_model_config"])
+  }, 30_000)
+})
+
+describe("the named environment of each step (SPEC-064)", () => {
+  // Invented values; the tests look at names, and at the log never holding a value.
+  const hostEnv: NodeJS.ProcessEnv = {
+    PATH: nodePath, HOME: "/home/example", USER: "example", LANG: "C", UV_CACHE_DIR: "/cache/uv", UV_PUBLISH_TOKEN: "uv-token-value",
+    UV_INDEX_PASSWORD: "uv-password-value", OPENAI_API_KEY: "sk-invented-openai", STUB_KEY_A: "sk-invented-a", STUB_KEY_B: "sk-invented-b",
+    UNRELATED_SECRET: "invented-unrelated", MEMORY_OS_TEXT_MODEL: "gpt-test-1", MEMORY_OS_DOOR_TOKEN: "host-door-token-value",
+    KOS_MODELS_CONFIG: "/elsewhere/models.toml", HF_HUB_CACHE: "/cache/hf", HTTPS_PROXY: "http://proxy.example:3128", SSL_CERT_FILE: "/certs/ca.pem"
+  }
+
+  const dumpStep = (name: string) => ["node", "-e", `require("node:fs").writeFileSync(${JSON.stringify(join(directory, name))}, JSON.stringify(Object.keys(process.env).filter((name) => !name.startsWith("__CF")).sort()))`] as const
+  // macOS adds __CF_USER_TEXT_ENCODING to every process; it is not the host's doing.
+  const dumped = (name: string) => JSON.parse(readFileSync(join(directory, name), "utf8")) as Array<string>
+  const loggedNames = (step: string) => {
+    const lines = blocks("STEP_ENVIRONMENT").filter((record) => record.step === step)
+    expect(lines).toHaveLength(1)
+    return String(lines[0]!.names).slice(1, -1).split(",")
+  }
+
+  it("gives sync and migrate the base only, the check the file's path and MEMORY_OS_*, and the service exactly its own, and logs each set by name", async () => {
+    const run = begin({
+      stopAfter: 99, env: hostEnv,
+      launch: launch({
+        sync: dumpStep("sync-env.json"), migrate: () => dumpStep("migrate-env.json"),
+        check: ["node", "-e", `require("node:fs").writeFileSync(${JSON.stringify(join(directory, "check-env.json"))}, JSON.stringify(Object.keys(process.env).filter((name) => !name.startsWith("__CF")).sort())); process.stdout.write(${JSON.stringify(checkJson({ models_configured: true, models: ["gpt-test-1"], env_names: ["OPENAI_API_KEY"] }))})`]
+      })
+    })
+    await wait(() => run.ready.length === 1, "a ready worker")
+    await run.child.close()
+    const base = ["HOME", "LANG", "PATH", "PYTHONDONTWRITEBYTECODE", "USER", "UV_CACHE_DIR"]
+    const files = { sync: dumped("sync-env.json"), migrate: dumped("migrate-env.json"), check: dumped("check-env.json"), serve: JSON.parse(readFileSync(join(directory, "serve-env.json"), "utf8")) as Array<string> }
+    expect(files.sync).toEqual([...base, "HTTPS_PROXY", "SSL_CERT_FILE"].sort())
+    expect(files.migrate).toEqual(base)
+    expect(files.check).toEqual([...base, "KOS_MODELS_CONFIG", "MEMORY_OS_TEXT_MODEL"].sort())
+    expect(files.serve).toEqual([...base, "HF_HUB_CACHE", "KOS_MODELS_CONFIG", "MEMORY_OS_DOOR_TOKEN", "MEMORY_OS_TEXT_MODEL", "OPENAI_API_KEY"].sort())
+    // The log says the same, in names.
+    expect(loggedNames("sync")).toEqual(files.sync)
+    expect(loggedNames("migrate")).toEqual(files.migrate)
+    expect(loggedNames("config_check")).toEqual(files.check)
+    expect(loggedNames("serve")).toEqual(files.serve)
+    expect(blocks("STEP_ENVIRONMENT")).toHaveLength(4)
+    // No value ever reaches the log.
+    const text = JSON.stringify(records)
+    for (const secret of ["sk-invented", "uv-token-value", "uv-password-value", "invented-unrelated", "host-door-token-value", "/elsewhere/models.toml"]) {
+      expect(text, secret).not.toContain(secret)
+    }
+    // The path of the file the host passes is the instance's own, not whatever the host's environment held.
+    expect(files.check).toContain("KOS_MODELS_CONFIG")
+  }, 30_000)
+
+  it("passes the models file of the data directory as KOS_MODELS_CONFIG, whatever the host's environment holds", async () => {
+    const program = `process.stdout.write(${JSON.stringify(checkJson())}); require("node:fs").writeFileSync(${JSON.stringify(join(directory, "path.txt"))}, process.env.KOS_MODELS_CONFIG)`
+    const run = begin({ stopAfter: 99, env: hostEnv, launch: launch({ check: ["node", "-e", program] }) })
+    await wait(() => run.ready.length === 1, "a ready worker")
+    await run.child.close()
+    const path = readFileSync(join(directory, "path.txt"), "utf8")
+    expect(path.endsWith("/data/models.toml")).toBe(true)
+    expect(path).not.toBe("/elsewhere/models.toml")
+  }, 30_000)
+})
+
+describe("the relay of the models file's lines (SPEC-064)", () => {
+  const token = "a".repeat(64)
+  const relay = (facts: string, models: ReadonlyArray<string> = []) => {
+    const relayed: Array<Record<string, unknown>> = []
+    const dropped: Array<Record<string, unknown>> = []
+    pipelineStderr(token, (_fn, block, fields) => {
+      if (block === "RELAY_DROPPED") dropped.push(fields)
+      else relayed.push(fields)
+    }, new Set(models))(Buffer.from(`${stampOf} [IMP:8][model_config][SOME_BLOCK] operation_id=${operationOf} ${facts}\n`))
+    return { relayed, dropped }
+  }
+  const sha = "0123456789abcdef".repeat(4)
+
+  it("accepts the start lines' keys and values", () => {
+    const loaded = relay(`origin=file config_sha256=${sha} config_version=1 layer=synthetic jobs=2 cloud_jobs=1 env_overrides=0`)
+    expect(loaded.dropped).toEqual([])
+    expect(loaded.relayed[0]).toMatchObject({ origin: "file", config_sha256: sha, config_version: 1, layer: "synthetic", jobs: 2, cloud_jobs: 1, env_overrides: 0 })
+    const none = relay(`origin=built_in config_sha256=- layer=- jobs=0 cloud_jobs=0 env_overrides=0`)
+    expect(none.dropped).toEqual([])
+    expect(none.relayed[0]).toMatchObject({ origin: "built_in", config_sha256: "-", layer: "-" })
+    expect(relay("origin=env").dropped).toEqual([])
+    const job = relay(
+      `job=enrich_text provider=openai model=gpt-test-1 locality=cloud key_source=env egress=all same_as=- request_params=2 request_sha256=${sha} origin=file`, ["gpt-test-1"]
+    )
+    expect(job.dropped).toEqual([])
+    expect(job.relayed[0]).toMatchObject({ job: "enrich_text", provider: "openai", locality: "cloud", key_source: "env", egress: "all", same_as: "-", request_params: 2, request_sha256: sha })
+    const refused = relay("reason=key_literal_refused config_path=providers.openai.key")
+    expect(refused.dropped).toEqual([])
+    expect(refused.relayed[0]).toMatchObject({ config_path: "providers.openai.key" })
+    expect(relay("reason=job_without_egress config_path=jobs.enrich_text.use[0]").dropped).toEqual([])
+    expect(relay("config_path=providers.?").dropped).toEqual([])
+    expect(relay("reason=legacy_variable_with_file variable=MEMORY_OS_TEXT_MODEL").relayed[0]).toMatchObject({ variable: "MEMORY_OS_TEXT_MODEL" })
+    expect(relay("reason=config_unparsable line=12").relayed[0]).toMatchObject({ line: 12 })
+    expect(relay("job=recognize_speech reason=media_not_configured units=1").dropped).toEqual([])
+  })
+
+  it("drops a line whole for a value outside the form of its key", () => {
+    for (const facts of [
+      "origin=somewhere", "origin=/tmp/models.toml", `config_sha256=not-a-digest`, "config_path=/etc/models.toml", "config_path=Providers.x",
+      `config_path=${"a".repeat(101)}`, "variable=has space", "variable=1BAD", "line=abc", "jobs=many", "key_source=a.b", "layer=has space"
+    ]) {
+      const { relayed, dropped } = relay(facts)
+      expect(relayed, facts).toEqual([])
+      expect(dropped, facts).toEqual([{ dropped_lines: 1, block: "SOME_BLOCK" }])
+    }
+  })
+
+  it("still drops a line with an unknown key", () => {
+    const { relayed, dropped } = relay("origin=file base_url=https://example.invalid/v1")
+    expect(relayed).toEqual([])
+    expect(dropped).toHaveLength(1)
+  })
+
+  it("still keeps `origin` closed: a value another trace uses for it is accepted, an arbitrary code is not", () => {
+    expect(relay("origin=format").dropped).toEqual([])
+    expect(relay("origin=filesystem").dropped).toHaveLength(1)
   })
 })

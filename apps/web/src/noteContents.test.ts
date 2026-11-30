@@ -254,6 +254,17 @@ describe("direct Terra native navigation", () => {
     expect(positions).toEqual([markdown.indexOf(line), markdown.indexOf(line)])
   })
 
+  test("builds the same Contents for a note written by the direct summary of any configured model (direct_v1)", async () => {
+    const earlier = nativeWire()
+    const current = earlier.replace("summary_method: direct_terra_v1,", "summary_method: direct_v1,")
+    expect(current).not.toBe(earlier)
+    const rows = await noteContents(current, current.length)
+    expect(rows.length).toBeGreaterThan(0)
+    // The header is shorter by the length of the names' difference, so offsets move; the rows' words do not.
+    const before = await noteContents(earlier, earlier.length)
+    expect(rows.map(({ text }) => text)).toEqual(before.map(({ text }) => text))
+  })
+
   test("recognizes only marked notes with explicit eligible bytes and a verified body digest", async () => {
     const markdown = nativeWire()
     const variants = [

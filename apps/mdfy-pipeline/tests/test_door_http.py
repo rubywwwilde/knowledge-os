@@ -270,7 +270,7 @@ def test_invalid_role_configuration_refuses_startup_without_creating_instance(tm
         env=clean_environment(MEMORY_OS_DOOR_TOKEN=TOKEN, **settings),
         capture_output=True, text=True, timeout=5,
     )
-    assert result.returncode == 2 and result.stdout == ""
+    assert result.returncode == 6 and result.stdout == ""   # status 6: a refused model configuration (SPEC-064)
     assert "reason=invalid_model_config" in result.stderr
     assert not list(tmp_path.iterdir())
     assert all(value not in result.stderr for value in settings.values())

@@ -18,7 +18,7 @@ from unicodedata import normalize
 from .converters.pdf_text import (MAX_ADDITIONS, MAX_IMAGE_EDGE, MAX_PNG_BYTES, MAX_PIXELS, PdfReadError,
                                   _normalize, _visual_answer)
 from .language import LANGUAGES
-from .model_roles import PAGE_BUDGET_SECONDS, PAGE_CALLS, ModelError, ModelRoles
+from .model_roles import PAGE_BUDGET_SECONDS, PAGE_CALLS, ModelError, ModelRoles, page_refusal_of
 from .visual_evidence import picture_event, read_picture, validate_visual_answer
 from .visual_render import render_block
 from .visual_structure import check_structure, validate_structure_shape
@@ -232,10 +232,8 @@ class VisualSession:
             reason = "model_not_configured"
         elif self._language_unknown:
             reason = "invalid_language"
-        elif roles.allowed_digest is not None and self.digest != roles.allowed_digest:
-            reason = "source_not_authorized"
-        elif roles.allowed_digest is not None and ordinal not in roles.allowed_pages:
-            reason = "visual_unit_not_authorized"
+        elif (reason := page_refusal_of(roles, self.digest, ordinal, "picture")) is not None:
+            pass
         elif self.requests >= PAGE_CALLS or (
                 self.first_request is not None and monotonic() - self.first_request >= PAGE_BUDGET_SECONDS) or (
                 self.decodes >= MAX_DECODES and not decoded):

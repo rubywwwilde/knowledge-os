@@ -20,6 +20,7 @@ from .door_source import (TAKE_MEDIA_SECONDS, MediaHashLane, SourceRefusal, chec
                           check_media_source, hash_source)
 from .routes import HINTS, SHEET_KINDS
 from .door_store import MAX_ATTEMPTS, SCHEMA_VERSION, DoorStore, pending, timestamp
+from . import model_config
 from .model_roles import ModelError, ModelRoles
 from .reader import SourceError, check_source_identity
 
@@ -161,6 +162,7 @@ class Door:
         self.taking: Submission | None = None
         self.close_requested = False
         self.worker_finished = False
+        self.whisper_configured = False
 
     def start(self) -> None:
         self.store = DoorStore(self.instance, self.service_operation)
@@ -168,6 +170,15 @@ class Door:
         _trace(8, "start", "STORE_OPENED", self.service_operation, head=self.store.head(),
                due=self.store.due_count(), schema_version=SCHEMA_VERSION,
                page_configured=bool(self.roles.page), text_configured=bool(self.roles.text))
+        effective = getattr(self.roles, "effective", None)
+        if effective is not None:
+            # SPEC-064: which model does which job, said once per start; never a key, a path or an address.
+            model_config.log_loaded(effective, self.service_operation, "start")
+            model_config.log_jobs(effective, self.service_operation, "start")
+            from .speech import recognizer
+            whisper = self.roles.whisper
+            recognizer.configure((whisper[0], whisper[1]) if whisper else (None, False))
+            self.whisper_configured = True
         # A caller's own roles object (a test double) may not describe its recipients.
         for role, recipient, key_sent in getattr(self.roles, "configured", lambda: ())():
             _trace(8, "start", "MODEL_ROLE_CONFIGURED", self.service_operation,
@@ -206,6 +217,10 @@ class Door:
             if self.worker_finished:
                 self.store.close()
         self.worker.join(timeout=0.2)
+        if self.whisper_configured:
+            from .speech import recognizer
+            recognizer.configure(None)
+            self.whisper_configured = False
 
     def _admitting(self) -> None:
         if self.stopping.is_set():
@@ -526,6 +541,8 @@ class Door:
             convert["pages"] = json.loads(item["convert_pages"])
         if item["convert_model"] is not None:
             convert["model"] = item["convert_model"]
+        if item["convert_jobs_not_run"] is not None:
+            convert["jobs_not_run"] = json.loads(item["convert_jobs_not_run"])
 
         describe = {"state": "skipped", "reason": "not_converted"}
         review = []
@@ -1071,7 +1088,7 @@ class Door:
                 seq = self.store.finish(
                     item, unit, result.outcome, result.reason, result.route, result.note, duration,
                     pages=result.pages, model=result.model, describe_due=describe_due,
-                    provenance=result.provenance,
+                    provenance=result.provenance, jobs_not_run=result.jobs_not_run,
                 )
                 if media:
                     trace(8, "SPEECH_CHECKPOINT_CLEARED", cores=staged, event=seq)

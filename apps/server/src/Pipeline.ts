@@ -25,14 +25,6 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   const dataDir = yield* DataDir.ensured
   const folders = yield* WatchedFolders
   const store = yield* LakeStore
-  // Read the launch environment first. Python validates the pairs and refuses child startup if a requested role is invalid.
-  const roleConfig = Config.all({
-    pageModel: Config.String("MEMORY_OS_PAGE_MODEL").pipe(Config.withDefault("")),
-    pageEndpoint: Config.String("MEMORY_OS_PAGE_ENDPOINT").pipe(Config.withDefault("")),
-    textModel: Config.String("MEMORY_OS_TEXT_MODEL").pipe(Config.withDefault("")),
-    textEndpoint: Config.String("MEMORY_OS_TEXT_ENDPOINT").pipe(Config.withDefault(""))
-  })
-  const {pageModel, pageEndpoint, textModel, textEndpoint} = yield* roleConfig
   // `PIPELINE_DISABLED=true` starts no pipeline: no child, no environment sync, no restart loop (docs/development.md).
   const disabled = yield* Config.Boolean("PIPELINE_DISABLED").pipe(Config.withDefault(false))
 
@@ -66,7 +58,7 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
 
   // The view forgets what it kept for a digest the moment the queue admits it.
   const forgetting = { forget: (_digest: string) => {} }
-  const queue = makePipelineQueue(blobs.pathOf, Boolean(pageModel && pageEndpoint || textModel && textEndpoint), {
+  const queue = makePipelineQueue(blobs.pathOf, false, {
     reconcile: () => reconcileNow(),
     admitted: (digest) => forgetting.forget(digest)
   })
@@ -113,7 +105,8 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   const child = disabled ? disabledPipelineProcess() : startPipelineProcess({
     dataDir,
     blobDir: blobs.directory,
-    modelNames: new Set([pageModel, textModel]),
+    // The models file is read by the pipeline, not here: its check tells the queue whether a model job is configured.
+    configured: (modelsConfigured) => queue.setModelsConfigured(modelsConfigured),
     ready: (ready) => {
       queue.ready(ready)
       // The private in-process acceptance harness subscribes before launching main.

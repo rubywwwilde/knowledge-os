@@ -5,7 +5,7 @@ from .section_windows import SectionMapError, _parse_blocks
 
 
 MODEL = "gpt-6.1-terra"
-METHOD = "direct_terra_v1"
+METHOD = "direct_v1"
 INPUT_LIMIT = 160_000
 OUTLINE_LIMIT = 64
 STATEMENT_LIMIT = 600
@@ -148,7 +148,7 @@ def _outline(eligible, start_byte, preceding_lines):
     return chapters
 
 
-def build_guide(body, eligible, start_byte, answer, trace):
+def build_guide(body, eligible, start_byte, answer, trace, *, model=MODEL):
     """Convert strictly unique quotes and heading positions into the existing guide inputs."""
     overview = []
     seen = set()
@@ -172,6 +172,6 @@ def build_guide(body, eligible, start_byte, answer, trace):
     chapters = _outline(eligible, start_byte, body.count("\n", 0, len(body) - len(eligible)))
     trace(9, "DIRECT_SUMMARY_VALIDATED", overview=len(overview), records=len(rows), chapters=len(chapters))
     fields = {"summary": " ".join(row["statement"] for row in overview),
-              "summary_method": METHOD, "enriched_by": MODEL, "chapters": chapters,
+              "summary_method": METHOD, "enriched_by": model, "chapters": chapters,
               "synthesis": {"overview": overview}}
     return fragments, fields

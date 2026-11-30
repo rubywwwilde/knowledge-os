@@ -619,7 +619,7 @@ export async function noteContents(markdown: string, limit: number): Promise<Rea
     const header = markdown.slice(0, headerEnd)
     if (directText) {
       const methods = [...header.matchAll(/^  summary_method: (.*),$/gm)]
-      if (methods.length !== 1 || methods[0]![1] !== "direct_terra_v1") return []
+      if (methods.length !== 1 || methods[0]![1] !== "direct_terra_v1" && methods[0]![1] !== "direct_v1") return []
     }
     if (!compact && !(/^section_map_version: 4$/m.test(header) && /^evidence_version: 2$/m.test(header))) return []
     const declarations = [...header.matchAll(compact ? compactDigest : blockDigest)]

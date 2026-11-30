@@ -1,0 +1,1723 @@
+"""The one reader of `models.toml` and of the model variables (SPEC-064).
+
+Standard library only and no import from the package, so that search can load this file by path. It turns the
+environment and the file into one effective configuration (`Effective`), says why a configuration is not valid
+(`Reason`, a closed set), judges egress and transcript consent at run time (`Policy`), resolves keys by reference
+and renders the `config check` answer. It never logs or returns a key, a key file's path, a Keychain name, a
+weights path or a base URL in anything it renders.
+"""
+
+import hashlib
+import json
+import logging
+import os
+import re
+import stat
+import subprocess
+import tomllib
+from dataclasses import dataclass, field, replace
+from urllib.parse import urlsplit
+
+logger = logging.getLogger("memory_os.model_config")
+
+JOBS = ("read_pages", "enrich_text", "summarize_speech", "direct_summary", "recognize_speech", "embed", "rerank")
+RESERVED_JOBS = ("extract_graph",)
+SEARCH_MATERIAL = ("text", "transcripts", "queries")   # what a search job sends: every passage and every query
+MATERIAL_OF = {"read_pages": "pages", "enrich_text": "text", "direct_summary": "text", "summarize_speech": "transcripts",
+               "embed": SEARCH_MATERIAL, "rerank": SEARCH_MATERIAL}
+SEARCH_JOBS = ("embed", "rerank")
+RESERVED_PROVIDERS = frozenset({"env_embed", "env_rerank", "env_whisper"})
+CHAT_JOBS = ("read_pages", "enrich_text", "summarize_speech", "direct_summary")
+HTTP_PROTOCOLS = ("chat-completions", "embeddings", "rerank")
+RUNTIMES = ("whisper-cpp", "sentence-transformers")
+PROTOCOLS = HTTP_PROTOCOLS + RUNTIMES
+SEARCH_PROTOCOL = {"embed": "embeddings", "rerank": "rerank"}
+# The closed request parameters, per protocol of the job's request, and the keys the caller sets itself.
+REQUEST_KEYS = {"chat-completions": ("reasoning", "reasoning_effort", "provider", "chat_template_kwargs"),
+                "embeddings": ("provider", "dimensions"), "rerank": ("provider",)}
+REQUEST_RESERVED = {"chat-completions": ("model", "messages", "response_format"), "embeddings": ("model", "input"),
+                    "rerank": ("model", "query", "documents", "top_n", "return_documents")}
+ALL_REQUEST_KEYS = frozenset(key for keys in REQUEST_KEYS.values() for key in keys)
+LAYERS = ("synthetic", "owner", "customer")
+MATERIALS = ("text", "pages", "transcripts", "queries")
+LANGUAGE_CODES = ("ru", "kk", "en")
+LOOPBACK = frozenset({"127.0.0.1", "::1"})
+CONFIG_VARIABLE = "KOS_MODELS_CONFIG"
+OPENAI_BASE = "https://api.openai.com/v1"
+
+NAME_FORM = re.compile(r"[a-z][a-z0-9_]{0,29}")
+MODEL_FORM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+ENV_NAME_FORM = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+DIGEST_FORM = re.compile(r"[a-f0-9]{64}")
+USE_FORM = re.compile(r"([a-z][a-z0-9_]{0,29})(?::([A-Za-z0-9][A-Za-z0-9._:/-]{0,127}))?")
+PATH_SEGMENT = re.compile(r"[a-z][a-z0-9_]{0,29}")
+REFUSED_ENV_PREFIXES = ("MEMORY_OS_", "KOS_", "UV_", "HF_", "PYTHON", "SEARCH_")
+REFUSED_ENV_NAMES = frozenset({
+    "SEARCH_EMBEDDING_MODEL", "SEARCH_RERANKER_MODEL", "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR"})
+# Variables of the transition that the file's rules and jobs replace.
+VARIABLES_REPLACED_BY_FILE = (
+    "MEMORY_OS_RESTRICT_MODEL_ACCESS", "MEMORY_OS_ALLOWED_SHA256", "MEMORY_OS_ALLOWED_PAGES",
+    "MEMORY_OS_ALLOWED_MODEL", "MEMORY_OS_SPEECH_TEXT_MODEL", "MEMORY_OS_SPEECH_TEXT_ENDPOINT",
+    "MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256", "MEMORY_OS_SPEECH_TEXT_AUTO", "MEMORY_OS_DIRECT_TERRA_SUMMARY")
+SEARCH_VARIABLES = (("SEARCH_EMBEDDING_MODEL", "embed"), ("SEARCH_RERANKER_MODEL", "rerank"))
+ZERO_IS_UNSET = frozenset({"MEMORY_OS_RESTRICT_MODEL_ACCESS", "MEMORY_OS_SPEECH_TEXT_AUTO",
+                          "MEMORY_OS_DIRECT_TERRA_SUMMARY"})
+SECURITY = "/usr/bin/security"
+KEY_TIMEOUT_SECONDS = 5
+MAX_CONFIG_BYTES = 1024 * 1024
+
+REASONS = (
+    "config_file_unsafe", "config_unreadable", "config_file_too_large", "config_file_missing", "config_unparsable", "unknown_key", "field_missing",
+    "field_type_invalid", "config_version_unsupported", "layer_invalid", "provider_name_invalid",
+    "protocol_unsupported", "locality_invalid", "field_not_for_protocol", "endpoint_invalid",
+    "key_literal_refused", "key_reference_invalid", "job_unknown", "job_not_built", "use_entry_invalid",
+    "language_invalid", "request_param_reserved", "request_param_unknown", "request_param_invalid",
+    "egress_rule_invalid", "local_provider_not_loopback", "proxy_without_forwards_to", "forwards_to_invalid",
+    "key_on_local_provider", "customer_layer_cloud", "job_provider_unknown", "job_protocol_mismatch",
+    "job_must_be_local", "fallback_crosses_locality", "fallback_not_built", "same_as_invalid",
+    "direct_summary_needs_text_job", "job_without_egress", "legacy_variable_with_file", "override_invalid",
+    "override_provider_unknown", "override_provider_mismatch", "job_layer_not_allowed", "search_rule_invalid",
+    "key_missing", "key_file_unsafe")
+
+
+@dataclass(frozen=True)
+class Reason:
+    reason: str
+    config_path: str | None = None
+    variable: str | None = None
+    line: int | None = None
+    job: str | None = None
+    provider: str | None = None
+
+    def as_json(self):
+        return {"reason": self.reason, "path": self.config_path, "variable": self.variable, "line": self.line}
+
+
+@dataclass(frozen=True)
+class Provider:
+    name: str
+    protocol: str
+    locality: str                 # local | cloud | undeclared
+    base_url: str | None = None
+    forwards_to: str | None = None
+    weights: str | None = field(default=None, repr=False)
+    gpu: bool = False
+    key_ref: dict | None = field(default=None, repr=False)
+    bad: bool = False
+    protocols: tuple = ()          # every protocol it declares; `protocol` is the first
+
+    def speaks(self, protocol):
+        return protocol in (self.protocols or (self.protocol,))
+
+    @property
+    def http(self):
+        return self.protocol in HTTP_PROTOCOLS
+
+    @property
+    def runtime(self):
+        return self.protocol in RUNTIMES
+
+    @property
+    def loopback(self):
+        return bool(self.base_url) and urlsplit(self.base_url).hostname in LOOPBACK
+
+
+@dataclass(frozen=True)
+class Job:
+    name: str
+    state: str                    # configured | off | not_configured
+    provider: str | None = None
+    model: str | None = None
+    same_as: str | None = None
+    request: dict | None = None
+    language: str | None = None
+    origin: str = "built_in"
+    reason: str | None = None     # why not configured
+    uses: tuple = ()              # every entry of `use`, as (provider, model)
+    bad: bool = False
+
+
+@dataclass(frozen=True)
+class Rule:
+    index: int
+    to: str
+    layers: tuple
+    material: tuple
+    models: tuple | None
+    sources: str
+    listed: dict | None           # sha256 -> frozenset of ordinals, or None for "every ordinal"
+    recorded: str | None
+    bad: bool = False
+
+
+@dataclass
+class Effective:
+    origin: str = "built_in"                      # file | env | built_in
+    file_name: str | None = None
+    config_sha256: str | None = None
+    layer: str | None = None
+    version: int | None = None
+    providers: dict = field(default_factory=dict)
+    jobs: dict = field(default_factory=dict)
+    rules: list = field(default_factory=list)
+    errors: list = field(default_factory=list)
+    overrides: list = field(default_factory=list)       # variable names that changed a job
+    override_jobs: int = 0
+    keys: dict = field(default_factory=dict, repr=False)  # provider -> key value (resolve mode only)
+    key_state: dict = field(default_factory=dict)         # provider -> (source, state)
+    legacy: dict | None = None
+    weights_state: dict = field(default_factory=dict)
+
+    @property
+    def valid(self):
+        return not self.errors
+
+    @property
+    def file_mode(self):
+        return self.config_sha256 is not None
+
+    def configured(self):
+        return [job for job in self.jobs.values() if job.state == "configured"]
+
+    def provider_of(self, job):
+        return self.providers.get(job.provider) if job.provider else None
+
+    def used_providers(self, *, pipeline_only=False):
+        """The providers configured jobs use; `pipeline_only` leaves out search's (`embed`, `rerank`), whose keys the
+        search child resolves itself."""
+        found = {}
+        for job in self.configured():
+            if pipeline_only and job.name in SEARCH_JOBS:
+                continue
+            if job.provider in self.providers:
+                found[job.provider] = self.providers[job.provider]
+        return found
+
+
+class LegacyInvalid(Exception):
+    """A legacy variable outside its form; `variable` names it."""
+
+    def __init__(self, variable):
+        super().__init__("invalid_model_config")
+        self.variable = variable
+
+
+# ---- paths and small forms --------------------------------------------------------------------------------------
+
+
+def render_path(*segments):
+    text = ""
+    for segment in segments:
+        if isinstance(segment, int):
+            text += f"[{segment}]"
+        else:
+            piece = segment if isinstance(segment, str) and PATH_SEGMENT.fullmatch(segment) else "?"
+            text += ("." if text else "") + piece
+    return text[:100]
+
+
+def endpoint_form_ok(url):
+    """Today's rule for an endpoint: `https` on any host, or `http` on loopback; no user, query or fragment."""
+    try:
+        if not isinstance(url, str) or not url or re.search(r"[\s\\\x00-\x1f\x7f?#]", url):
+            return False
+        parsed = urlsplit(url)
+        if not parsed.hostname or parsed.username is not None or parsed.password is not None or parsed.port == 0:
+            return False
+        loopback = parsed.hostname in LOOPBACK
+        return parsed.scheme == "https" or (parsed.scheme == "http" and loopback)
+    except ValueError:
+        return False
+
+
+def parse_pair(model, url, key_present):
+    """A legacy role pair: `(model, endpoint, https)`; raises `ValueError` for any form it does not accept."""
+    if not isinstance(model, str) or not MODEL_FORM.fullmatch(model) or not url:
+        raise ValueError()
+    if not endpoint_form_ok(url):
+        raise ValueError()
+    parsed = urlsplit(url)
+    https = parsed.scheme == "https"
+    if https and not key_present:
+        raise ValueError()
+    return model, url.rstrip("/"), https
+
+
+def canonical_request(request):
+    return json.dumps(request, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def request_digest(request):
+    return hashlib.sha256(canonical_request(request).encode("utf-8")).hexdigest() if request else None
+
+
+def _is_loopback_url(url):
+    try:
+        return urlsplit(url).hostname in LOOPBACK
+    except ValueError:
+        return False
+
+
+# ---- the file ---------------------------------------------------------------------------------------------------
+
+
+def _read_file(path):
+    """`(bytes, None)` or `(None, Reason)`; phase 1."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None, "absent"
+    except OSError:
+        return None, Reason("config_unreadable")
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022):
+        return None, Reason("config_file_unsafe")
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        descriptor = os.open(path, flags)
+        try:
+            opened = os.fstat(descriptor)
+            if (opened.st_ino, opened.st_dev) != (info.st_ino, info.st_dev):
+                return None, Reason("config_file_unsafe")
+            with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                data = stream.read(MAX_CONFIG_BYTES + 1)
+            if len(data) > MAX_CONFIG_BYTES:
+                return None, Reason("config_file_too_large")   # never parsed cut short
+            return data, None
+        finally:
+            os.close(descriptor)
+    except OSError:
+        return None, Reason("config_unreadable")
+
+
+def _toml_line(error):
+    line = getattr(error, "lineno", None)
+    if isinstance(line, int):
+        return line
+    found = re.search(r"line (\d+)", str(error))
+    return int(found.group(1)) if found else None
+
+
+class _Shape:
+    """Phase 2: collect the form errors of the file and build the normalized pieces."""
+
+    def __init__(self):
+        self.errors = []
+        self.providers = {}
+        self.jobs = {}
+        self.rules = []
+        self.layer = None
+        self.version = None
+        self.raw_jobs = {}
+
+    def err(self, reason, *path):
+        self.errors.append(Reason(reason, render_path(*path) if path else None))
+
+
+def _is_table(value):
+    return isinstance(value, dict)
+
+
+def _unknown_keys(shape, table, allowed, *prefix):
+    for key in table:
+        if key not in allowed:
+            shape.err("unknown_key", *prefix, key)
+
+
+def _shape_providers(shape, section):
+    if not _is_table(section):
+        shape.err("field_type_invalid", "providers")
+        return
+    for name, body in section.items():
+        if not isinstance(name, str) or not NAME_FORM.fullmatch(name) or name in RESERVED_PROVIDERS or name.startswith("legacy_"):
+            shape.err("provider_name_invalid", "providers", "?")   # (the names the variables make are reserved too)
+            continue
+        path = ("providers", name)
+        if not _is_table(body):
+            shape.err("field_type_invalid", *path)
+            continue
+        before = len(shape.errors)
+        _unknown_keys(shape, body, {"protocol", "locality", "base_url", "forwards_to", "weights", "gpu", "key"}, *path)
+        protocol = body.get("protocol")
+        protocols = ()
+        if "protocol" not in body:
+            shape.err("field_missing", *path, "protocol")
+        elif isinstance(protocol, str):
+            if protocol not in PROTOCOLS:
+                shape.err("protocol_unsupported", *path, "protocol")
+            else:
+                protocols = (protocol,)
+        elif isinstance(protocol, list):
+            if not all(isinstance(item, str) for item in protocol):
+                shape.err("field_type_invalid", *path, "protocol")
+            elif (not protocol or len(set(protocol)) != len(protocol) or len(protocol) > 3
+                  or any(item not in HTTP_PROTOCOLS for item in protocol)):
+                shape.err("protocol_unsupported", *path, "protocol")   # empty, repeated or holding a local runtime
+            else:
+                protocols = tuple(protocol)
+        else:
+            shape.err("field_type_invalid", *path, "protocol")
+        locality = body.get("locality")
+        if "locality" not in body:
+            shape.err("field_missing", *path, "locality")
+        elif not isinstance(locality, str):
+            shape.err("field_type_invalid", *path, "locality")
+        elif locality not in ("local", "cloud"):
+            shape.err("locality_invalid", *path, "locality")
+        known = bool(protocols)
+        chat = known and protocols[0] in HTTP_PROTOCOLS      # an HTTP protocol (one or several)
+        base_url = body.get("base_url")
+        if "base_url" in body:
+            if known and not chat:
+                shape.err("field_not_for_protocol", *path, "base_url")
+            elif not isinstance(base_url, str):
+                shape.err("field_type_invalid", *path, "base_url")
+            elif not endpoint_form_ok(base_url):
+                shape.err("endpoint_invalid", *path, "base_url")
+        elif chat:
+            shape.err("field_missing", *path, "base_url")
+        weights = body.get("weights")
+        if "weights" in body:
+            if known and chat:
+                shape.err("field_not_for_protocol", *path, "weights")
+            elif not isinstance(weights, str) or not weights.startswith("/") or "\x00" in weights:
+                shape.err("field_type_invalid", *path, "weights")
+        elif known and not chat:
+            shape.err("field_missing", *path, "weights")
+        gpu = body.get("gpu")
+        if "gpu" in body:
+            if known and protocols != ("whisper-cpp",):
+                shape.err("field_not_for_protocol", *path, "gpu")
+            elif not isinstance(gpu, bool):
+                shape.err("field_type_invalid", *path, "gpu")
+        forwards = body.get("forwards_to")
+        if "forwards_to" in body and not isinstance(forwards, str):
+            shape.err("field_type_invalid", *path, "forwards_to")
+        key_ref = None
+        if "key" in body:
+            key_ref = _shape_key(shape, body["key"], path + ("key",))
+        if len(shape.errors) > before:
+            shape.providers[name] = Provider(name, protocols[0] if known else "?", locality if locality in
+                                             ("local", "cloud") else "undeclared", bad=True, protocols=protocols)
+            continue
+        shape.providers[name] = Provider(
+            name, protocols[0], locality, base_url.rstrip("/") if chat else None,
+            forwards if isinstance(forwards, str) else None,
+            weights if not chat else None, bool(gpu) if protocols == ("whisper-cpp",) else False, key_ref,
+            protocols=protocols)
+
+
+def _shape_key(shape, value, path):
+    if isinstance(value, str):
+        shape.err("key_literal_refused", *path)
+        return None
+    if not _is_table(value) or len(value) != 1 and set(value) != {"file", "var"}:
+        shape.err("key_reference_invalid", *path)
+        return None
+    if set(value) == {"env"} and isinstance(value["env"], str):
+        name = value["env"]
+        if (not ENV_NAME_FORM.fullmatch(name) or name.startswith(REFUSED_ENV_PREFIXES) or name in REFUSED_ENV_NAMES):
+            shape.err("key_reference_invalid", *path)
+            return None
+        return {"env": name}
+    if set(value) == {"file", "var"} and isinstance(value["file"], str) and isinstance(value["var"], str):
+        if not value["file"].startswith("/") or "\x00" in value["file"] or not ENV_NAME_FORM.fullmatch(value["var"]):
+            shape.err("key_reference_invalid", *path)
+            return None
+        return {"file": value["file"], "var": value["var"]}
+    if set(value) == {"keychain"} and _is_table(value["keychain"]):
+        inner = value["keychain"]
+        if (set(inner) == {"service", "account"} and all(isinstance(inner[k], str) and inner[k]
+                                                         and "\x00" not in inner[k] and len(inner[k]) <= 256
+                                                         for k in inner)):
+            return {"keychain": {"service": inner["service"], "account": inner["account"]}}
+    shape.err("key_reference_invalid", *path)
+    return None
+
+
+_REASONING_EFFORT = ("none", "minimal", "low", "medium", "high")
+_PROVIDER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}")
+_QUANT_NAME = re.compile(r"[a-z0-9]{1,16}")
+_KWARG_KEY = re.compile(r"[a-z_][a-z0-9_]{0,63}")
+
+
+def _request_param_ok(key, value):
+    if key == "reasoning":
+        if not _is_table(value) or not value or set(value) - {"enabled", "effort", "exclude"}:
+            return False
+        return (type(value.get("enabled", True)) is bool and type(value.get("exclude", True)) is bool
+                and value.get("effort", "low") in ("low", "medium", "high"))
+    if key == "dimensions":
+        return type(value) is int and 1 <= value <= 8192
+    if key == "reasoning_effort":
+        return isinstance(value, str) and value in _REASONING_EFFORT
+    if key == "provider":
+        if not _is_table(value) or not value or set(value) - {"order", "allow_fallbacks", "require_parameters",
+                                                              "quantizations"}:
+            return False
+        order, quant = value.get("order"), value.get("quantizations")
+        if "order" in value and not (isinstance(order, list) and 1 <= len(order) <= 8 and all(
+                isinstance(o, str) and _PROVIDER_NAME.fullmatch(o) for o in order)):
+            return False
+        if "quantizations" in value and not (isinstance(quant, list) and 1 <= len(quant) <= 8 and all(
+                isinstance(q, str) and _QUANT_NAME.fullmatch(q) for q in quant)):
+            return False
+        return (type(value.get("allow_fallbacks", True)) is bool and type(value.get("require_parameters", True)) is bool)
+    if key == "chat_template_kwargs":
+        if not _is_table(value) or not 1 <= len(value) <= 16:
+            return False
+        for name, item in value.items():
+            if not _KWARG_KEY.fullmatch(name):
+                return False
+            if type(item) in (bool, int):
+                continue   # a float is refused: its canonical JSON, and so `request_sha256`, is not stable
+            if isinstance(item, str) and len(item) <= 64:
+                continue
+            return False
+        return True
+    return False
+
+
+def _job_request_protocol(name, uses, providers):
+    """The protocol a job's request body follows, or None for a local runtime (which takes no request)."""
+    if name in CHAT_JOBS:
+        return "chat-completions"
+    if name == "recognize_speech":
+        return None
+    if uses:
+        provider = providers.get(uses[0][0])
+        if provider is not None and not provider.bad and provider.runtime:
+            return None
+    return SEARCH_PROTOCOL[name]
+
+
+def _shape_jobs(shape, section):
+    if not _is_table(section):
+        shape.err("field_type_invalid", "jobs")
+        return
+    for name, body in section.items():
+        if name in RESERVED_JOBS:
+            shape.err("job_not_built", "jobs", name)
+            continue
+        if name not in JOBS:
+            shape.err("job_unknown", "jobs", name)
+            continue
+        path = ("jobs", name)
+        if not _is_table(body):
+            shape.err("field_type_invalid", *path)
+            continue
+        before = len(shape.errors)
+        _unknown_keys(shape, body, {"use", "same_as", "language", "request"}
+                      if name == "read_pages" else {"use", "same_as", "request"}, *path)
+        uses = []
+        if "use" in body:
+            value = body["use"]
+            if not isinstance(value, list):
+                shape.err("field_type_invalid", *path, "use")
+            else:
+                for index, entry in enumerate(value):
+                    found = USE_FORM.fullmatch(entry) if isinstance(entry, str) else None
+                    if found is None:
+                        shape.err("use_entry_invalid", *path, "use", index)
+                    else:
+                        uses.append((found.group(1), found.group(2)))
+        if "same_as" in body and not isinstance(body["same_as"], str):
+            shape.err("field_type_invalid", *path, "same_as")
+        language = body.get("language")
+        if "language" in body:
+            if not isinstance(language, str):
+                shape.err("field_type_invalid", *path, "language")
+            elif language not in LANGUAGE_CODES:
+                shape.err("language_invalid", *path, "language")
+        request = None
+        if "request" in body:
+            request = body["request"]
+            protocol_of_job = _job_request_protocol(name, uses, shape.providers)
+            if not _is_table(request):
+                shape.err("field_type_invalid", *path, "request")
+                request = None
+            elif protocol_of_job is None:
+                shape.err("field_not_for_protocol", *path, "request")   # a local runtime takes no request parameters
+                request = None
+            else:
+                for key, value in request.items():
+                    if key in REQUEST_RESERVED[protocol_of_job]:
+                        shape.err("request_param_reserved", *path, "request", key)
+                    elif key in REQUEST_KEYS[protocol_of_job]:
+                        if not _request_param_ok(key, value):
+                            shape.err("request_param_invalid", *path, "request", key)
+                    elif key in ALL_REQUEST_KEYS:
+                        shape.err("field_not_for_protocol", *path, "request", key)   # a key of another protocol
+                    else:
+                        shape.err("request_param_unknown", *path, "request", key)
+        bad = len(shape.errors) > before
+        shape.raw_jobs[name] = body
+        shape.jobs[name] = {"uses": tuple(uses), "use_given": "use" in body and isinstance(body.get("use"), list),
+                            "same_as": body.get("same_as") if isinstance(body.get("same_as"), str) else
+                            (None if "same_as" not in body else "?"),
+                            "request": dict(request) if request and not bad else None,
+                            "language": language if language in LANGUAGE_CODES else None, "bad": bad}
+
+
+def _shape_rules(shape, section):
+    if not isinstance(section, list):
+        shape.err("field_type_invalid", "egress")
+        return
+    for index, body in enumerate(section):
+        path = ("egress", index)
+        if not _is_table(body):
+            shape.err("field_type_invalid", *path)
+            continue
+        before = len(shape.errors)
+        _unknown_keys(shape, body, {"to", "layers", "material", "models", "sources", "listed", "recorded"}, *path)
+        for key in ("to", "layers", "material", "sources"):
+            if key not in body:
+                shape.err("field_missing", *path, key)
+        layers = body.get("layers")
+        owner = isinstance(layers, list) and "owner" in layers
+        if owner:
+            for key in ("models", "recorded"):
+                if key not in body:
+                    shape.err("field_missing", *path, key)
+        if "sources" in body and body.get("sources") == "listed" and "listed" not in body:
+            shape.err("field_missing", *path, "listed")
+        to = body.get("to")
+        if "to" in body and not isinstance(to, str):
+            shape.err("field_type_invalid", *path, "to")
+        elif isinstance(to, str) and not NAME_FORM.fullmatch(to):
+            shape.err("egress_rule_invalid", *path, "to")
+        for key, allowed in (("layers", LAYERS), ("material", MATERIALS)):
+            if key in body:
+                value = body[key]
+                if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                    shape.err("field_type_invalid", *path, key)
+                elif not value or any(v not in allowed for v in value) or len(set(value)) != len(value):
+                    shape.err("egress_rule_invalid", *path, key)
+        models = body.get("models")
+        if "models" in body:
+            if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
+                shape.err("field_type_invalid", *path, "models")
+            elif not 1 <= len(models) <= 16 or any(not MODEL_FORM.fullmatch(m) for m in models):
+                shape.err("egress_rule_invalid", *path, "models")
+        sources = body.get("sources")
+        if "sources" in body:
+            if not isinstance(sources, str):
+                shape.err("field_type_invalid", *path, "sources")
+            elif sources not in ("all", "listed"):
+                shape.err("egress_rule_invalid", *path, "sources")
+        listed = None
+        if "listed" in body:
+            value = body["listed"]
+            if not isinstance(value, list) or not all(_is_table(v) for v in value):
+                shape.err("field_type_invalid", *path, "listed")
+            elif sources == "all" or not 1 <= len(value) <= 64:
+                shape.err("egress_rule_invalid", *path, "listed")
+            else:
+                listed = {}
+                for position, entry in enumerate(value):
+                    digest, pages = entry.get("sha256"), entry.get("pages")
+                    if (set(entry) - {"sha256", "pages"} or not isinstance(digest, str)
+                            or not DIGEST_FORM.fullmatch(digest)
+                            or ("pages" in entry and not (isinstance(pages, list) and 1 <= len(pages) <= 16 and all(
+                                type(p) is int and 1 <= p <= 9999 for p in pages)))):
+                        shape.err("egress_rule_invalid", *path, "listed", position)
+                        listed = None
+                        break
+                    listed[digest] = frozenset(pages) if "pages" in entry else None
+        recorded = body.get("recorded")
+        if "recorded" in body:
+            if not isinstance(recorded, str):
+                shape.err("field_type_invalid", *path, "recorded")
+            elif len(recorded) > 200:
+                shape.err("egress_rule_invalid", *path, "recorded")
+        if len(shape.errors) > before:
+            shape.rules.append(Rule(index, to if isinstance(to, str) else "", (), (), None, "all", None, None, True))
+            continue
+        shape.rules.append(Rule(index, to, tuple(layers), tuple(body["material"]),
+                                tuple(models) if models is not None else None, sources, listed,
+                                recorded))
+
+
+def _shape(data):
+    shape = _Shape()
+    _unknown_keys(shape, data, {"version", "instance", "providers", "jobs", "egress"})
+    if "version" not in data:
+        shape.err("field_missing", "version")
+    elif type(data["version"]) is not int:
+        shape.err("field_type_invalid", "version")
+    elif data["version"] != 1:
+        shape.err("config_version_unsupported", "version")
+    else:
+        shape.version = 1
+    instance = data.get("instance")
+    if "instance" in data and not _is_table(instance):
+        shape.err("field_type_invalid", "instance")
+    else:
+        instance = instance or {}
+        _unknown_keys(shape, instance, {"layer"}, "instance")
+        layer = instance.get("layer")
+        if "layer" not in instance:
+            shape.err("field_missing", "instance", "layer")
+        elif not isinstance(layer, str):
+            shape.err("field_type_invalid", "instance", "layer")
+        elif layer not in LAYERS:
+            shape.err("layer_invalid", "instance", "layer")
+        else:
+            shape.layer = layer
+    if "providers" in data:
+        _shape_providers(shape, data["providers"])
+    if "jobs" in data:
+        _shape_jobs(shape, data["jobs"])
+    if "egress" in data:
+        _shape_rules(shape, data["egress"])
+    return shape
+
+
+# ---- policy (phase 3) -------------------------------------------------------------------------------------------
+
+
+def _target(providers, name):
+    """The provider whose egress rules apply to `name`: itself, or what it forwards to."""
+    provider = providers.get(name)
+    if provider is not None and provider.forwards_to and provider.forwards_to in providers:
+        return provider.forwards_to
+    return name
+
+
+def _rule_could_match(rule, providers, provider_name, layer, material, model):
+    if isinstance(material, str) and "queries" in rule.material:
+        return False   # a rule for search applies to search's jobs only: it never widens a chat job's egress
+    return (not rule.bad and rule.to == _target(providers, provider_name) and layer in rule.layers
+            and all(item in rule.material for item in ((material,) if isinstance(material, str) else material))
+            and (rule.models is None or model in rule.models))
+
+
+def _is_cloud(provider):
+    return provider.locality in ("cloud", "undeclared")
+
+
+def _fits(name, provider, model):
+    """Whether a provider can serve a job: the job's protocol, and a model exactly for an HTTP protocol."""
+    if name == "recognize_speech":
+        return provider.protocol == "whisper-cpp" and model is None
+    if name in SEARCH_JOBS:
+        if provider.runtime:
+            return provider.protocol == "sentence-transformers" and model is None
+        return provider.speaks(SEARCH_PROTOCOL[name]) and model is not None
+    return provider.speaks("chat-completions") and model is not None
+
+
+def _build_jobs(shape, errors):
+    """Phase 3 for jobs; returns the `Job` objects of the file."""
+    providers, raw = shape.providers, shape.jobs
+    bad_jobs, bad_providers = set(), set()
+    # local_provider_not_loopback
+    for name, provider in providers.items():
+        if provider.bad:
+            continue
+        if provider.http and provider.locality == "local" and not provider.loopback:
+            errors.append(Reason("local_provider_not_loopback", render_path("providers", name, "base_url")))
+            bad_providers.add(name)
+    # proxy_without_forwards_to, forwards_to_invalid
+    for name, provider in providers.items():
+        if provider.bad or not provider.http:
+            continue
+        proxy = provider.locality == "cloud" and provider.loopback
+        if proxy and not provider.forwards_to:
+            errors.append(Reason("proxy_without_forwards_to", render_path("providers", name)))
+            bad_providers.add(name)
+        elif provider.forwards_to:
+            target = providers.get(provider.forwards_to)
+            if (not proxy or target is None or target.bad or target.locality != "cloud"
+                    or not target.http or target.loopback or target.name == name):
+                errors.append(Reason("forwards_to_invalid", render_path("providers", name, "forwards_to")))
+                bad_providers.add(name)
+    # key_on_local_provider
+    for name, provider in providers.items():
+        if not provider.bad and provider.locality == "local" and provider.key_ref is not None:
+            errors.append(Reason("key_on_local_provider", render_path("providers", name, "key")))
+            bad_providers.add(name)
+    # customer_layer_cloud
+    layer = shape.layer
+    customer_bad = set()
+    if layer == "customer":
+        for name, provider in providers.items():
+            if provider.locality == "cloud":   # also a provider refused for its form: both reasons in one pass
+                errors.append(Reason("customer_layer_cloud", render_path("providers", name)))
+                customer_bad.add(name)
+    elif layer is not None:
+        for rule in shape.rules:
+            target = providers.get(rule.to)
+            if (not rule.bad and "customer" in rule.layers and target is not None and not target.bad
+                    and target.locality == "cloud"):
+                errors.append(Reason("customer_layer_cloud", render_path("egress", rule.index)))
+    # job_provider_unknown / job_protocol_mismatch / job_must_be_local
+    for name, job in raw.items():
+        if job["bad"]:
+            bad_jobs.add(name)
+            continue
+        for position, (pname, model) in enumerate(job["uses"]):
+            path = render_path("jobs", name, "use", position)
+            provider = providers.get(pname)
+            if provider is None:
+                errors.append(Reason("job_provider_unknown", path))
+                bad_jobs.add(name)
+            elif provider.bad:
+                bad_jobs.add(name)
+            elif (provider.runtime or name == "recognize_speech") and provider.locality != "local":
+                errors.append(Reason("job_must_be_local", path))   # a local runtime declared cloud, or speech off this Mac
+                bad_jobs.add(name)
+            elif not _fits(name, provider, model):
+                errors.append(Reason("job_protocol_mismatch", path))
+                bad_jobs.add(name)
+            elif name in SEARCH_JOBS and provider.locality == "cloud" and shape.layer == "owner":
+                errors.append(Reason("job_layer_not_allowed", path))   # search's material never goes to the cloud off synthetic
+                bad_jobs.add(name)
+            if pname in bad_providers or pname in customer_bad:
+                bad_jobs.add(name)
+    # fallback
+    for name, job in raw.items():
+        if job["bad"] or len(job["uses"]) < 2:
+            continue
+        known = [providers[p] for p, _ in job["uses"] if p in providers and not providers[p].bad]
+        if len(known) != len(job["uses"]):
+            continue
+        path = render_path("jobs", name, "use")
+        if len({p.locality for p in known}) > 1:
+            errors.append(Reason("fallback_crosses_locality", path))
+        else:
+            errors.append(Reason("fallback_not_built", path))
+        bad_jobs.add(name)
+    # same_as_invalid
+    for name, job in raw.items():
+        if job["bad"] or job["same_as"] is None:
+            continue
+        if (name not in ("summarize_speech", "direct_summary") or job["same_as"] != "enrich_text"
+                or job["use_given"] or job["request"] is not None or "request" in shape.raw_jobs[name]):
+            errors.append(Reason("same_as_invalid", render_path("jobs", name)))
+            bad_jobs.add(name)
+    # build the job objects
+    jobs = {}
+    for name in JOBS:
+        job = raw.get(name)
+        if job is None:
+            if name == "summarize_speech":
+                jobs[name] = Job(name, "not_configured", same_as="enrich_text", origin="file")  # resolved below
+            elif name == "direct_summary":
+                jobs[name] = Job(name, "off", origin="built_in", reason="off")
+            else:
+                jobs[name] = Job(name, "not_configured", origin="built_in", reason="model_not_configured")
+            continue
+        if name in bad_jobs:
+            jobs[name] = Job(name, "not_configured", origin="file", reason="model_not_configured", bad=True)
+            continue
+        if job["same_as"] is not None:
+            jobs[name] = Job(name, "not_configured", same_as="enrich_text", origin="file")
+        elif job["use_given"] and not job["uses"]:
+            jobs[name] = Job(name, "off", origin="file", reason="off", language=job["language"])
+        elif job["uses"]:
+            pname, model = job["uses"][0]
+            jobs[name] = Job(name, "configured", pname, model, None, job["request"], job["language"], "file",
+                             uses=tuple(job["uses"]))
+        else:
+            jobs[name] = Job(name, "not_configured", origin="file", reason="model_not_configured",
+                             language=job["language"])
+    jobs = _resolve_same_as(jobs, raw)
+    # the key of a provider a configured job uses: an https provider has one, and search's by file or Keychain
+    flagged = set()
+    for name, job in jobs.items():
+        provider = providers.get(job.provider) if job.state == "configured" and not job.bad else None
+        if provider is None or provider.bad or not provider.http or provider.name in flagged:
+            continue
+        if name in SEARCH_JOBS and provider.key_ref is not None and "env" in provider.key_ref:
+            # The search child resolves its key itself and receives nothing from the server.
+            errors.append(Reason("key_reference_invalid", render_path("providers", provider.name, "key")))
+            flagged.add(provider.name)
+        elif provider.locality == "cloud" and not provider.loopback and provider.key_ref is None:
+            errors.append(Reason("field_missing", render_path("providers", provider.name, "key")))
+            flagged.add(provider.name)
+    # direct_summary_needs_text_job
+    direct = jobs["direct_summary"]
+    if (direct.state == "configured" or (direct.same_as and "direct_summary" in raw and not raw["direct_summary"]["bad"])) \
+            and jobs["enrich_text"].state != "configured" and "direct_summary" not in bad_jobs \
+            and "enrich_text" not in bad_jobs:
+        errors.append(Reason("direct_summary_needs_text_job", render_path("jobs", "direct_summary")))
+        bad_jobs.add("direct_summary")
+    return jobs, bad_jobs
+
+
+def _resolve_same_as(jobs, raw):
+    text = jobs["enrich_text"]
+    result = dict(jobs)
+    for name in ("summarize_speech", "direct_summary"):
+        job = result[name]
+        explicit = name in raw and raw[name]["same_as"] is not None
+        implicit = name == "summarize_speech" and name not in raw
+        if not (explicit or implicit) or job.bad:
+            continue
+        if text.state == "configured":
+            result[name] = replace(job, state="configured", provider=text.provider, model=text.model,
+                                   request=text.request, same_as="enrich_text",
+                                   origin="file", reason=None)
+        else:
+            result[name] = replace(job, state="not_configured", provider=None, model=None, request=None,
+                                   same_as="enrich_text", reason="model_not_configured")
+    return result
+
+
+def _egress_rule_errors(shape, providers, errors):
+    for rule in shape.rules:
+        if rule.bad:
+            continue
+        target = providers.get(rule.to)
+        path = render_path("egress", rule.index, "to")
+        if target is None:
+            errors.append(Reason("egress_rule_invalid", path))   # (a provider refused for its form is known: no second reason)
+        elif target.bad:
+            continue
+        elif target.locality == "cloud" and target.loopback:
+            errors.append(Reason("egress_rule_invalid", path))
+        elif target.locality == "local" and tuple(rule.material) != ("transcripts",):
+            errors.append(Reason("egress_rule_invalid", render_path("egress", rule.index, "material")))
+    for rule in shape.rules:
+        # A rule for search names every kind of its material and every source: search judges no rule itself.
+        if rule.bad or "queries" not in rule.material:
+            continue
+        if "text" not in rule.material or "transcripts" not in rule.material:
+            errors.append(Reason("search_rule_invalid", render_path("egress", rule.index, "material")))
+        elif rule.sources != "all":
+            errors.append(Reason("search_rule_invalid", render_path("egress", rule.index, "sources")))
+
+
+def _job_egress_errors(jobs, providers, rules, layer, bad_jobs, errors, *, only=None, bad_providers=()):
+    for name, job in jobs.items():
+        if only is not None and name not in only:
+            continue
+        if (job.state != "configured" or name in ("summarize_speech",) or name in bad_jobs or name == "recognize_speech"
+                or job.same_as or job.provider in bad_providers):
+            continue
+        provider = providers.get(job.provider)
+        if provider is None or provider.bad or not _is_cloud(provider):
+            continue
+        # A rule already refused for its form is no reason to refuse the job a second time.
+        if any(rule.bad and rule.to == _target(providers, job.provider) for rule in rules):
+            continue
+        material = MATERIAL_OF[name]
+        if not any(_rule_could_match(rule, providers, job.provider, layer, material, job.model) for rule in rules):
+            errors.append(Reason("job_without_egress", render_path("jobs", name, "use")))
+
+
+# ---- environment (phase 4) --------------------------------------------------------------------------------------
+
+
+def _apply_environment(environ, eff, bad_jobs, errors):
+    for variable in VARIABLES_REPLACED_BY_FILE:
+        # A flag left at "0" is no setting today either (the default of the same variable).
+        if variable in environ and not (variable in ZERO_IS_UNSET and environ[variable] == "0"):
+            errors.append(Reason("legacy_variable_with_file", variable=variable))
+    providers = eff.providers
+    changed = {}
+    overridden = []
+    for name, prefix in (("enrich_text", "TEXT"), ("read_pages", "PAGE")):
+        model_var, endpoint_var = f"MEMORY_OS_{prefix}_MODEL", f"MEMORY_OS_{prefix}_ENDPOINT"
+        model, endpoint = environ.get(model_var), environ.get(endpoint_var)
+        if not model and not endpoint:
+            continue
+        if not model or not MODEL_FORM.fullmatch(model):
+            errors.append(Reason("override_invalid", variable=model_var))
+            continue
+        if not endpoint or not endpoint_form_ok(endpoint):
+            errors.append(Reason("override_invalid", variable=endpoint_var))
+            continue
+        match = [p for p in providers.values() if not p.bad and p.speaks("chat-completions")
+                 and p.base_url == endpoint.rstrip("/")]
+        if not match:
+            errors.append(Reason("override_provider_unknown", variable=endpoint_var))
+            continue
+        previous = eff.jobs[name]
+        job_file = previous if previous.origin == "file" else None
+        changed[name] = Job(name, "configured", match[0].name, model, None,
+                            job_file.request if job_file and job_file.state == "configured" else None,
+                            previous.language, "env", uses=((match[0].name, model),))
+        overridden += [model_var, endpoint_var]
+    language = environ.get("MEMORY_OS_VISUAL_LANGUAGE")
+    if language is not None:
+        if language not in LANGUAGE_CODES:
+            errors.append(Reason("override_invalid", variable="MEMORY_OS_VISUAL_LANGUAGE"))
+        else:
+            base = changed.get("read_pages", eff.jobs["read_pages"])
+            changed["read_pages"] = replace(base, language=language)
+            overridden.append("MEMORY_OS_VISUAL_LANGUAGE")
+    whisper = environ.get("MEMORY_OS_WHISPER_MODEL")
+    gpu = environ.get("MEMORY_OS_WHISPER_GPU")
+    if gpu is not None and gpu not in ("0", "1"):
+        errors.append(Reason("override_invalid", variable="MEMORY_OS_WHISPER_GPU"))
+        gpu = None
+    if whisper is not None and (not whisper.startswith("/") or "\x00" in whisper):
+        errors.append(Reason("override_invalid", variable="MEMORY_OS_WHISPER_MODEL"))
+        whisper = None
+    current = eff.jobs["recognize_speech"]
+    existing = providers.get(current.provider) if current.state == "configured" else None
+    has_weights = whisper is not None or (existing is not None and not existing.bad and existing.weights)
+    if whisper is not None or (gpu is not None and has_weights):
+        provider = existing
+        if provider is None or provider.bad:
+            provider = Provider("env_whisper", "whisper-cpp", "local", weights=whisper)
+        provider = replace(provider, weights=whisper if whisper is not None else provider.weights,
+                           gpu=(gpu == "1") if gpu is not None else provider.gpu)
+        providers[provider.name] = provider
+        changed["recognize_speech"] = Job("recognize_speech", "configured", provider.name, None, None, None, None,
+                                          "env", uses=((provider.name, None),))
+        overridden += [v for v, x in (("MEMORY_OS_WHISPER_MODEL", whisper), ("MEMORY_OS_WHISPER_GPU", gpu))
+                       if x is not None]
+    for variable, job_name in SEARCH_VARIABLES:
+        # These variables override a local runtime's weights only, never a job on an HTTP provider.
+        configured = eff.jobs[job_name]
+        provider = providers.get(configured.provider) if configured.state == "configured" else None
+        if environ.get(variable) and provider is not None and provider.http:
+            errors.append(Reason("override_provider_mismatch", variable=variable))
+    if changed:
+        jobs = dict(eff.jobs)
+        jobs.update(changed)
+        raw = {n: {"same_as": j.same_as, "bad": j.bad} for n, j in jobs.items()}
+        eff.jobs = _resolve_same_as_after(jobs)
+        _job_egress_errors(eff.jobs, providers, eff.rules, eff.layer, bad_jobs, errors, only=set(changed))
+    eff.overrides = overridden
+    eff.override_jobs = len(changed)
+
+
+def _resolve_same_as_after(jobs):
+    """After an override of `enrich_text`, a `same_as` job follows it."""
+    text = jobs["enrich_text"]
+    result = dict(jobs)
+    for name in ("summarize_speech", "direct_summary"):
+        job = result[name]
+        if job.same_as and text.state == "configured":
+            result[name] = replace(job, state="configured", provider=text.provider, model=text.model,
+                                   request=text.request, reason=None)
+        elif job.same_as:
+            result[name] = replace(job, state="not_configured", provider=None, model=None, request=None,
+                                   reason="model_not_configured")
+    return result
+
+
+# ---- keys -------------------------------------------------------------------------------------------------------
+
+
+def _security(arguments):
+    """Run `security` in a child with a minimal environment; returns `(status, stdout)` and never raises."""
+    environment = {"PATH": "/usr/bin:/bin"}
+    for name in ("HOME", "USER"):
+        if name in os.environ:
+            environment[name] = os.environ[name]
+    try:
+        done = subprocess.run([SECURITY, *arguments], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              stdin=subprocess.DEVNULL, env=environment, timeout=KEY_TIMEOUT_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return 1, b""
+    return done.returncode, done.stdout
+
+
+def _key_file_value(reference):
+    """`(state, value)`: `found`, `missing` or `unsafe`; the value only when found."""
+    path = reference["file"]
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return "missing", None
+    except OSError:
+        return "missing", None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        return "unsafe", None
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            # The file that was opened is the file that was checked, and it is still safe.
+            opened = os.fstat(descriptor)
+            if (not stat.S_ISREG(opened.st_mode) or opened.st_uid != os.getuid() or opened.st_mode & 0o077
+                    or (opened.st_ino, opened.st_dev) != (info.st_ino, info.st_dev)):
+                return "unsafe", None
+            with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                text = stream.read(1024 * 1024).decode("utf-8", "replace")
+        finally:
+            os.close(descriptor)
+    except OSError:
+        return "missing", None
+    for line in text.splitlines():
+        name, separator, value = line.partition("=")
+        if separator and name.strip() == reference["var"]:
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] == '"':
+                value = value[1:-1]
+            return ("found", value) if value else ("missing", None)
+    return "missing", None
+
+
+def _key_status(reference, environ, mode):
+    """`(source, state, value)` for one reference; `value` only in `resolve` mode."""
+    if "env" in reference:
+        value = environ.get(reference["env"], "")
+        if mode == "defer":
+            return "env", "deferred", None
+        return "env", ("found" if value else "missing"), (value if mode == "resolve" and value else None)
+    if "file" in reference:
+        state, value = _key_file_value(reference)
+        return "file", state, value if mode == "resolve" else None
+    keychain = reference["keychain"]
+    arguments = ["find-generic-password", "-s", keychain["service"], "-a", keychain["account"]]
+    if mode == "resolve":
+        status, output = _security(arguments + ["-w"])
+        value = output.decode("utf-8", "replace").rstrip("\n") if status == 0 else ""
+        return "keychain", ("found" if value else "missing"), (value or None)
+    status, _ = _security(arguments)
+    return "keychain", ("found" if status == 0 else "missing"), None
+
+
+def _key_kind(reference):
+    return "env" if "env" in reference else "file" if "file" in reference else "keychain"
+
+
+def _resolve_keys(eff, environ, mode, errors):
+    pipeline = set(eff.used_providers(pipeline_only=True))
+    for name, provider in eff.used_providers().items():
+        reference = provider.key_ref
+        if not provider.http or provider.locality == "local" or reference is None:
+            eff.key_state[name] = ("none", "none")   # (a missing key of an https provider was refused earlier)
+            continue
+        if name not in pipeline:
+            # Search's provider: the search child resolves the key itself. A check shows its state, and it is no
+            # reason; `serve` does not look it up at all.
+            if mode == "resolve":
+                eff.key_state[name] = (_key_kind(reference), "deferred")
+            else:
+                source, state, _ = _key_status(reference, environ, mode)
+                eff.key_state[name] = (source, state)
+            continue
+        source, state, value = _key_status(reference, environ, mode)
+        eff.key_state[name] = (source, state)
+        if state in ("found", "deferred"):
+            if value:
+                eff.keys[name] = value
+            continue
+        job = next((j for j in eff.configured() if j.provider == name), None)
+        errors.append(Reason("key_file_unsafe" if state == "unsafe" else "key_missing",
+                             render_path("providers", name, "key"), job=job.name if job else None, provider=name))
+
+
+def _weights_state(eff):
+    for name, provider in eff.used_providers().items():
+        if provider.weights:
+            try:
+                present = os.path.isfile(provider.weights) or os.path.isdir(provider.weights)
+            except (OSError, ValueError):
+                present = False
+            eff.weights_state[name] = "found" if present else "missing"
+
+
+# ---- the no-file mode -------------------------------------------------------------------------------------------
+
+
+def legacy_settings(environ, *, defer_key=False):
+    """Today's variables, validated as today: a plain dict, or `LegacyInvalid` naming the variable."""
+    key = environ.get("OPENAI_API_KEY", "") or ("deferred" if defer_key else "")
+    pairs = {}
+    for prefix in ("PAGE", "TEXT"):
+        model, url = environ.get(f"MEMORY_OS_{prefix}_MODEL"), environ.get(f"MEMORY_OS_{prefix}_ENDPOINT")
+        if not model and not url:
+            pairs[prefix] = None
+            continue
+        try:
+            pairs[prefix] = parse_pair(model, url, bool(key))
+        except ValueError:
+            raise LegacyInvalid(f"MEMORY_OS_{prefix}_MODEL" if not model or not MODEL_FORM.fullmatch(model)
+                                else f"MEMORY_OS_{prefix}_ENDPOINT") from None
+    speech = {attribute: environ[variable] for attribute, variable in (
+        ("allowlist", "MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256"), ("endpoint", "MEMORY_OS_SPEECH_TEXT_ENDPOINT"),
+        ("model", "MEMORY_OS_SPEECH_TEXT_MODEL")) if variable in environ}
+    auto = environ.get("MEMORY_OS_SPEECH_TEXT_AUTO", "0")
+    if auto not in ("0", "1") or (auto == "1" and speech.get("allowlist")):
+        raise LegacyInvalid("MEMORY_OS_SPEECH_TEXT_AUTO")
+    direct = environ.get("MEMORY_OS_DIRECT_TERRA_SUMMARY", "0")
+    if direct not in ("0", "1"):
+        raise LegacyInvalid("MEMORY_OS_DIRECT_TERRA_SUMMARY")
+    language = environ.get("MEMORY_OS_VISUAL_LANGUAGE")
+    if language is not None and language not in LANGUAGE_CODES:
+        raise LegacyInvalid("MEMORY_OS_VISUAL_LANGUAGE")
+    digest = environ.get("MEMORY_OS_ALLOWED_SHA256")
+    numbers = environ.get("MEMORY_OS_ALLOWED_PAGES")
+    restricted = environ.get("MEMORY_OS_RESTRICT_MODEL_ACCESS", "0")
+    restriction = None
+    if not (restricted == "0" and digest is None and numbers is None):
+        if (restricted != "1" or not DIGEST_FORM.fullmatch(digest or "")
+                or (numbers is None and pairs["PAGE"] is not None)
+                or (numbers is not None and not re.fullmatch(r"[1-9][0-9]{0,3}(,[1-9][0-9]{0,3}){0,15}", numbers))):
+            raise LegacyInvalid("MEMORY_OS_RESTRICT_MODEL_ACCESS")
+        approved = environ.get("MEMORY_OS_ALLOWED_MODEL")
+        if not approved or any(p and (p[0] != approved or p[1] != OPENAI_BASE) for p in pairs.values()):
+            raise LegacyInvalid("MEMORY_OS_ALLOWED_MODEL")
+        restriction = {"digest": digest, "pages": frozenset(map(int, numbers.split(","))) if numbers else frozenset(),
+                       "model": approved}
+    return {"page": pairs["PAGE"], "text": pairs["TEXT"], "speech": speech, "automatic": auto == "1",
+            "direct": direct == "1", "language": language, "restriction": restriction, "key_present": bool(key)}
+
+
+def _legacy_effective(environ, defer_key=False):
+    settings = legacy_settings(environ, defer_key=defer_key)
+    eff = Effective(legacy=settings)
+    page, text = settings["page"], settings["text"]
+    providers, jobs = {}, {}
+
+    def add(provider_name, pair):
+        https = pair[2]
+        providers[provider_name] = Provider(provider_name, "chat-completions", "undeclared", base_url=pair[1],
+                                            key_ref={"env": "OPENAI_API_KEY"} if https else None)
+        return Job(provider_name, "configured", provider_name, pair[0], origin="env")
+
+    for name, pair, provider_name in (("read_pages", page, "legacy_page"), ("enrich_text", text, "legacy_text")):
+        jobs[name] = (replace(add(provider_name, pair), name=name, language=settings["language"]
+                              if name == "read_pages" else None) if pair else
+                      Job(name, "not_configured", origin="built_in", reason="model_not_configured",
+                          language=settings["language"] if name == "read_pages" else None))
+    speech = settings["speech"]
+    if text is None:
+        jobs["summarize_speech"] = Job("summarize_speech", "not_configured", reason="model_not_configured")
+    elif not (settings["automatic"] or speech.get("allowlist")):
+        jobs["summarize_speech"] = Job("summarize_speech", "not_configured", reason="speech_text_not_authorized")
+    else:
+        recipient = speech.get("endpoint")
+        providers["legacy_speech"] = Provider("legacy_speech", "chat-completions", "undeclared",
+                                              base_url=(recipient or text[1]).rstrip("/"),
+                                              key_ref={"env": "OPENAI_API_KEY"} if text[2] else None)
+        jobs["summarize_speech"] = Job("summarize_speech", "configured", "legacy_speech",
+                                       speech.get("model") or text[0], origin="env")
+    if settings["direct"]:
+        if text and (text[0], text[1]) == ("gpt-6.1-terra", OPENAI_BASE):
+            jobs["direct_summary"] = Job("direct_summary", "configured", "legacy_text", text[0], origin="env")
+        else:
+            jobs["direct_summary"] = Job("direct_summary", "not_configured", reason="legacy_pair_mismatch")
+    else:
+        jobs["direct_summary"] = Job("direct_summary", "off", reason="off")
+    whisper = environ.get("MEMORY_OS_WHISPER_MODEL")
+    if whisper:
+        providers["env_whisper"] = Provider("env_whisper", "whisper-cpp", "local", weights=whisper,
+                                            gpu=environ.get("MEMORY_OS_WHISPER_GPU") == "1")
+        jobs["recognize_speech"] = Job("recognize_speech", "configured", "env_whisper", None, origin="env")
+    else:
+        jobs["recognize_speech"] = Job("recognize_speech", "not_configured", reason="model_not_configured")
+    jobs["embed"] = Job("embed", "not_configured", reason="model_not_configured")
+    jobs["rerank"] = Job("rerank", "not_configured", reason="model_not_configured")
+    eff.providers, eff.jobs = providers, {name: jobs[name] for name in JOBS}
+    touched = any(j.state == "configured" for j in jobs.values()) or any(
+        name in environ for name in VARIABLES_REPLACED_BY_FILE + ("MEMORY_OS_VISUAL_LANGUAGE",))
+    eff.origin = "env" if touched else "built_in"
+    return eff
+
+
+def _legacy_env_names(eff):
+    return ["OPENAI_API_KEY"] if any(p.key_ref for p in eff.used_providers().values()) else []
+
+
+# ---- loading ----------------------------------------------------------------------------------------------------
+
+
+def configured_path(environ, config_path=None):
+    return config_path if config_path is not None else (environ.get(CONFIG_VARIABLE) or None)
+
+
+def load(environ, *, config_path=None, keys="resolve", embed_only=False):
+    """The effective configuration of `environ`.
+
+    `keys` is `resolve` (key values are read, for `serve`), `check` (presence only), `defer` (an `env` key is only
+    listed) or `skip` (no key check). A refused configuration comes back with `errors` filled, never as an exception.
+    `embed_only` (search's call): with no file, only `SEARCH_EMBEDDING_MODEL` is read, so a fault in a variable of
+    another job cannot refuse the embedder.
+    """
+    path = configured_path(environ, config_path)
+    raw = None
+    if path:
+        raw, problem = _read_file(path)
+        if problem == "absent":
+            if config_path is not None:
+                # A path named on purpose (`--config`) that names nothing is a mistake, not the no-file mode.
+                return Effective(origin="file", errors=[Reason("config_file_missing")])
+            raw = None
+        elif problem is not None:
+            return Effective(origin="file", errors=[problem])
+    if raw is None:
+        try:
+            eff = _legacy_effective({name: value for name, value in environ.items() if name in ("SEARCH_EMBEDDING_MODEL", "SEARCH_RERANKER_MODEL")}
+                                    if embed_only else environ, defer_key=keys == "defer")
+        except LegacyInvalid as error:
+            return Effective(origin="env", errors=[Reason("override_invalid", variable=error.variable)])
+        _apply_embed(eff, environ)
+        if keys != "skip":
+            _resolve_keys_legacy(eff, environ, keys)
+        _weights_state(eff)
+        return eff
+    sha = hashlib.sha256(raw).hexdigest()
+    name = os.path.basename(path)
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        return Effective(origin="file", file_name=name, config_sha256=sha, errors=[Reason("config_unparsable")])
+    except tomllib.TOMLDecodeError as error:
+        return Effective(origin="file", file_name=name, config_sha256=sha,
+                         errors=[Reason("config_unparsable", line=_toml_line(error))])
+    shape = _shape(data)
+    errors = list(shape.errors)
+    jobs, bad_jobs = _build_jobs(shape, errors)
+    _egress_rule_errors(shape, shape.providers, errors)
+    bad_providers = {n for n, p in shape.providers.items() if p.bad}
+    _job_egress_errors(jobs, shape.providers, shape.rules, shape.layer, bad_jobs, errors,
+                       bad_providers=bad_providers | {e.config_path.split(".")[1] for e in errors
+                                                      if e.reason == "customer_layer_cloud" and e.config_path
+                                                      and e.config_path.startswith("providers.")
+                                                      and len(e.config_path.split(".")) == 2})
+    _speech_consent(jobs, shape, bad_jobs)
+    eff = Effective(origin="file", file_name=name, config_sha256=sha, layer=shape.layer, version=shape.version,
+                    providers=dict(shape.providers), jobs=jobs, rules=shape.rules)
+    _apply_environment(environ, eff, bad_jobs, errors)
+    _speech_consent(eff.jobs, shape, bad_jobs, eff=eff)
+    eff.errors = errors
+    if not errors:
+        _apply_embed(eff, environ)
+    if keys != "skip" and not errors:
+        key_errors = []
+        _resolve_keys(eff, environ, keys, key_errors)
+        eff.errors = key_errors
+    _weights_state(eff)
+    return eff
+
+
+def _apply_embed(eff, environ):
+    """`SEARCH_EMBEDDING_MODEL` and `SEARCH_RERANKER_MODEL` set the weights of `embed` and `rerank`, or make a local
+    `env_embed` / `env_rerank` provider (a job on an HTTP provider is refused earlier: `override_provider_mismatch`)."""
+    for variable, job_name in SEARCH_VARIABLES:
+        weights = environ.get(variable)
+        if not weights or "\x00" in weights:
+            continue
+        current = eff.jobs.get(job_name)
+        provider = eff.providers.get(current.provider) if current is not None and current.state == "configured" else None
+        if provider is not None and provider.http:
+            continue
+        other = eff.jobs.get("rerank" if job_name == "embed" else "embed")
+        if provider is not None and other is not None and other.state == "configured" and other.provider == provider.name:
+            provider = None   # one runtime provider serves both jobs: this variable changes only its own job
+        name = "env_embed" if job_name == "embed" else "env_rerank"
+        provider = (replace(provider, weights=weights) if provider is not None
+                    else Provider(name, "sentence-transformers", "local", weights=weights))
+        eff.providers[provider.name] = provider
+        eff.jobs[job_name] = Job(job_name, "configured", provider.name, None, origin="env",
+                                 uses=((provider.name, None),))
+        if eff.file_mode:
+            eff.overrides = [*eff.overrides, variable]
+            eff.override_jobs += 1
+
+
+def _resolve_keys_legacy(eff, environ, mode):
+    for name, provider in eff.used_providers().items():
+        if provider.key_ref:
+            value = environ.get("OPENAI_API_KEY", "")
+            eff.key_state[name] = ("env", "deferred" if mode == "defer" else ("found" if value else "missing"))
+            if value and mode == "resolve":
+                eff.keys[name] = value
+        else:
+            eff.key_state[name] = ("none", "none")
+
+
+def _speech_consent(jobs, shape, bad_jobs, eff=None):
+    """`summarize_speech` with no rule that could ever match its transcripts is not configured."""
+    job = jobs["summarize_speech"]
+    target_jobs = eff.jobs if eff is not None else jobs
+    if job.state != "configured" or job.bad:
+        return
+    providers = eff.providers if eff is not None else shape.providers
+    layer = eff.layer if eff is not None else shape.layer
+    rules = eff.rules if eff is not None else shape.rules
+    if not any(_rule_could_match(rule, providers, job.provider, layer, "transcripts", job.model) for rule in rules):
+        target_jobs["summarize_speech"] = replace(job, state="not_configured", reason="speech_text_not_authorized")
+
+
+# ---- run-time policy --------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Decision:
+    allowed: bool
+    pages: frozenset | None = None     # None: every ordinal
+
+    def allows_ordinal(self, ordinal):
+        return self.allowed and (self.pages is None or ordinal in self.pages)
+
+
+class Policy:
+    """Egress and transcript consent of a file's rules, judged per request."""
+
+    def __init__(self, eff):
+        self.layer = eff.layer
+        self.providers = eff.providers
+        self.rules = [r for r in eff.rules if not r.bad]
+
+    def decide(self, provider_name, material, model, digest):
+        provider = self.providers.get(provider_name)
+        if provider is None or not _is_cloud(provider):
+            return Decision(True)
+        target = _target(self.providers, provider_name)
+        limits, matched = [], False
+        for rule in self.rules:
+            if not _rule_could_match(rule, self.providers, provider_name, self.layer, material, model):
+                continue
+            if rule.sources == "all":
+                return Decision(True)
+            if digest in (rule.listed or {}):
+                entry = rule.listed[digest]
+                if entry is None:
+                    return Decision(True)
+                matched = True
+                limits.append(entry)
+        if not matched:
+            return Decision(False)
+        return Decision(True, frozenset().union(*limits))
+
+    def transcript_consent(self, provider_name, model, digest):
+        for rule in self.rules:
+            if not _rule_could_match(rule, self.providers, provider_name, self.layer, "transcripts", model):
+                continue
+            if rule.sources == "all" or digest in (rule.listed or {}):
+                return True
+        return False
+
+
+def egress_summary(eff, job):
+    """`(egress, listed)` of a configured job: `all`, `listed`, `local`, `none` or `unrestricted`."""
+    provider = eff.provider_of(job)
+    if provider is None:
+        return None, None
+    if not eff.file_mode:
+        if eff.legacy and eff.legacy["restriction"] is not None and job.name in ("read_pages", "enrich_text"):
+            return "listed", 1
+        return "unrestricted", None
+    if not _is_cloud(provider):
+        return "local", None
+    material = MATERIAL_OF.get(job.name)
+    rules = [r for r in eff.rules if not r.bad and _rule_could_match(r, eff.providers, job.provider, eff.layer,
+                                                                    material, job.model)]
+    if not rules:
+        return "none", None
+    if any(r.sources == "all" for r in rules):
+        return "all", None
+    return "listed", sum(len(r.listed or {}) for r in rules)
+
+
+# ---- the answer of `config check` -------------------------------------------------------------------------------
+
+
+def env_names(eff):
+    if not eff.file_mode:
+        return _legacy_env_names(eff)
+    names = set()
+    for provider in eff.used_providers(pipeline_only=True).values():
+        if provider.key_ref and "env" in provider.key_ref:
+            name = provider.key_ref["env"]
+            if not (name.startswith(REFUSED_ENV_PREFIXES) or name in REFUSED_ENV_NAMES):
+                names.add(name)
+    return sorted(names)
+
+
+def models_of(eff):
+    seen = []
+    for job in eff.configured():
+        if job.model and job.model not in seen:
+            seen.append(job.model)
+    return seen
+
+
+def job_protocol(name, provider):
+    """The protocol a job uses on its provider."""
+    if name in SEARCH_JOBS:
+        return provider.protocol if provider.runtime else SEARCH_PROTOCOL[name]
+    return "whisper-cpp" if name == "recognize_speech" else "chat-completions"
+
+
+def _job_row(eff, job):
+    row = {"job": job.name, "state": job.state, "provider": None, "model": None, "protocol": None,
+           "locality": None, "key_source": None, "key": None, "weights": None, "request": None,
+           "request_sha256": None, "egress": None, "listed": None, "same_as": job.same_as, "origin": job.origin,
+           "reason": None}
+    if job.state != "configured":
+        row["reason"] = job.reason or ("off" if job.state == "off" else "model_not_configured")
+        return row
+    provider = eff.provider_of(job)
+    row.update(provider=job.provider, model=job.model, protocol=job_protocol(job.name, provider),
+               locality=provider.locality)
+    source, state = eff.key_state.get(job.provider, ("none", "none"))
+    if provider.http:
+        row.update(key_source=source if provider.key_ref else "none", key=state if provider.key_ref else "none")
+    if provider.weights:
+        row["weights"] = eff.weights_state.get(job.provider)
+    row["request"], row["request_sha256"] = job.request, request_digest(job.request)
+    row["egress"], row["listed"] = (("local", None) if provider.locality == "local"
+                                    else egress_summary(eff, job))
+    if job.name == "summarize_speech" and eff.file_mode and provider.locality != "local":
+        row["egress"], row["listed"] = _consent_summary(eff, job)
+    return row
+
+
+def _consent_summary(eff, job):
+    rules = [r for r in eff.rules if not r.bad and _rule_could_match(r, eff.providers, job.provider, eff.layer,
+                                                                   "transcripts", job.model)]
+    if not rules:
+        return "none", None
+    if any(r.sources == "all" for r in rules):
+        return "all", None
+    return "listed", sum(len(r.listed or {}) for r in rules)
+
+
+def report(eff, *, defer_env_keys=False):
+    """The `--json` object of `config check`."""
+    jobs = [_job_row(eff, eff.jobs[name]) for name in JOBS] if eff.jobs else []
+    leaves, consents = [], []
+    for rule in eff.rules:
+        target = eff.providers.get(rule.to)
+        if rule.bad or target is None or target.bad:
+            continue
+        entry = {"to": rule.to, "layers": list(rule.layers), "models": list(rule.models) if rule.models else None,
+                 "sources": rule.sources, "listed": len(rule.listed) if rule.listed else None,
+                 "recorded": rule.recorded}
+        if target.locality == "cloud" and not target.loopback:
+            leaves.append({**entry, "material": list(rule.material)})
+        elif target.locality == "local":
+            consents.append(entry)
+    leaving = any(j.state == "configured" and eff.providers.get(j.provider) is not None
+                  and _is_cloud(eff.providers[j.provider]) for j in eff.jobs.values())
+    return {
+        "version": 1, "valid": eff.valid, "origin": eff.origin, "config_sha256": eff.config_sha256,
+        "layer": eff.layer, "jobs": jobs, "leaves": leaves, "consents": consents, "nothing_leaves": eff.valid and not leaving,
+        "env_overrides": list(eff.overrides), "env_names": env_names(eff) if eff.valid else [],
+        "models": models_of(eff) if eff.valid else [],
+        "models_configured": any(eff.jobs[n].state == "configured" for n in ("read_pages", "enrich_text"))
+        if eff.valid and eff.jobs else False,
+        "errors": [error.as_json() for error in eff.errors]}
+
+
+REASON_WORDS = {
+    "model_not_configured": "no model is set",
+    "speech_text_not_authorized": "no rule names transcripts",
+    "legacy_pair_mismatch": "the direct summary needs gpt-6.1-terra at OpenAI",
+    "egress_not_allowed": "no rule lets the material go",
+    "off": "switched off",
+}
+
+
+def request_words(request):
+    """Request parameters in words: `reasoning: enabled false; provider: order x, allow_fallbacks false`."""
+    def shown(value):
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, list):
+            return "/".join(str(item) for item in value)
+        return str(value)
+
+    parts = []
+    for key, value in request.items():
+        if isinstance(value, dict):
+            parts.append(f"{key}: " + ", ".join(f"{name} {shown(item)}" for name, item in value.items()))
+        else:
+            parts.append(f"{key} {shown(value)}")
+    return "(" + " | ".join(parts) + ")"
+
+
+def render_words(eff, answer):
+    """The words of `config check`: no key, key path, Keychain name, weights path or base URL."""
+    lines = []
+    if eff.file_mode and eff.config_sha256:
+        lines.append(f"Models file: {eff.file_name} (sha256 {eff.config_sha256})" + (f", layer {eff.layer}" if eff.layer else ""))
+    elif eff.origin == "file":
+        lines.append("Models file: could not be read")
+    else:
+        lines.append(f"No models file: settings come from {'variables' if eff.origin == 'env' else 'nothing'}"
+                     f" (origin {eff.origin})")
+    if eff.overrides:
+        lines.append("Overridden by variables: " + ", ".join(eff.overrides))
+    for row in answer["jobs"]:
+        name = row["job"]
+        if row["state"] == "off":
+            lines.append(f"  {name}: off")
+        elif row["state"] == "not_configured":
+            reason = row["reason"]
+            lines.append(f"  {name}: not run \u2014 {reason} ({REASON_WORDS.get(reason, reason)})")
+        else:
+            subject = f"{row['provider']}" + (f" / {row['model']}" if row["model"] else "")
+            parts = [subject, row["locality"] if row["locality"] != "local" else "stays here"]
+            if name in SEARCH_JOBS:
+                parts.insert(1, f"protocol {row['protocol']}")
+            if row["key"] and row["key"] != "none":
+                parts.append(f"key from {row['key_source']}: {row['key']}")
+            if row["weights"]:
+                parts.append(f"weights: {row['weights']}")
+            if row["request"]:
+                parts.append("request " + request_words(row["request"]))
+            if row["same_as"]:
+                parts.append(f"same as {row['same_as']}")
+            egress = row["egress"] + (f" {row['listed']}" if row["listed"] else "")
+            parts += [f"egress: {egress}", f"origin: {row['origin']}"]
+            lines.append(f"  {name}: " + "; ".join(parts))
+    if not eff.valid:
+        lines.append("Configuration not valid: what leaves this Mac was not judged.")
+    elif answer["nothing_leaves"]:
+        lines.append("Nothing leaves this Mac.")
+    else:
+        lines.append("What leaves this Mac:")
+        for item in answer["leaves"]:
+            lines.append("  to " + item["to"] + ": " + ", ".join(item["material"]) + "; layers " + ", ".join(item["layers"])
+                         + "; models " + (", ".join(item["models"]) if item["models"] else "any model") + "; sources "
+                         + (f"listed {item['listed']}" if item["sources"] == "listed" else "all")
+                         + (f"; recorded: {item['recorded']}" if item["recorded"] else ""))
+        if not answer["leaves"]:
+            lines.append("  (jobs on providers with no declared locality send to their endpoint; no rule limits them)")
+    for item in answer["consents"]:
+        lines.append("Transcript consent to local provider " + item["to"] + ": layers " + ", ".join(item["layers"])
+                     + "; sources " + (f"listed {item['listed']}" if item["sources"] == "listed" else "all")
+                     + (f"; recorded: {item['recorded']}" if item["recorded"] else ""))
+    for error in eff.errors:
+        extra = "".join(f" {k}={v}" for k, v in (("path", error.config_path), ("variable", error.variable),
+                                                 ("line", error.line)) if v is not None)
+        lines.append(f"ERROR {error.reason}{extra}")
+    return lines
+
+
+# ---- the log ----------------------------------------------------------------------------------------------------
+
+
+def _trace(importance, function, block, operation, /, **facts):
+    details = " ".join(f"{key}={value}" for key, value in facts.items())
+    logger.log(logging.ERROR if importance == 10 else logging.INFO,
+               "[IMP:%d][%s][%s] operation=%s %s", importance, function, block, operation, details)
+
+
+def log_loaded(eff, operation, function="config"):
+    cloud = sum(1 for j in eff.configured() if j.provider in eff.providers and _is_cloud(eff.providers[j.provider]))
+    _trace(8, function, "MODEL_CONFIG_LOADED", operation, origin=eff.origin, config_sha256=eff.config_sha256 or "-",
+           **({"config_version": eff.version} if eff.file_mode else {}), layer=eff.layer or "-",
+           jobs=len(eff.configured()), cloud_jobs=cloud, env_overrides=eff.override_jobs)
+
+
+def log_jobs(eff, operation, function="start"):
+    for job in eff.jobs.values():
+        if job.name in SEARCH_JOBS and not eff.file_mode:
+            continue   # search's jobs are reported from the file only
+        if job.state == "configured":
+            provider = eff.provider_of(job)
+            source = (eff.key_state.get(job.provider, ("none", "none"))[0] if provider.key_ref else "none")
+            egress, _ = (("local", None) if provider.locality == "local" else egress_summary(eff, job))
+            if job.name == "summarize_speech" and eff.file_mode and provider.locality != "local":
+                egress, _ = _consent_summary(eff, job)
+            _trace(8, function, "MODEL_JOB_CONFIGURED", operation, job=job.name, provider=job.provider,
+                   model=job.model or "-", locality=provider.locality, key_source=source, egress=egress,
+                   same_as=job.same_as or "-", request_params=len(job.request or {}),
+                   request_sha256=request_digest(job.request) or "-", origin=job.origin)
+        else:
+            _trace(8, function, "MODEL_JOB_NOT_CONFIGURED", operation, job=job.name,
+                   reason=job.reason or ("off" if job.state == "off" else "model_not_configured"))
+
+
+def log_refused(errors, operation, function="config"):
+    for error in errors:
+        facts = {"reason": error.reason}
+        for key, value in (("config_path", error.config_path), ("variable", error.variable), ("line", error.line),
+                           ("job", error.job), ("provider", error.provider)):
+            if value is not None:
+                facts[key] = value
+        _trace(10, function, "MODEL_CONFIG_REFUSED", operation, **facts)
+
+
+# ---- search's call ----------------------------------------------------------------------------------------------
+
+
+class ResolvedKey:
+    """A key given to the search child: it prints as `<key>`; only the explicit `value()` reads it."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value):
+        object.__setattr__(self, "_value", value)
+
+    def value(self):
+        return self._value
+
+    def __repr__(self):
+        return "<key>"
+
+    __str__ = __repr__
+
+    def __reduce__(self):
+        raise TypeError("a key is not serialised")
+
+    def __getstate__(self):
+        raise TypeError("a key is not serialised")
+
+    def __setattr__(self, name, value):
+        raise AttributeError("a key is not changed")
+
+
+def _search_job(environ, name):
+    """The `embed` or `rerank` job for search, or `{"refused": REASON}`; never raises."""
+    try:
+        eff = load(environ, keys="skip", embed_only=True)
+        if eff.errors:
+            return {"refused": eff.errors[0].reason}
+        job = eff.jobs.get(name)
+        if job is None or job.state != "configured":
+            return {"refused": "model_not_configured"}
+        provider = eff.providers[job.provider]
+        if provider.runtime:
+            return {"provider": job.provider, "protocol": "sentence-transformers", "weights": provider.weights,
+                    "origin": job.origin, "locality": "local"}
+        return {"provider": job.provider, "protocol": SEARCH_PROTOCOL[name], "base_url": provider.base_url,
+                "model": job.model, "request": dict(job.request) if job.request else None,
+                "locality": provider.locality, "origin": job.origin}
+    except Exception:
+        return {"refused": "config_unreadable"}
+
+
+def embed_job(environ):
+    """The embed job for search, or `{"refused": REASON}`; never raises."""
+    return _search_job(environ, "embed")
+
+
+def rerank_job(environ):
+    """The rerank job for search, or `{"refused": REASON}`; never raises."""
+    return _search_job(environ, "rerank")
+
+
+def resolve_key(job, environ):
+    """The key of a job's provider as a `ResolvedKey`, or `{"refused": REASON}`; never raises, never logs.
+
+    `job` is what `embed_job` or `rerank_job` returned. The job must still be configured on that provider and model.
+    """
+    try:
+        eff = load(environ, keys="skip", embed_only=True)
+        if eff.errors:
+            return {"refused": eff.errors[0].reason}
+        names = [name for name in SEARCH_JOBS if (job.get("protocol") == SEARCH_PROTOCOL[name]
+                                                  or job.get("protocol") == "sentence-transformers")]
+        for name in names:
+            candidate = eff.jobs.get(name)
+            current = _search_job(environ, name)
+            # The job given must be the job configured now: same provider, model, address, protocol, locality and
+            # request. A job from before an edit never gets the key of what the provider became.
+            if (candidate is None or candidate.state != "configured" or "refused" in current
+                    or any(job.get(key) != current.get(key) for key in (
+                        "provider", "protocol", "base_url", "model", "locality", "request"))):
+                continue
+            provider = eff.providers[candidate.provider]
+            if provider.key_ref is None or provider.locality == "local" or not provider.http:
+                return {"refused": "key_not_referenced"}
+            _, state, value = _key_status(provider.key_ref, environ, "resolve")
+            if state == "unsafe":
+                return {"refused": "key_file_unsafe"}
+            return ResolvedKey(value) if state == "found" and value else {"refused": "key_missing"}
+        return {"refused": "model_not_configured"}
+    except Exception:
+        return {"refused": "config_unreadable"}

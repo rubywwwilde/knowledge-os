@@ -250,7 +250,9 @@ def test_the_service_has_no_setting_for_a_stand_in_recognizer():
     source = inspect.getsource(recognizer.start_recognition)
     assert "environ" not in source and "getenv" not in source
     assert '"memory_os.speech.child",\n            "recognize", "0"' in source
-    assert inspect.getsource(recognizer).count("os.environ") == 1  # only the model path, as before
+    # Only the model path and the accelerator flag, each read in one place (SPEC-064 added the second reader);
+    # neither is a setting for a stand-in recognizer.
+    assert inspect.getsource(recognizer).count("os.environ") == 2
 
 
 def test_a_reply_that_lost_its_counts_fails_loudly_instead_of_counting_zeros():

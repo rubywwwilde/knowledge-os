@@ -197,7 +197,7 @@ def test_upgrade_schema_one_preserves_final_no_model_note(tmp_path):
         assert upgraded["final"] and upgraded["reason"] == "not_described"
         assert upgraded["note"] == legacy["note"]
         assert door.changes(0, 200, digest, "feed")["items"] == events
-        assert door.status("status")["schema_version"] == 6
+        assert door.status("status")["schema_version"] == 7
         assert role.inputs == []
 
 

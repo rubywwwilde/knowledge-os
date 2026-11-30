@@ -228,7 +228,8 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   const makeClient = deps.makeClient ?? ((connection, isQuiet) => makePipelineClient({
     origin: connection.origin, token: connection.token, trace: isQuiet ? quiet : pipelineTrace, quiet: isQuiet
   }))
-  const documentLimit = modelsConfigured ? limits.model : limits.plain
+  // Fixed by the models file's check of each start (SPEC-064), before the worker that can use it is ready.
+  let documentLimit = modelsConfigured ? limits.model : limits.plain
 
   let client: PipelineClientLike | undefined
   let lookupClient: PipelineClientLike | undefined
@@ -589,16 +590,19 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       trace("HANDOFF_OVERFLOW", identity, { intake: waiting(), limit: intakeLimit, origin }, 10)
       return undefined
     }
-    const limitMs = mediaCandidate || request.kind !== "watch" ? limits.media : documentLimit
+    // A watched document's limit is read when its work starts (`limitOf`), not copied now: the models file's check of
+    // a start may come after this version is handed over, and the limit it gives must apply (SPEC-064).
+    const documentJob = !mediaCandidate && request.kind === "watch"
+    const limitMs = documentJob ? limits.plain : limits.media
     const job: Job = {
-      key, digest, path, entries: [entry], controller: new AbortController(), limitMs, documentLimit: false,
+      key, digest, path, entries: [entry], controller: new AbortController(), limitMs, documentLimit: documentJob,
       state: "intake", attempt: 0, generation, baseline, deferred: []
     }
     jobs.set(key, job)
     handled.add(digest)
     requeue(job)
     trace(request.kind === "watch" ? "HANDOFF_ENQUEUED" : "OFFER", identity,
-      { intake: waiting(), limit_ms: limitMs, origin, observe_only: request.kind === "watch" && request.lookup !== undefined })
+      { intake: waiting(), limit_ms: documentJob ? undefined : limitMs, origin, observe_only: request.kind === "watch" && request.lookup !== undefined })
     pump()
     return request.kind === "watch" ? undefined : outcome
   }
@@ -861,6 +865,10 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     /** The quiet client of the current worker, with its generation; none while there is no ready worker. */
     reader: (): { readonly client: PipelineClientLike; readonly generation: number } | undefined =>
       lookupClient === undefined || closed !== undefined ? undefined : { client: lookupClient, generation },
+    /** Whether a page or text job is configured, as the check of the start now under way says. */
+    setModelsConfigured(configured: boolean) {
+      documentLimit = configured ? limits.model : limits.plain
+    },
     ready(connection: { readonly origin: string; readonly token: string; readonly startedAt?: string | undefined }) {
       if (closed !== undefined) return
       workerStartedAt = connection.startedAt

@@ -26,10 +26,29 @@ def identity(s):
     return [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
 
 
+# The weights and the accelerator flag of the effective configuration (SPEC-064), set at the service's start.
+# None: nothing was configured through a models file or the loader, and the environment is read as before.
+SETTINGS = None
+
+
+def configure(settings):
+    """`settings` is `(weights path or None, gpu flag)` from the effective configuration, or None."""
+    global SETTINGS
+    SETTINGS = settings
+
+
+def weights_path():
+    return os.environ.get("MEMORY_OS_WHISPER_MODEL") if SETTINGS is None else SETTINGS[0]
+
+
+def use_gpu():
+    return os.environ.get("MEMORY_OS_WHISPER_GPU") == "1" if SETTINGS is None else bool(SETTINGS[1])
+
+
 def check_model(clock):
     global VERIFIED
 
-    path = os.environ.get("MEMORY_OS_WHISPER_MODEL")
+    path = weights_path()
     if not path:
         raise MediaFailure("media_not_configured", "recognizer", "model_unset")
     try:

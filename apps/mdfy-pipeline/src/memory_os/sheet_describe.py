@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass
 
 from . import sheet_reader
+from .model_roles import text_limit_of
 from .notes import split_note
 from .reader import SourceError, _identity, check_source_identity
 from .section_windows import SectionMapError, SectionSource
@@ -84,7 +85,7 @@ def reverify_sheet(item, roles, base, provenance):
         return SheetDescriptionSource(result.operation_id, str(error))
 
     _, body = split_note(result.markdown)
-    allowed = roles.allowed_pages if workbook and roles.allowed_digest is not None else None
+    allowed = text_limit_of(roles, digest) if workbook else None
     try:
         source = SectionSource(body, _description_spans(body, result.spans, allowed), paginated=False)
     except SectionMapError:

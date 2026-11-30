@@ -13,7 +13,7 @@ from .. import facts as header_facts
 from ..compact_index import checked_record, guide_records
 from ..compact_wire import fact_parts
 from ..compact_wire import literal as _literal
-from ..model_roles import ModelError, ModelRoles
+from ..model_roles import ModelError, ModelRoles, speech_text_of
 from ..reader import SourceError
 from ..section_models import INPUT_LIMIT, SectionModels, _json_line
 from ..section_windows import SectionMapError, SectionSource, Window
@@ -50,7 +50,7 @@ class _Dispatch:
 
     @property
     def text(self):
-        return self.roles.text
+        return speech_text_of(self.roles)
 
     def authorized_text_role(self, digest):
         if digest != self.digest:
@@ -268,12 +268,13 @@ def describe(item, roles, check_source, trace, deadline):
         phase = "final_identity"
         check_source()
         roles.authorized_speech_role(digest)
-        return "done", "described", enriched, roles.text
+        return "done", "described", enriched, speech_text_of(roles)
     except ModelError as error:
         error_class = type(error).__name__
         reason = str(error)
         if phase == "authorization" and reason in _SKIPS:
             trace(9, "SPEECH_DESCRIPTION_SKIPPED", reason=reason)
+            trace(9, "MODEL_JOB_NOT_RUN", job="summarize_speech", reason=reason, units=1)
             return "skipped", reason, None, None
     except (SpeechWireError, SectionMapError, SourceError) as error:
         error_class = type(error).__name__

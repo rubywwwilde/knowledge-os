@@ -15,6 +15,7 @@ import yaml
 
 from .. import visual_input
 from ..language import language_hint
+from ..not_run import note_not_run
 from ..notes import MAX_MARKDOWN_BYTES
 from ..reader import (MAX_SOURCE_BYTES, SourceError, _confirm_source, _identity, _regular_file,
                       check_source_identity)
@@ -195,6 +196,7 @@ def _read_pictures(layer: NativeLayer, digest: str, event, visual, roles) -> tup
 
         def refuse(reason: str) -> None:
             unread[number] = reason
+            note_not_run(reason)
             event(9, "PICTURE_UNREAD", picture=number, reason=reason)
 
         refusal = session.admit("picture", number, "mixed")

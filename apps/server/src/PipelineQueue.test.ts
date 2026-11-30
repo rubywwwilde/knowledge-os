@@ -176,6 +176,46 @@ describe("PipelineQueue hand-off", () => {
     expect(blocks("LIMIT_STARTED").every((record) => record.limit_ms === limits.model)).toBe(true)
   })
 
+  it("takes the document limit from the models file's check, whenever it is made before the worker is ready (SPEC-064)", async () => {
+    for (const configured of [true, false]) {
+      lines = []
+      const time = new Time()
+      const fake = fakeClient(time, {
+        observation: async (ctx) => {
+          ctx.markWorkStarted?.()
+          return ok(ctx.digest)
+        }
+      })
+      // Built with the opposite answer, as the layer builds it before the first start.
+      const queue = makePipelineQueue(() => "/fictional/blob", !configured, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+      queue.setModelsConfigured(configured)
+      queue.ready(connect)
+      queue.enqueue(registration(1))
+      await time.advance(5_000)
+      expect(blocks("LIMIT_STARTED").map((record) => record.limit_ms)).toEqual([configured ? limits.model : limits.plain])
+    }
+  })
+
+  it("gives a watched version handed over before the check the limit the check gives, when its work starts (SPEC-064)", async () => {
+    for (const configured of [true, false]) {
+      lines = []
+      const time = new Time()
+      const fake = fakeClient(time, {
+        observation: async (ctx) => {
+          ctx.markWorkStarted?.()
+          return ok(ctx.digest)
+        }
+      })
+      const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+      // Handed over while the pipeline is syncing or down: no check has been read yet.
+      queue.enqueue(registration(1))
+      queue.setModelsConfigured(configured)
+      queue.ready(connect)
+      await time.advance(5_000)
+      expect(blocks("LIMIT_STARTED").map((record) => record.limit_ms)).toEqual([configured ? limits.model : limits.plain])
+    }
+  })
+
   it("ends a version whose work started longer ago than its lane's limit with the reason deadline", async () => {
     const time = new Time()
     const fake = fakeClient(time, {
