@@ -736,6 +736,24 @@ describe("the child's lines", () => {
     assert.strictEqual(kept[5]!.fields.cost, "0.0036379999999999997")
   })
 
+  it("keeps a query's answer with the rerank call's count and digests, and drops a malformed digest", () => {
+    const answered = (fields: string) =>
+      `[search][QUERY_ANSWERED] ${op} query_chars=21 query_terms=3 allowed_contents=3 words=4 exact=0 vector=0 notes=2 units=2 ` +
+      `elapsed_ms=15 vectors=used vector_ms=4 embed_ms=7 embed_requests=1 reranker=used reranked=1 rerank_ms=8 rerank_requests=1 ${fields} cost=-`
+    const digest = "0123456789abcdef".repeat(4)
+    const { kept, dropped } = relay(
+      answered(`rerank_documents=20 rerank_digest=${digest} rerank_score_digest=${digest}`),
+      answered("rerank_documents=0 rerank_digest=- rerank_score_digest=-"),
+      answered(`rerank_documents=2 rerank_digest=sha256:${digest} rerank_score_digest=-`),
+      answered(`rerank_documents=2 rerank_digest=${digest.toUpperCase()} rerank_score_digest=-`),
+      answered(`rerank_documents=-1 rerank_digest=${digest} rerank_score_digest=-`)
+    )
+    assert.strictEqual(kept.length, 2)
+    assert.strictEqual(dropped.length, 3)
+    assert.deepInclude(kept[0]!.fields, { rerank_documents: 20, rerank_digest: digest, rerank_score_digest: digest })
+    assert.deepInclude(kept[1]!.fields, { rerank_documents: 0, rerank_digest: "-", rerank_score_digest: "-" })
+  })
+
   it("keeps a query's answer with a long summed cost, and a vectors fill with its cost", () => {
     const { kept, dropped } = relay(
       `[search][QUERY_ANSWERED] ${op} query_chars=21 query_terms=3 allowed_contents=0 words=4 exact=0 vector=20 notes=5 units=9 ` +

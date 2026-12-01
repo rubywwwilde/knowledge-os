@@ -4,6 +4,7 @@ title: Search embeds and reranks through two configured jobs, Qwen3 on OpenRoute
 status: accepted
 date: 2026-11-30
 decided_by: architect
+amended_by: DEC-068
 ---
 
 ## Context
@@ -233,3 +234,6 @@ This refines option D of "When a cloud job cannot answer". Pinning one upstream 
 - The module tests named in SPEC-063's scope.
 - Nothing changes in `apps/server`.
 
+## Amended by DEC-068 (2026-12-01)
+
+The Orchestrator's pointer: [DEC-068](DEC-068-search-reranks-a-pool-fixed-before-the-limit-and-cuts-the-notes-after.md) moves where the reranker cuts. The 20 candidates are taken from the capped fused order of every reached note before the notes are cut to `limit`, and the notes are chosen after reranking, so a smaller `limit` gives the first notes of a larger one ([SPEC-068](../specs/SPEC-068-a-smaller-limit-gives-the-top-of-the-larger-answer.md)).

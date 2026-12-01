@@ -1,6 +1,6 @@
 # kos-search
 
-The search module of Knowledge OS: the child process the server starts and feeds. It cuts each note into units, indexes them by words, literal terms and meaning (an embed job), reranks the first 20 passages of an answer (a rerank job), and answers `POST /v1/search` on loopback. Contract: [docs/child-interface.md](docs/child-interface.md); behaviour, ranking and logs: SPEC-063 in `../mdfy-pipeline/docs/specs/`.
+The search module of Knowledge OS: the child process the server starts and feeds. It cuts each note into units, indexes them by words, literal terms and meaning (an embed job), reranks the first 20 passages of the whole ranking, chosen before the notes are cut to `limit` (a rerank job), and answers `POST /v1/search` on loopback. Contract: [docs/child-interface.md](docs/child-interface.md); behaviour, ranking and logs: SPEC-063 in `../mdfy-pipeline/docs/specs/`.
 
 ## Commands
 
@@ -25,7 +25,7 @@ Run from `apps/search` with Python 3.14 and uv.
 
 The three offline readers of `apps/mdfy-pipeline/scenarios/` are loaded by path (`readers.py`), and `model_config.py` the same way (`models.py`); nothing of them is copied. A change to `model_config.py`'s search functions or answer shapes is checked with `uv run --locked pytest` here: `tests/test_model_config_contract.py` loads the real module. A cloud job sends text to its provider: only invented data (DEC-065). The four variables `SEARCH_EMBED_JOB`, `SEARCH_RERANK_JOB`, `SEARCH_KEY_FILE` and `SEARCH_KEY_NAME` of the first wiring are retired (DEC-067): the child never reads them and the server never passes them; the server names each one still set in its own environment at each spawn (`SEARCH_VARIABLE_RETIRED`). A cloud job is never replaced by a local model.
 
-Each cloud job has one state (`loading`, `ready`, `unavailable`, `failed`) shared by its probe, the filler and queries (`jobs.py`); a failed call starts a 30 s cool-down that keeps queries off the job; the supervisor probes again without a query (1, 2, 4 ... 60 s; every 60 s while `failed`). The embed job's vectors carry the instruction prefix on queries only (Qwen3 models), 16 documents a request, 4 in flight. `rank.py` fuses, orders the answer across notes (`rank`) and reranks the first 20 units (`relevance`, `engines.reranker`).
+Each cloud job has one state (`loading`, `ready`, `unavailable`, `failed`) shared by its probe, the filler and queries (`jobs.py`); a failed call starts a 30 s cool-down that keeps queries off the job; the supervisor probes again without a query (1, 2, 4 ... 60 s; every 60 s while `failed`). The embed job's vectors carry the instruction prefix on queries only (Qwen3 models), 16 documents a request, 4 in flight. `rank.py` fuses, builds the capped fused order, reranks its first 20 units whatever the `limit` (`relevance`, `engines.reranker`; `not_needed` when fewer than 2 candidates), then cuts the notes to `limit` and numbers `rank` (SPEC-068). `QUERY_ANSWERED` also says `rerank_documents`, `rerank_digest` and `rerank_score_digest`.
 
 ## Log
 

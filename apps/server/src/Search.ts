@@ -145,7 +145,7 @@ const searchCounters = new Set([
   "port", "index_notes", "index_units", "index_version", "cut_version", "dims", "load_ms", "count", "pending", "elapsed_ms",
   "units", "cards", "epoch", "from_epoch", "query_chars", "query_terms", "allowed_contents", "words", "exact", "vector",
   "notes", "vector_ms", "contents", "files", "tokens", "documents", "attempt", "retry_after_ms", "embed_ms", "rerank_ms",
-  "embed_requests", "rerank_requests", "requests", "retries", "reranked", "pending_notes", "sent", "removed", "failed",
+  "embed_requests", "rerank_requests", "rerank_documents", "requests", "retries", "reranked", "pending_notes", "sent", "removed", "failed",
   // FILL_STOPPED: how many times one batch was refused before the filler stopped.
   "attempts"
 ])
@@ -179,6 +179,8 @@ export const searchFields: FieldClassifier = (key, value) => {
   // The tokens of a call that got no usage in its answer (a failure, a timeout, a hedge's loser) are `-`.
   if (key === "tokens" && value === "-") return value
   if (key === "per_second" && /^\d{1,12}(?:\.\d{1,6})?$/.test(value)) return Number(value)
+  // What the query's rerank call held (SPEC-068): the SHA-256 of the candidates' identifiers and of their scores, or `-`.
+  if ((key === "rerank_digest" || key === "rerank_score_digest") && /^(?:[a-f0-9]{64}|-)$/.test(value)) return value
   if (key === "model_id" && /^(?:[a-f0-9]{16}|-)$/.test(value)) return value
   // Codes and class names up to 64 characters: the child clamps a reader's refusal code to 40, and a class name is shorter.
   if (searchCodes.has(key) && /^(?:[A-Za-z][A-Za-z0-9_-]{0,63}|-)$/.test(value)) return value

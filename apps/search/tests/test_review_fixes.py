@@ -23,7 +23,9 @@ from test_providers import OP, KEY_NAME, lantern_note, put, rig, stub, until  # 
 COUNTERS = {"port", "index_notes", "index_units", "dims", "load_ms", "count", "pending", "elapsed_ms", "units", "cards", "notes",
             "vector_ms", "tokens", "documents", "attempt", "retry_after_ms", "embed_ms", "rerank_ms", "embed_requests",
             "rerank_requests", "requests", "retries", "reranked", "query_chars", "query_terms", "allowed_contents", "words",
-            "exact", "vector", "attempts"}
+            "exact", "vector", "attempts", "rerank_documents"}
+DIGESTS = {"rerank_digest", "rerank_score_digest"}
+DIGEST = re.compile(r"(?:[a-f0-9]{64}|-)")
 COUNTER = re.compile(r"(?:\d{1,15}|-)")
 COST = re.compile(r"(?:-|\d+(?:\.\d+)?(?:e[-+]?\d+)?)")
 
@@ -53,10 +55,12 @@ def test_every_number_the_child_logs_has_a_form_the_server_accepts(rig, stub, ca
     for line, key, value in fields(err):
         if key in COUNTERS:
             assert COUNTER.fullmatch(value), line
+        if key in DIGESTS:
+            assert DIGEST.fullmatch(value), line
         if key == "cost":
             assert COST.fullmatch(value) and len(value) <= 24, line
         seen.add(key)
-    assert {"cost", "tokens"} <= seen and "tokens=-" in err and "status=abandoned" in err
+    assert {"cost", "tokens", "rerank_documents", "rerank_digest", "rerank_score_digest"} <= seen and "tokens=-" in err and "status=abandoned" in err
 
 
 def test_a_sum_of_costs_is_bounded():

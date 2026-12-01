@@ -6,6 +6,7 @@ an engine's cut of 50.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import time
 
@@ -183,39 +184,61 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
     def order(key):
         return (-round(scores[key], 9), place.get(key, 10 ** 6), key[1])
 
-    notes_ranked = sorted(by_note, key=lambda cid: (min(order(k) for k in by_note[cid]), cid))   # step 5
-    chosen_notes = notes_ranked[:request["limit"]]
-    picked = {cid: sorted(by_note[cid], key=order)[:request["units_per_note"]] for cid in chosen_notes}
-    rows = index.unit_rows([key for keys in picked.values() for key in keys])
-    note_rows = index.note_rows(chosen_notes)
-    # step 6: the fused order, every unit across the notes by fused score, ties in the order of step 5
-    flat = [key for cid in chosen_notes if cid in note_rows for key in picked[cid] if key in rows]
-    fused_order = sorted(flat, key=lambda key: -round(scores[key], 9))
+    notes_ranked = sorted(by_note, key=lambda cid: (min(order(k) for k in by_note[cid]), cid))
+    # step 5, the capped fused order: every reached note, each with its units up to the per-note cap, all of them across the
+    # notes by fused score (ties in the order of the notes, then of the units). Nothing here depends on `limit`; a unit or a
+    # note the index holds no row for is left out before anything is counted.
+    capped = {cid: sorted(by_note[cid], key=order)[:request["units_per_note"]] for cid in notes_ranked}
+    rows = index.unit_rows([key for keys in capped.values() for key in keys])
+    note_rows = index.note_rows(notes_ranked)
+    fused_order = sorted((key for cid in notes_ranked if cid in note_rows for key in capped[cid] if key in rows),
+                         key=lambda key: -round(scores[key], 9))
 
+    # steps 6 and 7: the candidates are the first RERANK_DEPTH units, whatever the limit; fewer than 2 need no reranker
+    candidates = fused_order[:RERANK_DEPTH]
     reranker_status, relevance = "not_needed", {}
-    rerank_ms = rerank_requests = 0
-    if len(fused_order) >= 2:
+    rerank_ms = rerank_requests = rerank_documents = 0
+    rerank_digest = rerank_score_digest = "-"
+    if len(candidates) >= 2:
         reranker_status = (reranker or Reranker()).precheck() or "used"
         if reranker_status == "used":
-            top = fused_order[:RERANK_DEPTH]
             try:
                 result = reranker.rerank(request["query"], ["\n".join(part for part in (rows[key]["context"], rows[key]["lead_in"],
-                                                                          rows[key]["text"]) if part) for key in top], operation_id)
+                                                                          rows[key]["text"]) if part) for key in candidates],
+                                         operation_id)
                 rerank_ms, rerank_requests, costs = result.ms, result.requests, costs + result.costs
+                if result.requests:       # a request was sent: the call's keys say so, whatever its outcome
+                    rerank_documents = len(candidates)
+                    rerank_digest = hashlib.sha256("".join(f"{cid}:{uid}\n" for cid, uid in candidates).encode()).hexdigest()
                 if result.status:
                     reranker_status = result.status
+                elif result.scores is None or len(result.scores) != len(candidates):
+                    reranker_status = "failed"      # one score per candidate or a bad answer, as the job's own validator holds
                 else:
-                    relevance = dict(zip(top, result.scores))
+                    relevance = dict(zip(candidates, result.scores))
+                    rerank_score_digest = hashlib.sha256("".join(f"{relevance[key]:.6f}\n" for key in candidates).encode()).hexdigest()
             except Exception as error:
                 log.event(10, "search", "QUERY_FAILED", operation_id=operation_id, reason="rerank_failed",
                           error_class=type(error).__name__)
-                reranker_status, relevance = "failed", {}
+                reranker_status, relevance, rerank_score_digest = "failed", {}, "-"
+    # step 8: the candidates by relevance (stable: ties keep the capped fused order), then the other units in that order
     if relevance:
-        top = fused_order[:RERANK_DEPTH]
-        answer_order = sorted(top, key=lambda key: -relevance[key]) + fused_order[RERANK_DEPTH:]   # stable: ties keep the fused order
+        answer_order = sorted(candidates, key=lambda key: -relevance[key]) + fused_order[len(candidates):]
     else:
         answer_order = fused_order
-    rank_of = {key: number for number, key in enumerate(answer_order, 1)}
+    # step 9: the first `limit` notes in the order of their first unit in the answer order, each with all its capped units
+    chosen_notes: list[str] = []
+    seen: set[str] = set()
+    for cid, _ in answer_order:
+        if cid not in seen:
+            if len(chosen_notes) == request["limit"]:
+                break
+            seen.add(cid)
+            chosen_notes.append(cid)
+    picked = {cid: [key for key in capped[cid] if key in rows] for cid in chosen_notes}
+    kept = [key for key in answer_order if key[0] in picked]
+    rank_of = {key: number for number, key in enumerate(kept, 1)}    # step 10
+    relevance = {key: value for key, value in relevance.items() if key in rank_of}
 
     out_notes = []
     for cid in chosen_notes:
@@ -240,7 +263,8 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
               vector=len(rankings.get("vector", [])), notes=len(out_notes), units=unit_count,
               elapsed_ms=int((time.monotonic() - started) * 1000), vectors=vector_status, vector_ms=vector_ms,
               embed_ms=embed_ms, embed_requests=embed_requests, reranker=reranker_status, reranked=len(relevance),
-              rerank_ms=rerank_ms, rerank_requests=rerank_requests, cost=format_cost(costs))
+              rerank_ms=rerank_ms, rerank_requests=rerank_requests, rerank_documents=rerank_documents,
+              rerank_digest=rerank_digest, rerank_score_digest=rerank_score_digest, cost=format_cost(costs))
     return {"engines": {"words": status["words"], "exact": status["exact"], "vectors": vector_status, "reranker": reranker_status},
             "index": {"notes": db_counts["notes"], "units": db_counts["units"], "pendingVectors": db_counts["pending_vectors"]},
             "notes": out_notes}

@@ -1,0 +1,4690 @@
+{
+  "no_job": {
+    "limit=1,per=1": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "not_needed",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=1,per=3": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "not_configured",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "score": 0.970538,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=2,per=1": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "not_configured",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=2,per=3": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "not_configured",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "score": 0.970538,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 4,
+              "score": 0.966769,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=20,per=1": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "not_configured",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:3dc67f5c8c701a7a9a13882620dfed661288e459a0953930e33b9d7cc9af8280",
+          "score": 0.995083,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "score": 0.995083,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:059c42c0af3e0684fe9dae6dd7c4d5cb3152e90895a6b481a64b29b7b6e8dd1c",
+          "score": 0.992468,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 4,
+              "score": 0.992468,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:5e0ee49fc4ac2600e81d53348aded1abf6595f8806dcd67dfd0bfc83233b4d96",
+          "score": 0.989741,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 5,
+              "score": 0.989741,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:db24f3c0a078dce166981b5a515c9d5c0c507d3b3ae133df3f1955879af4e5cb",
+          "score": 0.986893,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 6,
+              "score": 0.986893,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:e53eec38a1af3640798e5cc542bc5b3f414be6f70027928f75604e9b09b6adc3",
+          "score": 0.983917,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 7,
+              "score": 0.983917,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f4d7367f8d60a7d72132e9de27c11f93b7b5535a08355f4cdd2924da2de88b6a",
+          "score": 0.980804,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 8,
+              "score": 0.980804,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:eeeeea10ee474ea9483d1a384b5bb499ebb8b193e6ca425e19b8cb19dee769ee",
+          "score": 0.977544,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 9,
+              "score": 0.977544,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:30bf6301a1a6299b3c6cc57ef9e206c4e1040320b8b962887a44b5a6f212ce77",
+          "score": 0.974126,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 10,
+              "score": 0.974126,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f6bf4e90938b25ac2da89d830745de376ab54cd5152bb0861e71958f028cebbb",
+          "score": 0.824748,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 11,
+              "score": 0.824748,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:16be802fdfbf739aedb3881f59388ab5f6009216aac801f2866e7ceb70bfaeba",
+          "score": 0.809547,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 12,
+              "score": 0.809547,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:7f0f594b7df0c070676eb76df54b42fa6c5d015655cec681ad8c8eec6b8c37d0",
+          "score": 0.79269,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 13,
+              "score": 0.79269,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:45e743ab7e5279d2e460812119d17565f9bf28540843843b69dac4d2ced93de5",
+          "score": 0.773888,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 14,
+              "score": 0.773888,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:de07ea1f44807919bebe5a0bb2b7f15c714a60ec962bdb812e3566828f456450",
+          "score": 0.752788,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 15,
+              "score": 0.752788,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:0538b4b13a6a7c86e7c28fa9cd043576a2e56cc187e098ae205c76c0ca3caaae",
+          "score": 0.728937,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 16,
+              "score": 0.728937,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b57a89d6fb93f3c28b2da6d61702a7f517ab89402c8cd238927ab3d236a574db",
+          "score": 0.701763,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 17,
+              "score": 0.701763,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:bab36d41e1648cbdfd7757b33ee728f35bed007c7acda66462316a7f36d4035e",
+          "score": 0.670517,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 18,
+              "score": 0.670517,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:22ae6bc6b0aedb03eefcd71203e511cc7d43d3b2bab01753be82c73ad235b13c",
+          "score": 0.634211,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 19,
+              "score": 0.634211,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b69e5c5689045f36abc5b3765385bbf590ad6a58a48c53cd2d6707855bbe2225",
+          "score": 0.591507,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 20,
+              "score": 0.591507,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=20,per=3": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "not_configured",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 11,
+              "score": 0.970538,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 12,
+              "score": 0.966769,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:3dc67f5c8c701a7a9a13882620dfed661288e459a0953930e33b9d7cc9af8280",
+          "score": 0.995083,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "score": 0.995083,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 13,
+              "score": 0.962802,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:059c42c0af3e0684fe9dae6dd7c4d5cb3152e90895a6b481a64b29b7b6e8dd1c",
+          "score": 0.992468,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 4,
+              "score": 0.992468,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 14,
+              "score": 0.958624,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:5e0ee49fc4ac2600e81d53348aded1abf6595f8806dcd67dfd0bfc83233b4d96",
+          "score": 0.989741,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 5,
+              "score": 0.989741,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 15,
+              "score": 0.954215,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:db24f3c0a078dce166981b5a515c9d5c0c507d3b3ae133df3f1955879af4e5cb",
+          "score": 0.986893,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 6,
+              "score": 0.986893,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 16,
+              "score": 0.949557,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:e53eec38a1af3640798e5cc542bc5b3f414be6f70027928f75604e9b09b6adc3",
+          "score": 0.983917,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 7,
+              "score": 0.983917,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 17,
+              "score": 0.939846,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f4d7367f8d60a7d72132e9de27c11f93b7b5535a08355f4cdd2924da2de88b6a",
+          "score": 0.980804,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 8,
+              "score": 0.980804,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 18,
+              "score": 0.939403,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:eeeeea10ee474ea9483d1a384b5bb499ebb8b193e6ca425e19b8cb19dee769ee",
+          "score": 0.977544,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 9,
+              "score": 0.977544,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 19,
+              "score": 0.933855,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:30bf6301a1a6299b3c6cc57ef9e206c4e1040320b8b962887a44b5a6f212ce77",
+          "score": 0.974126,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 10,
+              "score": 0.974126,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 20,
+              "score": 0.927953,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f6bf4e90938b25ac2da89d830745de376ab54cd5152bb0861e71958f028cebbb",
+          "score": 0.824748,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 21,
+              "score": 0.824748,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:16be802fdfbf739aedb3881f59388ab5f6009216aac801f2866e7ceb70bfaeba",
+          "score": 0.809547,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 22,
+              "score": 0.809547,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:7f0f594b7df0c070676eb76df54b42fa6c5d015655cec681ad8c8eec6b8c37d0",
+          "score": 0.79269,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 23,
+              "score": 0.79269,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:45e743ab7e5279d2e460812119d17565f9bf28540843843b69dac4d2ced93de5",
+          "score": 0.773888,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 24,
+              "score": 0.773888,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:de07ea1f44807919bebe5a0bb2b7f15c714a60ec962bdb812e3566828f456450",
+          "score": 0.752788,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 25,
+              "score": 0.752788,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:0538b4b13a6a7c86e7c28fa9cd043576a2e56cc187e098ae205c76c0ca3caaae",
+          "score": 0.728937,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 26,
+              "score": 0.728937,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b57a89d6fb93f3c28b2da6d61702a7f517ab89402c8cd238927ab3d236a574db",
+          "score": 0.701763,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 27,
+              "score": 0.701763,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:bab36d41e1648cbdfd7757b33ee728f35bed007c7acda66462316a7f36d4035e",
+          "score": 0.670517,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 28,
+              "score": 0.670517,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:22ae6bc6b0aedb03eefcd71203e511cc7d43d3b2bab01753be82c73ad235b13c",
+          "score": 0.634211,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 29,
+              "score": 0.634211,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b69e5c5689045f36abc5b3765385bbf590ad6a58a48c53cd2d6707855bbe2225",
+          "score": 0.591507,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 30,
+              "score": 0.591507,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=3,per=1": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "not_configured",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:3dc67f5c8c701a7a9a13882620dfed661288e459a0953930e33b9d7cc9af8280",
+          "score": 0.995083,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "score": 0.995083,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=3,per=3": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "not_configured",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 4,
+              "score": 0.970538,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 5,
+              "score": 0.966769,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:3dc67f5c8c701a7a9a13882620dfed661288e459a0953930e33b9d7cc9af8280",
+          "score": 0.995083,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "score": 0.995083,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 6,
+              "score": 0.962802,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=5,per=1": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "not_configured",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:3dc67f5c8c701a7a9a13882620dfed661288e459a0953930e33b9d7cc9af8280",
+          "score": 0.995083,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "score": 0.995083,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:059c42c0af3e0684fe9dae6dd7c4d5cb3152e90895a6b481a64b29b7b6e8dd1c",
+          "score": 0.992468,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 4,
+              "score": 0.992468,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:5e0ee49fc4ac2600e81d53348aded1abf6595f8806dcd67dfd0bfc83233b4d96",
+          "score": 0.989741,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 5,
+              "score": 0.989741,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=5,per=3": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "not_configured",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 6,
+              "score": 0.970538,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 7,
+              "score": 0.966769,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:3dc67f5c8c701a7a9a13882620dfed661288e459a0953930e33b9d7cc9af8280",
+          "score": 0.995083,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "score": 0.995083,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 8,
+              "score": 0.962802,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:059c42c0af3e0684fe9dae6dd7c4d5cb3152e90895a6b481a64b29b7b6e8dd1c",
+          "score": 0.992468,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 4,
+              "score": 0.992468,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 9,
+              "score": 0.958624,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:5e0ee49fc4ac2600e81d53348aded1abf6595f8806dcd67dfd0bfc83233b4d96",
+          "score": 0.989741,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 5,
+              "score": 0.989741,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 10,
+              "score": 0.954215,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=50,per=1": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "not_configured",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:3dc67f5c8c701a7a9a13882620dfed661288e459a0953930e33b9d7cc9af8280",
+          "score": 0.995083,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "score": 0.995083,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:059c42c0af3e0684fe9dae6dd7c4d5cb3152e90895a6b481a64b29b7b6e8dd1c",
+          "score": 0.992468,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 4,
+              "score": 0.992468,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:5e0ee49fc4ac2600e81d53348aded1abf6595f8806dcd67dfd0bfc83233b4d96",
+          "score": 0.989741,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 5,
+              "score": 0.989741,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:db24f3c0a078dce166981b5a515c9d5c0c507d3b3ae133df3f1955879af4e5cb",
+          "score": 0.986893,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 6,
+              "score": 0.986893,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:e53eec38a1af3640798e5cc542bc5b3f414be6f70027928f75604e9b09b6adc3",
+          "score": 0.983917,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 7,
+              "score": 0.983917,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f4d7367f8d60a7d72132e9de27c11f93b7b5535a08355f4cdd2924da2de88b6a",
+          "score": 0.980804,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 8,
+              "score": 0.980804,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:eeeeea10ee474ea9483d1a384b5bb499ebb8b193e6ca425e19b8cb19dee769ee",
+          "score": 0.977544,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 9,
+              "score": 0.977544,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:30bf6301a1a6299b3c6cc57ef9e206c4e1040320b8b962887a44b5a6f212ce77",
+          "score": 0.974126,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 10,
+              "score": 0.974126,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f6bf4e90938b25ac2da89d830745de376ab54cd5152bb0861e71958f028cebbb",
+          "score": 0.824748,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 11,
+              "score": 0.824748,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:16be802fdfbf739aedb3881f59388ab5f6009216aac801f2866e7ceb70bfaeba",
+          "score": 0.809547,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 12,
+              "score": 0.809547,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:7f0f594b7df0c070676eb76df54b42fa6c5d015655cec681ad8c8eec6b8c37d0",
+          "score": 0.79269,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 13,
+              "score": 0.79269,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:45e743ab7e5279d2e460812119d17565f9bf28540843843b69dac4d2ced93de5",
+          "score": 0.773888,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 14,
+              "score": 0.773888,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:de07ea1f44807919bebe5a0bb2b7f15c714a60ec962bdb812e3566828f456450",
+          "score": 0.752788,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 15,
+              "score": 0.752788,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:0538b4b13a6a7c86e7c28fa9cd043576a2e56cc187e098ae205c76c0ca3caaae",
+          "score": 0.728937,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 16,
+              "score": 0.728937,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b57a89d6fb93f3c28b2da6d61702a7f517ab89402c8cd238927ab3d236a574db",
+          "score": 0.701763,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 17,
+              "score": 0.701763,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:bab36d41e1648cbdfd7757b33ee728f35bed007c7acda66462316a7f36d4035e",
+          "score": 0.670517,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 18,
+              "score": 0.670517,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:22ae6bc6b0aedb03eefcd71203e511cc7d43d3b2bab01753be82c73ad235b13c",
+          "score": 0.634211,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 19,
+              "score": 0.634211,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b69e5c5689045f36abc5b3765385bbf590ad6a58a48c53cd2d6707855bbe2225",
+          "score": 0.591507,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 20,
+              "score": 0.591507,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:8338095767d9739b9b3f23d40705fdd48879cd6b2868af4ca86a02d70e590eba",
+          "score": 0.54055,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 21,
+              "score": 0.54055,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:de19180125ff114c0e96af82c36b5e0a250076c5b588947c790355acf6efdacd",
+          "score": 0.478694,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 22,
+              "score": 0.478694,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:4563a91cf60dbc039c6254d5887256fd7e4d115721d84679f548d23f26c7a268",
+          "score": 0.40202,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 23,
+              "score": 0.40202,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:53c587d6581517dfd3fb5119aa93cad6eb639abed8c8b4889c7390fc25f30784",
+          "score": 0.30448,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 24,
+              "score": 0.30448,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:cd1b23d2c7e1e91d1d57420bdc85a7ff44e62a20b87fcf41807cc070d4900b18",
+          "score": 0.176217,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 25,
+              "score": 0.176217,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:dcca155b9916be0f38e9b21f68f6f8522f58b0c956c11c1feab9f8329b68a378",
+          "score": 0.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 26,
+              "score": 0.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=50,per=3": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "not_configured",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 11,
+              "score": 0.970538,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 12,
+              "score": 0.966769,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:3dc67f5c8c701a7a9a13882620dfed661288e459a0953930e33b9d7cc9af8280",
+          "score": 0.995083,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "score": 0.995083,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 13,
+              "score": 0.962802,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:059c42c0af3e0684fe9dae6dd7c4d5cb3152e90895a6b481a64b29b7b6e8dd1c",
+          "score": 0.992468,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 4,
+              "score": 0.992468,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 14,
+              "score": 0.958624,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:5e0ee49fc4ac2600e81d53348aded1abf6595f8806dcd67dfd0bfc83233b4d96",
+          "score": 0.989741,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 5,
+              "score": 0.989741,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 15,
+              "score": 0.954215,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:db24f3c0a078dce166981b5a515c9d5c0c507d3b3ae133df3f1955879af4e5cb",
+          "score": 0.986893,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 6,
+              "score": 0.986893,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 16,
+              "score": 0.949557,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:e53eec38a1af3640798e5cc542bc5b3f414be6f70027928f75604e9b09b6adc3",
+          "score": 0.983917,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 7,
+              "score": 0.983917,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 17,
+              "score": 0.939846,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f4d7367f8d60a7d72132e9de27c11f93b7b5535a08355f4cdd2924da2de88b6a",
+          "score": 0.980804,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 8,
+              "score": 0.980804,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 18,
+              "score": 0.939403,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:eeeeea10ee474ea9483d1a384b5bb499ebb8b193e6ca425e19b8cb19dee769ee",
+          "score": 0.977544,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 9,
+              "score": 0.977544,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 19,
+              "score": 0.933855,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:30bf6301a1a6299b3c6cc57ef9e206c4e1040320b8b962887a44b5a6f212ce77",
+          "score": 0.974126,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 10,
+              "score": 0.974126,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 20,
+              "score": 0.927953,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f6bf4e90938b25ac2da89d830745de376ab54cd5152bb0861e71958f028cebbb",
+          "score": 0.824748,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 21,
+              "score": 0.824748,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:16be802fdfbf739aedb3881f59388ab5f6009216aac801f2866e7ceb70bfaeba",
+          "score": 0.809547,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 22,
+              "score": 0.809547,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:7f0f594b7df0c070676eb76df54b42fa6c5d015655cec681ad8c8eec6b8c37d0",
+          "score": 0.79269,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 23,
+              "score": 0.79269,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:45e743ab7e5279d2e460812119d17565f9bf28540843843b69dac4d2ced93de5",
+          "score": 0.773888,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 24,
+              "score": 0.773888,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:de07ea1f44807919bebe5a0bb2b7f15c714a60ec962bdb812e3566828f456450",
+          "score": 0.752788,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 25,
+              "score": 0.752788,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:0538b4b13a6a7c86e7c28fa9cd043576a2e56cc187e098ae205c76c0ca3caaae",
+          "score": 0.728937,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 26,
+              "score": 0.728937,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b57a89d6fb93f3c28b2da6d61702a7f517ab89402c8cd238927ab3d236a574db",
+          "score": 0.701763,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 27,
+              "score": 0.701763,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:bab36d41e1648cbdfd7757b33ee728f35bed007c7acda66462316a7f36d4035e",
+          "score": 0.670517,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 28,
+              "score": 0.670517,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:22ae6bc6b0aedb03eefcd71203e511cc7d43d3b2bab01753be82c73ad235b13c",
+          "score": 0.634211,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 29,
+              "score": 0.634211,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b69e5c5689045f36abc5b3765385bbf590ad6a58a48c53cd2d6707855bbe2225",
+          "score": 0.591507,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 30,
+              "score": 0.591507,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:8338095767d9739b9b3f23d40705fdd48879cd6b2868af4ca86a02d70e590eba",
+          "score": 0.54055,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 31,
+              "score": 0.54055,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:de19180125ff114c0e96af82c36b5e0a250076c5b588947c790355acf6efdacd",
+          "score": 0.478694,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 32,
+              "score": 0.478694,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:4563a91cf60dbc039c6254d5887256fd7e4d115721d84679f548d23f26c7a268",
+          "score": 0.40202,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 33,
+              "score": 0.40202,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:53c587d6581517dfd3fb5119aa93cad6eb639abed8c8b4889c7390fc25f30784",
+          "score": 0.30448,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 34,
+              "score": 0.30448,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:cd1b23d2c7e1e91d1d57420bdc85a7ff44e62a20b87fcf41807cc070d4900b18",
+          "score": 0.176217,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 35,
+              "score": 0.176217,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:dcca155b9916be0f38e9b21f68f6f8522f58b0c956c11c1feab9f8329b68a378",
+          "score": 0.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 36,
+              "score": 0.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=8,per=1": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "not_configured",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:3dc67f5c8c701a7a9a13882620dfed661288e459a0953930e33b9d7cc9af8280",
+          "score": 0.995083,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "score": 0.995083,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:059c42c0af3e0684fe9dae6dd7c4d5cb3152e90895a6b481a64b29b7b6e8dd1c",
+          "score": 0.992468,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 4,
+              "score": 0.992468,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:5e0ee49fc4ac2600e81d53348aded1abf6595f8806dcd67dfd0bfc83233b4d96",
+          "score": 0.989741,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 5,
+              "score": 0.989741,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:db24f3c0a078dce166981b5a515c9d5c0c507d3b3ae133df3f1955879af4e5cb",
+          "score": 0.986893,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 6,
+              "score": 0.986893,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:e53eec38a1af3640798e5cc542bc5b3f414be6f70027928f75604e9b09b6adc3",
+          "score": 0.983917,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 7,
+              "score": 0.983917,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f4d7367f8d60a7d72132e9de27c11f93b7b5535a08355f4cdd2924da2de88b6a",
+          "score": 0.980804,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 8,
+              "score": 0.980804,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=8,per=3": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "not_configured",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 9,
+              "score": 0.970538,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 10,
+              "score": 0.966769,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:3dc67f5c8c701a7a9a13882620dfed661288e459a0953930e33b9d7cc9af8280",
+          "score": 0.995083,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "score": 0.995083,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 11,
+              "score": 0.962802,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:059c42c0af3e0684fe9dae6dd7c4d5cb3152e90895a6b481a64b29b7b6e8dd1c",
+          "score": 0.992468,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 4,
+              "score": 0.992468,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 12,
+              "score": 0.958624,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:5e0ee49fc4ac2600e81d53348aded1abf6595f8806dcd67dfd0bfc83233b4d96",
+          "score": 0.989741,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 5,
+              "score": 0.989741,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 13,
+              "score": 0.954215,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:db24f3c0a078dce166981b5a515c9d5c0c507d3b3ae133df3f1955879af4e5cb",
+          "score": 0.986893,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 6,
+              "score": 0.986893,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 14,
+              "score": 0.949557,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:e53eec38a1af3640798e5cc542bc5b3f414be6f70027928f75604e9b09b6adc3",
+          "score": 0.983917,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 7,
+              "score": 0.983917,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 15,
+              "score": 0.939846,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f4d7367f8d60a7d72132e9de27c11f93b7b5535a08355f4cdd2924da2de88b6a",
+          "score": 0.980804,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 8,
+              "score": 0.980804,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 16,
+              "score": 0.939403,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "query": "lantern harbour supply",
+  "stub_scores": {
+    "limit=20,per=1": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "used",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:bab36d41e1648cbdfd7757b33ee728f35bed007c7acda66462316a7f36d4035e",
+          "score": 0.670517,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "relevance": 0.643191,
+              "score": 0.670517,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:5e0ee49fc4ac2600e81d53348aded1abf6595f8806dcd67dfd0bfc83233b4d96",
+          "score": 0.989741,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "relevance": 0.6299,
+              "score": 0.989741,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:059c42c0af3e0684fe9dae6dd7c4d5cb3152e90895a6b481a64b29b7b6e8dd1c",
+          "score": 0.992468,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "relevance": 0.612224,
+              "score": 0.992468,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:e53eec38a1af3640798e5cc542bc5b3f414be6f70027928f75604e9b09b6adc3",
+          "score": 0.983917,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 4,
+              "relevance": 0.522385,
+              "score": 0.983917,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:de07ea1f44807919bebe5a0bb2b7f15c714a60ec962bdb812e3566828f456450",
+          "score": 0.752788,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 5,
+              "relevance": 0.509909,
+              "score": 0.752788,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:30bf6301a1a6299b3c6cc57ef9e206c4e1040320b8b962887a44b5a6f212ce77",
+          "score": 0.974126,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 6,
+              "relevance": 0.473268,
+              "score": 0.974126,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:eeeeea10ee474ea9483d1a384b5bb499ebb8b193e6ca425e19b8cb19dee769ee",
+          "score": 0.977544,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 7,
+              "relevance": 0.467961,
+              "score": 0.977544,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 8,
+              "relevance": 0.387997,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:3dc67f5c8c701a7a9a13882620dfed661288e459a0953930e33b9d7cc9af8280",
+          "score": 0.995083,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 9,
+              "relevance": 0.324719,
+              "score": 0.995083,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b69e5c5689045f36abc5b3765385bbf590ad6a58a48c53cd2d6707855bbe2225",
+          "score": 0.591507,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 10,
+              "relevance": 0.316628,
+              "score": 0.591507,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b57a89d6fb93f3c28b2da6d61702a7f517ab89402c8cd238927ab3d236a574db",
+          "score": 0.701763,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 11,
+              "relevance": 0.254459,
+              "score": 0.701763,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:16be802fdfbf739aedb3881f59388ab5f6009216aac801f2866e7ceb70bfaeba",
+          "score": 0.809547,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 12,
+              "relevance": 0.238269,
+              "score": 0.809547,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:22ae6bc6b0aedb03eefcd71203e511cc7d43d3b2bab01753be82c73ad235b13c",
+          "score": 0.634211,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 13,
+              "relevance": 0.238112,
+              "score": 0.634211,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:0538b4b13a6a7c86e7c28fa9cd043576a2e56cc187e098ae205c76c0ca3caaae",
+          "score": 0.728937,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 14,
+              "relevance": 0.215362,
+              "score": 0.728937,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 15,
+              "relevance": 0.208282,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:db24f3c0a078dce166981b5a515c9d5c0c507d3b3ae133df3f1955879af4e5cb",
+          "score": 0.986893,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 16,
+              "relevance": 0.206114,
+              "score": 0.986893,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f4d7367f8d60a7d72132e9de27c11f93b7b5535a08355f4cdd2924da2de88b6a",
+          "score": 0.980804,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 17,
+              "relevance": 0.182572,
+              "score": 0.980804,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:7f0f594b7df0c070676eb76df54b42fa6c5d015655cec681ad8c8eec6b8c37d0",
+          "score": 0.79269,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 18,
+              "relevance": 0.174774,
+              "score": 0.79269,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f6bf4e90938b25ac2da89d830745de376ab54cd5152bb0861e71958f028cebbb",
+          "score": 0.824748,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 19,
+              "relevance": 0.129279,
+              "score": 0.824748,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:45e743ab7e5279d2e460812119d17565f9bf28540843843b69dac4d2ced93de5",
+          "score": 0.773888,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 20,
+              "relevance": 0.091018,
+              "score": 0.773888,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=20,per=3": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "used",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:e53eec38a1af3640798e5cc542bc5b3f414be6f70027928f75604e9b09b6adc3",
+          "score": 0.983917,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "relevance": 0.97,
+              "score": 0.939846,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 4,
+              "relevance": 0.522385,
+              "score": 0.983917,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:5e0ee49fc4ac2600e81d53348aded1abf6595f8806dcd67dfd0bfc83233b4d96",
+          "score": 0.989741,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "relevance": 0.6299,
+              "score": 0.989741,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 11,
+              "relevance": 0.247848,
+              "score": 0.954215,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:059c42c0af3e0684fe9dae6dd7c4d5cb3152e90895a6b481a64b29b7b6e8dd1c",
+          "score": 0.992468,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "relevance": 0.612224,
+              "score": 0.992468,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 7,
+              "relevance": 0.437566,
+              "score": 0.958624,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:30bf6301a1a6299b3c6cc57ef9e206c4e1040320b8b962887a44b5a6f212ce77",
+          "score": 0.974126,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 5,
+              "relevance": 0.473268,
+              "score": 0.974126,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 19,
+              "relevance": 0.1302,
+              "score": 0.927953,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:eeeeea10ee474ea9483d1a384b5bb499ebb8b193e6ca425e19b8cb19dee769ee",
+          "score": 0.977544,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 6,
+              "relevance": 0.467961,
+              "score": 0.977544,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 12,
+              "relevance": 0.222311,
+              "score": 0.933855,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 8,
+              "relevance": 0.387997,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 18,
+              "relevance": 0.153597,
+              "score": 0.970538,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:3dc67f5c8c701a7a9a13882620dfed661288e459a0953930e33b9d7cc9af8280",
+          "score": 0.995083,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 9,
+              "relevance": 0.382474,
+              "score": 0.962802,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 10,
+              "relevance": 0.324719,
+              "score": 0.995083,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f4d7367f8d60a7d72132e9de27c11f93b7b5535a08355f4cdd2924da2de88b6a",
+          "score": 0.980804,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 13,
+              "relevance": 0.222062,
+              "score": 0.939403,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 17,
+              "relevance": 0.182572,
+              "score": 0.980804,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 14,
+              "relevance": 0.212672,
+              "score": 0.966769,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 15,
+              "relevance": 0.208282,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:db24f3c0a078dce166981b5a515c9d5c0c507d3b3ae133df3f1955879af4e5cb",
+          "score": 0.986893,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 16,
+              "relevance": 0.206114,
+              "score": 0.986893,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 20,
+              "relevance": 0.062266,
+              "score": 0.949557,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f6bf4e90938b25ac2da89d830745de376ab54cd5152bb0861e71958f028cebbb",
+          "score": 0.824748,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 21,
+              "score": 0.824748,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:16be802fdfbf739aedb3881f59388ab5f6009216aac801f2866e7ceb70bfaeba",
+          "score": 0.809547,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 22,
+              "score": 0.809547,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:7f0f594b7df0c070676eb76df54b42fa6c5d015655cec681ad8c8eec6b8c37d0",
+          "score": 0.79269,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 23,
+              "score": 0.79269,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:45e743ab7e5279d2e460812119d17565f9bf28540843843b69dac4d2ced93de5",
+          "score": 0.773888,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 24,
+              "score": 0.773888,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:de07ea1f44807919bebe5a0bb2b7f15c714a60ec962bdb812e3566828f456450",
+          "score": 0.752788,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 25,
+              "score": 0.752788,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:0538b4b13a6a7c86e7c28fa9cd043576a2e56cc187e098ae205c76c0ca3caaae",
+          "score": 0.728937,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 26,
+              "score": 0.728937,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b57a89d6fb93f3c28b2da6d61702a7f517ab89402c8cd238927ab3d236a574db",
+          "score": 0.701763,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 27,
+              "score": 0.701763,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:bab36d41e1648cbdfd7757b33ee728f35bed007c7acda66462316a7f36d4035e",
+          "score": 0.670517,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 28,
+              "score": 0.670517,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:22ae6bc6b0aedb03eefcd71203e511cc7d43d3b2bab01753be82c73ad235b13c",
+          "score": 0.634211,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 29,
+              "score": 0.634211,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b69e5c5689045f36abc5b3765385bbf590ad6a58a48c53cd2d6707855bbe2225",
+          "score": 0.591507,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 30,
+              "score": 0.591507,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=50,per=1": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "used",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:bab36d41e1648cbdfd7757b33ee728f35bed007c7acda66462316a7f36d4035e",
+          "score": 0.670517,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "relevance": 0.643191,
+              "score": 0.670517,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:5e0ee49fc4ac2600e81d53348aded1abf6595f8806dcd67dfd0bfc83233b4d96",
+          "score": 0.989741,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "relevance": 0.6299,
+              "score": 0.989741,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:059c42c0af3e0684fe9dae6dd7c4d5cb3152e90895a6b481a64b29b7b6e8dd1c",
+          "score": 0.992468,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "relevance": 0.612224,
+              "score": 0.992468,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:e53eec38a1af3640798e5cc542bc5b3f414be6f70027928f75604e9b09b6adc3",
+          "score": 0.983917,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 4,
+              "relevance": 0.522385,
+              "score": 0.983917,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:de07ea1f44807919bebe5a0bb2b7f15c714a60ec962bdb812e3566828f456450",
+          "score": 0.752788,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 5,
+              "relevance": 0.509909,
+              "score": 0.752788,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:30bf6301a1a6299b3c6cc57ef9e206c4e1040320b8b962887a44b5a6f212ce77",
+          "score": 0.974126,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 6,
+              "relevance": 0.473268,
+              "score": 0.974126,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:eeeeea10ee474ea9483d1a384b5bb499ebb8b193e6ca425e19b8cb19dee769ee",
+          "score": 0.977544,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 7,
+              "relevance": 0.467961,
+              "score": 0.977544,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 8,
+              "relevance": 0.387997,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:3dc67f5c8c701a7a9a13882620dfed661288e459a0953930e33b9d7cc9af8280",
+          "score": 0.995083,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 9,
+              "relevance": 0.324719,
+              "score": 0.995083,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b69e5c5689045f36abc5b3765385bbf590ad6a58a48c53cd2d6707855bbe2225",
+          "score": 0.591507,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 10,
+              "relevance": 0.316628,
+              "score": 0.591507,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b57a89d6fb93f3c28b2da6d61702a7f517ab89402c8cd238927ab3d236a574db",
+          "score": 0.701763,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 11,
+              "relevance": 0.254459,
+              "score": 0.701763,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:16be802fdfbf739aedb3881f59388ab5f6009216aac801f2866e7ceb70bfaeba",
+          "score": 0.809547,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 12,
+              "relevance": 0.238269,
+              "score": 0.809547,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:22ae6bc6b0aedb03eefcd71203e511cc7d43d3b2bab01753be82c73ad235b13c",
+          "score": 0.634211,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 13,
+              "relevance": 0.238112,
+              "score": 0.634211,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:0538b4b13a6a7c86e7c28fa9cd043576a2e56cc187e098ae205c76c0ca3caaae",
+          "score": 0.728937,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 14,
+              "relevance": 0.215362,
+              "score": 0.728937,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 15,
+              "relevance": 0.208282,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:db24f3c0a078dce166981b5a515c9d5c0c507d3b3ae133df3f1955879af4e5cb",
+          "score": 0.986893,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 16,
+              "relevance": 0.206114,
+              "score": 0.986893,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f4d7367f8d60a7d72132e9de27c11f93b7b5535a08355f4cdd2924da2de88b6a",
+          "score": 0.980804,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 17,
+              "relevance": 0.182572,
+              "score": 0.980804,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:7f0f594b7df0c070676eb76df54b42fa6c5d015655cec681ad8c8eec6b8c37d0",
+          "score": 0.79269,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 18,
+              "relevance": 0.174774,
+              "score": 0.79269,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f6bf4e90938b25ac2da89d830745de376ab54cd5152bb0861e71958f028cebbb",
+          "score": 0.824748,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 19,
+              "relevance": 0.129279,
+              "score": 0.824748,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:45e743ab7e5279d2e460812119d17565f9bf28540843843b69dac4d2ced93de5",
+          "score": 0.773888,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 20,
+              "relevance": 0.091018,
+              "score": 0.773888,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:8338095767d9739b9b3f23d40705fdd48879cd6b2868af4ca86a02d70e590eba",
+          "score": 0.54055,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 21,
+              "score": 0.54055,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:de19180125ff114c0e96af82c36b5e0a250076c5b588947c790355acf6efdacd",
+          "score": 0.478694,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 22,
+              "score": 0.478694,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:4563a91cf60dbc039c6254d5887256fd7e4d115721d84679f548d23f26c7a268",
+          "score": 0.40202,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 23,
+              "score": 0.40202,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:53c587d6581517dfd3fb5119aa93cad6eb639abed8c8b4889c7390fc25f30784",
+          "score": 0.30448,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 24,
+              "score": 0.30448,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:cd1b23d2c7e1e91d1d57420bdc85a7ff44e62a20b87fcf41807cc070d4900b18",
+          "score": 0.176217,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 25,
+              "score": 0.176217,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:dcca155b9916be0f38e9b21f68f6f8522f58b0c956c11c1feab9f8329b68a378",
+          "score": 0.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 26,
+              "score": 0.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "limit=50,per=3": {
+      "engines": {
+        "exact": "no_terms",
+        "reranker": "used",
+        "vectors": "not_configured",
+        "words": "used"
+      },
+      "notes": [
+        {
+          "contentId": "sha256:e53eec38a1af3640798e5cc542bc5b3f414be6f70027928f75604e9b09b6adc3",
+          "score": 0.983917,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 1,
+              "relevance": 0.97,
+              "score": 0.939846,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 4,
+              "relevance": 0.522385,
+              "score": 0.983917,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:5e0ee49fc4ac2600e81d53348aded1abf6595f8806dcd67dfd0bfc83233b4d96",
+          "score": 0.989741,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 2,
+              "relevance": 0.6299,
+              "score": 0.989741,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 11,
+              "relevance": 0.247848,
+              "score": 0.954215,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:059c42c0af3e0684fe9dae6dd7c4d5cb3152e90895a6b481a64b29b7b6e8dd1c",
+          "score": 0.992468,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 3,
+              "relevance": 0.612224,
+              "score": 0.992468,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 7,
+              "relevance": 0.437566,
+              "score": 0.958624,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:30bf6301a1a6299b3c6cc57ef9e206c4e1040320b8b962887a44b5a6f212ce77",
+          "score": 0.974126,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 5,
+              "relevance": 0.473268,
+              "score": 0.974126,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 19,
+              "relevance": 0.1302,
+              "score": 0.927953,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:eeeeea10ee474ea9483d1a384b5bb499ebb8b193e6ca425e19b8cb19dee769ee",
+          "score": 0.977544,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 6,
+              "relevance": 0.467961,
+              "score": 0.977544,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 12,
+              "relevance": 0.222311,
+              "score": 0.933855,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:c1c6142d0a261602260d2e3cf68c46686c3c56288ba8119b5bb519326b27e477",
+          "score": 1.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 8,
+              "relevance": 0.387997,
+              "score": 1.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 18,
+              "relevance": 0.153597,
+              "score": 0.970538,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:3dc67f5c8c701a7a9a13882620dfed661288e459a0953930e33b9d7cc9af8280",
+          "score": 0.995083,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 9,
+              "relevance": 0.382474,
+              "score": 0.962802,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 10,
+              "relevance": 0.324719,
+              "score": 0.995083,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f4d7367f8d60a7d72132e9de27c11f93b7b5535a08355f4cdd2924da2de88b6a",
+          "score": 0.980804,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 13,
+              "relevance": 0.222062,
+              "score": 0.939403,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 17,
+              "relevance": 0.182572,
+              "score": 0.980804,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:d13e5699b2b4f2ee553d2bd8e3f5ed09337bc8cde4c3fe1b95d749617e1b02a4",
+          "score": 0.997591,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 14,
+              "relevance": 0.212672,
+              "score": 0.966769,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 15,
+              "relevance": 0.208282,
+              "score": 0.997591,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:db24f3c0a078dce166981b5a515c9d5c0c507d3b3ae133df3f1955879af4e5cb",
+          "score": 0.986893,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 16,
+              "relevance": 0.206114,
+              "score": 0.986893,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            },
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 20,
+              "relevance": 0.062266,
+              "score": 0.949557,
+              "unitId": "h2",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:f6bf4e90938b25ac2da89d830745de376ab54cd5152bb0861e71958f028cebbb",
+          "score": 0.824748,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 21,
+              "score": 0.824748,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:16be802fdfbf739aedb3881f59388ab5f6009216aac801f2866e7ceb70bfaeba",
+          "score": 0.809547,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 22,
+              "score": 0.809547,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:7f0f594b7df0c070676eb76df54b42fa6c5d015655cec681ad8c8eec6b8c37d0",
+          "score": 0.79269,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 23,
+              "score": 0.79269,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:45e743ab7e5279d2e460812119d17565f9bf28540843843b69dac4d2ced93de5",
+          "score": 0.773888,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 24,
+              "score": 0.773888,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:de07ea1f44807919bebe5a0bb2b7f15c714a60ec962bdb812e3566828f456450",
+          "score": 0.752788,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 25,
+              "score": 0.752788,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:0538b4b13a6a7c86e7c28fa9cd043576a2e56cc187e098ae205c76c0ca3caaae",
+          "score": 0.728937,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 26,
+              "score": 0.728937,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b57a89d6fb93f3c28b2da6d61702a7f517ab89402c8cd238927ab3d236a574db",
+          "score": 0.701763,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 27,
+              "score": 0.701763,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:bab36d41e1648cbdfd7757b33ee728f35bed007c7acda66462316a7f36d4035e",
+          "score": 0.670517,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 28,
+              "score": 0.670517,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:22ae6bc6b0aedb03eefcd71203e511cc7d43d3b2bab01753be82c73ad235b13c",
+          "score": 0.634211,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 29,
+              "score": 0.634211,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:b69e5c5689045f36abc5b3765385bbf590ad6a58a48c53cd2d6707855bbe2225",
+          "score": 0.591507,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 30,
+              "score": 0.591507,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:8338095767d9739b9b3f23d40705fdd48879cd6b2868af4ca86a02d70e590eba",
+          "score": 0.54055,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 31,
+              "score": 0.54055,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:de19180125ff114c0e96af82c36b5e0a250076c5b588947c790355acf6efdacd",
+          "score": 0.478694,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 32,
+              "score": 0.478694,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:4563a91cf60dbc039c6254d5887256fd7e4d115721d84679f548d23f26c7a268",
+          "score": 0.40202,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 33,
+              "score": 0.40202,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:53c587d6581517dfd3fb5119aa93cad6eb639abed8c8b4889c7390fc25f30784",
+          "score": 0.30448,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 34,
+              "score": 0.30448,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:cd1b23d2c7e1e91d1d57420bdc85a7ff44e62a20b87fcf41807cc070d4900b18",
+          "score": 0.176217,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 35,
+              "score": 0.176217,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        },
+        {
+          "contentId": "sha256:dcca155b9916be0f38e9b21f68f6f8522f58b0c956c11c1feab9f8329b68a378",
+          "score": 0.0,
+          "units": [
+            {
+              "matched": [
+                "words"
+              ],
+              "rank": 36,
+              "score": 0.0,
+              "unitId": "h1",
+              "via": [
+                "unit"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

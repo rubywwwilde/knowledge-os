@@ -143,7 +143,9 @@ const Passage = Schema.Struct({
       "a passage of lower score may hold a better rank; never compare it with relevance."
   }),
   relevance: Schema.optionalKey(Schema.Finite.annotate({
-    description: "The reranker's 0 to 1 score of how well the passage answers the query. Only on the passages it scored (the first 20 of the fused order)."
+    description: "The reranker's 0 to 1 score of how well the passage answers the query. Only on the returned passages the reranker scored, " +
+      "which are among the first 20 passages of the whole ranking before the notes are cut to limit, so a short answer may have it on fewer passages. " +
+      "With limit below 20 the reranker may bring in a note of lower score. A smaller limit gives the first notes of a larger answer when the scores are the same."
   })),
   matched: Schema.Array(Schema.Literals(["words", "exact", "vector"])),
   via: Schema.Array(Schema.Literals(["unit", "brief", "contents", "fact", "outcome", "credit", "section", "note"])).annotate({
@@ -177,7 +179,7 @@ export const SearchAnswer = Schema.Struct({
   }),
   engines: Schema.optionalKey(Engines.annotate({
     description: "Which engines took part. vectors (meaning) and reranker say used, or why not: not_configured, loading, " +
-      "timed_out (this query only), unavailable, failed; reranker also not_needed (fewer than 2 passages), vectors also pending. " +
+      "timed_out (this query only), unavailable, failed; reranker also not_needed (fewer than 2 candidate passages (after the per-note cap), not when the answer holds fewer than 2), vectors also pending. " +
       "Words and exact terms answer whatever the others say. Absent when the module did not answer."
   })),
   notes: Schema.Array(NoteHit).annotate({ description: "Best first." })
