@@ -1,0 +1,314 @@
+import { assert, describe, it } from "@effect/vitest"
+import { Option, Schema } from "effect"
+import { readFileSync } from "node:fs"
+import {
+  announcementOf,
+  type Answer,
+  ask,
+  clock,
+  counted,
+  downWords,
+  engineWords,
+  incompleteLine,
+  isTooLong,
+  keptAnswers,
+  lineOf,
+  matchedWords,
+  meaningOnly,
+  placeOf,
+  pythonSpace,
+  readAnswer,
+  recall,
+  remember,
+  SearchAnswer,
+  stateLine,
+  stateWords,
+  trimQuery,
+  type Unit
+} from "./search.ts"
+
+const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8")
+
+describe("the question", () => {
+  it("is trimmed with the module's whitespace, not JavaScript's", () => {
+    assert.strictEqual(trimQuery(" \u0085\u001ca b 　"), "a b")
+    // U+FEFF is whitespace to JavaScript's trim and not to the module.
+    assert.strictEqual(trimQuery("﻿a"), "﻿a")
+    assert.strictEqual(trimQuery("   "), "")
+  })
+
+  it("is trimmed by the set the server holds", () => {
+    const server = read("../../server/src/McpSearch.ts")
+    const own = (text: string) => /const pythonSpace = ("(?:[^"\\]|\\.)*")/u.exec(text)?.[1]
+    assert.isDefined(own(server))
+    assert.strictEqual(own(server), JSON.stringify(pythonSpace))
+  })
+
+  it("is too long over 1,000 code points", () => {
+    assert.isFalse(isTooLong("😀".repeat(1000)))
+    assert.isTrue(isTooLong("😀".repeat(1001)))
+  })
+})
+
+// The codes of `Engines` and `SearchState` as the server writes them.
+const serverCodes = () => {
+  const text = read("../../server/src/Search.ts")
+  const engines = text.slice(text.indexOf("export const Engines"), text.indexOf("const ChildAnswer"))
+  const codes: Record<string, Array<string>> = {}
+  for (const match of engines.matchAll(/(\w+): Schema\.Literals\(\[([^\]]*)\]/gu)) {
+    codes[match[1]!] = [...match[2]!.matchAll(/"(\w+)"/gu)].map((each) => each[1]!)
+  }
+  const state = text.slice(text.indexOf("export const SearchState"), text.indexOf("export type SearchState"))
+  const states = [...state.matchAll(/state: Schema\.Literal\("(\w+)"\)/gu)].map((each) => each[1]!)
+  return { codes, states }
+}
+
+describe("the words of the state line", () => {
+  it("have an entry for every code of Engines and SearchState", () => {
+    const { codes, states } = serverCodes()
+    assert.deepStrictEqual(Object.keys(codes).sort(), Object.keys(engineWords).sort())
+    for (const [engine, list] of Object.entries(codes)) {
+      const own = engineWords[engine as keyof typeof engineWords] as Record<string, string>
+      assert.deepStrictEqual(Object.keys(own).sort(), [...list].sort(), engine)
+    }
+    assert.deepStrictEqual([...states].sort(), ["down", "ready", "starting", "stopping"])
+    for (const state of states.filter((each) => each !== "down")) assert.property(stateWords, state)
+  })
+})
+
+const unit = (more: Partial<Unit> = {}): Unit => ({
+  unitId: "f12",
+  family: "fragment",
+  anchor: null,
+  range: { offset: 10, bytes: 20 },
+  context: "Topic · Heading",
+  text: "The text\n  of a passage",
+  truncated: false,
+  rank: 1,
+  score: 3.412,
+  matched: ["words"],
+  via: ["unit"],
+  ...more
+})
+
+const answer = (more: Partial<Answer> = {}): Answer => ({
+  operationId: "op",
+  search: { state: "ready" },
+  index: { notes: 42, units: 1311, pendingNotes: 0, pendingVectors: 0, complete: true },
+  engines: { words: "used", exact: "no_terms", vectors: "used", reranker: "used" },
+  notes: [],
+  ...more
+})
+
+describe("the state line", () => {
+  it("reads as the table says when the cloud jobs run", () => {
+    assert.strictEqual(stateLine(answer()), "words used · meaning used · reranker used")
+  })
+
+  it("says what is not set up when the module has words only", () => {
+    const words = answer({ engines: { words: "used", exact: "used", vectors: "not_configured", reranker: "not_configured" } })
+    assert.strictEqual(
+      stateLine(words),
+      "words used · exact terms used · meaning search isn't set up: words only · no reranking: not set up"
+    )
+  })
+
+  it("says meaning only when the question has no words to match", () => {
+    const meaning = answer({ engines: { words: "no_terms", exact: "no_terms", vectors: "used", reranker: "not_needed" } })
+    assert.strictEqual(stateLine(meaning), `${meaningOnly} · meaning used`)
+    const some = answer({ engines: { words: "no_terms", exact: "used", vectors: "used", reranker: "used" } })
+    assert.strictEqual(stateLine(some), "no words to match · exact terms used · meaning used · reranker used")
+  })
+
+  it("counts the passages still to index", () => {
+    const pending = answer({
+      index: { notes: 3, units: 9, pendingNotes: 0, pendingVectors: 1200, complete: false },
+      engines: { words: "used", exact: "no_terms", vectors: "pending", reranker: "not_needed" }
+    })
+    assert.strictEqual(stateLine(pending), "words used · meaning used, still indexing (1,200 passages to go)")
+  })
+
+  it("says what the module is doing when it isn't ready", () => {
+    assert.strictEqual(stateLine(answer({ search: { state: "starting" } })), "Search is starting; try again in a few seconds.")
+    assert.strictEqual(stateLine(answer({ search: { state: "stopping" } })), "Search is stopping.")
+    assert.strictEqual(stateLine(answer({ search: { state: "down", reason: "disabled" } })), "Search is turned off on this server.")
+    assert.strictEqual(downWords("crashed"), "Search is down (crashed).")
+  })
+
+  it("has a line for an index that isn't finished", () => {
+    assert.isUndefined(incompleteLine(answer().index))
+    assert.strictEqual(
+      incompleteLine({ notes: 1, units: 2, pendingNotes: 4, pendingVectors: 70, complete: false }),
+      "Indexing isn't finished (4 notes, 70 passages waiting): results may be incomplete."
+    )
+  })
+})
+
+describe("the place of a passage", () => {
+  it("is a page or pages", () => {
+    assert.strictEqual(placeOf(unit({ page: { first: 3, last: 3 } })), "page 3")
+    assert.strictEqual(placeOf(unit({ page: { first: 3, last: 4 } })), "pages 3–4")
+  })
+
+  it("is a time, with hours from one hour", () => {
+    assert.strictEqual(clock(42_000), "0:42")
+    assert.strictEqual(clock(3_725_000), "1:02:05")
+    assert.strictEqual(placeOf(unit({ time: { startMs: 42_000, endMs: 90_000 }, segments: { first: 3, last: 5 } })), "0:42–1:30")
+  })
+
+  it("is a slide, a sheet with its rows, or segments when there is no time", () => {
+    assert.strictEqual(placeOf(unit({ slide: 5 })), "slide 5")
+    assert.strictEqual(
+      placeOf(unit({ sheet: { number: 2, name: "Budget" }, rows: { first: 10, last: 40 } })),
+      'sheet 2 "Budget", rows 10–40'
+    )
+    assert.strictEqual(placeOf(unit({ segments: { first: 3, last: 5 } })), "segments 3–5")
+  })
+
+  it("is nothing when the answer gives no place", () => {
+    assert.strictEqual(placeOf(unit()), "")
+  })
+
+  it("has its text on one line, with the ellipsis when cut", () => {
+    assert.strictEqual(lineOf(unit()), "The text of a passage")
+    assert.strictEqual(lineOf(unit({ truncated: true })), "The text of a passage…")
+    assert.strictEqual(lineOf(unit({ text: "Cut…", truncated: true })), "Cut…")
+  })
+})
+
+describe("the answer", () => {
+  it("is read, and a field the reader doesn't know is ignored", () => {
+    assert.isTrue(Option.isSome(readAnswer({ ...answer(), later: 1 })))
+  })
+
+  it("is refused when a field the reader reads is missing", () => {
+    const { index: _index, ...without } = answer()
+    assert.isTrue(Option.isNone(readAnswer(without)))
+    assert.isTrue(Option.isNone(readAnswer({ ...answer(), notes: "none" })))
+  })
+
+  it("is the contract's example, read with unknown fields refused", () => {
+    const text = read("../../../docs/mcp-schema.md")
+    const open = "<!-- search-example-answer -->"
+    const close = "<!-- /search-example-answer -->"
+    const from = text.indexOf(open)
+    const to = text.indexOf(close)
+    assert.isTrue(from >= 0 && to > from, "docs/mcp-schema.md holds no example answer between its markers")
+    const block = /```json\n([\s\S]*?)\n```/u.exec(text.slice(from + open.length, to))?.[1]
+    assert.isDefined(block)
+    const example: unknown = JSON.parse(block!)
+    const strict = Schema.decodeUnknownOption(SearchAnswer, { onExcessProperty: "error" })
+    assert.isTrue(Option.isSome(strict(example)))
+    // The strict reader fails on a field the contract doesn't have, and the runtime reader doesn't.
+    const extra = { ...(example as Record<string, unknown>), added: true }
+    assert.isTrue(Option.isNone(strict(extra)))
+    assert.isTrue(Option.isSome(readAnswer(extra)))
+  })
+})
+
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => async () =>
+  Response.json(body, { status, headers })
+
+describe("asking the server", () => {
+  const never = new AbortController().signal
+
+  it("gets the answer", async () => {
+    const outcome = await ask("when", never, json(answer()))
+    assert.strictEqual(outcome.kind, "answer")
+  })
+
+  it("sends the question with the page's limits to its own origin", async () => {
+    let seen: { input: string; body: unknown; method: string | undefined } | undefined
+    await ask("when", never, async (input, init) => {
+      seen = { input, body: JSON.parse(init.body as string), method: init.method }
+      return Response.json(answer())
+    })
+    assert.deepStrictEqual(seen, {
+      input: "/notes/search",
+      method: "POST",
+      body: { query: "when", limit: 20, unitsPerNote: 3 }
+    })
+  })
+
+  it("shows the server's words for a refused question", async () => {
+    const outcome = await ask("x", never, json({ message: "limit is out of range", operationId: "o" }, 400))
+    assert.deepStrictEqual(outcome, { kind: "refused", message: "limit is out of range" })
+  })
+
+  it("fails with the operation when the search couldn't be answered", async () => {
+    const outcome = await ask("x", never, json({ message: "m", operationId: "o1" }, 502, { "x-operation-id": "o1" }))
+    assert.deepStrictEqual(outcome, { kind: "failed", operationId: "o1" })
+    // 403 cannot come from the app's own origin and is a failure like any other.
+    assert.strictEqual((await ask("x", never, json({ message: "no" }, 403))).kind, "failed")
+    assert.strictEqual((await ask("x", never, json({ nothing: true }, 200))).kind, "failed")
+  })
+
+  it("is silent when the server doesn't answer or the search is cancelled", async () => {
+    const down = await ask("x", never, async () => {
+      throw new Error("down")
+    })
+    assert.strictEqual(down.kind, "silent")
+    const slow = await ask("x", never, (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(new Error("aborted")))
+      }), 20)
+    assert.strictEqual(slow.kind, "silent")
+  })
+})
+
+describe("the answers a tab keeps", () => {
+  it("are those of a ready module only, and the last few", () => {
+    remember("starting", answer({ search: { state: "starting" } }))
+    remember("down", answer({ search: { state: "down", reason: "disabled" } }))
+    assert.isUndefined(recall("starting"))
+    assert.isUndefined(recall("down"))
+    for (let index = 0; index <= keptAnswers; index++) remember(`q${index}`, answer())
+    assert.isUndefined(recall("q0"))
+    assert.isDefined(recall("q1"))
+    assert.isDefined(recall(`q${keptAnswers}`))
+  })
+})
+
+describe("a value the server adds later", () => {
+  it("is shown as it is in the display-only fields, and doesn't refuse the answer", () => {
+    const later = {
+      ...answer({ engines: { words: "used", exact: "no_terms", vectors: "warming", reranker: "used" } }),
+      notes: [{
+        contentId: "c", note: { contentId: "n", epoch: 1, bytes: 3 }, current: true, fileIds: [], kind: "text",
+        docType: null, topic: null, score: 1,
+        units: [{ ...unit(), matched: ["words", "graph"], via: ["unit", "table"] }]
+      }]
+    }
+    const read = readAnswer(later)
+    assert.isTrue(Option.isSome(read))
+    if (Option.isSome(read)) {
+      assert.strictEqual(stateLine(read.value), "words used · warming · reranker used")
+      assert.strictEqual(matchedWords(read.value.notes[0]!.units[0]!), "words, graph")
+    }
+  })
+})
+
+describe("singular and plural", () => {
+  it("counts 0, 1, 2 and 21", () => {
+    const words = [0, 1, 2, 21].map((count) => counted(count, "note", "notes"))
+    assert.deepStrictEqual(words, ["0 notes", "1 note", "2 notes", "21 notes"])
+  })
+
+  it("is right in the announcement and in the lines about indexing", () => {
+    const hit = (units: number) => ({
+      contentId: "c", note: { contentId: "n", epoch: 1, bytes: 3 }, current: true, fileIds: [], kind: "text",
+      docType: null, topic: null, score: 1, units: Array.from({ length: units }, () => unit())
+    })
+    assert.strictEqual(announcementOf("q", answer({ notes: [hit(1)] })), "1 note, 1 passage. words used · meaning used · reranker used")
+    assert.strictEqual(announcementOf("q", answer({ notes: [hit(2), hit(1)] })), "2 notes, 3 passages. words used · meaning used · reranker used")
+    assert.strictEqual(
+      incompleteLine({ notes: 1, units: 2, pendingNotes: 1, pendingVectors: 1, complete: false }),
+      "Indexing isn't finished (1 note, 1 passage waiting): results may be incomplete."
+    )
+    const pending = answer({
+      index: { notes: 3, units: 9, pendingNotes: 0, pendingVectors: 1, complete: false },
+      engines: { words: "used", exact: "no_terms", vectors: "pending", reranker: "not_needed" }
+    })
+    assert.strictEqual(stateLine(pending), "words used · meaning used, still indexing (1 passage to go)")
+  })
+})

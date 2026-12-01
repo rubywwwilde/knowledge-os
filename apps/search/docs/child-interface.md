@@ -2,6 +2,8 @@
 
 Inside the server only. It fixes the wire between `apps/server/src/Search.ts` and the Python child so the two sides can be built apart. Behaviour, ranking and logs are those of [SPEC-063](../../mdfy-pipeline/docs/specs/SPEC-063-agents-search-notes-by-words-and-meaning-over-mcp.md); where this file and the specification differ, the specification wins and this file is corrected.
 
+What the server answers to its own callers (the MCP tool, the console and the web app) is not described here but in [docs/mcp-schema.md](../../../docs/mcp-schema.md#searching-the-notes).
+
 ## Commands
 
 Run from `apps/search` with `uv run --locked --no-sync kos-search …`.

@@ -10,7 +10,8 @@ import solid from "vite-plugin-solid"
 // on the server's disk and has the server watch one (apps/server/src/FolderRoutes.ts), and
 // `/files`, where it uploads a file (apps/server/src/Upload.ts), `/processing`, where it asks the
 // pipeline's state of the files' versions, and `/notes`, where a file's page reads the version's
-// note (apps/server/src/ProcessingRoutes.ts). None of this widens who can
+// note (apps/server/src/ProcessingRoutes.ts), and the search, `POST /notes/search`, which the search
+// page asks (apps/server/src/SearchRoutes.ts). None of this widens who can
 // reach the server: the proxy keeps the request's `Host` and `Origin`, the server checks both on
 // every route (LocalOnly.ts), and MCP refuses every request that has an `Origin`. PORT is the
 // server's port,

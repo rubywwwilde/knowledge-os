@@ -10,6 +10,7 @@
     "prepare": "effect-tsgo patch",
     "dev": "pnpm --parallel --filter \"./apps/*\" dev",
     "start": "pnpm --filter @knowledge-os/server start",
+    "search": "node apps/server/src/SearchCommand.ts",
     "check": "pnpm -r check",
     "test": "pnpm -r --if-present test",
     "test:ci": "pnpm -r --workspace-concurrency=1 --if-present test",

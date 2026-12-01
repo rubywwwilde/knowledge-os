@@ -6,7 +6,7 @@
 // docs/model.md, "File"). A folder's page has, under the sheet, its files, in a table
 // or as a tree, each a tab with its own address (src/folderFiles.tsx; docs/model.md, "Folder").
 import { recordedTypeIds, SystemTypeId } from "@knowledge-os/lake/SystemObjects"
-import { A, useParams } from "@solidjs/router"
+import { A, useLocation, useParams } from "@solidjs/router"
 import { ChevronDown } from "lucide-solid"
 import { For, type JSX, Show, untrack } from "solid-js"
 import { SetType } from "./commands/object/index.ts"
@@ -22,6 +22,7 @@ import { typeById } from "./schema.ts"
 import { dispatch } from "./screen/CommandBus.ts"
 import { screenElement } from "./screen/element.ts"
 import { keys } from "./screen/keys.ts"
+import { passageInSearch } from "./paths.ts"
 import { refusalOf } from "./screen/tab.ts"
 import { familyOf } from "./typeMarks.tsx"
 import { isRecordedType, isTextType, treeRows } from "./typeTree.ts"
@@ -63,6 +64,9 @@ function ObjectView(props: { readonly id: string }): JSX.Element {
     target: { setText: props.id },
     multiline: true
   })
+  // A passage a search found, named in the address (src/paths.ts); the Note panel marks it.
+  const location = useLocation()
+  const passage = () => passageInSearch(location.search)
   const label = () => {
     const current = object()
     return current === undefined ? "Untitled" : nameOf(current)
@@ -90,7 +94,7 @@ function ObjectView(props: { readonly id: string }): JSX.Element {
         facts={<FileRows id={props.id} />}
       />
       <FileContent id={props.id} name={object()?.name ?? ""} />
-      <NotePanel id={props.id} />
+      <NotePanel id={props.id} passage={passage} />
       <FolderFiles id={props.id} />
     </>
   )

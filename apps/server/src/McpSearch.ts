@@ -13,7 +13,7 @@ import { Cause, Clock, Context, Effect, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import { randomUUID } from "node:crypto"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
-import { Engines, Search, SearchState, type SearchRequest } from "./Search.ts"
+import { Engines, Search, type SearchApi, SearchState, type SearchRequest } from "./Search.ts"
 
 /** The note header's kinds a search may be limited to. */
 export const kinds = ["text", "pdf", "media", "image", "docx", "pptx", "xlsx", "csv", "html", "epub"] as const
@@ -91,7 +91,7 @@ export const trimQuery = (text: string) => {
   return text.slice(start, end)
 }
 
-const SearchParameters = Schema.Struct({
+export const SearchParameters = Schema.Struct({
   query: Schema.String.check(Schema.makeFilter((text) => {
     // Code points, as the module counts them, not UTF-16 units.
     const length = [...trimQuery(text)].length
@@ -112,7 +112,7 @@ const SearchParameters = Schema.Struct({
   })),
   filters: Schema.optionalKey(Filters)
 })
-type SearchInput = typeof SearchParameters.Type
+export type SearchInput = typeof SearchParameters.Type
 
 // ---- Output ------------------------------------------------------------------------------------------------------
 
@@ -166,7 +166,7 @@ const NoteHit = Schema.Struct({
 })
 const NoteHits = Schema.Array(NoteHit)
 
-const SearchAnswer = Schema.Struct({
+export const SearchAnswer = Schema.Struct({
   operationId: Schema.String.annotate({ description: "This call's operation, in the server's log." }),
   search: SearchState.annotate({ description: "Whether the search module is ready. Not ready is an answer: notes is then empty." }),
   index: Schema.Struct({
@@ -185,6 +185,16 @@ const SearchAnswer = Schema.Struct({
 
 export class SearchRefused extends Schema.TaggedError<SearchRefused>()("SearchRefused", {
   message: Schema.String
+}) {}
+
+/**
+ * Why the search function did not answer, for the route (SearchRoutes.ts): `request` is a call the caller got wrong (a
+ * file ID that names no file, `400`), `module` anything else (`502`). Internal: the tool maps it to `SearchRefused`, whose
+ * shape is the tool's contract and holds the message alone.
+ */
+export class SearchFailed extends Schema.TaggedError<SearchFailed>()("SearchFailed", {
+  message: Schema.String,
+  kind: Schema.Literals(["request", "module"])
 }) {}
 
 const SearchTool = Tool.make("search", {
@@ -212,6 +222,9 @@ const refusalText = (reason: "unknown_file" | "not_a_file", id: string) =>
     ? `No object has the ID ${id}.`
     : `${id} is an object but not a file, so no note was made from it.`
 
+/** Which door a search came in by: the MCP tool or the HTTP route. It is in every event of the search function. */
+export type Channel = "mcp" | "http"
+
 const requestOf = (input: SearchInput): SearchRequest => ({
   query: trimQuery(input.query),
   limit: input.limit ?? 8,
@@ -220,89 +233,103 @@ const requestOf = (input: SearchInput): SearchRequest => ({
   filters: input.filters ?? {}
 })
 
+/**
+ * The search function: the one place a search is made, called by the MCP tool and by `POST /notes/search`
+ * (SearchRoutes.ts). It takes the call's operation ID, the decoded request and the channel, and returns the answer or a
+ * `SearchFailed` whose message says what was wrong and names the operation. A module that is not ready is an answer.
+ * Each call ends in exactly one event of function `McpSearch`, with the channel; no event holds the query, a passage,
+ * a file name or an error's message.
+ */
+const searchNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: SearchApi) =>
+(operationId: string, input: SearchInput, channel: Channel): Effect.Effect<typeof SearchAnswer.Type, SearchFailed> => Effect.gen(function*() {
+  const started = yield* clock.currentTimeMillis
+  const filters = input.filters ?? {}
+  for (const [index, id] of (filters.fileIds ?? []).entries()) {
+    // A file with no version yet is a file: it matches nothing.
+    const reason = store.run(Queries.object, id) === undefined
+      ? "unknown_file" as const
+      : store.run(Queries.file, id) === undefined ? "not_a_file" as const : undefined
+    if (reason !== undefined) {
+      yield* trace("MCP_SEARCH_REFUSED", { operation_id: operationId, channel, reason, index }, 9)
+      return yield* new SearchFailed({
+        message: `${refusalText(reason, id)} It is filters.fileIds[${index}]. Nothing was answered. Operation ${operationId}.`,
+        kind: "request"
+      })
+    }
+  }
+  const answered = yield* search.query(operationId, requestOf(input)).pipe(Effect.result)
+  const progress = yield* search.progress
+  if (answered._tag === "Failure") {
+    const error = answered.failure
+    if (error._tag === "Search/Unavailable") {
+      yield* trace("MCP_SEARCH_UNAVAILABLE", {
+        operation_id: operationId, channel, state: error.state.state, reason: error.state.state === "down" ? error.state.reason : undefined
+      }, 9)
+      return {
+        operationId,
+        search: error.state,
+        index: {
+          notes: progress.notes, units: progress.units, pendingNotes: progress.pendingNotes,
+          pendingVectors: progress.pendingVectors, complete: false
+        },
+        notes: []
+      } satisfies typeof SearchAnswer.Type
+    }
+    yield* trace("MCP_SEARCH_FAILED", { operation_id: operationId, channel, reason: error.reason, error_class: error.errorClass }, 10)
+    return yield* new SearchFailed({ message: `The search module couldn't answer. Operation ${operationId}.`, kind: "module" })
+  }
+  const answer = answered.success
+  // What the module answered must be the contract's shape; one that is not is a defect, told as such.
+  const notes = yield* Schema.decodeUnknownEffect(NoteHits)(answer.notes).pipe(Effect.orDie)
+  // Complete means nothing waits: no note to be sent, and no passage whose meaning is not indexed yet.
+  const complete = progress.complete && answer.index.pendingVectors === 0
+  const finished = yield* clock.currentTimeMillis
+  yield* trace("MCP_SEARCH_READ", {
+    operation_id: operationId,
+    channel,
+    query_chars: [...trimQuery(input.query)].length,
+    filters: Object.keys(filters).length,
+    versions: input.versions ?? "current",
+    notes: notes.length,
+    units: notes.reduce((total, note) => total + note.units.length, 0),
+    vectors: answer.engines.vectors,
+    reranker: answer.engines.reranker,
+    complete: complete,
+    elapsed_ms: finished - started
+  }, 9)
+  return {
+    operationId,
+    search: { state: "ready" },
+    index: {
+      notes: answer.index.notes, units: answer.index.units, pendingNotes: progress.pendingNotes,
+      pendingVectors: answer.index.pendingVectors, complete
+    },
+    engines: answer.engines,
+    notes
+  } satisfies typeof SearchAnswer.Type
+}).pipe(
+  // A defect, or a module that throws: the caller is told, with the operation, not given Effect's generic text.
+  Effect.catchCauseIf(Cause.hasDies, (cause) =>
+    trace("MCP_SEARCH_FAILED", { operation_id: operationId, channel, reason: "unexpected", error_class: errorClassOf(cause) }, 10).pipe(
+      Effect.andThen(Effect.fail(new SearchFailed({
+        message: `An error inside the server stopped the call. Operation ${operationId}.`, kind: "module"
+      })))
+    ))
+)
+
+/**
+ * The search function bound to the services it reads, built once by a layer (the tool's, the route's) from the server's
+ * Lake copy, the clock and the search module.
+ */
+export const makeSearch = Effect.gen(function*() {
+  return searchNotes(yield* LakeStore, yield* Clock.Clock, yield* Search)
+})
+
 export const SearchToolHandlers = SearchTools.toLayer(Effect.gen(function*() {
-  const store = yield* LakeStore
-  const clock = yield* Clock.Clock
-  const search = yield* Search
-
-  const run = Effect.fnUntraced(function*(operationId: string, input: SearchInput): Effect.fn.Return<typeof SearchAnswer.Type, SearchRefused> {
-    const started = yield* clock.currentTimeMillis
-    const filters = input.filters ?? {}
-    for (const [index, id] of (filters.fileIds ?? []).entries()) {
-      // A file with no version yet is a file: it matches nothing.
-      const reason = store.run(Queries.object, id) === undefined
-        ? "unknown_file" as const
-        : store.run(Queries.file, id) === undefined ? "not_a_file" as const : undefined
-      if (reason !== undefined) {
-        yield* trace("MCP_SEARCH_REFUSED", { operation_id: operationId, reason, index }, 9)
-        return yield* new SearchRefused({
-          message: `${refusalText(reason, id)} It is filters.fileIds[${index}]. Nothing was answered. Operation ${operationId}.`
-        })
-      }
-    }
-    const answered = yield* search.query(operationId, requestOf(input)).pipe(Effect.result)
-    const progress = yield* search.progress
-    if (answered._tag === "Failure") {
-      const error = answered.failure
-      if (error._tag === "Search/Unavailable") {
-        yield* trace("MCP_SEARCH_UNAVAILABLE", {
-          operation_id: operationId, state: error.state.state, reason: error.state.state === "down" ? error.state.reason : undefined
-        }, 9)
-        return {
-          operationId,
-          search: error.state,
-          index: {
-            notes: progress.notes, units: progress.units, pendingNotes: progress.pendingNotes,
-            pendingVectors: progress.pendingVectors, complete: false
-          },
-          notes: []
-        }
-      }
-      yield* trace("MCP_SEARCH_FAILED", { operation_id: operationId, reason: error.reason, error_class: error.errorClass }, 10)
-      return yield* new SearchRefused({ message: `The search module couldn't answer. Operation ${operationId}.` })
-    }
-    const answer = answered.success
-    // What the module answered must be the contract's shape; one that is not is a defect, told as such.
-    const notes = yield* Schema.decodeUnknownEffect(NoteHits)(answer.notes).pipe(Effect.orDie)
-    // Complete means nothing waits: no note to be sent, and no passage whose meaning is not indexed yet.
-    const complete = progress.complete && answer.index.pendingVectors === 0
-    const finished = yield* clock.currentTimeMillis
-    yield* trace("MCP_SEARCH_READ", {
-      operation_id: operationId,
-      query_chars: [...trimQuery(input.query)].length,
-      filters: Object.keys(filters).length,
-      versions: input.versions ?? "current",
-      notes: notes.length,
-      units: notes.reduce((total, note) => total + note.units.length, 0),
-      vectors: answer.engines.vectors,
-      reranker: answer.engines.reranker,
-      complete: complete,
-      elapsed_ms: finished - started
-    }, 9)
-    return {
-      operationId,
-      search: { state: "ready" },
-      index: {
-        notes: answer.index.notes, units: answer.index.units, pendingNotes: progress.pendingNotes,
-        pendingVectors: answer.index.pendingVectors, complete
-      },
-      engines: answer.engines,
-      notes
-    }
-  })
-
+  const searchFor = yield* makeSearch
   return SearchTools.of({
-    search: (input) => {
-      const operationId = randomUUID()
-      return run(operationId, input).pipe(
-        // A defect, or a module that throws: the agent is told, with the operation, not given Effect's generic text.
-        Effect.catchCauseIf(Cause.hasDies, (cause) =>
-          trace("MCP_SEARCH_FAILED", { operation_id: operationId, reason: "unexpected", error_class: errorClassOf(cause) }, 10).pipe(
-            Effect.andThen(Effect.fail(new SearchRefused({
-              message: `An error inside the server stopped the call. Operation ${operationId}.`
-            })))
-          ))
-      )
-    }
+    search: (input) => searchFor(randomUUID(), input, "mcp").pipe(
+      Effect.mapError((failure) => new SearchRefused({ message: failure.message }))
+    )
   })
 }))

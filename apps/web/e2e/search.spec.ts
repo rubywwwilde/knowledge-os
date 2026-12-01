@@ -1,0 +1,307 @@
+// Search from the web app (SPEC-066): the page `/search`, and the passage a result opens in the Note panel.
+//
+// The e2e server runs with search and the pipeline off (e2e/childEnv.ts), so the tests that need an answer fake
+// three paths in the browser with `page.route`: `POST /notes/search`, `POST /processing` and
+// `GET /notes/<content ID>`. No production code changes for them. What this covers is the page, the passage address
+// and the mark in the Note panel. Its limit: the Contents view (rows drawn as other text, a boundary moved to a
+// row's edge) needs a verified enriched note, so it stays covered by src/notePassage.test.ts and by the live check;
+// the real route and the module are covered by the server's tests and by a run on a real stand. The test on the
+// disabled server below does use the real route.
+import { createHash } from "node:crypto"
+import type { Page, Route } from "@playwright/test"
+import { expect, test } from "./fixtures.ts"
+import { reload, sidebar } from "./steps.ts"
+
+const sha = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex")
+
+const name = "Supply notes.md"
+const file = Buffer.from("# Supply notes\n\nThe supplier delivers the goods in thirty days.\n")
+const contentId = `sha256:${sha(file)}`
+
+const passageText = "The Supplier delivers the Goods within 30 calendar days of the advance payment."
+// A 4-byte character and two-byte Cyrillic before the passage, so its bytes and its characters differ.
+const noteOf = (tail: string) => `# Supply contract\n\nПривет 😀 мир.\n\n${passageText}\n\n${tail}\n`
+const note = noteOf("Penalty: 0.1% per day.")
+const passage = { at: Buffer.byteLength(note.slice(0, note.indexOf(passageText))), bytes: Buffer.byteLength(passageText) }
+
+const answerFor = (fileId: string, noteBytes: Buffer) => ({
+  operationId: "6f1d2c9e-3b7a-4c55-9a21-0e8d4b6f7a13",
+  search: { state: "ready" },
+  index: { notes: 1, units: 3, pendingNotes: 0, pendingVectors: 0, complete: true },
+  engines: { words: "used", exact: "no_terms", vectors: "used", reranker: "used" },
+  notes: [{
+    contentId,
+    note: { contentId: `sha256:${sha(noteBytes)}`, epoch: 1, bytes: noteBytes.length },
+    current: true,
+    fileIds: [fileId],
+    kind: "text",
+    docType: "contract",
+    topic: "Supply contract for office furniture",
+    score: 3.412,
+    units: [{
+      unitId: "f12", family: "fragment", anchor: null,
+      range: { offset: passage.at, bytes: passage.bytes },
+      page: { first: 3, last: 3 },
+      context: "Supply contract for office furniture · 4. Delivery",
+      text: passageText,
+      truncated: false,
+      rank: 1, score: 3.412, relevance: 0.947,
+      matched: ["words", "vector"], via: ["unit"]
+    }]
+  }]
+})
+
+// Uploads the invented file and returns its file ID, read from its page's address.
+const upload = async (page: Page): Promise<string> => {
+  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "Upload file" }).click()
+  ])
+  await chooser.setFiles({ name, mimeType: "text/markdown", buffer: file })
+  await page.getByRole("link", { name: `Open ${name}`, exact: true }).click()
+  await expect(page).toHaveURL(/\/objects\/[^/?]+$/)
+  return new URL(page.url()).pathname.split("/")[2]!
+}
+
+const json = (route: Route, body: unknown, status = 200) =>
+  route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) })
+
+const highlighted = (page: Page) =>
+  page.evaluate(() => {
+    const marks = CSS.highlights.get("kos-passage")
+    return marks === undefined ? [] : [...marks].map((range) => range.toString())
+  })
+
+test("a search finds a note, and its passage opens in the Note panel, marked", async ({ open, page }) => {
+  const errors: Array<string> = []
+  page.on("pageerror", (error) => errors.push(error.message))
+  await open("/")
+  const fileId = await upload(page)
+
+  // What the faked server holds now: the note and its digest, which a later step changes.
+  let held = Buffer.from(note)
+  let asked = 0
+  await page.route((url) => url.pathname === "/notes/search", (route) => {
+    asked++
+    return json(route, answerFor(fileId, Buffer.from(note)))
+  })
+  await page.route((url) => url.pathname === "/processing", (route) => {
+    const body = route.request().postDataJSON() as { versions: Array<{ contentId: string }> }
+    return json(route, {
+      pipeline: { state: "ready" },
+      versions: body.versions.map((version) => ({
+        contentId: version.contentId, state: "ready", final: true, note: true, noteSha256: sha(held)
+      }))
+    })
+  })
+  await page.route((url) => url.pathname.startsWith("/notes/sha256"), (route) =>
+    json(route, { contentId, sha256: sha(held), markdown: held.toString() }))
+
+  await sidebar(page).getByRole("link", { name: "Search", exact: true }).click()
+  const field = page.getByRole("searchbox", { name: "Search the notes" })
+  await expect(field).toBeFocused()
+  await field.fill("when must the supplier deliver")
+  await page.keyboard.press("Enter")
+
+  await expect(page).toHaveURL(/\/search\?q=when%20must%20the%20supplier%20deliver$/)
+  const result = page.getByRole("link", { name: passageText })
+  await expect(result).toBeVisible()
+  await expect(page.getByRole("link", { name, exact: true })).toBeVisible()
+  await expect(page.getByText("words used · meaning used · reranker used")).toBeVisible()
+  await expect(page.getByText("#1 · page 3 · score 3.41 · relevance 0.95 · words, meaning")).toBeVisible()
+  expect(asked).toBe(1)
+
+  // A reload asks again.
+  await reload(page)
+  await expect(field).toHaveValue("when must the supplier deliver")
+  await expect(result).toBeVisible()
+  expect(asked).toBe(2)
+
+  await result.click()
+  await expect(page).toHaveURL(new RegExp(`/objects/${fileId}\\?content=.*&note=.*&at=${passage.at}&bytes=${passage.bytes}$`))
+  const panel = page.getByRole("region", { name: "Note", exact: true })
+  await expect(panel.getByRole("status")).toContainText("Passage found by search: page 3")
+  expect(await highlighted(page)).toEqual([passageText])
+  await expect(panel.getByLabel("Note", { exact: true })).toBeFocused()
+
+  // Back shows the results again with no new request.
+  await page.goBack()
+  await expect(page.getByRole("link", { name: passageText })).toBeVisible()
+  expect(asked).toBe(2)
+  expect(await highlighted(page)).toEqual([])
+
+  // The note changed after the search indexed it: the panel says so, and marks nothing.
+  held = Buffer.from(noteOf("Penalty: 0.2% per day."))
+  await page.goForward()
+  await reload(page)
+  await expect(panel.getByRole("status")).toHaveText("This note changed after search indexed it; the passage may have moved.")
+  expect(await highlighted(page)).toEqual([])
+
+  // An address by hand: a passage past the note's end can't be placed.
+  held = Buffer.from(note)
+  await page.goto(`/objects/${fileId}?content=${contentId}&note=sha256:${sha(held)}&at=99999&bytes=10`)
+  await expect(panel.getByRole("status")).toHaveText("The passage couldn't be placed in this note.")
+  expect(await highlighted(page)).toEqual([])
+
+  // A malformed address shows the page with no line about a passage.
+  await page.goto(`/objects/${fileId}?content=nonsense&note=nonsense&at=1&bytes=1`)
+  await expect(panel.getByLabel("Note", { exact: true })).toBeVisible()
+  await expect(panel.getByRole("status")).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test("a question of more than 1,000 characters is not sent", async ({ open, page }) => {
+  let asked = 0
+  await page.route((url) => url.pathname === "/notes/search", (route) => {
+    asked++
+    return json(route, {}, 500)
+  })
+  await open("/search")
+  await page.getByRole("searchbox", { name: "Search the notes" }).fill("a".repeat(1001))
+  await page.keyboard.press("Enter")
+  await expect(page.getByRole("alert")).toHaveText("A question is at most 1,000 characters.")
+  expect(asked).toBe(0)
+})
+
+test("a refused question shows the server's words, and Try again asks once more", async ({ open, page }) => {
+  let asked = 0
+  await page.route((url) => url.pathname === "/notes/search", (route) => {
+    asked++
+    return asked === 1 ? json(route, { message: "limit is out of range.", operationId: "op" }, 400) : route.abort()
+  })
+  await open("/search?q=anything")
+  await expect(page.getByRole("alert")).toHaveText("limit is out of range.")
+  await page.getByRole("button", { name: "Try again" }).click()
+  await expect(page.getByRole("alert")).toHaveText("The server didn't answer.")
+  expect(asked).toBe(2)
+})
+
+test("a server with search turned off says so, and keeps the question in the address", async ({ open, page }) => {
+  const errors: Array<string> = []
+  page.on("pageerror", (error) => errors.push(error.message))
+  await open("/search?q=payment%20terms")
+  await expect(page.getByText("Search is turned off on this server.")).toBeVisible()
+  await expect(page.getByRole("alert")).toHaveCount(0)
+  await reload(page)
+  await expect(page.getByRole("searchbox", { name: "Search the notes" })).toHaveValue("payment terms")
+  await expect(page.getByText("Search is turned off on this server.")).toBeVisible()
+  await expect(page).toHaveURL(/\/search\?q=payment%20terms$/)
+  expect(errors).toEqual([])
+})
+
+test("the results don't scroll the page sideways at 375 px", async ({ open, page }) => {
+  await open("/")
+  const fileId = await upload(page)
+  await page.route((url) => url.pathname === "/notes/search", (route) => json(route, answerFor(fileId, Buffer.from(note))))
+  await page.setViewportSize({ width: 375, height: 800 })
+  await open("/search?q=delivery")
+  await expect(page.getByRole("link", { name: passageText })).toBeVisible()
+  const wide = await page.evaluate(() =>
+    [document.documentElement, ...document.querySelectorAll(".kos-scroll, .kos-page")].some((element) =>
+      element.scrollWidth > element.clientWidth
+    )
+  )
+  expect(wide).toBe(false)
+})
+
+test("a note that is still being enriched keeps the person's scroll and focus while the page polls", async ({ open, page }) => {
+  await open("/")
+  const fileId = await upload(page)
+  // A long note, so the passage lies below the first screen of the note's box.
+  const filler = Array.from({ length: 80 }, (_, line) => `Filler line ${line}.`).join("\n")
+  const long = `# Supply contract\n\n${filler}\n\n${passageText}\n\n${filler}\n`
+  const bytes = Buffer.from(long)
+  const at = Buffer.byteLength(long.slice(0, long.indexOf(passageText)))
+  let polls = 0
+  await page.route((url) => url.pathname === "/processing", (route) => {
+    polls++
+    const body = route.request().postDataJSON() as { versions: Array<{ contentId: string }> }
+    return json(route, {
+      pipeline: { state: "ready" },
+      versions: body.versions.map((version) => ({
+        contentId: version.contentId, state: "enriching", running: true, final: false, note: true, noteSha256: sha(bytes)
+      }))
+    })
+  })
+  await page.route((url) => url.pathname.startsWith("/notes/sha256"), (route) =>
+    json(route, { contentId, sha256: sha(bytes), markdown: long }))
+  await open(`/objects/${fileId}?content=${contentId}&note=sha256:${sha(bytes)}&at=${at}&bytes=${Buffer.byteLength(passageText)}`)
+  const panel = page.getByRole("region", { name: "Note", exact: true })
+  const text = panel.getByLabel("Note", { exact: true })
+  await expect(panel.getByRole("status")).toContainText("Passage found by search")
+  await expect(text).toBeFocused()
+  expect(await text.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+
+  // The person scrolls the note to its top and moves to the name field; the polls that follow
+  // change neither.
+  await text.evaluate((element) => {
+    element.scrollTop = 0
+  })
+  await page.getByLabel("Name", { exact: true }).focus()
+  const before = polls
+  await expect.poll(() => polls, { timeout: 15_000 }).toBeGreaterThanOrEqual(before + 3)
+  await expect(page.getByLabel("Name", { exact: true })).toBeFocused()
+  expect(await text.evaluate((element) => element.scrollTop)).toBe(0)
+  await expect(panel.getByRole("status")).toContainText("Passage found by search")
+  expect(await highlighted(page)).toEqual([passageText])
+})
+
+test("asking a question again sends a new request, and Back keeps the answer; a module that is starting is not kept", async ({ open, page }) => {
+  let asked = 0
+  const starting = new Set<string>(["b"])
+  await page.route((url) => url.pathname === "/notes/search", (route) => {
+    asked++
+    const query = (route.request().postDataJSON() as { query: string }).query
+    return json(route, {
+      operationId: "o",
+      search: starting.has(query) ? { state: "starting" } : { state: "ready" },
+      index: { notes: 0, units: 0, pendingNotes: 0, pendingVectors: 0, complete: true },
+      engines: { words: "used", exact: "used", vectors: "used", reranker: "used" },
+      notes: []
+    })
+  })
+  await open("/search")
+  const field = page.getByRole("searchbox", { name: "Search the notes" })
+  const ask = async (question: string) => {
+    await field.fill(question)
+    await page.keyboard.press("Enter")
+    await expect(page).toHaveURL(new RegExp(`q=${question}$`))
+  }
+  // One live region stays on the page and says what happened.
+  const live = page.getByRole("status")
+  await expect(live).toHaveCount(1)
+  await ask("a")
+  await expect(live).toContainText("Nothing found for “a”.")
+  await ask("b")
+  await expect(live).toContainText("Search is starting; try again in a few seconds.")
+  expect(asked).toBe(2)
+  // Back to a ready answer reads the memory; Back to one that was starting asks again.
+  await page.goBack()
+  await expect(live).toContainText("Nothing found for “a”.")
+  expect(asked).toBe(2)
+  await page.goForward()
+  await expect(live).toContainText("starting")
+  expect(asked).toBe(3)
+  // The same question again, by Enter, asks again.
+  await ask("a")
+  await expect(live).toContainText("Nothing found for “a”.")
+  await ask("c")
+  await ask("a")
+  expect(asked).toBe(6)
+  await expect(live).toHaveCount(1)
+})
+
+test("a question of only spaces sends nothing and says what to do", async ({ open, page }) => {
+  let asked = 0
+  await page.route((url) => url.pathname === "/notes/search", (route) => {
+    asked++
+    return json(route, {}, 500)
+  })
+  await open("/search")
+  await page.getByRole("searchbox", { name: "Search the notes" }).fill("   ")
+  await page.keyboard.press("Enter")
+  await expect(page.getByRole("status")).toHaveText("Type a question to search.")
+  expect(asked).toBe(0)
+  await expect(page).toHaveURL(/\/search$/)
+})

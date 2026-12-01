@@ -9,6 +9,7 @@ import { FolderWatches } from "./FolderWatches.ts"
 import { McpRoutes } from "./Mcp.ts"
 import * as Pipeline from "./Pipeline.ts"
 import { ProcessingRoutes } from "./ProcessingRoutes.ts"
+import { SearchRoutes } from "./SearchRoutes.ts"
 import * as Search from "./Search.ts"
 import * as ServerLake from "./ServerLake.ts"
 import { SyncHistory } from "./SyncHistory.ts"
@@ -33,13 +34,13 @@ const LakeLive = ServerLake.layerConfig.pipe(
 // booted. The other way round, a request that came in while the Lake booted was accepted and
 // never answered, because the routes are attached only after every layer is built.
 const HttpLive = HttpRouter.serve(
-  Layer.mergeAll(McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, ProcessingRoutes, WebApp.layerConfig)
+  Layer.mergeAll(McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, ProcessingRoutes, SearchRoutes, WebApp.layerConfig)
 ).pipe(
   Layer.provide(NodeHttpServer.layerConfig(createServer, {
     // Only this machine can connect: there is no authentication yet.
     host: Config.succeed("127.0.0.1"),
     // Vite's proxy for `/sync`, `/mcp`, `/content`, `/folders`, `/files`, `/processing` (where the
-    // pipeline stands with a file) and `/notes` (the note it made) reads the same PORT
+    // pipeline stands with a file) and `/notes` (the note it made, and `POST /notes/search`, the search of SPEC-066) reads the same PORT
     // (apps/web/vite.config.ts).
     port: Config.Port("PORT").pipe(Config.withDefault(8100))
   }))

@@ -35,3 +35,48 @@ export const pageOfPath = (pathname: string): string => {
   const id = objectIdInPath(pathname)
   return id === undefined ? pathname : objectPath(id)
 }
+
+// The search page: the question is in the address, `/search?q=<question>`, so a reload asks again and
+// Back returns to the results (src/searchPage.tsx).
+export const SEARCH_PATH = "/search"
+export const searchPath = (query: string): string => `${SEARCH_PATH}?q=${encodeURIComponent(query)}`
+export const isSearchPath = (pathname: string): boolean => /^\/search\/?$/.test(pathname)
+
+// A passage a search found, as the address of the file's page carries it: the content the search
+// ran on, the note it ran on and where the passage lies in that note, in UTF-8 bytes
+// (src/notePassage.ts). The Note panel marks it (src/notePanel.tsx).
+export interface PassageAddress {
+  readonly content: string
+  readonly note: string
+  readonly at: number
+  readonly bytes: number
+}
+
+export const passagePath = (fileId: string, passage: PassageAddress): string => {
+  const query = new URLSearchParams({
+    content: passage.content,
+    note: passage.note,
+    at: String(passage.at),
+    bytes: String(passage.bytes)
+  })
+  return `${objectPath(fileId)}?${query.toString()}`
+}
+
+const digest = /^sha256:[0-9a-f]{64}$/
+const count = /^(?:0|[1-9][0-9]*)$/
+
+// The passage in a page's query, or undefined when a parameter is missing or malformed: the page
+// then shows as it does with no passage.
+export const passageInSearch = (search: string): PassageAddress | undefined => {
+  const query = new URLSearchParams(search)
+  const content = query.get("content")
+  const note = query.get("note")
+  const at = query.get("at")
+  const bytes = query.get("bytes")
+  if (content === null || note === null || at === null || bytes === null) return undefined
+  if (!digest.test(content) || !digest.test(note) || !count.test(at) || !count.test(bytes)) return undefined
+  const atNumber = Number(at)
+  const bytesNumber = Number(bytes)
+  if (!Number.isSafeInteger(atNumber) || !Number.isSafeInteger(bytesNumber)) return undefined
+  return { content, note, at: atNumber, bytes: bytesNumber }
+}

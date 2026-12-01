@@ -150,7 +150,83 @@ The answer:
 - `index.complete` is true when the server has compared the module's index with the pipeline's notes at its last start, no note is waiting to be sent and no passage waits for its meaning to be indexed (`pendingVectors` is 0). Until then results may be incomplete; `pendingNotes` counts the notes waiting, `pendingVectors` the passages whose meaning is not indexed yet.
 - An error nobody foresaw is `isError: true` with a message that names the `operationId` and never the error's text.
 
-**Log.** Each call is one operation in the server's log, function `McpSearch`: `MCP_SEARCH_READ` (counts and sizes, with the states of `vectors` and `reranker`: the query is counted in characters, never logged), `MCP_SEARCH_UNAVAILABLE`, `MCP_SEARCH_REFUSED` and `MCP_SEARCH_FAILED`. The server's own events of the module (`Search`, and the module's, relayed) are in [architecture.md](architecture.md).
+**Log.** Each call, by the tool or by the route, is one operation in the server's log, function `McpSearch`, with `channel` (`mcp` or `http`): `MCP_SEARCH_READ` (counts and sizes, with the states of `vectors` and `reranker`: the query is counted in characters, never logged), `MCP_SEARCH_UNAVAILABLE`, `MCP_SEARCH_REFUSED` and `MCP_SEARCH_FAILED`. The server's own events of the module (`Search`, and the module's, relayed) are in [architecture.md](architecture.md).
+
+**Who uses it.** One request and one answer, written once, here. The console (`pnpm --silent run search "question"`, [development.md](development.md#search-by-hand)) is an MCP client of this tool: it asks as an agent does, over `/mcp`. The web app sends the same request to `POST /notes/search`, which answers the same JSON as the tool's `structuredContent` (a refusal is `{ "message", "operationId" }` with status `400` or `502`, a request whose `Content-Type` is not `application/json` is `415`, and a body that is not JSON or that the input schema refuses is `400`; the module is asked in neither case). The route and the tool call one function, so they cannot differ. The events carry `channel`: `mcp` for the tool, `http` for the route; a body the route refuses is `SEARCH_REQUEST_REFUSED`, function `SearchRoutes`.
+
+**One example**, which a server test decodes with the tool's own input and answer schemas (an unknown field fails) and a web test decodes with the web app's reader, so this text, the server and the web app fail together when one moves. The request:
+
+<!-- search-example-request -->
+```json
+{
+  "query": "when must the supplier deliver",
+  "limit": 5,
+  "unitsPerNote": 2,
+  "filters": { "kinds": ["pdf", "docx"] }
+}
+```
+<!-- /search-example-request -->
+
+and its answer:
+
+<!-- search-example-answer -->
+```json
+{
+  "operationId": "6f1d2c9e-3b7a-4c55-9a21-0e8d4b6f7a13",
+  "search": { "state": "ready" },
+  "index": { "notes": 42, "units": 1311, "pendingNotes": 0, "pendingVectors": 0, "complete": true },
+  "engines": { "words": "used", "exact": "no_terms", "vectors": "used", "reranker": "used" },
+  "notes": [
+    {
+      "contentId": "sha256:f245bf6913791c35ae6570bbb86958c35ac200bf95291ca841ef96d4b2cdf5f6",
+      "note": { "contentId": "sha256:ca89aaca6c6f0a4d29a871f07034320dcf304b99811f305c3ff9036a4a2fc8cc", "epoch": 1, "bytes": 48210 },
+      "current": true,
+      "fileIds": ["8c7dd922-ad47-494f-a02c-388e12c00eac"],
+      "kind": "pdf",
+      "docType": "contract",
+      "topic": "Supply contract for office furniture",
+      "score": 3.412,
+      "units": [
+        {
+          "unitId": "f12", "family": "fragment", "anchor": "mdfy-v3-0-f12",
+          "range": { "offset": 18234, "bytes": 1890 },
+          "page": { "first": 3, "last": 3 },
+          "context": "Supply contract for office furniture · 4. Delivery",
+          "text": "4.1. The Supplier delivers the Goods within 30 (thirty) calendar days of the advance payment…",
+          "truncated": true,
+          "rank": 1, "score": 3.412, "relevance": 0.947,
+          "matched": ["words", "vector"], "via": ["unit", "fact"]
+        },
+        {
+          "unitId": "f13", "family": "fragment", "anchor": "mdfy-v3-0-f13",
+          "range": { "offset": 20124, "bytes": 1102 },
+          "page": { "first": 3, "last": 4 },
+          "context": "Supply contract for office furniture · 4. Delivery",
+          "text": "4.3. A delay of more than 10 days entitles the Buyer to a penalty of 0.1% of the price per day.",
+          "truncated": false,
+          "rank": 3, "score": 1.874, "relevance": 0.512,
+          "matched": ["words"], "via": ["unit"]
+        }
+      ]
+    }
+  ]
+}
+```
+<!-- /search-example-answer -->
+
+**What search does not do yet.** None of these is built; each would change this contract for the tool, the console and the web app together.
+
+- Paging past 50 notes: `limit` is at most 50, with no next page and no total count.
+- A date range: there is no date filter, and which date it would use (the file's modified time, the document's own date, or when it was indexed) is not decided.
+- A folder: only `filters.fileIds` (at most 200 files); a folder of more than 200 files cannot be expressed.
+- Within one note, more than 10 passages: needs paging.
+- File names in the answer: `fileIds` only, so a client asks `get_object` once per note.
+- Which words matched inside a passage: `matched` says which engines, not where.
+- The Lake's own objects, names and texts: search covers the pipeline's notes only.
+- An earlier version's passage in the web app: `versions: "all"` hits may have no file, and the Note panel shows a file's current version only.
+- Excluding (not) filters and sorting by date.
+
+**Searching within one note.** Send `filters.contentIds` with that note's content ID, `limit: 1` and `unitsPerNote` up to 10: the answer holds up to 10 passages of that note.
 
 ## Success, refusals and malformed input
 

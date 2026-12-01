@@ -1,0 +1,257 @@
+// The search page, `/search?q=<question>` (SPEC-066, section 4): a field to ask in, and under it what
+// the search module answered, grouped by note. The question is in the address, so a reload asks again
+// and Back returns to the results with the answer this tab already had. A search is never made while
+// the person types: each may cost a reranking call. A passage opens its file's page at the passage
+// (src/paths.ts, `passagePath`; the Note panel marks it).
+import { A, useLocation, useNavigate } from "@solidjs/router"
+import { Search } from "lucide-solid"
+import { createEffect, createSignal, For, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
+import { nameOf, objectById } from "./objects.ts"
+import { objectPath, passagePath, searchPath } from "./paths.ts"
+import {
+  type Answer,
+  ask,
+  type Hit,
+  announcementOf,
+  emptyQuestion,
+  incompleteLine,
+  isTooLong,
+  lineOf,
+  matchedWords,
+  placeOf,
+  recall,
+  remember,
+  tooLong,
+  trimQuery,
+  twoDecimals,
+  type Unit
+} from "./search.ts"
+
+type Shown =
+  | { readonly kind: "idle" }
+  | { readonly kind: "waiting" }
+  | { readonly kind: "answer"; readonly query: string; readonly answer: Answer }
+  | { readonly kind: "problem"; readonly message: string; readonly operationId?: string | undefined; readonly again: boolean }
+
+export function SearchPage(): JSX.Element {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const query = () => trimQuery(new URLSearchParams(location.search).get("q") ?? "")
+  const [typed, setTyped] = createSignal(query())
+  // Said in the live region when a search is submitted with no question in it.
+  const [empty, setEmpty] = createSignal(false)
+  const [shown, setShown] = createSignal<Shown>({ kind: "idle" })
+  let field: HTMLInputElement | undefined
+  let running: AbortController | undefined
+  // Set by a search the person makes (Enter, the button): it asks the server, whatever this tab
+  // remembers. Back, Forward and a first arrival read the memory.
+  let asking = false
+
+  onMount(() => field?.focus())
+  onCleanup(() => running?.abort())
+
+  // A new search aborts the one still running; `fresh` asks the server even when this tab has the
+  // answer.
+  const run = async (question: string, fresh: boolean) => {
+    setEmpty(false)
+    running?.abort()
+    running = undefined
+    if (question === "") {
+      setShown({ kind: "idle" })
+      return
+    }
+    if (isTooLong(question)) {
+      setShown({ kind: "problem", message: tooLong, again: false })
+      return
+    }
+    const kept = fresh ? undefined : recall(question)
+    if (kept !== undefined) {
+      setShown({ kind: "answer", query: question, answer: kept })
+      return
+    }
+    const mine = new AbortController()
+    running = mine
+    setShown({ kind: "waiting" })
+    const outcome = await ask(question, mine.signal)
+    if (mine.signal.aborted) return
+    running = undefined
+    if (outcome.kind === "answer") {
+      remember(question, outcome.answer)
+      setShown({ kind: "answer", query: question, answer: outcome.answer })
+    } else if (outcome.kind === "refused") {
+      setShown({ kind: "problem", message: outcome.message, again: true })
+    } else if (outcome.kind === "failed") {
+      setShown({
+        kind: "problem",
+        message: "The search couldn't be answered.",
+        operationId: outcome.operationId,
+        again: true
+      })
+    } else {
+      setShown({ kind: "problem", message: "The server didn't answer.", again: true })
+    }
+  }
+
+  // The address is the question: the page follows it, on arrival, on Back and on a new search.
+  createEffect(on(query, (question) => {
+    setTyped(question)
+    const fresh = asking
+    asking = false
+    void run(question, fresh)
+  }))
+
+  const announcement = () => {
+    const now = shown()
+    if (empty()) return emptyQuestion
+    return now.kind === "waiting" ? "Searching…" : now.kind === "answer" ? announcementOf(now.query, now.answer) : ""
+  }
+
+  const submit = (event: SubmitEvent) => {
+    event.preventDefault()
+    setEmpty(false)
+    const question = trimQuery(typed())
+    if (question === "") {
+      setEmpty(true)
+      return
+    }
+    if (question === query()) void run(question, true)
+    else {
+      asking = true
+      navigate(searchPath(question))
+    }
+  }
+
+  return (
+    <>
+      <h1 class="kos-title">Search</h1>
+      <form class="kos-ask" role="search" onSubmit={submit}>
+        <label class="kos-search kos-ask-field">
+          <span class="sr-only">Search the notes</span>
+          <Search size={16} aria-hidden="true" />
+          <input
+            ref={field}
+            type="search"
+            placeholder="Search the notes"
+            aria-label="Search the notes"
+            value={typed()}
+            onInput={(event) => setTyped(event.currentTarget.value)}
+          />
+        </label>
+        <button type="submit" class="kos-ask-button">Search</button>
+      </form>
+      {/* One live region that stays on the page, so a screen reader hears what is written into it. */}
+      <p role="status" class="kos-hint kos-search-state">{announcement()}</p>
+      <Switch>
+        <Match when={shown().kind === "problem" && (shown() as Extract<Shown, { kind: "problem" }>)}>
+          {(problem) => (
+            <div class="kos-search-problem">
+              <p role="alert" class="kos-error">{problem().message}</p>
+              <Show when={problem().operationId}>
+                {(id) => <p class="kos-hint">Operation {id()}</p>}
+              </Show>
+              <Show when={problem().again}>
+                <button type="button" class="kos-ask-button" onClick={() => void run(query(), true)}>Try again</button>
+              </Show>
+            </div>
+          )}
+        </Match>
+        <Match when={shown().kind === "answer" && (shown() as Extract<Shown, { kind: "answer" }>)}>
+          {(done) => <Results answer={done().answer} />}
+        </Match>
+      </Switch>
+    </>
+  )
+}
+
+function Results(props: { readonly answer: Answer }): JSX.Element {
+  const incomplete = () => incompleteLine(props.answer.index)
+  const ready = () => props.answer.search.state === "ready"
+  return (
+    <div class="kos-search-results">
+      <Show when={ready() && incomplete()}>{(words) => <p class="kos-hint">{words()}</p>}</Show>
+      <For each={props.answer.notes}>{(hit) => <NoteGroup hit={hit} />}</For>
+    </div>
+  )
+}
+
+const titleOf = (hit: Hit): string | undefined => hit.topic ?? undefined
+
+function NoteGroup(props: { readonly hit: Hit }): JSX.Element {
+  // The first file's name in this browser's Lake; the Lake may not have the file yet.
+  const fileId = () => props.hit.fileIds[0]
+  const file = () => {
+    const id = fileId()
+    return id === undefined ? undefined : objectById(id)
+  }
+  const heading = () => {
+    const found = file()
+    return found === undefined ? titleOf(props.hit) ?? "A note without a title" : nameOf(found)
+  }
+  const details = () => {
+    const parts: Array<string> = []
+    const topic = titleOf(props.hit)
+    if (topic !== undefined && topic !== heading()) parts.push(topic)
+    parts.push(props.hit.kind)
+    if (props.hit.docType !== null) parts.push(props.hit.docType)
+    if (props.hit.fileIds.length > 1) parts.push(`also in ${props.hit.fileIds.length - 1} other files`)
+    if (!props.hit.current) parts.push("earlier version")
+    return parts.join(" · ")
+  }
+  return (
+    <section class="kos-search-note">
+      <h2 class="kos-search-name">
+        <Show when={file()} fallback={heading()}>
+          {(found) => <A href={objectPath(found().id)}>{heading()}</A>}
+        </Show>
+      </h2>
+      <p class="kos-hint kos-search-meta">{details()}</p>
+      <ol class="kos-search-units">
+        <For each={props.hit.units}>{(unit) => <Passage hit={props.hit} unit={unit} />}</For>
+      </ol>
+    </section>
+  )
+}
+
+function Passage(props: { readonly hit: Hit; readonly unit: Unit }): JSX.Element {
+  const id = () => props.hit.fileIds[0]
+  const facts = () => {
+    const parts = [`#${props.unit.rank}`]
+    const place = placeOf(props.unit)
+    if (place !== "") parts.push(place)
+    parts.push(`score ${twoDecimals(props.unit.score)}`)
+    if (props.unit.relevance !== undefined) parts.push(`relevance ${twoDecimals(props.unit.relevance)}`)
+    parts.push(matchedWords(props.unit))
+    return parts.join(" · ")
+  }
+  return (
+    <li class="kos-search-unit">
+      <p class="kos-search-facts">{facts()}</p>
+      <Show
+        when={id()}
+        fallback={
+          <>
+            <p class="kos-search-text">{lineOf(props.unit)}</p>
+            <p class="kos-hint">No file has this version now.</p>
+          </>
+        }
+      >
+        {(fileId) => (
+          <A
+            class="kos-search-text kos-search-passage"
+            href={passagePath(fileId(), {
+              content: props.hit.contentId,
+              note: props.hit.note.contentId,
+              at: props.unit.range.offset,
+              bytes: props.unit.range.bytes
+            })}
+          >
+            {lineOf(props.unit)}
+          </A>
+        )}
+      </Show>
+      <Show when={props.unit.context}>
+        {(context) => <p class="kos-hint kos-search-context">{context()}</p>}
+      </Show>
+    </li>
+  )
+}

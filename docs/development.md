@@ -113,6 +113,23 @@ MCP works on the server's copy of the Lake, so an agent's change shows in every 
 
 The tools, their inputs and results, refusals and retry rules are in [mcp-schema.md](mcp-schema.md).
 
+## Search by hand
+
+With the server running, ask the notes a question from the repository root:
+
+```
+pnpm --silent run search "when must the supplier deliver"
+node apps/server/src/SearchCommand.ts "when must the supplier deliver"
+```
+
+The two lines do the same. Use `--silent` with pnpm, so that pnpm does not print its own command line (which holds the question) to stderr and a line such as "[ELIFECYCLE] Command failed with exit code N." to stdout when the console exits non-zero; the exit code is the console's either way. Never `pnpm search`: pnpm has a command of that name, which searches its package registry, and a built-in command wins over a script, so your question would go to the registry. A script is reached only as `pnpm run search`.
+
+The console asks over MCP as an agent does, at `http://127.0.0.1:<PORT>` (`PORT` as the server reads it, else 8100) or at `--url`. It prints, for each note found, the file's name and the best passages with their place, and the `read_note` arguments that open the note at the passage. Options: `--limit N`, `--units N` (passages per note), `--all` (earlier versions too), repeatable `--kind`, `--doc-type`, `--person`, `--org`, `--place`, `--tag`, `--file` (a file ID) and `--content` (a content ID); `--json` prints the answer as JSON and nothing else; `--log` writes the console's own events to stderr. A question that starts with `--` is given after a lone `--` (`node apps/server/src/SearchCommand.ts -- --all`); a value that starts with `--` is read as an option left without its value. In the human output, control and escape characters in a note's text, a file's name and a message are removed before they reach the terminal; `--json` prints the answer as it is, in JSON. The file names are read with `get_object`, all within one deadline of 30 seconds; a note whose name is not read in time shows its topic and a shortened content ID.
+
+Exit codes: 0 answered; 1 the search module is not ready (starting, turned off, stopping; the message says which); 2 the command was misused (no question, an unknown option, an option without its value, a limit that is not a whole number); 3 the tool refused the question or its arguments (its message is printed, naming the operation once); 4 no Knowledge OS server answered at the address: it is not running, it refused this address, the connection was reset, no answer came in 30 seconds, it is not Knowledge OS, it no longer knows the session (for example it restarted meanwhile), it answered with an HTTP error, or it answered with a protocol error that is not the tool's refusal of the arguments; 130 interrupted with Ctrl-C. After `initialize` the console ends its session with `DELETE /mcp` on every one of these paths.
+
+The request and the answer are those of the MCP tool `search`, written once in [mcp-schema.md](mcp-schema.md#searching-the-notes); the web app sends the same request to `POST /notes/search`.
+
 ## Checks
 
 ```sh

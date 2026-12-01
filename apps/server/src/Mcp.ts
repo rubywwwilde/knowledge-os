@@ -553,6 +553,8 @@ export const instructions = [
 // owner's devices reach it (see LocalOnly.ts). On top of that, `allowedOrigins: []`
 // rejects every request that carries an Origin header, so no web page can call the
 // tools, not even one on this machine; CLI clients such as Claude Code send none.
+// `allowSessionTermination` lets a client end its own session with `DELETE /mcp` (204), so a program that asks once and
+// leaves, such as the search console (SearchCommand.ts), does not keep an entry in memory until the server restarts.
 export const McpRoutes = Layer.mergeAll(
   McpServer.toolkit(LakeTools),
   McpServer.toolkit(PipelineTools),
@@ -565,6 +567,7 @@ export const McpRoutes = Layer.mergeAll(
     instructions,
     path: "/mcp",
     protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26],
-    allowedOrigins: []
+    allowedOrigins: [],
+    allowSessionTermination: true
   })
 ).pipe(Layer.provide([LakeToolHandlers, PipelineToolHandlers, SearchToolHandlers, LocalOnly.layer]))

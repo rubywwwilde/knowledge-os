@@ -3,7 +3,8 @@ import { Layout } from "./Layout.tsx"
 import { LibraryPage, PropertiesTab, TypesTab } from "./library.tsx"
 import { ObjectPage } from "./objectPage.tsx"
 import { LakePage, NotFoundPage, TypeObjectsTab, TypePage, TypeSettingsTab } from "./pages.tsx"
-import { LIBRARY_PATH, LIBRARY_TYPES_PATH, OBJECT_TABS } from "./paths.ts"
+import { LIBRARY_PATH, LIBRARY_TYPES_PATH, OBJECT_TABS, SEARCH_PATH } from "./paths.ts"
+import { SearchPage } from "./searchPage.tsx"
 import { createTheme, ThemeProvider } from "./theme.ts"
 
 // Replaces the address in the history, so Back skips the redirect.
@@ -24,6 +25,7 @@ export function App() {
   return (
     <Router root={Root}>
       <Route path="/" component={LakePage} />
+      <Route path={SEARCH_PATH} component={SearchPage} />
       <Route path={LIBRARY_PATH} component={LibraryPage}>
         <Route path="/" component={ToLibraryTypes} />
         <Route path="/types" component={TypesTab} />

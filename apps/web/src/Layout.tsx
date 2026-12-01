@@ -5,12 +5,21 @@
 // bar on top and a centred column below.
 import type { TypeId } from "./schema.ts"
 import { A, type RouteSectionProps, useLocation } from "@solidjs/router"
-import { Brain, ChevronRight, LibraryBig, Pickaxe, X } from "lucide-solid"
+import { Brain, ChevronRight, LibraryBig, Pickaxe, Search, X } from "lucide-solid"
 import { createEffect, For, type JSX, Match, on, Show, Switch } from "solid-js"
 import { DismissAlert } from "./commands/screen/index.ts"
 import { lakeFailure, lakeInMemory, lakeReady, lakeReceiving, lakeStopped } from "./lake/runtime.ts"
 import { nameOf, objectById, shownTypeOf } from "./objects.ts"
-import { isLibraryPath, LIBRARY_PATH, objectIdInPath, pageOfPath, typeIdInPath, typePath } from "./paths.ts"
+import {
+  isLibraryPath,
+  isSearchPath,
+  LIBRARY_PATH,
+  objectIdInPath,
+  pageOfPath,
+  SEARCH_PATH,
+  typeIdInPath,
+  typePath
+} from "./paths.ts"
 import { subtypesOf, typeById } from "./schema.ts"
 import { dispatch } from "./screen/CommandBus.ts"
 import { alertMessage } from "./screen/tab.ts"
@@ -71,7 +80,7 @@ function Separator() {
 }
 
 // Where the page is: the Knowledge Lake, then the Library, or a type's ancestors and the type,
-// then, on an object's page, the object under its type. The Library's tabs show which tab is
+// then, on an object's page, the object under its type. The search page shows "Search". The Library's tabs show which tab is
 // open, so the breadcrumb stops at the Library.
 function Breadcrumb() {
   const location = useLocation()
@@ -92,6 +101,15 @@ function Breadcrumb() {
             Knowledge Lake
           </A>
         </li>
+        <Show when={isSearchPath(location.pathname)}>
+          <li>
+            <Separator />
+            <span class="kos-crumb" aria-current="page">
+              <Search size={14} aria-hidden="true" />
+              Search
+            </span>
+          </li>
+        </Show>
         <Show when={isLibraryPath(location.pathname)}>
           <li>
             <Separator />
@@ -168,6 +186,12 @@ export function Layout(props: RouteSectionProps) {
         <SectionSwitcher />
         <div class="kos-side-scroll">
           <ul class="kos-list">
+            <li>
+              <A href={SEARCH_PATH} class="kos-item" activeClass="kos-item-current" inactiveClass="">
+                <Search size={18} aria-hidden="true" />
+                <span class="kos-item-name">Search</span>
+              </A>
+            </li>
             <li>
               {/* Without `end`, so the item is marked on every tab. The router writes
                   aria-current only on an exact match, so the mark is a class. */}

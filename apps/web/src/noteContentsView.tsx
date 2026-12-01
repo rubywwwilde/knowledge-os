@@ -4,7 +4,7 @@ import type { NoteCitation, NoteContentsRow, NoteSourceLine } from "./noteConten
 type Mark = { readonly kind: "contents"; readonly row: NoteContentsRow } |
   { readonly kind: "source"; readonly line: NoteSourceLine; readonly positions: ReadonlySet<number> }
 
-type Part = Mark | { readonly kind: "text"; readonly text: string }
+type Part = Mark | { readonly kind: "text"; readonly text: string; readonly start: number; readonly end: number }
 
 function layout(markdown: string, contents: ReadonlyArray<NoteContentsRow>): Array<Part> {
   const marks: Array<{ start: number; end: number; mark: Mark }> = []
@@ -25,11 +25,11 @@ function layout(markdown: string, contents: ReadonlyArray<NoteContentsRow>): Arr
   const parts: Array<Part> = []
   let end = 0
   for (const next of marks) {
-    if (next.start > end) parts.push({ kind: "text", text: markdown.slice(end, next.start) })
+    if (next.start > end) parts.push({ kind: "text", text: markdown.slice(end, next.start), start: end, end: next.start })
     parts.push(next.mark)
     end = next.end
   }
-  if (end < markdown.length) parts.push({ kind: "text", text: markdown.slice(end) })
+  if (end < markdown.length) parts.push({ kind: "text", text: markdown.slice(end), start: end, end: markdown.length })
   return parts
 }
 
@@ -47,6 +47,9 @@ function sourceParts(text: string, { line, positions }: Extract<Mark, { kind: "s
   return parts
 }
 
+// Each part of the drawn note carries the slice of the Markdown it stands for (`data-md-start`,
+// `data-md-end`, in UTF-16 units; a Contents row, drawn as other text, also `data-md-row`), so the
+// panel can find a passage in what is drawn (src/notePassage.ts, `domRange`) without rewriting it.
 export function NoteContents(props: {
   readonly text: string
   readonly rows: ReadonlyArray<NoteContentsRow>
@@ -63,10 +66,15 @@ export function NoteContents(props: {
     <pre class="kos-file-text" aria-label="Note" tabindex="0">
       <For each={parts()}>
         {(part) => {
-          if (part.kind === "text") return part.text
+          if (part.kind === "text") return <span data-md-start={part.start} data-md-end={part.end}>{part.text}</span>
           if (part.kind === "source") {
             return (
-              <span tabindex="-1" ref={(element) => lines.set(part.line.start, element)}>
+              <span
+                tabindex="-1"
+                data-md-start={part.line.start}
+                data-md-end={part.line.end}
+                ref={(element) => lines.set(part.line.start, element)}
+              >
                 <For each={sourceParts(props.text, part)}>
                   {(source) => source.position === undefined ? source.text : (
                     <span ref={(element) => positions.set(source.position!, element)}>{source.text}</span>
@@ -76,7 +84,7 @@ export function NoteContents(props: {
             )
           }
           return (
-            <>
+            <span data-md-start={part.row.start} data-md-end={part.row.end} data-md-row="">
               {part.row.text}
               <For each={part.row.references}>
                 {(reference) => (
@@ -99,7 +107,7 @@ export function NoteContents(props: {
                   </>
                 )}
               </For>
-            </>
+            </span>
           )
         }}
       </For>
