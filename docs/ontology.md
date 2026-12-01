@@ -12,8 +12,6 @@ The ontology is built in three layers. Each layer uses the words of the one belo
 2. **The systems approach**: Levenchuk's School of Systems Management (ШСМ) and its First Principles Framework (FPF), ISO 15926-2, and the UK Government's Information Exchange Standard (IES). Knowledge OS aims to stay compatible with the systems approach wherever it can.
 3. **Our own parts**: files, the processing of files, names, spaces and installations.
 
-A concept becomes a system type in the Lake only when the product's behaviour depends on it. The versions of a file and the jobs that process files are system types, because the product records and shows them. A concept the product doesn't act on, such as a reading of a book or a person's role in a project, stays in this document as the reading of what the Lake holds, and people model it with types of their own.
-
 ## Levels of description
 
 The systems approach separates three levels in any description, such as a type's table in the Lake:
@@ -27,7 +25,7 @@ The systems approach separates three levels in any description, such as a type's
 Two rules follow from it (Levenchuk, course R6, section "Системная модель, мета-модель, мета-мета-модель", and course R3, section "Онтологические уровни"):
 
 - **General types stay out of the headers.** People name their own types, such as `#readings`, never `#state` or `#work`. A table whose headers name general types instead of the things meant, "equipment" where "bread slicer" is meant, invites errors. This document is where the general types live.
-- **Built-in types are ontology every user adopts.** A program brings its own ontology, and its users have to take on that ontology's language, at a cost that is easy to underestimate. This is why the rule under Layers keeps system types to what the product acts on.
+- **Built-in types are ontology every user adopts.** A program brings its own ontology, and its users have to take on that ontology's language, at a cost that is easy to underestimate.
 
 ## How a part is modelled
 
