@@ -337,7 +337,7 @@ def test_a_rejected_synthesis_answer_names_its_check(answer, check):
     capture = Capture()
     with pytest.raises(ModelError, match="section_map_invalid"):
         synthesize_text({"fragment-1": _entry(1)}, _Model(answer), capture)
-    assert capture.checks() == [check]
+    assert capture.checks() == [check, check]  # the same answer is rejected again by its one retry (SPEC-065)
 
 
 def test_required_evidence_and_missing_guide_have_their_codes():
@@ -346,7 +346,7 @@ def test_required_evidence_and_missing_guide_have_their_codes():
     answer["synthesis"]["overview"][0]["evidence"] = ["fragment-2:1"]
     with pytest.raises(ModelError):
         synthesize_text({"fragment-1": _entry(1)}, _Model(answer), capture)
-    assert capture.checks() == ["required_evidence"]
+    assert capture.checks() == ["required_evidence"] * 2  # and once more for the retry (SPEC-065)
     assert _check_of(ValueError("missing required guide")) == "missing_guide"
 
 
@@ -361,7 +361,7 @@ def test_an_unparseable_synthesis_answer_logs_its_event_before_the_step_fails():
     capture = Capture()
     with pytest.raises(ModelError, match="section_map_invalid"):
         synthesize_text({"fragment-1": _entry(1)}, Broken(), capture)
-    assert capture.checks() == ["answer_format"]
+    assert capture.checks() == ["answer_format"] * 2  # the retry is rejected the same way (SPEC-065)
     assert capture.events[0][1]["reason"] == "section_map_invalid"
 
 

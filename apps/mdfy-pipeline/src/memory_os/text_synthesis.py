@@ -380,14 +380,70 @@ def _check_of(error):
     return getattr(error, "check", None) or _SYNTHESIS_CHECKS.get(str(error), "shape")
 
 
-def _ask_logged(models, trace, rejection, *args, **kwargs):
-    """Ask, and log an answer the transport could not parse before the step fails."""
-    try:
-        return models._ask(*args, **kwargs)
-    except ModelError as error:
-        if hasattr(error, "rejection"):
-            trace(4, "TEXT_SYNTHESIS_REJECTED", reason=str(error), check="answer_format", **rejection)
-        raise
+RETRY_TEXT = ("\nThe previous answer to this same request was rejected (check: {check}). "
+              "Answer again in full for the same rows, following the schema and every stated limit.")
+HINTS = {
+    "answer_format": "Return one JSON object that follows the response schema, with no text, markup or code "
+                     "fence before or after it.",
+    "shape": "Give every required field and no other, keep each list within its stated minimum and maximum "
+             "number of items, use only the listed choice values, and keep every text non-empty, free of "
+             "control characters and within its stated length.",
+    "required_evidence": "Cite in each chapter and each overview statement only reference IDs that appear as "
+                         "keys of a quotes dictionary in this request, copied exactly. Never invent, shorten "
+                         "or alter a reference ID.",
+    "chapter_references": "Set each chapter's fragment_ids to exactly the fragment IDs of its evidence (the "
+                          "prefix of each reference ID before the colon): every listed fragment needs at least "
+                          "one cited reference, every cited reference's fragment must be listed, and each "
+                          "fragment ID is listed once. Drop a fragment you do not cite, or cite a reference "
+                          "from it.",
+    "missing_guide": "Give at least one chapter and at least one overview statement, each supported by "
+                     "reference IDs sent with this request.",
+    "unknown_candidate": "Select only candidate IDs, concept labels and concept_support quote IDs offered in "
+                         "this request for the chapter candidates you selected, copied exactly, each at most "
+                         "once in a list. An overview statement may cite an agreement candidate only when it "
+                         "carries source_quotes.",
+    "candidate_reused": "Use each chapter candidate in only one chapter.",
+    "concept_repeated": "Give each concept label once per chapter: a grounded_concepts label must not repeat a "
+                        "label in concepts or another grounded_concepts entry.",
+    "outcome_unreviewed": "Select an agreement, or an action with no named actor, as an outcome only when its "
+                          "candidate carries source_quotes; otherwise leave it out of outcomes.",
+}
+
+
+def retry_system(system, check):
+    """The system text of the second attempt: the first one's, then the retry text and the hint of the check.
+
+    A transport check with no hint of its own gets the hint of `answer_format`: the answer could not be read."""
+    return system + RETRY_TEXT.format(check=check) + " " + HINTS.get(check, HINTS["answer_format"])
+
+
+def _answered(models, trace, system, user, schema, log_keys, accept, caught, **coverage):
+    """Ask, then `accept` the answer; a rejected answer is asked once more, with the hint for its check.
+
+    `log_keys` are the keys of the rejection event; `coverage` are the keys of the request. The second request
+    has the same user message and schema and the system text of `retry_system`. `accept` starts its validation
+    state afresh on each call. A second rejection fails as the first one used to."""
+    check = None
+    for attempt in (1, 2):
+        asked = system if attempt == 1 else retry_system(system, check)
+        failure = None
+        try:
+            answer = models._ask(asked, user, schema, attempt=attempt, **coverage)
+        except ModelError as error:
+            if not hasattr(error, "rejection"):
+                raise
+            check, failure = error.rejection[0], error
+        else:
+            try:
+                return accept(answer)
+            except caught as error:
+                check = _check_of(error)
+        trace(8 if attempt == 1 else 4, "TEXT_SYNTHESIS_REJECTED", reason="section_map_invalid", check=check,
+              attempt=attempt, **log_keys)
+        if attempt == 2:
+            if failure is not None:
+                raise failure
+            raise ModelError("section_map_invalid") from None
 
 
 def _editorial(records, models, trace, order, level, options=None):
@@ -398,23 +454,27 @@ def _editorial(records, models, trace, order, level, options=None):
     first, last = records[0].first, records[-1].last
     schema = EDITORIAL_SCHEMA if options is None else options.editorial_schema
     prompt = text_editorial.PROMPT if options is None else text_editorial.PROMPT + options.editorial_prompt
-    answer = _ask_logged(models, trace, {"editorial": 1, "level": level, "first": first, "last": last},
-                         prompt, user, schema, phase="synthesis",
-                         final_round=1, editorial=1, level=level, first=first, last=last, records=len(records))
     evidence = {ref: link for record in records for ref, link in record.evidence.items()}
     offered = {sid: sid for record in records for sid, _ in record.facts}
-    guide = _Guide(evidence, order, final=True, aliases=offered)
-    try:
+
+    def accept(answer):
+        guide = _Guide(evidence, order, final=True, aliases=offered)
+        # The shallow copy isolates the attempts: `text_editorial.restore_choices` writes only the top-level
+        # `omitted_facts` key, so nothing of a rejected answer reaches the next attempt.
+        own_indexes = dict(indexes)
         _default_facts(answer)
         _check_shape(answer, schema)
-        choices = text_editorial.restore_choices(answer, indexes, OPTIONAL_FIELDS)
-        guide.omitted["facts"] += indexes.get("omitted_facts", 0)
+        choices = text_editorial.restore_choices(answer, own_indexes, OPTIONAL_FIELDS)
+        guide.omitted["facts"] += own_indexes.get("omitted_facts", 0)
         result = guide.validate(choices)
         _add_catalog(result, answer)
-    except (ModelError, ValueError) as error:
-        trace(4, "TEXT_SYNTHESIS_REJECTED", reason="section_map_invalid", editorial=1,
-              level=level, first=first, last=last, check=_check_of(error))
-        raise ModelError("section_map_invalid") from None
+        return guide, result
+
+    guide, result = _answered(models, trace, prompt, user, schema,
+                              {"editorial": 1, "level": level, "first": first, "last": last}, accept,
+                              (ModelError, ValueError), phase="synthesis",
+                              final_round=1, editorial=1, level=level, first=first, last=last,
+                              records=len(records))
     entries = {sid: item for record in records for sid, item in record.facts}
     _trace_guide(trace, guide, result, evidence, level, first, last, final=True, editorial=1,
                  facts_offered=len(indexes.get("facts", ())), models=models,
@@ -433,24 +493,21 @@ def _reduce(group, models, trace, order, level, *, final, options=None):
         prompt += options.final_prompt
     lines, aliases, offered = offer([record.line for record in group], [dict(record.facts) for record in group],
                                     FACT_BUDGET, order)
-    answer = _ask_logged(
-        models, trace, {"level": level, "first": first, "last": last, "final_round": int(final)},
-        prompt,
-        "\n".join(lines), schema, phase="synthesis",
-        level=level, first=first, last=last, records=len(group), final_round=int(final),
-    )
     entries = {sid: item for record in group for sid, item in record.facts}
-    guide = _Guide(evidence, order, final=final, aliases=aliases, entries=entries)
-    try:
+
+    def accept(answer):
+        guide = _Guide(evidence, order, final=final, aliases=aliases, entries=entries)
         _default_facts(answer)
         _check_shape(answer, schema)
         result = guide.validate(answer)
         if final:
             _add_catalog(result, answer)
-    except ValueError as error:
-        trace(4, "TEXT_SYNTHESIS_REJECTED", level=level, first=first, last=last,
-              final_round=int(final), reason="section_map_invalid", check=_check_of(error))
-        raise ModelError("section_map_invalid") from None
+        return guide, result
+
+    guide, result = _answered(
+        models, trace, prompt, "\n".join(lines), schema,
+        {"level": level, "first": first, "last": last, "final_round": int(final)}, accept, (ValueError,),
+        phase="synthesis", level=level, first=first, last=last, records=len(group), final_round=int(final))
     _trace_guide(trace, guide, result, evidence, level, first, last, final=final, facts_offered=offered,
                  models=models, kinds=(entries, list(aliases.values())))
     chosen = {sid: entries[sid] for chapter in result["chapters"] for sid in chapter.get("facts", ())}

@@ -8,8 +8,10 @@ the counts file holds one JSON line per request with the request shape and the a
 Modes:
   unavailable          every request answers HTTP 503 (the service reports its refusal reason)
   over-cap-overview    forwards to the real upstream; the first final or editorial answer gets more
-                       overview rows than the Brief cap (the answer is an invalid shape)
-  over-cap-chapters    the same for the Contents rows (chapters) of that answer
+                       overview rows than the Brief cap (the answer is an invalid shape). With
+                       `--tamper-answers N` the first N such answers are tampered (SPEC-065: the service asks a
+                       rejected answer once more, so N = 2 fails the description and N = 1 is absorbed)
+  over-cap-chapters    the same for the Contents rows (chapters) of those answers
   review-over-cap      forwards; the first review answer gets Brief rows added beyond the cap, each built
                        from the schema and grounded on a passage of that very request, so that the
                        published count, not the answer's shape, is over the cap
@@ -181,6 +183,7 @@ class Provider:
         self.lock = Lock()
         self.count = 0
         self.tampered = False
+        self.tampered_answers = 0  # over-cap modes: the final or editorial answers tampered so far
         self.counts = Path(args.counts) if args.counts else None
         self.total = 0
         self.by_shape = {}
@@ -226,11 +229,15 @@ class Provider:
         return *self.forward(raw), "upstream"
 
     def tamper(self, request, shape, answer):
-        """Return (answer, action) for the first matching request."""
+        """Return (answer, action) for the first matching request; for the over-cap modes, the first N (`--tamper-answers`)."""
         mode = self.args.mode
-        if self.tampered and mode != "duplicate-review":
+        over_cap = mode in ("over-cap-overview", "over-cap-chapters")
+        if self.tampered and mode != "duplicate-review" and not over_cap:
             return answer, "unchanged"
-        if mode in ("over-cap-overview", "over-cap-chapters") and shape in ("final", "editorial"):
+        if over_cap and self.tampered_answers >= self.args.tamper_answers:
+            return answer, "unchanged"
+        if over_cap and shape in ("final", "editorial"):
+            self.tampered_answers += 1
             self.tampered = True
             if mode == "over-cap-overview":
                 rows = answer["synthesis"]["overview"]
@@ -423,6 +430,8 @@ def main(argv=None):
     parser.add_argument("--capture-instructions", help="append the system message of final, editorial and review requests")
     parser.add_argument("--upstream-model", help="model name sent upstream in place of the service's own")
     parser.add_argument("--key-env", default="OPENAI_API_KEY")
+    parser.add_argument("--tamper-answers", type=int, default=1,
+                        help="over-cap modes: tamper the first N final or editorial answers (default 1)")
     parser.add_argument("--cap-brief", type=int, default=4)
     parser.add_argument("--cap-contents", type=int, default=6)
     parser.add_argument("--counts", help="file receiving one JSON line per request (shapes and actions only)")

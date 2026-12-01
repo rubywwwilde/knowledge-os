@@ -4,9 +4,16 @@ Each case starts the real host (`pnpm start`), registers a folder, places the re
 final result and reads the item, the event feed, the host log and the provider's counts. Cases that need a
 text provider use `speech_controlled_provider.py` on loopback through the ordinary endpoint settings; the
 service has no switch. Cases: role-off, unlisted, unreachable, unavailable (503), over-cap-overview,
-over-cap-chapters, review-over-cap. The first case to run also supplies the base note and with it the caps.
+over-cap-chapters, review-over-cap, duplicate-brief and over-cap-overview-once. The first case to run also
+supplies the base note and with it the caps.
 
-Needs: the pinned Whisper weights (MEMORY_OS_WHISPER_MODEL), and for the three tampering cases an upstream
+SPEC-065 amends AC-6: the service asks a rejected synthesis answer once more. An over-cap final answer
+given to the request and to its one retry (the provider's `--tamper-answers 2`, used by over-cap-overview and
+over-cap-chapters) fails `section_map_invalid` after exactly two requests; given once (`--tamper-answers 1`,
+over-cap-overview-once) it is absorbed and the description is done.
+
+Needs: the pinned Whisper weights (MEMORY_OS_WHISPER_MODEL), and for the five cases that tamper (every one
+that forwards upstream) an upstream
 Chat Completions endpoint and its key in OPENAI_API_KEY of THIS process (the host never receives the key;
 only the provider process does). Prints verdicts and counts only.
 
@@ -30,7 +37,8 @@ import speech_note_reader as reader
 
 HERE = Path(__file__).resolve().parent
 CASES = ("role-off", "unlisted", "unreachable", "unavailable", "over-cap-overview", "over-cap-chapters",
-         "review-over-cap", "duplicate-brief")
+         "review-over-cap", "duplicate-brief", "over-cap-overview-once")
+OVER_CAP = {"over-cap-overview": 2, "over-cap-chapters": 2, "over-cap-overview-once": 1}  # tampered answers
 EXPECT = {
     "role-off": ("skipped", {"model_not_configured"}),
     "unlisted": ("skipped", {"speech_text_not_authorized"}),
@@ -40,6 +48,7 @@ EXPECT = {
     "over-cap-chapters": ("failed", {"section_map_invalid"}),
     "review-over-cap": ("failed", {"section_map_limit"}),
     "duplicate-brief": ("done", {"described"}),
+    "over-cap-overview-once": ("done", {"described"}),
 }
 SKIP_EVENT, FAIL_EVENT = "SPEECH_DESCRIPTION_SKIPPED", "MEDIA_BOUNDARY_FAILED"
 
@@ -51,10 +60,13 @@ def closed_port():
 
 
 def start_provider(args, case, folder, caps):
-    mode = {"unavailable": "unavailable", "duplicate-brief": "duplicate-review"}.get(case, case)
+    mode = {"unavailable": "unavailable", "duplicate-brief": "duplicate-review",
+            "over-cap-overview-once": "over-cap-overview"}.get(case, case)
     command = [sys.executable, "-B", str(HERE / "speech_controlled_provider.py"), "--mode", mode,
                "--counts", str(folder / "provider-counts.jsonl"), "--cap-brief", str(caps[0]),
                "--cap-contents", str(caps[1]), "--key-env", "UPSTREAM_KEY"]
+    if case in OVER_CAP:
+        command += ["--tamper-answers", str(OVER_CAP[case])]
     if mode != "unavailable":
         command += ["--upstream", args.upstream]
         if args.upstream_model:
@@ -133,21 +145,40 @@ def run_case(root, source, case, args, caps, base_bytes):
         "provider_calls": [len(calls), 0 if case == "unlisted" else ">=1"],
         "provider_actions": [sorted({c.get("action") for c in calls})],
     }
-    if case == "duplicate-brief":
-        # DEC-011: published, one row for the pair, accepted by the host (the export above asserted it)
-        verdicts["base_kept_no_guide"] = [parsed["guide_version"] == 2]
-        verdicts["one_terminal_event"] = [[], True]
-    ok = (verdicts["describe_state"][2] and verdicts["reason"][2] and verdicts["base_kept_no_guide"][0]
-          and verdicts["one_terminal_event"][1]
-          and (verdicts["equal_to_first_base"][0] is not False or case == "duplicate-brief")
+    published = case in ("duplicate-brief", "over-cap-overview-once")
+    if published:
+        # DEC-011 / SPEC-065: the guide is published (a duplicate pair keeps one row; a rejected answer is
+        # absorbed by the retry), the host and the note reader accepted the note above, and no skip or
+        # failure event was written for the item.
+        del verdicts["base_kept_no_guide"]
+        verdicts["guide_published"] = [parsed["guide_version"] is not None and bool(parsed["rows"])]
+        del verdicts["one_terminal_event"]
+        verdicts["no_terminal_event"] = [[t["block"] for t in events], len(events) == 0]
+    kept = verdicts["guide_published" if published else "base_kept_no_guide"][0]
+    ok = (verdicts["describe_state"][2] and verdicts["reason"][2] and kept
+          and verdicts["no_terminal_event" if published else "one_terminal_event"][1]
+          and (verdicts["equal_to_first_base"][0] is not False
+               or case in ("duplicate-brief", "over-cap-overview-once"))
           and (len(calls) == 0 if case == "unlisted" else True)
           and (len(calls) > 0 if case in ("unavailable", "over-cap-overview", "over-cap-chapters",
-                                          "review-over-cap", "duplicate-brief") else True))
-    if case in ("over-cap-overview", "over-cap-chapters", "review-over-cap", "duplicate-brief"):
+                                          "review-over-cap", "duplicate-brief", "over-cap-overview-once") else True))
+    if case in ("over-cap-overview", "over-cap-chapters", "review-over-cap", "duplicate-brief",
+                "over-cap-overview-once"):
         tampered = [c for c in calls if c.get("action", "unchanged") not in ("unchanged", "passthrough")]
         many = case == "duplicate-brief"  # one tampered answer per review request
-        verdicts["provider_tampered_once"] = [[c["action"] for c in tampered], len(tampered) >= 1 if many else len(tampered) == 1]
-        ok = ok and (len(tampered) >= 1 if many else len(tampered) == 1)
+        want = OVER_CAP.get(case, 1)      # SPEC-065: exactly 2 when tampered twice, exactly 1 when once
+        verdicts["provider_tampered"] = [[c["action"] for c in tampered], want,
+                                         len(tampered) >= 1 if many else len(tampered) == want]
+        ok = ok and (len(tampered) >= 1 if many else len(tampered) == want)
+    if case in OVER_CAP:
+        # Trace: the rejection of the first answer (attempt 1), and of its retry (attempt 2) when tampered twice.
+        # Only the tampered ("shape") rejections count: the real upstream may reject another request naturally.
+        rejected = [(t.get("check"), t.get("attempt")) for t in traces
+                    if t.get("block") == "TEXT_SYNTHESIS_REJECTED" and t.get("item_id") == item_id
+                    and t.get("check") == "shape"]
+        wanted = [("shape", attempt) for attempt in range(1, OVER_CAP[case] + 1)]
+        verdicts["synthesis_rejections"] = [rejected, wanted, rejected == wanted]
+        ok = ok and rejected == wanted
     print(json.dumps({"case": case, "verdict": "pass" if ok else "fail", **verdicts}, ensure_ascii=False), flush=True)
     return ok, markdown, parsed
 
@@ -163,7 +194,8 @@ def main(argv=None):
     os.umask(0o077)
     root, source = args.root.resolve(), args.source.resolve(strict=True)
     root.mkdir(mode=0o700)
-    needs_upstream = {"over-cap-overview", "over-cap-chapters", "review-over-cap", "duplicate-brief"} & set(args.only)
+    needs_upstream = {"over-cap-overview", "over-cap-chapters", "review-over-cap", "duplicate-brief",
+                      "over-cap-overview-once"} & set(args.only)
     if needs_upstream and not args.upstream:
         parser.error("the tampering cases forward to --upstream")
     base_bytes, caps, passed = None, (4, 6), True

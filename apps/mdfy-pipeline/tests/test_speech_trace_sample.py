@@ -57,7 +57,7 @@ OPTIONAL = {
     ("describe", "TEXT_SOURCE_REVIEW_REJECTED"): {"window", "attempt", "passage", "unreviewed_passages",
                                                   "reviewed_bytes", "eligible_bytes"},
     ("describe", "TEXT_SYNTHESIS_REJECTED"): {"level", "first", "last", "final_round", "editorial",
-                                              "characters", "limit", "records"},
+                                              "attempt", "characters", "limit", "records"},
     ("describe", "TEXT_SOURCE_REVIEW_COMPLETE"): {"unreviewed_passages", "unreviewed_bytes", "withheld_chapters",
                                                   "withheld_overview", "withheld_outcomes", "withheld_fields"},
     # The editorial form adds its candidate counts; every level asks with `facts_offered`.
@@ -74,6 +74,8 @@ CONTENT = {
                                                "outcomes_candidates", "reviewed_outcomes_candidates",
                                                "concept_support_candidates"},
 }
+# Events that are also logged at another importance: a rejected synthesis answer asked again (`attempt=1`).
+RETRIED = {("describe", "TEXT_SYNTHESIS_REJECTED"): (8,)}
 IDENTIFIERS = {"item_id": "i" * 8, "sha256": "b" * 64, "epoch": 1, "unit": "u" * 8}
 # The value forms the host's decoder admits, by key (identifiers, digests, codes; the rest are counters).
 OPERATION = r"[a-f0-9]{32}|[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"
@@ -120,6 +122,10 @@ def keys_emitted(caplog):
         fragments_only = match and match[4] == "SECTION_WINDOW_VALIDATED"
         if (match and (match[3], match[4]) in EVENTS and (not discovery_only or "phase=discovery" in match[5])
                 and (not fragments_only or "total_fragments=" in match[5])):
+            if (match[3], match[4]) in RETRIED and int(match[2]) in RETRIED[(match[3], match[4])]:
+                # Importance 8 is for the first rejected answer of a synthesis request only (SPEC-065); the
+                # `section_map_limit` forms stay at importance 4.
+                assert "attempt=1 " in match[5] + " " and "reason=section_map_invalid" in match[5], match[5]
             emitted.setdefault((match[3], match[4]), []).append((int(match[2]), set(keys_of(match[5]))))
     return emitted
 
@@ -232,7 +238,9 @@ def test_the_keys_the_code_emits_are_exactly_the_keys_of_the_sample(monkeypatch,
         # queued carries no `step`, as before this slice: `QUEUED` is the one block that may lack it.
         allowed = [(importance, set(keys))] + ([(importance, set(keys) - {"step"})] if event[1] == "QUEUED" else [])
         optional = OPTIONAL.get(event, set())
-        assert all(seen in allowed or (seen[0] == importance and set(keys) - optional <= seen[1] <= set(keys))
+        # A synthesis rejection that is asked again (`attempt=1`) is logged at importance 8 (SPEC-065).
+        levels = {importance, *RETRIED.get(event, ())}
+        assert all(seen in allowed or (seen[0] in levels and set(keys) - optional <= seen[1] <= set(keys))
                    for seen in emitted[event]), event
         # The emission that carries every key: all but the keys that depend on the window's content.
         exempt = CONTENT.get(event, set())

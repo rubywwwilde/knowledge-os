@@ -143,6 +143,7 @@ Private recordings, the question card and exports stay outside the repository; o
 - **Verified by:** on the fictional meeting through the real service: role off; digest not listed; a controlled provider failure (503); an over-cap final answer and an over-cap review addition, each in a controlled replay. A controlled provider for the speech route does not exist yet; it is acceptance tooling in scope, switched off outside development and test.
 - **Passes when:** role off is skipped `model_not_configured`, unlisted is skipped `speech_text_not_authorized` with zero provider calls, provider failure keeps its existing reason, the over-cap answer fails `section_map_invalid` and a review that pushes the published count over a cap fails `section_map_limit`; each keeps the base byte for byte and publishes no partial guide. A note the writer's own read-back refuses fails `media_timeline_invalid` at stage `speech_description_packaging` and keeps the base the same way.
 - **Trace:** `SPEECH_DESCRIPTION_SKIPPED` or `MEDIA_BOUNDARY_FAILED` once with stage and reason, and the retained-base commit.
+- **Amended 2026-11-30 by [SPEC-065](SPEC-065-retry-a-rejected-synthesis-answer.md):** a rejected synthesis answer is asked once more, so an over-cap final answer fails `section_map_invalid` only when it is given to the request and to its retry (two requests); given once, it is absorbed and the description is done. The controlled replay uses `--tamper-answers 2` for the failing case.
 
 ### AC-7 · Egress, limits and the log story hold
 
