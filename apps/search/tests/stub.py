@@ -1,0 +1,134 @@
+"""A stub provider on 127.0.0.1 for the tests: OpenRouter's `/embeddings` and `/rerank` shapes with invented vectors and scores.
+
+It can be told, per request or for all, to answer slowly, with 429, 500, 401, 302, a wrong shape, or to hang. It records
+the method, path, header names and body of every request, and whether `Authorization` held the invented key it expects.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+DIMS = 8
+
+
+def default_vector(text: str, dims: int = DIMS) -> list[float]:
+    digest = hashlib.sha256(text.encode()).digest()
+    return [digest[k] / 255.0 + 0.01 for k in range(dims)]
+
+
+def default_score(query: str, document: str) -> float:
+    words = set(query.casefold().split())
+    return min(1.0, len(words & set(document.casefold().split())) / max(len(words), 1))
+
+
+class Stub:
+    def __init__(self, key: str = "sk-invented-key-0001") -> None:
+        self.key = key
+        self.mode: dict = {}                 # the behaviour of every request: status, delay, retry_after, trickle, wrong
+        self.script: list[dict] = []         # behaviours consumed one per request before `mode`
+        self.requests: list[dict] = []
+        self.embed_fn = default_vector
+        self.score_fn = default_score
+        self.dims = DIMS
+        self.upstream = "Stub_Up"
+        self.cost = 4.8e-07
+        self.active = 0
+        self.max_active = 0
+        self.lock = threading.Lock()
+        stub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length) or b"{}")
+                with stub.lock:
+                    behaviour = dict(stub.script.pop(0) if stub.script else stub.mode)
+                    stub.requests.append({"method": "POST", "path": self.path, "headers": [k for k, _ in self.headers.items()],
+                                          "body": body, "auth_ok": self.headers.get("Authorization") == f"Bearer {stub.key}",
+                                          "time": time.monotonic()})
+                    stub.active += 1
+                    stub.max_active = max(stub.max_active, stub.active)
+                try:
+                    self._answer(body, behaviour)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                finally:
+                    with stub.lock:
+                        stub.active -= 1
+
+            def _answer(self, body: dict, behaviour: dict) -> None:
+                if behaviour.get("reject_documents") and body.get("input") != ["probe"]:
+                    behaviour = {"status": 400}          # the probe answers, every batch of documents is refused
+                if behaviour.get("hang"):
+                    time.sleep(behaviour["hang"])
+                    return
+                if behaviour.get("delay"):
+                    time.sleep(behaviour["delay"])
+                status = behaviour.get("status", 200)
+                if status == 302:
+                    self.send_response(302)
+                    self.send_header("Location", "/elsewhere")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if status != 200:
+                    data = b'{"error":"x"}'
+                    self.send_response(status)
+                    if behaviour.get("retry_after") is not None:
+                        self.send_header("Retry-After", str(behaviour["retry_after"]))
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                if self.path.endswith("/embeddings"):
+                    texts = body["input"]
+                    dims = body.get("dimensions") or stub.dims
+                    rows = [{"index": k, "embedding": stub.embed_fn(text, dims)} for k, text in enumerate(texts)]
+                    if behaviour.get("wrong") == "short":
+                        rows = rows[:-1]
+                    payload = {"data": rows, "provider": stub.upstream, "usage": {"prompt_tokens": 5 * len(texts), "cost": stub.cost}}
+                else:
+                    docs = body["documents"]
+                    rows = [{"index": k, "relevance_score": stub.score_fn(body["query"], doc)} for k, doc in enumerate(docs)]
+                    rows.sort(key=lambda r: -r["relevance_score"])
+                    if behaviour.get("wrong") == "short":
+                        rows = rows[:-1]
+                    payload = {"results": rows, "provider": stub.upstream, "usage": {"total_tokens": 9, "cost": stub.cost}}
+                data = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                trickle = behaviour.get("trickle")
+                if trickle:
+                    step = max(len(data) // 20, 1)
+                    for k in range(0, len(data), step):
+                        self.wfile.write(data[k:k + step])
+                        self.wfile.flush()
+                        time.sleep(trickle / 20)
+                else:
+                    self.wfile.write(data)
+
+        class Server(ThreadingHTTPServer):
+            daemon_threads = True
+
+        self.server = Server(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def of(self, path: str) -> list[dict]:
+        return [r for r in self.requests if r["path"].endswith(path)]

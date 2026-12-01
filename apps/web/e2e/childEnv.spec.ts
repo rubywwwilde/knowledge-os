@@ -22,3 +22,17 @@ test("a test server starts no pipeline unless the test asks, whatever the develo
   expect(childEnv({ ...pipelineEnv(false) }, { PIPELINE_DISABLED: "false" })["PIPELINE_DISABLED"]).toBe("true")
   expect(childEnv({ ...pipelineEnv(true) }, { PIPELINE_DISABLED: "true" })["PIPELINE_DISABLED"]).toBe("false")
 })
+
+test("a test server never starts the search module, with or without the pipeline, and gets no weights path", () => {
+  expect(childEnv({ ...pipelineEnv(false) }, { SEARCH_DISABLED: "false" })["SEARCH_DISABLED"]).toBe("true")
+  expect(childEnv({ ...pipelineEnv(true) }, { SEARCH_DISABLED: "false" })["SEARCH_DISABLED"]).toBe("true")
+  expect(childEnv({}, { SEARCH_EMBEDDING_MODEL: "/weights" })).toEqual({})
+})
+
+test("a test server gets none of the search module's jobs, key file or key name", () => {
+  const env = childEnv({ PORT: "1" }, {
+    PATH: "/bin", SEARCH_EMBED_JOB: "{}", SEARCH_RERANK_JOB: "{}", SEARCH_KEY_FILE: "<key file>", SEARCH_KEY_NAME: "<KEY_NAME>",
+    SEARCH_EMBEDDING_MODEL: "/weights", SEARCH_RERANKER_MODEL: "/old"
+  })
+  expect(env).toEqual({ PATH: "/bin", PORT: "1" })
+})

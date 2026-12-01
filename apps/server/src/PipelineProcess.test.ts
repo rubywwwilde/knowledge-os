@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
-  defaultBackoff, defaultLaunch, disabledPipelineProcess, exitReading, pipelineStderr, startPipelineProcess, syncReason, type Backoff, type Launch, type ReadyPipeline
+  defaultBackoff, defaultLaunch, disabledPipelineProcess, exitReading, pipelineChild, pipelineStderr, startPipelineProcess, syncReason, type Backoff, type Launch, type ReadyPipeline
 } from "./PipelineProcess.ts"
 
 // Every start now spawns four processes (sync, check, migrate, service); a loaded machine needs more than the default 5 s for three starts.
@@ -131,6 +131,41 @@ const begin = (over: {
   })
   return { child, ready, exited, ...waits }
 }
+
+describe("what a child kind is given", () => {
+  it("keeps the search module's variables out of the pipeline's environment", () => {
+    const source = {
+      PATH: "/bin", MEMORY_OS_MODE: "x", SEARCH_KEY_FILE: "<key file>", SEARCH_KEY_NAME: "<NAME>", SEARCH_EMBED_JOB: "{}",
+      SEARCH_RERANK_JOB: "{}", SEARCH_EMBEDDING_MODEL: "<folder>", SEARCH_DISABLED: "false", SEARCHER: "kept"
+    }
+    for (const step of pipelineChild.steps) {
+      const { env, names } = pipelineChild.environment(step, source, { configPath: "/c", doorToken: "t", envNames: [] })
+      expect(Object.keys(env).filter((name) => name.startsWith("SEARCH_"))).toEqual([])
+      expect(names).toEqual(Object.keys(env).sort())
+      expect(env).not.toHaveProperty("SEARCHER")
+      expect(env).toMatchObject({ PATH: "/bin", PYTHONDONTWRITEBYTECODE: "1" })
+    }
+  })
+
+  it("calls onSpawn once for each spawn, also when the child ends before it is ready, with the host's environment", async () => {
+    const seen: Array<string | undefined> = []
+    vi.stubEnv("SEARCH_KEY_FILE", "<key file>")
+    const waits = sleeper(2)
+    const child = startPipelineProcess({
+      dataDir: join(directory, "data"), blobDir: join(directory, "blobs"),
+      ready: () => {}, exited: () => {},
+      launch: launch({ serve: () => ["node", "-e", "process.exit(1)"] }), backoff: defaultBackoff, sleep: waits.sleep,
+      child: { ...pipelineChild, onSpawn: (source) => { seen.push(source.SEARCH_KEY_FILE) } }
+    })
+    await wait(() => waits.delays.length >= 2, "two failed starts")
+    await child.close()
+    vi.unstubAllEnvs()
+    expect(blocks("SPAWN")).toHaveLength(seen.length)
+    expect(seen.length).toBeGreaterThanOrEqual(2)
+    expect(seen.every((value) => value === "<key file>")).toBe(true)
+    expect(blocks("READY_VALIDATED")).toHaveLength(0)
+  })
+})
 
 describe("the worker's lifecycle", () => {
   it("restarts the worker after every exit, with waits of 1, 2 and 4 seconds, and a new token each time", async () => {

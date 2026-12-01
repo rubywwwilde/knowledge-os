@@ -16,7 +16,7 @@ One server process answers everything on one port:
 
 - the built web app, from `WEB_DIR` (`apps/server/src/WebApp.ts`)
 - `/sync`, a WebSocket through which every browser syncs its copy of the Lake
-- `/mcp`, the MCP endpoint for agents such as Claude Code
+- `/mcp`, the MCP endpoint for agents such as Claude Code, with a tool that searches the notes by words and meaning
 - `/content/<content ID>`, where a file's page downloads the file's bytes from the blob store
 - `/folders`, where the web app lists the folders on the server's disk and has the server watch one
 - `/files`, where the web app uploads a file
@@ -91,6 +91,19 @@ cd ~/Applications/knowledge-os/apps/mdfy-pipeline
 uv sync --locked
 ```
 
+### The search module
+
+The server starts a second Python program, the search module in `apps/search`, in an environment of its own. It finds notes by words with nothing more installed; for meaning it needs a local copy of the multilingual embedding model BGE-M3 (a sentence-transformers folder), which the server never downloads: the module runs offline. Install the module's environment once by hand, while the Mac is online. **The first sync downloads torch**, a large package, besides the module's other packages, which takes minutes; without this step the server's first start does it, logs only `ENVIRONMENT_SYNC_STARTED` while it waits, and gives up after 30 minutes:
+
+```sh
+cd ~/Applications/knowledge-os/apps/search
+uv sync --locked
+```
+
+Put the model's folder on the Mac and add `SEARCH_EMBEDDING_MODEL` to the LaunchAgent's `EnvironmentVariables`, below, with its absolute path. Without it search answers by words and exact terms only. The path is never logged. `SEARCH_DISABLED=true` starts no search module.
+
+**Cloud jobs.** Two more variables, `SEARCH_EMBED_JOB` and `SEARCH_RERANK_JOB`, name a model task for the module to hand to a cloud provider: vectors for meaning, and a reranker that orders the best passages. **A cloud job sends the text of notes and of queries to its provider, so set one only on an instance of invented data**; the owner's own data and a customer's material never go to one. The variables are the job's description as JSON (the shape is in `apps/search/docs/child-interface.md`). The provider's key is never in the server's environment or in the repository: it lives in `<key file>`, a regular file (not a link) of the server's user outside the repository with mode `0600`, holding a line `<KEY_NAME>=<key>`. Set `SEARCH_KEY_FILE` to its absolute path and `SEARCH_KEY_NAME` to `<KEY_NAME>`. The server passes these four variables to the module unchanged and to no other process (the pipeline's worker is given no `SEARCH_*` variable), and never reads the file; the module reads the key itself and logs neither it, the path nor the name. A job that cannot be reached or refuses costs the answer only its part: words still answer, and `engines` says why. Keep real paths, key names and machine names out of the repository; write them only in the LaunchAgent on the machine. The index is in `DATA_DIR/search`: it is derived from the pipeline's notes and the Lake and can be deleted while the server is stopped; it is rebuilt at the next start, which takes as long as the notes and, with the model, the vectors take (about 34 passages a second on the GPU, about 12 on the processor).
+
 ### The LaunchAgent
 
 A LaunchAgent starts the server when the user's session starts (`RunAtLoad`) and starts it again whenever it stops (`KeepAlive`). Save this as `~/Library/LaunchAgents/<label>.plist`, with your own label, user name and host name:
@@ -119,6 +132,8 @@ A LaunchAgent starts the server when the user's session starts (`RunAtLoad`) and
     <string>/Users/USER/Applications/knowledge-os/apps/web/dist</string>
     <key>ALLOWED_HOST</key>
     <string>knowledge.example.com</string>
+    <key>SEARCH_EMBEDDING_MODEL</key>
+    <string>/Users/USER/Models/bge-m3</string>
     <key>PATH</key>
     <string>/Users/USER/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>

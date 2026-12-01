@@ -1,0 +1,308 @@
+// The MCP tool `search` (SPEC-063, DEC-063; docs/mcp-schema.md): an agent finds notes by words and by meaning and gets
+// the best passages of each, grouped by note, every passage with its place in the note, which `read_note` reads from
+// that offset. A toolkit tool, whose answer is JSON in `structuredContent`, beside `processing` (McpPipeline.ts).
+//
+// The tool holds no search logic: it validates the input, checks the file IDs against the server's copy of the Lake,
+// asks the search module through `Search` (Search.ts) and shapes the answer. A module that is not ready is an answer
+// (`search.state`), not an error. Each call is one operation (a new UUID) in the server's log, function `McpSearch`.
+// A call the schema refuses (`-32602`) never reaches the tool and writes nothing. A log line holds identifiers, counts,
+// states and reason codes, never the query, a passage, a file name or an error's message: the query is counted.
+import { LakeStore } from "@knowledge-os/lake/LakeStore"
+import * as Queries from "@knowledge-os/lake/queries"
+import { Cause, Clock, Context, Effect, Schema } from "effect"
+import { Tool, Toolkit } from "effect/ai"
+import { randomUUID } from "node:crypto"
+import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
+import { Engines, Search, SearchState, type SearchRequest } from "./Search.ts"
+
+/** The note header's kinds a search may be limited to. */
+export const kinds = ["text", "pdf", "media", "image", "docx", "pptx", "xlsx", "csv", "html", "epub"] as const
+
+/**
+ * A copy of `DOC_TYPES` in `apps/mdfy-pipeline/src/memory_os/description.py`, the note header's `doc_type` values. A
+ * test reads that file and requires the two to be equal, so a change there fails here.
+ */
+export const docTypes = [
+  "chat", "meeting_notes", "contract", "report", "plan", "letter", "note", "table", "calendar", "article", "other"
+] as const
+
+const trace = (block: string, fields: TraceFields, importance: number) =>
+  Effect.sync(() => pipelineTrace("McpSearch", block, fields, importance))
+
+const errorClassOf = (cause: Cause.Cause<unknown>) => {
+  const error = Cause.squash(cause)
+  return error instanceof Error ? error.constructor.name : typeof error
+}
+
+// MCP hints: a read, and nothing outside the Lake, the pipeline's notes and the search module. Strict, so an unknown
+// field is a malformed call, not a setting ignored.
+const reads = Context.make(Tool.Strict, true).pipe(
+  Context.add(Tool.OpenWorld, false),
+  Context.add(Tool.Readonly, true),
+  Context.add(Tool.Destructive, false),
+  Context.add(Tool.Idempotent, true)
+)
+
+// ---- Input -------------------------------------------------------------------------------------------------------
+
+const ContentIdParameter = Schema.String.check(Schema.isPattern(/^sha256:[0-9a-f]{64}$/u)).annotate({
+  description: "sha256: and 64 lowercase hexadecimal digits."
+})
+const Value = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))
+const Values = (description: string) =>
+  Schema.Array(Value).check(Schema.isMinLength(1), Schema.isMaxLength(20)).annotate({ description })
+
+const Filters = Schema.Struct({
+  kinds: Schema.optionalKey(Schema.Array(Schema.Literals(kinds)).check(Schema.isMinLength(1), Schema.isMaxLength(kinds.length)).annotate({
+    description: "Only notes of these kinds (the note header's kind). Any one of them matches."
+  })),
+  docTypes: Schema.optionalKey(Schema.Array(Schema.Literals(docTypes)).check(Schema.isMinLength(1), Schema.isMaxLength(docTypes.length)).annotate({
+    description: "Only notes of these document types (the note header's doc_type). Notes the pipeline did not enrich have none."
+  })),
+  people: Schema.optionalKey(Values("Only notes that name one of these people in their header. Case and extra spaces do not matter.")),
+  organizations: Schema.optionalKey(Values("Only notes that name one of these organizations in their header.")),
+  places: Schema.optionalKey(Values("Only notes that name one of these places in their header.")),
+  tags: Schema.optionalKey(Values("Only notes with one of these tags in their header.")),
+  fileIds: Schema.optionalKey(
+    Schema.Array(Value).check(Schema.isMinLength(1), Schema.isMaxLength(200)).annotate({
+      description: "Only notes of these files, from list_objects: the content each holds now and, with versions all, every content it ever held."
+    })
+  ),
+  contentIds: Schema.optionalKey(
+    Schema.Array(ContentIdParameter).check(Schema.isMinLength(1), Schema.isMaxLength(200)).annotate({
+      description: "Only notes of these contents."
+    })
+  )
+}).annotate({
+  description: "Limits, all applied before any ranking so that they never empty an answer that has matches: " +
+    "within one field any value matches; fields combine, all must hold."
+})
+
+// The module trims with Python's `str.strip`, whose whitespace is not JavaScript's `trim`'s (`\x1c`-`\x1f` and U+0085 are
+// in it; U+FEFF is not), so the server trims by the module's set: no query it accepts is one the module calls empty.
+const pythonSpace = "\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000"
+const isSpace = new RegExp(`^[${pythonSpace}]$`, "u")
+// Two loops from the ends: linear however much whitespace the query holds inside.
+export const trimQuery = (text: string) => {
+  let start = 0
+  let end = text.length
+  while (start < end && isSpace.test(text[start]!)) start++
+  while (end > start && isSpace.test(text[end - 1]!)) end--
+  return text.slice(start, end)
+}
+
+const SearchParameters = Schema.Struct({
+  query: Schema.String.check(Schema.makeFilter((text) => {
+    // Code points, as the module counts them, not UTF-16 units.
+    const length = [...trimQuery(text)].length
+    return length >= 1 && length <= 1000 || "The query is 1 to 1,000 characters after trimming."
+  }, {
+    // The bounds also go into the tool's input schema, where a client sees them before it calls. JSON Schema counts
+    // code points too; the trimming is the filter's alone.
+    toJsonSchema: () => ({ minLength: 1, maxLength: 1000 })
+  })).annotate({ description: "Words or a question, in any language the notes hold: 1 to 1,000 characters after trimming." }),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 })).annotate({
+    description: "The most notes in the answer, 1 to 50. Default 8."
+  })),
+  unitsPerNote: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 })).annotate({
+    description: "The most passages of each note, 1 to 10. Default 3."
+  })),
+  versions: Schema.optionalKey(Schema.Literals(["current", "all"]).annotate({
+    description: "current (the default): only contents some file has as its current version. all: every content ever indexed."
+  })),
+  filters: Schema.optionalKey(Filters)
+})
+type SearchInput = typeof SearchParameters.Type
+
+// ---- Output ------------------------------------------------------------------------------------------------------
+
+const Count = Schema.Int
+const Passage = Schema.Struct({
+  unitId: Schema.String.annotate({ description: "The passage's place in its note, stable for the same note." }),
+  family: Schema.String.annotate({ description: "What the passage is: a fragment, section, speech window, slide, sheet, rows block or heading section." }),
+  anchor: Schema.NullOr(Schema.String).annotate({ description: "The note's own anchor the passage starts under, when it has one." }),
+  range: Schema.Struct({ offset: Count, bytes: Count }).annotate({
+    description: "UTF-8 bytes of the note: read_note's offset, and the passage's size. Pass maxBytes at least this, and at least 1024."
+  }),
+  page: Schema.optionalKey(Schema.Struct({ first: Count, last: Count })),
+  time: Schema.optionalKey(Schema.Struct({ startMs: Count, endMs: Count })),
+  segments: Schema.optionalKey(Schema.Struct({ first: Count, last: Count })),
+  slide: Schema.optionalKey(Count),
+  sheet: Schema.optionalKey(Schema.Struct({ number: Count, name: Schema.NullOr(Schema.String) })),
+  columns: Schema.optionalKey(Schema.String),
+  rows: Schema.optionalKey(Schema.Struct({ first: Count, last: Count })),
+  context: Schema.String.annotate({ description: "The note's topic and the heading path or title the passage sits under." }),
+  text: Schema.String.annotate({ description: "The passage's text, at most 800 characters." }),
+  truncated: Schema.Boolean.annotate({ description: "True when the passage is longer than text shows." }),
+  rank: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+    description: "The passage's place in the answer, 1 to N across all notes: sorting every passage by rank gives one list from best to worst. " +
+      "Notes come by their smallest rank, so a note's passages may hold ranks that are not next to each other."
+  }),
+  score: Schema.Finite.annotate({
+    description: "The fused score of words, exact terms and meaning, 0 to 4, comparable within this answer. With the reranker used, " +
+      "a passage of lower score may hold a better rank; never compare it with relevance."
+  }),
+  relevance: Schema.optionalKey(Schema.Finite.annotate({
+    description: "The reranker's 0 to 1 score of how well the passage answers the query. Only on the passages it scored (the first 20 of the fused order)."
+  })),
+  matched: Schema.Array(Schema.Literals(["words", "exact", "vector"])),
+  via: Schema.Array(Schema.Literals(["unit", "brief", "contents", "fact", "outcome", "credit", "section", "note"])).annotate({
+    description: "What the passage was found by: its own text, or a guide row of the note that cites it."
+  })
+})
+
+const NoteHit = Schema.Struct({
+  contentId: Schema.String.annotate({ description: "The content the note was made from; read_note takes it as contentId." }),
+  note: Schema.Struct({ contentId: Schema.String, epoch: Count, bytes: Count }).annotate({
+    description: "The note searched: its own content ID (read_note's noteContentId), epoch and size."
+  }),
+  current: Schema.Boolean.annotate({ description: "True when some file has this content as its current version." }),
+  fileIds: Schema.Array(Schema.String).annotate({ description: "The files that have this content as their current version." }),
+  kind: Schema.String.annotate({ description: "The note header's kind; `unknown` for a note without a header." }),
+  docType: Schema.NullOr(Schema.String),
+  topic: Schema.NullOr(Schema.String),
+  score: Schema.Finite.annotate({ description: "The highest fused score of its passages." }),
+  units: Schema.Array(Passage).annotate({ description: "In rank order." })
+})
+const NoteHits = Schema.Array(NoteHit)
+
+const SearchAnswer = Schema.Struct({
+  operationId: Schema.String.annotate({ description: "This call's operation, in the server's log." }),
+  search: SearchState.annotate({ description: "Whether the search module is ready. Not ready is an answer: notes is then empty." }),
+  index: Schema.Struct({
+    notes: Count, units: Count,
+    pendingNotes: Count.annotate({ description: "Notes the pipeline holds that are not indexed yet." }),
+    pendingVectors: Count.annotate({ description: "Passages whose meaning is not indexed yet." }),
+    complete: Schema.Boolean.annotate({ description: "True when the first reconciliation finished, no note is waiting and no passage waits for its meaning to be indexed; until then results may be incomplete." })
+  }),
+  engines: Schema.optionalKey(Engines.annotate({
+    description: "Which engines took part. vectors (meaning) and reranker say used, or why not: not_configured, loading, " +
+      "timed_out (this query only), unavailable, failed; reranker also not_needed (fewer than 2 passages), vectors also pending. " +
+      "Words and exact terms answer whatever the others say. Absent when the module did not answer."
+  })),
+  notes: Schema.Array(NoteHit).annotate({ description: "Best first." })
+})
+
+export class SearchRefused extends Schema.TaggedError<SearchRefused>()("SearchRefused", {
+  message: Schema.String
+}) {}
+
+const SearchTool = Tool.make("search", {
+  description: "Find notes by words and by meaning, in what the pipeline made of the owner's files. The answer lists the " +
+    "best notes, each with its best passages (units: a fragment, section, speech window, slide, sheet block or heading " +
+    "section), the passage's text and its place: range.offset is where read_note starts to read it, with the note's " +
+    "content ID as noteContentId. Words, exact terms and meaning are ranked together, and a reranker, when one is " +
+    "configured, orders the best passages (engines.reranker says whether it did); every passage has a rank, its place " +
+    "across all notes, so sorting by rank gives one list from best to worst; by default only contents that " +
+    "some file has as its current version are searched (versions all adds older ones, marked current false). " +
+    "filters limit the notes before ranking. When meaning search or the reranker is unavailable, engines says so and words still answer. A search module that is not ready is an answer: search says so and notes " +
+    "is empty. index.complete false means notes or their meaning are still being indexed, so the results may be incomplete. " +
+    "A file ID that names no file refuses the call. It changes nothing.",
+  parameters: SearchParameters,
+  success: SearchAnswer,
+  failure: SearchRefused
+}).annotateMerge(reads)
+
+export const SearchTools = Toolkit.make(SearchTool)
+
+// ---- Handler -----------------------------------------------------------------------------------------------------
+
+const refusalText = (reason: "unknown_file" | "not_a_file", id: string) =>
+  reason === "unknown_file"
+    ? `No object has the ID ${id}.`
+    : `${id} is an object but not a file, so no note was made from it.`
+
+const requestOf = (input: SearchInput): SearchRequest => ({
+  query: trimQuery(input.query),
+  limit: input.limit ?? 8,
+  unitsPerNote: input.unitsPerNote ?? 3,
+  versions: input.versions ?? "current",
+  filters: input.filters ?? {}
+})
+
+export const SearchToolHandlers = SearchTools.toLayer(Effect.gen(function*() {
+  const store = yield* LakeStore
+  const clock = yield* Clock.Clock
+  const search = yield* Search
+
+  const run = Effect.fnUntraced(function*(operationId: string, input: SearchInput): Effect.fn.Return<typeof SearchAnswer.Type, SearchRefused> {
+    const started = yield* clock.currentTimeMillis
+    const filters = input.filters ?? {}
+    for (const [index, id] of (filters.fileIds ?? []).entries()) {
+      // A file with no version yet is a file: it matches nothing.
+      const reason = store.run(Queries.object, id) === undefined
+        ? "unknown_file" as const
+        : store.run(Queries.file, id) === undefined ? "not_a_file" as const : undefined
+      if (reason !== undefined) {
+        yield* trace("MCP_SEARCH_REFUSED", { operation_id: operationId, reason, index }, 9)
+        return yield* new SearchRefused({
+          message: `${refusalText(reason, id)} It is filters.fileIds[${index}]. Nothing was answered. Operation ${operationId}.`
+        })
+      }
+    }
+    const answered = yield* search.query(operationId, requestOf(input)).pipe(Effect.result)
+    const progress = yield* search.progress
+    if (answered._tag === "Failure") {
+      const error = answered.failure
+      if (error._tag === "Search/Unavailable") {
+        yield* trace("MCP_SEARCH_UNAVAILABLE", {
+          operation_id: operationId, state: error.state.state, reason: error.state.state === "down" ? error.state.reason : undefined
+        }, 9)
+        return {
+          operationId,
+          search: error.state,
+          index: {
+            notes: progress.notes, units: progress.units, pendingNotes: progress.pendingNotes,
+            pendingVectors: progress.pendingVectors, complete: false
+          },
+          notes: []
+        }
+      }
+      yield* trace("MCP_SEARCH_FAILED", { operation_id: operationId, reason: error.reason, error_class: error.errorClass }, 10)
+      return yield* new SearchRefused({ message: `The search module couldn't answer. Operation ${operationId}.` })
+    }
+    const answer = answered.success
+    // What the module answered must be the contract's shape; one that is not is a defect, told as such.
+    const notes = yield* Schema.decodeUnknownEffect(NoteHits)(answer.notes).pipe(Effect.orDie)
+    // Complete means nothing waits: no note to be sent, and no passage whose meaning is not indexed yet.
+    const complete = progress.complete && answer.index.pendingVectors === 0
+    const finished = yield* clock.currentTimeMillis
+    yield* trace("MCP_SEARCH_READ", {
+      operation_id: operationId,
+      query_chars: [...trimQuery(input.query)].length,
+      filters: Object.keys(filters).length,
+      versions: input.versions ?? "current",
+      notes: notes.length,
+      units: notes.reduce((total, note) => total + note.units.length, 0),
+      vectors: answer.engines.vectors,
+      reranker: answer.engines.reranker,
+      complete: complete,
+      elapsed_ms: finished - started
+    }, 9)
+    return {
+      operationId,
+      search: { state: "ready" },
+      index: {
+        notes: answer.index.notes, units: answer.index.units, pendingNotes: progress.pendingNotes,
+        pendingVectors: answer.index.pendingVectors, complete
+      },
+      engines: answer.engines,
+      notes
+    }
+  })
+
+  return SearchTools.of({
+    search: (input) => {
+      const operationId = randomUUID()
+      return run(operationId, input).pipe(
+        // A defect, or a module that throws: the agent is told, with the operation, not given Effect's generic text.
+        Effect.catchCauseIf(Cause.hasDies, (cause) =>
+          trace("MCP_SEARCH_FAILED", { operation_id: operationId, reason: "unexpected", error_class: errorClassOf(cause) }, 10).pipe(
+            Effect.andThen(Effect.fail(new SearchRefused({
+              message: `An error inside the server stopped the call. Operation ${operationId}.`
+            })))
+          ))
+      )
+    }
+  })
+}))

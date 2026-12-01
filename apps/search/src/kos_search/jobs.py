@@ -1,0 +1,769 @@
+"""The two model jobs of search (SPEC-063, "Jobs"): their descriptions, the key, the HTTP calls and one state per cloud job.
+
+Nothing here prints a key, a key's file or variable name, a URL path or query, a request or an answer body. Only the standard
+library is used for HTTP. A job's state is shared by its probe, the filler and queries.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import queue
+import re
+import socket
+import stat
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+from kos_search import log
+
+NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+USER_AGENT = "kos-search/1"
+MIN_RETRY_AFTER = 1.0
+MAX_REQUEST_THREADS = 16
+INSTRUCTION = "Instruct: Given a question, retrieve passages of personal notes that answer it\nQuery: "
+MAX_ANSWER_BYTES = 64 * 1024 * 1024
+MAX_KEY_FILE_BYTES = 1024 * 1024
+
+
+@dataclass
+class Timing:
+    """The constants of SPEC-063; a test shortens them."""
+    embed_hedge: float = 2.5
+    embed_deadline: float = 6.5
+    rerank_hedge: float = 3.0
+    rerank_deadline: float = 5.5
+    batch_deadline: float = 30.0
+    probe_deadline: float = 30.0
+    cooldown: float = 30.0
+    retry_cap: float = 60.0
+    backoff_start: float = 1.0
+    backoff_cap: float = 60.0
+    failed_probe: float = 60.0
+
+
+# -- the key -------------------------------------------------------------------------------------------------------
+
+
+class Secret:
+    """A value that never prints itself."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: str) -> None:
+        self._value = value
+
+    def reveal(self) -> str:
+        return self._value
+
+    def __repr__(self) -> str:
+        return "<secret>"
+
+    __str__ = __repr__
+
+    def __reduce__(self):
+        raise TypeError("a secret is not serialised")
+
+
+def read_key(path: str | None, name: str | None) -> tuple[Secret | None, str | None]:
+    """The key by the rule of `resolve_key`: (secret, None) or (None, `key_missing` | `key_file_unsafe`)."""
+    if not path or not name or not NAME.fullmatch(name):
+        return None, "key_missing"
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None, "key_missing"
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        return None, "key_file_unsafe"
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None, "key_missing"             # as `resolve_key`: a file swapped for a link after the check is missing, not unsafe
+    try:
+        opened = os.fstat(fd)
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_uid != os.getuid() or opened.st_mode & 0o077
+                or (opened.st_ino, opened.st_dev) != (info.st_ino, info.st_dev)):
+            return None, "key_file_unsafe"
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(MAX_KEY_FILE_BYTES)
+    except OSError:
+        return None, "key_missing"
+    finally:
+        os.close(fd)
+    for line in data.decode("utf-8", "replace").splitlines():
+        text, separator, value = line.partition("=")
+        if not separator or text.strip() != name:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] == '"':
+            value = value[1:-1]
+        return (Secret(value), None) if value else (None, "key_missing")      # the first matching line decides
+    return None, "key_missing"
+
+
+# -- the job's description -----------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Job:
+    provider: str
+    protocol: str
+    base_url: str | None
+    model: str
+    dimensions: int | None
+    routing: dict | None
+    locality: str
+    weights: str | None = None          # a local job's folder; never logged or stored
+
+    @property
+    def host(self) -> str:
+        return urlsplit(self.base_url).hostname or "-" if self.base_url else "-"
+
+
+REFUSAL = re.compile(r"[a-z_]{1,64}")
+
+
+def _strings(data: dict, keys: tuple[str, ...]) -> dict | None:
+    out = {}
+    for key in keys:
+        value = data.get(key)
+        if not isinstance(value, str) or not value:
+            return None
+        out[key] = value
+    return out
+
+
+def parse_job(text: str | None, protocol: str) -> tuple[str, Job | str | None]:
+    """The description of one job, in SPEC-064's three forms (`protocol` is `embeddings` or `rerank`, the job's own).
+
+    (`not_configured`, None); (`refused`, code); (`malformed_job`, None); (`job_not_run`, `http` | `local`), a valid description
+    this slice does not run; or (`configured`, Job), an HTTP job on a cloud provider or the local embed job.
+    """
+    if not text:
+        return "not_configured", None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return "malformed_job", None
+    if not isinstance(data, dict):
+        return "malformed_job", None
+    if "refused" in data:
+        code = data["refused"]
+        return ("refused", code) if isinstance(code, str) and REFUSAL.fullmatch(code) else ("malformed_job", None)
+    strings = _strings(data, ("provider", "protocol", "origin"))
+    if strings is None or strings["protocol"] not in (protocol, "sentence-transformers"):
+        return "malformed_job", None
+    if strings["protocol"] == "sentence-transformers":
+        weights = _strings(data, ("weights",))
+        if weights is None or data.get("locality") != "local":
+            return "malformed_job", None
+        if protocol != "embeddings":
+            return "job_not_run", "local"                    # a local reranker
+        return "configured", Job(strings["provider"], "sentence-transformers", None, "", None, None, "local", weights["weights"])
+    more = _strings(data, ("model", "locality"))
+    base = data.get("base_url")
+    if more is None or more["locality"] not in ("cloud", "local") or not isinstance(base, str) or not base:
+        return "malformed_job", None
+    request = data.get("request", False)       # the key is required; `null` is read as `{}`
+    if request is None:
+        request = {}
+    if not isinstance(request, dict) or set(request) - {"dimensions", "provider"}:
+        return "malformed_job", None
+    dimensions, routing = request.get("dimensions"), request.get("provider")
+    if "dimensions" in request and (type(dimensions) is not int or not 1 <= dimensions <= 8192 or protocol != "embeddings"):
+        return "malformed_job", None
+    if "provider" in request and not isinstance(routing, dict):
+        return "malformed_job", None
+    try:
+        parts = urlsplit(base)
+        port = parts.port
+    except ValueError:
+        return "malformed_job", None
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment or "?" in base or "#" in base:
+        return "malformed_job", None
+    if more["locality"] == "local":
+        return "job_not_run", "http"                         # SPEC-064 allows one on loopback; this slice does not run it
+    if parts.scheme == "https" and parts.hostname:
+        pass
+    elif parts.scheme == "http" and parts.hostname == "127.0.0.1" and port:
+        pass
+    else:
+        return "malformed_job", None
+    return "configured", Job(strings["provider"], protocol, base.rstrip("/"), more["model"], dimensions, routing, "cloud")
+
+
+def describe(environ) -> tuple[tuple[str, object], tuple[str, object]]:
+    """The embed and the rerank description of a child's environment, with `SEARCH_EMBEDDING_MODEL` applied as `embed_job`
+    applies its override. Each is a `parse_job` result, or (`failed`, reason) for `override_provider_mismatch`."""
+    embed = parse_job(environ.get("SEARCH_EMBED_JOB") or None, "embeddings")
+    rerank = parse_job(environ.get("SEARCH_RERANK_JOB") or None, "rerank")
+    weights = environ.get("SEARCH_EMBEDDING_MODEL") or None
+    if weights is None:
+        return embed, rerank
+    kind, value = embed
+    if kind == "configured" and value.locality == "local":
+        return ("configured", replace(value, weights=weights)), rerank
+    if kind in ("configured", "job_not_run") and (kind == "configured" or value == "http"):
+        mismatch = ("failed", "override_provider_mismatch")      # the configuration refuses both jobs
+        return mismatch, mismatch
+    if kind == "not_configured" or (kind == "refused" and value == "model_not_configured"):
+        return ("configured", Job("env_embed", "sentence-transformers", None, "", None, None, "local", weights)), rerank
+    return embed, rerank                                          # another refusal or a malformed description: ignored
+
+
+# -- one request ----------------------------------------------------------------------------------------------------
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def make_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+@dataclass
+class Outcome:
+    kind: str                      # ok, rate_limited, server_error, unreachable, timeout, unauthorized, bad_answer, key_missing, key_file_unsafe
+    status: str = "-"              # for the log: an HTTP status, timeout, unreachable, abandoned, or - when nothing was sent
+    data: Any = None
+    retry_after: float | None = None
+    upstream: str = "-"
+    tokens: int | None = None
+    cost: float | None = None
+    elapsed_ms: int = 0
+    requests: int = 0              # requests sent for the call (1, or 2 with a hedge)
+
+    @property
+    def ok(self) -> bool:
+        return self.kind == "ok"
+
+    @property
+    def engine_status(self) -> str:
+        """What the answer states for this call's own outcome (never the live state another thread may have changed)."""
+        if self.kind == "timeout":
+            return "timed_out"
+        if self.kind in FAILED_KINDS:
+            return "failed"
+        return "unavailable"
+
+
+FAILED_KINDS = ("unauthorized", "bad_answer", "key_missing", "key_file_unsafe")
+MAX_COST_CHARS = 24
+
+
+def format_number(value: float) -> str:
+    """A cost in a bounded form: ten significant digits at most, so a sum of floats never prints as a 20-digit repr."""
+    return format(value, ".10g")
+
+
+def format_cost(values: list[float]) -> str:
+    return format_number(sum(values)) if values else "-"
+
+
+def _retry_after(headers) -> float | None:
+    raw = headers.get("Retry-After") if headers is not None else None
+    if raw is None:
+        return None
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        return 30.0       # an HTTP date counts as 30 s
+    if value != value:
+        return 30.0
+    return max(value, MIN_RETRY_AFTER)        # 0 or less would make the probe loop tightly
+
+
+class _Attempt:
+    def __init__(self, number: int) -> None:
+        self.number = number
+        self.started = time.monotonic()
+        self.cancelled = threading.Event()
+        self.response = None
+        self.done = False
+
+    def cancel(self) -> None:
+        self.cancelled.set()
+        response = self.response
+        if response is not None:
+            try:
+                sock = response.fp.raw._sock
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            try:
+                response.close()
+            except Exception:
+                pass
+
+
+def _sanitize_upstream(value) -> str:
+    if not isinstance(value, str):
+        return "-"
+    cleaned = re.sub(r"[^A-Za-z0-9_]", "", value)[:32]
+    return cleaned or "-"
+
+
+def rotated_routing(routing) -> dict | None:
+    """A copy of a job's routing whose `order` is rotated by one (second entry first), for a query's hedge; None when the
+    hedge sends the first request's body (no routing, no `order`, an `order` that is no list or has one entry)."""
+    order = routing.get("order") if isinstance(routing, dict) else None
+    if not isinstance(order, list) or len(order) < 2:
+        return None
+    return {**routing, "order": order[1:] + order[:1]}
+
+
+class CloudJob:
+    """One cloud job: its state machine, its calls and its recovery."""
+
+    def __init__(self, role: str, job: Job, key_file: str | None, key_name: str | None, timing: Timing | None = None,
+                 max_threads: int = MAX_REQUEST_THREADS) -> None:
+        self.role = role                              # embed | rerank
+        self.job = job
+        self.timing = timing or Timing()
+        self.prefix = "MODEL" if role == "embed" else "RERANKER"
+        self.key_file, self.key_name = key_file, key_name
+        self.opener = make_opener()
+        self.cond = threading.Condition()
+        self.state = "loading"
+        self.reason: str | None = None
+        self.since = time.monotonic()
+        self.cooldown_until = 0.0
+        self.query_timeouts = 0
+        self.attempts = 0
+        self.backoff = self.timing.backoff_start
+        self.next_probe_at = 0.0
+        self.dims: int | None = job.dimensions
+        self.key: Secret | None = None
+        self.key_reason: str | None = None
+        self.key_lock = threading.Lock()
+        self.slots = threading.BoundedSemaphore(max_threads)       # the request threads of this job, at most
+        self.was_ready = False
+        self.adopt_hook: Callable[[Any], None] | None = None       # the first valid answer of any purpose goes through it
+        self.batch_pending: Callable[[], bool] | None = None       # whether the filler has a batch to retry
+        self.stop = threading.Event()
+        self.thread: threading.Thread | None = None
+
+    # -- the key ---------------------------------------------------------------------------------------------
+
+    def ensure_key(self) -> tuple[Secret | None, str | None]:
+        """The key for a call, read again when there is none or the job is `failed`. One lock: no worker sees a half-set key,
+        and a call keeps the key it was given even when the file changes under it."""
+        with self.key_lock:
+            if self.key is None or self.state == "failed":
+                self.key, self.key_reason = read_key(self.key_file, self.key_name)
+            return self.key, self.key_reason
+
+    # -- state -----------------------------------------------------------------------------------------------
+
+    def _fields(self) -> dict:
+        out = {"provider": self.job.provider, "model": self.job.model, "locality": "cloud"}
+        if self.role == "embed" and self.dims:
+            out["dims"] = self.dims
+        return out
+
+    def _retry_left_ms(self) -> int:
+        return max(int((self.cooldown_until - time.monotonic()) * 1000), 0)
+
+    def status(self) -> dict:
+        with self.cond:
+            out: dict = {"state": self.state}
+            if self.reason:
+                out["reason"] = self.reason
+            out.update(provider=self.job.provider, model=self.job.model, locality="cloud")
+            if self.role == "embed" and self.dims:
+                out["dims"] = self.dims
+            if self.state in ("unavailable", "failed"):
+                out["retry_after_ms"] = self._retry_left_ms()
+            return out
+
+    def probe_due_in(self) -> float:
+        with self.cond:
+            return max(self.next_probe_at - time.monotonic(), 0.0)
+
+    def gate(self) -> str | None:
+        """None when a query may call the job; else the state the answer states."""
+        with self.cond:
+            if self.state == "ready":
+                return None
+            if self.state in ("unavailable", "failed") and time.monotonic() >= self.cooldown_until:
+                return None
+            return self.state
+
+    def _log_state(self, block: str, importance: int, op: str, purpose: str | None, extra: dict | None = None) -> None:
+        fields = self._fields()
+        fields.update(extra or {})
+        log.event(importance, "model_state" if self.role == "embed" else "reranker_state", block, operation_id=op, **fields)
+
+    def _set(self, state: str, reason: str | None, op: str, purpose: str | None, retry_after: float | None = None) -> None:
+        """Caller holds the condition."""
+        changed = (state, reason) != (self.state, self.reason)
+        previous = self.state
+        self.state, self.reason = state, reason
+        self.query_timeouts = 0
+        if state == "ready":
+            self.was_ready = True
+            self.cooldown_until = 0.0
+            self.attempts = 0
+            self.backoff = self.timing.backoff_start
+            self.next_probe_at = 0.0
+        else:
+            hold = min(retry_after if retry_after is not None else self.timing.cooldown, self.timing.retry_cap)
+            self.cooldown_until = time.monotonic() + hold
+            if state == "failed":
+                delay = self.timing.failed_probe
+            elif retry_after is not None:
+                delay = min(retry_after, self.timing.retry_cap)
+            else:
+                delay = self.backoff
+                self.backoff = min(self.backoff * 2, self.timing.backoff_cap)
+            self.next_probe_at = time.monotonic() + delay
+        if changed:
+            if state == "ready":
+                self._log_state(f"{self.prefix}_READY", 9, op, purpose, {"load_ms": int((time.monotonic() - self.since) * 1000)})
+            else:
+                extra = {"reason": reason, "retry_after_ms": self._retry_left_ms(), "purpose": purpose or "-"}
+                self._log_state(f"{self.prefix}_{state.upper()}", 10, op, purpose, extra)
+            if previous == "ready" or state == "ready":
+                self.since = time.monotonic()
+        self.cond.notify_all()
+
+    def observe(self, outcome: Outcome, purpose: str, op: str) -> None:
+        """Every result of a call moves the state (SPEC-063's table)."""
+        with self.cond:
+            kind = outcome.kind
+            if kind == "ok":
+                self._set("ready", None, op, purpose)
+                return
+            if kind == "timeout" and purpose == "query":
+                self.query_timeouts += 1
+                if self.query_timeouts >= 3:
+                    self._set("unavailable", "timeout", op, purpose)
+                elif self.state != "ready":
+                    # A failed call of a job that is not ready (a query after the cool-down) starts the cool-down again;
+                    # the state and the count of deadlines in a row are the table's.
+                    self.cooldown_until = time.monotonic() + self.timing.cooldown
+                return
+            state = "failed" if kind in ("unauthorized", "bad_answer", "key_missing", "key_file_unsafe") else "unavailable"
+            self._set(state, kind, op, purpose, outcome.retry_after)
+
+    # -- the calls -------------------------------------------------------------------------------------------
+
+    def _worker(self, attempt: _Attempt, key: Secret, path: str, body: bytes, validate, end: float, results: queue.Queue) -> None:
+        try:
+            outcome = self._send(attempt, key, path, body, validate, end)
+            if not attempt.cancelled.is_set():
+                results.put((attempt, outcome))
+        finally:
+            self.slots.release()
+
+    def _send(self, attempt: _Attempt, key: Secret, path: str, body: bytes, validate, end: float) -> Outcome:
+        started = attempt.started
+        def done(kind: str, status: str, **extra) -> Outcome:
+            return Outcome(kind, status, elapsed_ms=int((time.monotonic() - started) * 1000), **extra)
+        request = urllib.request.Request(self.job.base_url + path, data=body, method="POST", headers={
+            "Authorization": "Bearer " + key.reveal(), "Content-Type": "application/json", "User-Agent": USER_AGENT})
+        try:
+            left = end - time.monotonic()
+            if left <= 0:
+                return done("timeout", "timeout")
+            response = self.opener.open(request, timeout=left)
+        except urllib.error.HTTPError as error:
+            retry = _retry_after(error.headers)
+            code = error.code
+            try:
+                error.close()
+            except Exception:
+                pass
+            if code == 429:
+                return done("rate_limited", str(code), retry_after=retry)
+            if 500 <= code < 600:
+                return done("server_error", str(code), retry_after=retry)
+            if code in (401, 403):
+                return done("unauthorized", str(code))
+            return done("bad_answer", str(code))
+        except (TimeoutError, socket.timeout):
+            return done("timeout", "timeout")
+        except urllib.error.URLError as error:
+            if isinstance(error.reason, (TimeoutError, socket.timeout)):
+                return done("timeout", "timeout")
+            return done("unreachable", "unreachable")
+        except OSError:
+            return done("unreachable", "unreachable")
+        except Exception:
+            return done("bad_answer", "-")
+        attempt.response = response
+        status = str(getattr(response, "status", 200))
+        try:
+            chunks, size = [], 0
+            while True:
+                left = end - time.monotonic()
+                if left <= 0 or attempt.cancelled.is_set():
+                    return done("timeout", "timeout")
+                try:
+                    response.fp.raw._sock.settimeout(left)
+                except Exception:
+                    pass
+                chunk = response.read1(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+                if size > MAX_ANSWER_BYTES:
+                    return done("bad_answer", status)
+        except (TimeoutError, socket.timeout):
+            return done("timeout", "timeout")
+        except OSError:
+            return done("unreachable", "unreachable")
+        except Exception:
+            return done("bad_answer", status)
+        finally:
+            try:
+                response.close()
+            except Exception:
+                pass
+        try:
+            data = json.loads(b"".join(chunks).decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("shape")
+            parsed = validate(data)
+        except Exception:
+            return done("bad_answer", status)
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        tokens = usage.get("prompt_tokens", usage.get("total_tokens"))
+        cost = usage.get("cost")
+        cost = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
+        if cost is not None and not (math.isfinite(cost) and cost >= 0):
+            cost = None
+        return done("ok", status, data=parsed, upstream=_sanitize_upstream(data.get("provider")),
+                    tokens=tokens if type(tokens) is int and 0 <= tokens < 10 ** 15 else None, cost=cost)
+
+    def _log_call(self, op: str, purpose: str, number: int, outcome: Outcome, documents: int) -> None:
+        log.event(8 if outcome.kind == "ok" or outcome.status == "abandoned" else 10, "provider_call", "PROVIDER_CALL",
+                  operation_id=op, job=self.role, purpose=purpose, provider=self.job.provider, model=self.job.model,
+                  host=self.job.host, upstream=outcome.upstream, status=outcome.status, attempt=number, documents=documents,
+                  tokens=outcome.tokens if outcome.tokens is not None else "-",
+                  cost=format_number(outcome.cost) if outcome.cost is not None else "-", elapsed_ms=outcome.elapsed_ms)
+
+    def call(self, op: str, purpose: str, path: str, payload: dict, validate, documents: int, *, hedge_after: float | None,
+             deadline: float) -> Outcome:
+        """One call with a whole-call deadline and, when `hedge_after` is given, one hedge. Moves the state once."""
+        key, reason = self.ensure_key()
+        if key is None:
+            outcome = Outcome(reason or "key_missing")
+            self.observe(outcome, "key", op)
+            return outcome
+        if purpose != "query":
+            with self.cond:
+                self.attempts += 1
+                number = self.attempts
+        else:
+            number = 1
+        hedge_body = None
+        if hedge_after is not None:
+            routing = rotated_routing(payload.get("provider"))
+            if routing is not None:
+                hedge_body = json.dumps({**payload, "provider": routing}).encode()      # a copy: the payload is not changed
+        outcome = self._adopted(self._run(op, purpose, key, path, json.dumps(payload).encode(), validate, documents, hedge_after,
+                                          deadline, number, hedge_body))
+        self.observe(outcome, purpose, op)
+        return outcome
+
+    def _adopted(self, outcome: Outcome) -> Outcome:
+        """The first valid answer of any purpose is shown to the adopt hook before the state moves and before any vector of
+        it is stored or compared."""
+        if outcome.ok and self.adopt_hook:
+            try:
+                self.adopt_hook(outcome.data)
+            except Exception:
+                return Outcome("bad_answer", outcome.status, elapsed_ms=outcome.elapsed_ms, requests=outcome.requests)
+        return outcome
+
+    def _run(self, op, purpose, key, path, body, validate, documents, hedge_after, deadline, number,
+             hedge_body: bytes | None = None) -> Outcome:
+        start = time.monotonic()
+        end = start + deadline
+        results: queue.Queue = queue.Queue()
+        attempts: list[_Attempt] = []
+
+        def launch(n: int, wait: bool) -> bool:
+            """Start a request thread when the job has a free slot (a hedge never waits for one)."""
+            got = self.slots.acquire(timeout=max(end - time.monotonic(), 0.0)) if wait else self.slots.acquire(blocking=False)
+            if not got:
+                return False
+            attempt = _Attempt(n)
+            attempts.append(attempt)
+            try:
+                threading.Thread(target=self._worker, args=(attempt, key, path, hedge_body if n == 2 and hedge_body is not None else body, validate, end, results), daemon=True,
+                                 name=f"request-{self.role}").start()
+            except BaseException:
+                attempts.pop()
+                self.slots.release()
+                raise
+            return True
+
+        def numbered(attempt: _Attempt) -> int:
+            return attempt.number if purpose == "query" else number
+
+        hedged = False
+        if not launch(1, True):         # every slot stayed taken by calls that hang until the deadline
+            outcome = Outcome("timeout", "timeout", elapsed_ms=int((time.monotonic() - start) * 1000), requests=0)
+            self._log_call(op, purpose, 1 if purpose == "query" else number, outcome, documents)   # nothing was sent, and the log says so
+            return outcome
+        open_attempts = 1
+        last: Outcome | None = None
+        while True:
+            now = time.monotonic()
+            wake = end
+            if hedge_after is not None and not hedged:
+                wake = min(end, start + hedge_after)
+            try:
+                attempt, outcome = results.get(timeout=max(wake - now, 0.0))
+            except queue.Empty:
+                now = time.monotonic()
+                if hedge_after is not None and not hedged and now < end:
+                    hedged = True
+                    if launch(2, False):
+                        open_attempts += 1
+                    continue
+                for pending in attempts:
+                    if not pending.done:
+                        pending.done = True
+                        pending.cancel()
+                        self._log_call(op, purpose, numbered(pending),
+                                       Outcome("timeout", "timeout", elapsed_ms=int((time.monotonic() - pending.started) * 1000)),
+                                       documents)
+                return Outcome("timeout", "timeout", elapsed_ms=int((time.monotonic() - start) * 1000), requests=len(attempts))
+            attempt.done = True
+            self._log_call(op, purpose, numbered(attempt), outcome, documents)
+            if outcome.ok:
+                for other in attempts:
+                    if not other.done:
+                        other.done = True
+                        other.cancel()
+                        self._log_call(op, purpose, numbered(other),
+                                       Outcome("abandoned", "abandoned", elapsed_ms=int((time.monotonic() - other.started) * 1000)),
+                                       documents)
+                outcome.requests = len(attempts)
+                return outcome
+            last = outcome
+            open_attempts -= 1
+            if not hedged or open_attempts == 0:
+                last.requests = len(attempts)
+                return last
+
+    # -- recovery ---------------------------------------------------------------------------------------------
+
+    def start(self, probe_payload: dict, validate, documents: int = 1) -> None:
+        """Start the supervisor: the probe now, and again without a query while the job is not ready."""
+        self.thread = threading.Thread(target=self._supervise, args=(probe_payload, validate, documents),
+                                       name=f"job-{self.role}", daemon=True)
+        self.thread.start()
+
+    def shutdown(self) -> None:
+        self.stop.set()
+        with self.cond:
+            self.cond.notify_all()
+        if self.thread:
+            self.thread.join(timeout=5)
+
+    def probe(self, probe_payload: dict, validate, documents: int) -> Outcome:
+        op = log.new_operation_id()
+        key, reason = self.ensure_key()
+        if key is None:
+            outcome = Outcome(reason or "key_missing")
+            self.observe(outcome, "key", op)
+            return outcome
+        with self.cond:
+            self.attempts += 1
+            number = self.attempts
+        outcome = self._adopted(self._run(op, "probe", key, "/embeddings" if self.role == "embed" else "/rerank",
+                                          json.dumps(probe_payload).encode(), validate, documents, None,
+                                          self.timing.probe_deadline, number))
+        self.observe(outcome, "probe", op)
+        return outcome
+
+    def _supervise(self, probe_payload: dict, validate, documents: int) -> None:
+        log.event(8, "model_state" if self.role == "embed" else "reranker_state", f"{self.prefix}_LOADING",
+                  operation_id=log.new_operation_id(), **self._fields())
+        while not self.stop.is_set():
+            # The database read happens before the lock is taken: a slow read must not hold what observe and gate wait on.
+            pending = self.batch_pending is not None and self.state == "unavailable" and self.batch_pending()
+            with self.cond:
+                if self.state == "ready":
+                    self.cond.wait(0.5)
+                    continue
+                wait = self.next_probe_at - time.monotonic()
+                if wait > 0:
+                    self.cond.wait(min(wait, 0.5))
+                    continue
+                if pending and self.state == "unavailable":
+                    self.cond.wait(0.25)       # the filler retries its batch on this schedule; the probe waits for no batch
+                    continue
+            if self.stop.is_set():
+                return
+            try:
+                self.probe(probe_payload, validate, documents)
+            except Exception as error:     # never let the supervisor die
+                log.event(10, "job_supervisor", "JOB_PROBE_FAILED", operation_id=log.new_operation_id(), job=self.role,
+                          error_class=type(error).__name__)
+                with self.cond:
+                    self.next_probe_at = time.monotonic() + self.timing.failed_probe
+
+    def wait_ready(self, timeout: float) -> bool:
+        with self.cond:
+            if self.state != "ready":
+                self.cond.wait(timeout)
+            return self.state == "ready"
+
+
+# -- the shapes of the providers' answers ------------------------------------------------------------------------------
+
+
+def embeddings_validator(count: int, dims: int | None) -> Callable[[dict], Any]:
+    def validate(data: dict):
+        import numpy as np
+
+        rows = data.get("data")
+        if not isinstance(rows, list) or len(rows) != count:
+            raise ValueError("count")
+        vectors: list = [None] * count
+        for row in rows:
+            index, vector = row.get("index"), row.get("embedding")
+            if type(index) is not int or not 0 <= index < count or vectors[index] is not None or not isinstance(vector, list) or not vector:
+                raise ValueError("row")
+            vectors[index] = vector
+        width = len(vectors[0])
+        if any(len(v) != width for v in vectors) or (dims is not None and width != dims):
+            raise ValueError("width")
+        matrix = np.asarray(vectors, dtype=np.float32)
+        if not np.isfinite(matrix).all():
+            raise ValueError("value")
+        norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+        if (norms == 0).any():
+            raise ValueError("zero")
+        return matrix / norms
+    return validate
+
+
+def rerank_validator(count: int) -> Callable[[dict], list[float]]:
+    def validate(data: dict) -> list[float]:
+        rows = data.get("results")
+        if not isinstance(rows, list) or len(rows) != count:
+            raise ValueError("count")
+        scores: list = [None] * count
+        for row in rows:
+            index, score = row.get("index"), row.get("relevance_score")
+            if (type(index) is not int or not 0 <= index < count or scores[index] is not None
+                    or not isinstance(score, (int, float)) or isinstance(score, bool) or score != score):
+                raise ValueError("row")
+            scores[index] = round(min(max(float(score), 0.0), 1.0), 6)
+        return scores
+    return validate

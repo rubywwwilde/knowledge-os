@@ -26,6 +26,16 @@ const isUvSetting = (name: string) => name.startsWith("UV_") && !name.startsWith
 // The door token is the host's to set for `serve`, never a value taken from the host's own environment.
 const isPipelineSetting = (name: string) => name.startsWith("MEMORY_OS_") && name !== "MEMORY_OS_DOOR_TOKEN"
 
+/** The base alone: where programs and the home are, the user, the temporary folder and the locale. Nothing else of the host's. */
+export function baseEnvironment(source: NodeJS.ProcessEnv): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const name of baseNames) {
+    const value = source[name]
+    if (value !== undefined) env[name] = value
+  }
+  return env
+}
+
 export function stepEnvironment(
   step: Step, source: NodeJS.ProcessEnv, extras: StepExtras = {}
 ): { readonly env: Record<string, string>; readonly names: ReadonlyArray<string> } {

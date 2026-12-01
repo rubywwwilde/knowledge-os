@@ -9,6 +9,8 @@ import { createServer, request as httpRequest } from "node:http"
 import { BlobStore } from "./BlobStore.ts"
 import { McpRoutes } from "./Mcp.ts"
 import { PipelineView } from "./PipelineView.ts"
+import { Search } from "./Search.ts"
+import { idleSearch } from "./SearchFake.ts"
 import { SyncHistory } from "./SyncHistory.ts"
 import { SyncRoutes } from "./SyncServer.ts"
 import { freshHistory, serverCopy } from "./testing.ts"
@@ -198,6 +200,8 @@ const realServer = Effect.fnUntraced(function*(webDir: string) {
         BlobStore.layer(yield* fs.makeTempDirectoryScoped()),
         // The MCP tools that read the pipeline need its view to be built; these tests never call them.
         Layer.mock(PipelineView)({}),
+        // ... and so does the tool that searches them.
+        Layer.succeed(Search, idleSearch),
         config({ WEB_DIR: webDir })
       ]),
       Layer.provideMerge(NodeHttpServer.layer(createServer, { host: "127.0.0.1", port: 0 }))

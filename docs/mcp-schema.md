@@ -1,6 +1,6 @@
 # MCP tools
 
-An agent over MCP reads and changes the same Knowledge Lake as the web app, through the same operations (`packages/lake/src/operations/`): each tool that changes the Lake calls one, and where the web app makes the same change, its screen command calls the same one ([architecture.md](architecture.md)). The tools work on the server's own copy of the Lake, which syncs with the browsers like any device, so an agent's change shows in every browser and a browser's change shows in the agent's next read. Two tools, `processing` and `read_note`, read what the file pipeline makes of the files, which is outside the Lake: where the pipeline stands with each file, and the Markdown note it made. They only read, through the pipeline's view (`PipelineView`). The words below are the ones in [the model](model.md).
+An agent over MCP reads and changes the same Knowledge Lake as the web app, through the same operations (`packages/lake/src/operations/`): each tool that changes the Lake calls one, and where the web app makes the same change, its screen command calls the same one ([architecture.md](architecture.md)). The tools work on the server's own copy of the Lake, which syncs with the browsers like any device, so an agent's change shows in every browser and a browser's change shows in the agent's next read. Three tools, `processing`, `read_note` and `search`, read what the file pipeline makes of the files, which is outside the Lake: where the pipeline stands with each file, the Markdown note it made, and the notes found by words and meaning. They only read, `processing` and `read_note` through the pipeline's view (`PipelineView`) and `search` through the search module (below). The words below are the ones in [the model](model.md).
 
 The endpoint and the Claude Code setup are in [development.md](development.md#connect-claude-code).
 
@@ -42,6 +42,7 @@ Tools take IDs, never names. Names may repeat; an ID identifies exactly one obje
 | `read_file` | `id` of a file | The file as JSON, then the bytes of its current version: as text, a picture or an embedded resource (below) |
 | `processing` | `fileIds` and/or `contentIds`: 1 to 200 IDs in all | `pipeline`, and per version its `state`, `final`, `note` and `stages`; `notHeld` (below) |
 | `read_note` | `fileId` or `contentId`; optional `offset`, `maxBytes`, `noteContentId` | The answer as JSON, then one page of the pipeline's note as text (below) |
+| `search` | `query`; optional `limit`, `unitsPerNote`, `versions`, `filters` | `search`, `index`, `engines`, and the best `notes`, each with its best passages (below) |
 
 An object in a result has its `id`, `name`, `typeIds` in order, `supertypeId` (set for types only), `text` (set for texts only), `file` (set for files only) and `trashed`. A property has its `propertyId`, `name` and `expectedTypeIds`; with values, each value has the `relationId` that links it and the value's object.
 
@@ -106,6 +107,51 @@ Without a note the JSON is `{operationId, pipeline, fileId, contentId, found: fa
 
 **No feed.** The pipeline's change feed has no tool. No MCP client polls: an agent asks when it works, and `processing` says which versions are final and their note content IDs. Its positions are the pipeline's own event numbers and its events name the pipeline's item IDs, which would mean nothing once notes are recorded in the Lake. A reader that needs a "new note" signal, such as the next pipeline, is a program the server starts, and gets one record per verified final note (file ID, source content ID, note content ID, epoch) fixed together with the note's home.
 
+## Searching the notes
+
+**`search`** finds notes by words and by meaning, in the Markdown notes the pipeline made. It is a toolkit tool, so its answer is `structuredContent`, and it only reads. It holds no search logic: the server starts a search module beside the pipeline (`apps/search`, [architecture.md](architecture.md)), feeds it every note and the files that hold each content, and the tool shapes the question and the answer.
+
+A **passage** (the answer's `units`) is a part of one note that can be cited: a fragment, a section, a window of speech, a slide, a block of spreadsheet rows, or a section under a heading, at most 2,000 characters. A guide row of a note (its Brief, a Contents topic, a fact, an outcome, a credit, a PDF section entry, or its topic, summary and tags) is searched too, and a hit on one returns the passage it cites, with the row in `via`.
+
+Input, all strict (an unknown field, a value out of range, an empty list, an unknown kind or document type, or a malformed content ID is `-32602`):
+
+| Field | Meaning |
+|---|---|
+| `query` | 1 to 1,000 characters after trimming |
+| `limit` | The most notes, 1 to 50, default 8 |
+| `unitsPerNote` | The most passages of a note, 1 to 10, default 3 |
+| `versions` | `current` (default): only contents some file has as its current version. `all`: every content indexed, an earlier version's too |
+| `filters.kinds` | The note header's kind: `text`, `pdf`, `media`, `image`, `docx`, `pptx`, `xlsx`, `csv`, `html`, `epub` |
+| `filters.docTypes` | The header's `doc_type`: `chat`, `meeting_notes`, `contract`, `report`, `plan`, `letter`, `note`, `table`, `calendar`, `article`, `other`. A test requires this list to equal `DOC_TYPES` in `apps/mdfy-pipeline/src/memory_os/description.py` |
+| `filters.people`, `organizations`, `places`, `tags` | 1 to 20 values of 1 to 200 characters; a value matches a member of the note header's list exactly after case folding, Unicode normalisation and collapsing spaces, so a note without these lists never matches |
+| `filters.fileIds` | 1 to 200 file IDs: the contents these files hold now and, with `versions` `all`, every content the server has seen them hold |
+| `filters.contentIds` | 1 to 200 content IDs |
+
+Filters are applied to the set of notes before anything is ranked, so a filtered answer is never emptied by the engines' cut. Within a field any value matches; fields combine, all must hold. A file ID that names no object, or an object that is not a file, refuses the call (`isError: true`, naming the ID's place, such as `filters.fileIds[1]`, and the `operationId`), as in `processing`; a file with no version yet is accepted and matches nothing.
+
+The answer:
+
+```
+{ operationId,
+  search: { state: "ready" } | { state: "starting" } | { state: "down", reason } | { state: "stopping" },
+  index: { notes, units, pendingNotes, pendingVectors, complete },
+  engines: { words, exact, vectors, reranker }, // absent when the module did not answer
+  notes: [{ contentId, note: { contentId, epoch, bytes }, current, fileIds, kind, docType, topic, score,
+            units: [{ unitId, family, anchor, range: { offset, bytes }, page?, time?, segments?, slide?, sheet?,
+                      columns?, rows?, context, text, truncated, rank, score, relevance?, matched, via }] }] }
+```
+
+- `rank` is a passage's place in the whole answer, 1 to N across all notes: sort every passage by `rank` to get one list from best to worst. `notes` come by their smallest `rank` and a note's passages by `rank`, so one note's ranks need not be next to each other (the second note's best passage may hold rank 2 while the first note's third holds 5). `score` is the fused score of words, exact terms and meaning, 0 to 4, comparable within one answer; with the reranker used, a passage of lower `score` may hold a better `rank`. `relevance`, 0 to 1, is the reranker's score and is only on the passages it scored (the first 20 of the fused order); never compare it with `score`. Reranking changes neither which notes nor which passages the answer holds.
+- `kind` is the note header's kind, or `unknown` for a note without a header; it is never null (`docType` and `topic` can be).
+- A note ranks by its best passage. `contentId` is what `read_note` takes; `note.contentId` is its `noteContentId`; `current` says whether some file has the content as its current version, and `fileIds` which files.
+- `range` is in UTF-8 bytes of the note: `read_note` with `offset` = `range.offset`, `maxBytes` the larger of `range.bytes` and 1,024, and `noteContentId` = `note.contentId` gives a page that starts with the passage. `text` is at most 800 characters of the passage; `truncated` says it is longer.
+- `matched` says which engines found the passage (`words`, `exact`, `vector`); `engines` says which took part: `words` and `exact` are `used` or `no_terms` (the query had none), `vectors` (meaning) is `used`, `pending` (some passages have no vector yet), `loading` (the job's first check has not answered), `not_configured`, `timed_out` (this query's embedding passed its deadline), `unavailable` (the provider is rate-limited, erring or unreachable) or `failed` (no readable key, refused, a bad answer); `reranker` is `used`, `not_needed` (fewer than 2 passages), `loading`, `not_configured`, `timed_out`, `unavailable` or `failed`. Whatever they say, words and exact terms answer, and a reranker that did not run leaves the fused order, never an error.
+- A module that is not ready is an answer, not an error: `search.state` says so, `notes` is empty and `isError` is false. `starting` is the first seconds of a start, `down` has a `reason` (`disabled` when the server was told not to run it), `stopping` the end of a run.
+- `index.complete` is true when the server has compared the module's index with the pipeline's notes at its last start, no note is waiting to be sent and no passage waits for its meaning to be indexed (`pendingVectors` is 0). Until then results may be incomplete; `pendingNotes` counts the notes waiting, `pendingVectors` the passages whose meaning is not indexed yet.
+- An error nobody foresaw is `isError: true` with a message that names the `operationId` and never the error's text.
+
+**Log.** Each call is one operation in the server's log, function `McpSearch`: `MCP_SEARCH_READ` (counts and sizes, with the states of `vectors` and `reranker`: the query is counted in characters, never logged), `MCP_SEARCH_UNAVAILABLE`, `MCP_SEARCH_REFUSED` and `MCP_SEARCH_FAILED`. The server's own events of the module (`Search`, and the module's, relayed) are in [architecture.md](architecture.md).
+
 ## Success, refusals and malformed input
 
 A successful call has `isError: false` and a `structuredContent` object; the text content holds the same result as JSON. `read_file` and `read_note` are the exception: their JSON is in the first text item only (above).
@@ -120,7 +166,7 @@ Every event an MCP call commits records the channel `mcp`, the client's name as 
 
 ## Repeating a call
 
-The tool hints say which tools only read, which only add, and which change nothing more when repeated. The read tools, `read_file`, `processing` and `read_note` among them, change nothing. `add_property`, `rename`, `set_type`, `remove_value`, `set_text`, `trash` and `restore` can be repeated safely: renaming to the current name, or setting the words a text has, commits nothing. `replace_value` isn't marked so: after it, the old relation is in the trash, and a second call is refused. Nor is `add_value`: adding an object, a number or a date the property already has where it stands commits nothing, but a text is new on every call.
+The tool hints say which tools only read, which only add, and which change nothing more when repeated. The read tools, `read_file`, `processing`, `read_note` and `search` among them, change nothing. `add_property`, `rename`, `set_type`, `remove_value`, `set_text`, `trash` and `restore` can be repeated safely: renaming to the current name, or setting the words a text has, commits nothing. `replace_value` isn't marked so: after it, the old relation is in the trash, and a second call is refused. Nor is `add_value`: adding an object, a number or a date the property already has where it stands commits nothing, but a text is new on every call.
 
 `create_object`, `create_type` and `create_property` make a new object each time, and so does `add_value` with a text. So an agent looks before it creates: `list_objects` for a record of the same thing, `list_types` for the type, `get_properties` for the property. Each thing has at most one record ([model.md](model.md), under Object), nothing refuses a second one, and no tool merges two. After an unclear result, read the same way before creating again.
 
@@ -130,6 +176,6 @@ The tool hints say which tools only read, which only add, and which change nothi
 - There are no tools yet to reorder values or properties, to move a type under another type, to add or remove one of several types on an object, or to find objects by words in their names (MAR-99).
 - Duplicate names get no warning yet (MAR-115).
 - `read_file` reads only a file's current version. An earlier version's bytes are in the blob store, but no tool lists a file's versions or reads one of them yet (MAR-164 shows them on the file's page). `read_note` by content ID does give an earlier version's note.
-- The pipeline's notes are outside the Lake: another device sees them only through the server, and no tool finds a note by its words.
+- The pipeline's notes are outside the Lake: another device sees them only through the server. `search` finds them by words and meaning, but only what the search module has indexed: the answer's `index.complete` says whether it caught up. It finds nothing in the Lake's own texts, names or properties (MAR-99).
 - Every page of `read_note` reads the whole note from the pipeline, so a long note costs one read per page; nothing is cached.
 - No tool gives the pipeline's change feed (above).

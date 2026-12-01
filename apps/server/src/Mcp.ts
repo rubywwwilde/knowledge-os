@@ -5,7 +5,8 @@
 // operations'; a tool only shapes inputs and results for an agent.
 // Two tools read beside the Lake: `processing` and `read_note` say where the file pipeline
 // stands and give its Markdown notes, which are outside the Lake (McpPipeline.ts). They only read,
-// through PipelineView.
+// through PipelineView. A third, `search`, finds those notes by words and meaning through the search
+// module (McpSearch.ts).
 // docs/mcp-schema.md describes the tools.
 //
 // The inputs are written here rather than in packages/lake: they are shaped
@@ -32,6 +33,7 @@ import { Context, Effect, Layer, Schema } from "effect"
 import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
 import * as LocalOnly from "./LocalOnly.ts"
 import { PipelineToolHandlers, PipelineTools, ReadNoteTool } from "./McpPipeline.ts"
+import { SearchToolHandlers, SearchTools } from "./McpSearch.ts"
 import { ReadFileTool } from "./ReadFile.ts"
 
 const Id = (description: string) => Schema.String.annotate({ description })
@@ -510,7 +512,7 @@ export const instructions = [
   "individual things such as books and people, the types that class them, and properties, whose values are other " +
   "objects such as people, numbers, dates and texts. The books and people themselves are in the world, not in the " +
   "Lake. The owner's web app changes the same Lake through the same operations, so the owner sees every change " +
-  "you make. Two tools, processing and read_note, only read what the file pipeline makes of the owner's files.",
+  "you make. Three tools, processing, read_note and search, only read what the file pipeline makes of the owner's files.",
   "",
   "- Tools find everything by ID, never by name, and names can repeat. Read the IDs you need before you change " +
   "anything: start with list_types, then list_objects and get_properties for the types you work with.",
@@ -535,18 +537,26 @@ export const instructions = [
   "pages: its answer says where the next page starts (next), so call again with that as the offset, and pass the " +
   "first page's note content ID as noteContentId with every later page. If the note changed meanwhile, the call is " +
   "refused: start again from offset 0. A note that is not final may still change.",
+  "- search finds notes by words and by meaning in those notes, and returns the best passages grouped by note, each " +
+  "with its place in the note: read_note from that passage's range.offset (with the note's content ID as " +
+  "noteContentId) gives it in full. By default only the current versions of files are searched. Results may be " +
+  "incomplete while index.complete is false. A passage's rank is its place in the answer across notes, so sorting " +
+  "by rank gives one list from best to worst. When a reranker is configured it orders the best passages, and " +
+  "engines.reranker says whether it did. When meaning search or the reranker is unavailable, engines says so and " +
+  "words still answer.",
   "- create_object, create_type and create_property make something new on every call, and so does add_value with " +
   "a text. So look before you create, and after an unclear result, read before creating again.",
   "- A refused call changes nothing, and its message names what was wrong."
 ].join("\n")
 
-// The MCP endpoint without the Lake, the blob store and the pipeline view, so tests and main.ts can provide them. Only the
+// The MCP endpoint without the Lake, the blob store, the pipeline view and the search (Search.ts; without it search says it is down), so tests and main.ts can provide them. Only the
 // owner's devices reach it (see LocalOnly.ts). On top of that, `allowedOrigins: []`
 // rejects every request that carries an Origin header, so no web page can call the
 // tools, not even one on this machine; CLI clients such as Claude Code send none.
 export const McpRoutes = Layer.mergeAll(
   McpServer.toolkit(LakeTools),
   McpServer.toolkit(PipelineTools),
+  McpServer.toolkit(SearchTools),
   ReadFileTool,
   ReadNoteTool,
   McpServer.layerHttp({
@@ -557,4 +567,4 @@ export const McpRoutes = Layer.mergeAll(
     protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26],
     allowedOrigins: []
   })
-).pipe(Layer.provide([LakeToolHandlers, PipelineToolHandlers, LocalOnly.layer]))
+).pipe(Layer.provide([LakeToolHandlers, PipelineToolHandlers, SearchToolHandlers, LocalOnly.layer]))

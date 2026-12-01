@@ -1,5 +1,5 @@
 ---
-updated: 2026-11-30
+updated: 2026-12-01
 audited: 2026-11-24
 ---
 
@@ -40,6 +40,8 @@ The repository's CI on `main` is green again since `e1ab691` ([T-046](../tasks/d
 The service lists every item it knows with its stage, queue position, attempts and refusal, its queue on both sides and one item's history, reading quietly at a bounded cost (p95 a few milliseconds at 10,000 items and 100,000 events); `PipelineView` gives other server code health, items, queue, log, changes, reprocess and recover. The store moves to schema 6 in its own `memory-os migrate` step before the service starts, which the server log shows with its counts. Accepted live, nine of nine criteria, pushed as `34e3deb` with a green CI run ([T-040](../tasks/done/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md), [SPEC-031](specs/SPEC-031-a-status-screen-sees-every-item-queue-and-log.md)).
 
 One `models.toml` per instance now says which model does which job, with which key, and what may leave the machine ([T-082](../tasks/done/T-082-one-models-file-per-instance.md), [SPEC-064](specs/SPEC-064-one-models-file-per-instance-with-keys-by-reference-and-declared-egress.md)). Providers declare their locality and each has its own key, given only by reference (environment, mode-600 file or Keychain). Egress rules per data layer, material and model replace the restricted mode, and the customer layer never reaches a cloud provider, by code. A job not run is logged and recorded. `memory-os config check` explains the configuration, and the server gives each start step a named environment with no key. With no file, today's variables behave as before. All 15 criteria were accepted live on invented data. It was pushed as `f93f7e9` with green CI. A Keychain reference was checked only in tests. The read-only Models panel is still to come.
+
+Agents search the notes by words and by meaning over the app's MCP ([T-081](../tasks/done/T-081-search-notes-by-words-and-meaning-over-mcp.md), [SPEC-063](specs/SPEC-063-agents-search-notes-by-words-and-meaning-over-mcp.md)). A separate Python module beside the app keeps one derived index of note units: word search (ru/en stems), exact terms and vectors are fused, and a reranker reorders the first 20 passages. On the invented stand the expected note ranks with MRR 0.872 with the reranker and 0.786 without it; the median answer with both cloud jobs takes 3.3 s. Not yet: the jobs come from interim variables, not from `models.toml`, and the web app has no search box.
 
 ### Published in main
 

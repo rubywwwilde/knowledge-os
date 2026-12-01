@@ -1,0 +1,750 @@
+// The server's side of the search module (Search.ts) against a fake child that speaks `kos-search/1` (SearchFake.ts):
+// the child's start under the supervisor, its environment, the reconciliation and the follower that feed it notes, the
+// holders from the Lake, and the failures that must be told and tried again. The pipeline is a fake view; the Lake is
+// the server's own copy, changed by the file operations.
+import { NodeServices } from "@effect/platform-node"
+import { assert, describe, it } from "@effect/vitest"
+import { Files, Folders, Objects } from "@knowledge-os/lake/operations"
+import { events } from "@knowledge-os/lake/Schema"
+import { commit, remote } from "@knowledge-os/lake/testing"
+import { LakeStore } from "@knowledge-os/lake/LakeStore"
+import { Config, Context, Effect, FileSystem, type Scope } from "effect"
+import { createHash } from "node:crypto"
+import { join } from "node:path"
+import { vi } from "vitest"
+import { NoteUnavailable, PipelineReadError, type Availability } from "./PipelineView.ts"
+import { pipelineStderr } from "./PipelineProcess.ts"
+import { make, searchChild, searchEnvironment, searchFields } from "./Search.ts"
+import { startFakeChild, writeStub } from "./SearchFake.ts"
+import { eventually, freshHistory, serverCopy } from "./testing.ts"
+
+const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex")
+const idOf = (letter: string) => `sha256:${letter.repeat(64)}`
+const hexOf = (contentId: string) => contentId.slice("sha256:".length)
+
+type Line = Record<string, any>
+
+// What the fake pipeline holds: items by receipt, a note for some, and the feed of what happened.
+interface PipelineFake {
+  availability: Availability
+  starts: number
+  workerStartedAt: string | null
+  rows: Array<{ itemId: string; contentId: string; epoch: number; note: { sha256: string; bytes: number } | null }>
+  events: Array<{ seq: number; item_id: string; change: string; epoch?: number }>
+  notes: Map<string, { markdown: string; epoch: number; sha256?: string }>
+  itemsFail: boolean
+  noteFail: NoteUnavailable | undefined
+  /** Added to the feed's positions: a smaller number than before is a new store. */
+  feedOffset: number
+}
+
+const pipeline = (): PipelineFake => ({
+  availability: { state: "ready" }, starts: 1, workerStartedAt: "2026-11-30T09:00:00Z",
+  rows: [], events: [], notes: new Map(), itemsFail: false, noteFail: undefined, feedOffset: 0
+})
+
+let itemCounter = 0
+// A content whose note the pipeline wrote: its item, its note, and the event that says so.
+const writeNote = (fake: PipelineFake, contentId: string, markdown: string, epoch = 1, announce = true) => {
+  let row = fake.rows.find((candidate) => candidate.contentId === contentId)
+  if (row === undefined) {
+    row = { itemId: `00000000-0000-4000-8000-${String(++itemCounter).padStart(12, "0")}`, contentId, epoch, note: null }
+    fake.rows.push(row)
+  }
+  row.epoch = epoch
+  row.note = { sha256: sha(markdown), bytes: Buffer.byteLength(markdown) }
+  fake.notes.set(contentId, { markdown, epoch })
+  if (announce) fake.events.push({ seq: fake.events.length + 1, item_id: row.itemId, change: "note_written", epoch })
+}
+
+const viewOf = (fake: PipelineFake) => ({
+  availability: Effect.sync(() => fake.availability),
+  health: Effect.sync(() => ({
+    availability: fake.availability, serverStartedAt: "2026-11-30T08:00:00Z", workerStartedAt: fake.workerStartedAt,
+    starts: fake.starts, events: []
+  })),
+  items: (page: { readonly after?: number; readonly limit?: number }) =>
+    fake.itemsFail
+      ? Effect.fail(new PipelineReadError({ reason: "pipeline_unavailable", retryable: true }))
+      : Effect.sync(() => {
+        const after = page.after ?? 0
+        const limit = page.limit ?? 200
+        const rows = fake.rows.slice(after, after + limit)
+        const next = after + rows.length
+        return {
+          availability: fake.availability, rows, queued: [], unreadable: [], refused: [], refusedMore: false,
+          next, more: next < fake.rows.length, head: fake.events.length + fake.feedOffset,
+          counts: { items: fake.rows.length, queued: 0, waiting: 0, running: 0, idle: 0, failed: 0, final: 0, refused: 0 }
+        } as any
+      }),
+  changes: (after: number, limit?: number) =>
+    Effect.sync(() => {
+      const items = fake.events.filter((event) => event.seq + fake.feedOffset > after).slice(0, limit ?? 200)
+        .map((event) => ({ ...event, seq: event.seq + fake.feedOffset }))
+      return { items, next_event: Math.max(fake.events.length + fake.feedOffset, 0), more_items: false } as any
+    }),
+  note: (contentId: string) =>
+    fake.noteFail !== undefined
+      ? Effect.fail(fake.noteFail)
+      : Effect.sync(() => {
+        const note = fake.notes.get(contentId)
+        return note === undefined
+          ? { found: false } as const
+          : {
+            found: true, epoch: note.epoch, final: true, sha256: note.sha256 ?? sha(note.markdown), markdown: note.markdown,
+            describe: { state: "skipped" }
+          } as any
+      })
+})
+
+const harness = Effect.fnUntraced(function*(over: {
+  readonly fake?: PipelineFake
+  readonly disabled?: boolean
+  readonly env?: NodeJS.ProcessEnv
+  readonly retryMs?: number
+} = {}) {
+  const fs = yield* FileSystem.FileSystem
+  const hostPath = yield* Config.String("PATH")
+  const history = yield* freshHistory
+  const copy = yield* serverCopy(history, yield* fs.makeTempDirectoryScoped(), yield* Effect.scope)
+  const store = Context.get(copy.context, LakeStore)
+  const child = yield* Effect.acquireRelease(Effect.promise(() => startFakeChild()), (fake) => Effect.promise(() => fake.close()))
+  const root = yield* fs.makeTempDirectoryScoped()
+  const data = join(root, "data")
+  const blobs = join(root, "blobs")
+  yield* fs.makeDirectory(data, { recursive: true })
+  yield* fs.makeDirectory(blobs, { recursive: true })
+  const stub = writeStub(join(root, "stub"))
+  const pipe = over.fake ?? pipeline()
+
+  const lines: Array<Line> = []
+  yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+        for (const text of String(chunk).split("\n")) {
+          if (!text.startsWith("{")) continue
+          try {
+            const record = JSON.parse(text)
+            if (record.function === "Search" || record.child === "search") lines.push(record)
+          } catch {
+            // Not one of ours.
+          }
+        }
+        return true
+      })
+    ),
+    (spy) => Effect.sync(() => spy.mockRestore())
+  )
+
+  const search = yield* make({
+    view: viewOf(pipe) as any,
+    store,
+    dataDir: data,
+    blobDir: blobs,
+    disabled: over.disabled === true,
+    launch: {
+      cwd: root,
+      sync: ["node", "-e", "0"],
+      migrate: () => ["node", "-e", "0"],
+      serve: () => ["node", stub, child.origin],
+      syncLimitMs: 20_000, migrateLimitMs: 20_000, startupMs: 20_000
+    },
+    backoff: { firstMs: 20, maxMs: 100, stableMs: 600_000 },
+    env: { PATH: hostPath, HOME: "/home/test", ...over.env },
+    followMs: 40, holdersMs: 150, tickMs: 15, retryMs: over.retryMs ?? 60
+  })
+
+  const folder = yield* copy.run(Folders.record({ name: "Library" }))
+  let made = 0
+  const file = (contentId: string, path?: string) =>
+    copy.run(Files.record({
+      placement: { folderId: folder.id, path: path ?? `file-${++made}.md` },
+      version: { contentId, size: 10, modifiedAt: "2026-11-30T09:00:00Z" }
+    }))
+  const blocks = (block: string) => lines.filter((line) => line.block === block)
+  const wait = (check: () => boolean) => eventually(Effect.sync(check))
+  const ready = wait(() => child.hellos.length >= 1).pipe(
+    Effect.andThen(eventually(search.state.pipe(Effect.map((state) => state.state === "ready"))))
+  )
+  const complete = eventually(search.progress.pipe(Effect.map((progress) => progress.complete)))
+  return { search, child, pipe, copy, file, lines, blocks, wait, ready, complete }
+})
+
+const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Scope>) =>
+  effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+
+describe("the child under the supervisor", () => {
+  it.live("passes the job variables, the key file's place and its name unchanged, only when set, and no other new variable", () =>
+    live(Effect.gen(function*() {
+      const embed = JSON.stringify({ provider: "openrouter", protocol: "embeddings", base_url: "https://provider.example/api/v1", model: "m/embed", request: {}, locality: "cloud", origin: "env" })
+      const rerank = JSON.stringify({ refused: "layer_not_synthetic" })
+      const h = yield* harness({
+        env: {
+          SEARCH_EMBED_JOB: embed, SEARCH_RERANK_JOB: rerank, SEARCH_KEY_FILE: "<key file>", SEARCH_KEY_NAME: "<KEY_NAME>",
+          SEARCH_RERANKER_MODEL: "/old/reranker", SEARCH_DISABLED: "false", SEARCH_TEST_KEY: "sk-not-for-the-child",
+          OPENAI_API_KEY: "sk-not-for-the-child", OPENROUTER_API_KEY: "sk-not-for-the-child"
+        }
+      })
+      yield* h.ready
+      const hello = h.child.hellos[0]!
+      assert.deepStrictEqual(hello.environment.filter((name) => name.startsWith("SEARCH_")), [
+        "SEARCH_EMBED_JOB", "SEARCH_KEY_FILE", "SEARCH_KEY_NAME", "SEARCH_RERANK_JOB"
+      ])
+      assert.strictEqual(hello.values.SEARCH_EMBED_JOB, embed)
+      assert.strictEqual(hello.values.SEARCH_RERANK_JOB, rerank)
+      assert.strictEqual(hello.values.SEARCH_KEY_FILE, "<key file>")
+      assert.strictEqual(hello.values.SEARCH_KEY_NAME, "<KEY_NAME>")
+      assert.notInclude(JSON.stringify(hello.values), "sk-not-for-the-child")
+      // The log says which variables were given, never their values.
+      const jobs = h.blocks("SEARCH_JOBS")
+      assert.isAbove(jobs.length, 0)
+      // Logged at the spawn, before the child says anything of itself.
+      assert.isBelow(h.lines.findIndex((line) => line.block === "SEARCH_JOBS"), h.lines.findIndex((line) => line.block === "SPAWN"))
+      assert.deepInclude(jobs[0]!, {
+        embed_job: "set", rerank_job: "set", key_file: "set", key_name: "set", embedding_model: "unset"
+      })
+      const log = JSON.stringify(h.lines)
+      for (const value of [embed, "<key file>", "<KEY_NAME>", "layer_not_synthetic"]) assert.notInclude(log, value)
+    })), 60_000)
+
+  it("gives the child each job variable only when it is set and not empty", () => {
+    const given = searchEnvironment({
+      PATH: "/bin", SEARCH_EMBED_JOB: "", SEARCH_RERANK_JOB: "{}", SEARCH_KEY_FILE: undefined, SEARCH_KEY_NAME: "N",
+      SEARCH_EMBEDDING_MODEL: "", SEARCH_RERANKER_MODEL: "x"
+    })
+    assert.deepStrictEqual(Object.keys(given).filter((name) => name.startsWith("SEARCH_")).sort(), ["SEARCH_KEY_NAME", "SEARCH_RERANK_JOB"])
+    assert.strictEqual(given.SEARCH_RERANK_JOB, "{}")
+  })
+
+  it("gives each start step only what it needs, and the key file's path to `serve` alone", () => {
+    const host = {
+      PATH: "/bin", HOME: "/h", LANG: "C", TMPDIR: "/t", USER: "u", HTTPS_PROXY: "http://p", SSL_CERT_FILE: "/c", UV_CACHE_DIR: "/uv",
+      UV_PUBLISH_TOKEN: "t", OPENAI_API_KEY: "sk", SEARCH_EMBED_JOB: "{}", SEARCH_KEY_FILE: "/secret/keys.env", SEARCH_KEY_NAME: "N",
+      SEARCH_EMBEDDING_MODEL: "/w", MEMORY_OS_TEXT_MODEL: "m", UNRELATED: "x"
+    }
+    const names = (step: "sync" | "migrate" | "serve") => searchChild.environment(step, host, { doorToken: "tok" }).names
+    // `sync`: what the pipeline's install gets (main's `stepEnvironment`), no `SEARCH_*`, no key, no token.
+    assert.deepStrictEqual(names("sync"), [
+      "HOME", "HTTPS_PROXY", "LANG", "PATH", "PYTHONDONTWRITEBYTECODE", "SSL_CERT_FILE", "TMPDIR", "USER", "UV_CACHE_DIR"
+    ])
+    // `prepare`: the base and the offline flags.
+    assert.deepStrictEqual(names("migrate"), [
+      "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "LANG", "PATH", "PYTHONDONTWRITEBYTECODE", "TMPDIR", "TRANSFORMERS_OFFLINE", "USER"
+    ])
+    // `serve`: the job variables, the key file's path and name, the weights, the token.
+    assert.deepStrictEqual(names("serve"), [
+      "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "KOS_SEARCH_TOKEN", "PATH", "PYTHONDONTWRITEBYTECODE", "SEARCH_EMBEDDING_MODEL",
+      "SEARCH_EMBED_JOB", "SEARCH_KEY_FILE", "SEARCH_KEY_NAME", "TRANSFORMERS_OFFLINE"
+    ])
+    for (const step of ["sync", "migrate"] as const) {
+      const given = searchChild.environment(step, host, { doorToken: "tok" })
+      assert.isFalse(Object.values(given.env).some((value) => value === "/secret/keys.env" || value === "tok"), step)
+      assert.isFalse(Object.keys(given.env).some((name) => name.startsWith("SEARCH_") || name === "KOS_SEARCH_TOKEN"), step)
+    }
+    assert.strictEqual(searchChild.environment("serve", host, { doorToken: "tok" }).env.SEARCH_KEY_FILE, "/secret/keys.env")
+  })
+
+  it.live("starts with its own environment and nothing of the server's keys, and is ready when its status reads", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness({
+        env: { OPENAI_API_KEY: "sk-not-for-the-child", MEMORY_OS_TEXT_MODEL: "a-model", SEARCH_EMBEDDING_MODEL: "/weights/bge", UNRELATED: "x" }
+      })
+      assert.deepStrictEqual(yield* h.search.state, { state: "starting" })
+      yield* h.ready
+      const hello = h.child.hellos[0]!
+      // (macOS adds `__CF_USER_TEXT_ENCODING` to every process it starts.)
+      assert.deepStrictEqual(hello.environment.filter((name) => !name.startsWith("__CF")), [
+        "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "KOS_SEARCH_TOKEN", "PATH", "PYTHONDONTWRITEBYTECODE",
+        "SEARCH_EMBEDDING_MODEL", "TRANSFORMERS_OFFLINE"
+      ])
+      assert.strictEqual(hello.values.HF_HUB_OFFLINE, "1")
+      assert.strictEqual(hello.values.TRANSFORMERS_OFFLINE, "1")
+      assert.strictEqual(hello.values.HF_HUB_DISABLE_TELEMETRY, "1")
+      assert.strictEqual(hello.values.PYTHONDONTWRITEBYTECODE, "1")
+      assert.match(hello.values.KOS_SEARCH_TOKEN!, /^[0-9a-f]{64}$/)
+      // The supervisor's events say which child they are about, and the log holds neither the token nor the weights' path.
+      assert.isAbove(h.blocks("READY_VALIDATED").length, 0)
+      assert.isTrue(h.lines.filter((line) => line.function === "PipelineProcess").every((line) => line.child === "search"))
+      const log = JSON.stringify(h.lines)
+      assert.notInclude(log, hello.values.KOS_SEARCH_TOKEN!)
+      assert.notInclude(log, "/weights/bge")
+      // Every request carried the token and an operation ID.
+      assert.isTrue(h.child.requests.every((request) => request.authorization === `Bearer ${hello.values.KOS_SEARCH_TOKEN}`))
+      // The supervisor's own status check carries none: the child makes an operation for it.
+      assert.isTrue(h.child.requests.filter((request) => request.path !== "/v1/status")
+        .every((request) => /^[0-9a-f-]{36}$/.test(request.operationId ?? "")))
+    })), 60_000)
+
+  it.live("starts nothing when disabled, says so once, and answers every question as down", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness({ disabled: true })
+      yield* Effect.sleep(200)
+      assert.deepStrictEqual(yield* h.search.state, { state: "down", reason: "disabled" })
+      assert.lengthOf(h.blocks("SEARCH_DISABLED"), 1)
+      assert.lengthOf(h.child.hellos, 0)
+      assert.lengthOf(h.child.requests, 0)
+      const result = yield* h.search.query("00000000-0000-4000-8000-000000000001", {
+        query: "x", limit: 8, unitsPerNote: 3, versions: "current", filters: {}
+      }).pipe(Effect.result)
+      assert.strictEqual(result._tag, "Failure")
+      assert.deepStrictEqual((result as any).failure.state, { state: "down", reason: "disabled" })
+      assert.isFalse((yield* h.search.progress).complete)
+    })), 60_000)
+
+  it.live("starts the child again after it dies, reconciles again, and sends only what is new", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness()
+      writeNote(h.pipe, idOf("a"), "first note\n")
+      yield* h.ready
+      yield* h.complete
+      assert.deepStrictEqual([...h.child.notes.keys()], [idOf("a")])
+      assert.lengthOf(h.blocks("NOTE_SENT"), 1)
+      const generation = h.blocks("RECONCILE_STARTED").length
+
+      // A note is written while the child is down: the supervisor starts it again, and the reconciliation sends it.
+      process.kill(h.child.hellos[0]!.pid, "SIGKILL")
+      yield* eventually(h.search.state.pipe(Effect.map((state) => state.state !== "ready")))
+      writeNote(h.pipe, idOf("b"), "second note\n", 1, false)
+      yield* h.wait(() => h.child.hellos.length >= 2)
+      yield* eventually(h.search.state.pipe(Effect.map((state) => state.state === "ready")))
+      yield* h.wait(() => h.blocks("RECONCILE_FINISHED").length >= generation + 1 && h.child.notes.has(idOf("b")))
+      yield* h.complete
+      const second = h.blocks("RECONCILE_FINISHED").at(-1)!
+      assert.strictEqual(second.trigger, "search_ready")
+      assert.deepInclude(second, { pipeline_notes: 2, indexed_before: 1, sent: 1 })
+      assert.isTrue(h.blocks("CHILD_EXIT").length >= 1)
+    })), 60_000)
+})
+
+describe("reconciliation", () => {
+  it.live("sends what the index lacks or holds as another note, leaves the rest, and removes after a clean walk only", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      writeNote(fake, idOf("a"), "same note\n", 1, false)
+      writeNote(fake, idOf("b"), "changed note\n", 2, false)
+      writeNote(fake, idOf("c"), "missing note\n", 1, false)
+      const h = yield* harness({ fake })
+      // The child already holds: a as the pipeline has it, b as another note, d which the pipeline has no note for.
+      h.child.notes.set(idOf("a"), { noteContentId: `sha256:${sha("same note\n")}`, epoch: 1, markdown: "same note\n" })
+      h.child.notes.set(idOf("b"), { noteContentId: `sha256:${sha("old note\n")}`, epoch: 1, markdown: "old note\n" })
+      h.child.notes.set(idOf("d"), { noteContentId: `sha256:${sha("gone note\n")}`, epoch: 1, markdown: "gone note\n" })
+      yield* h.ready
+      yield* h.complete
+      assert.deepStrictEqual([...h.child.notes.keys()].sort(), [idOf("a"), idOf("b"), idOf("c")])
+      assert.strictEqual(h.child.notes.get(idOf("b"))!.markdown, "changed note\n")
+      const finished = h.blocks("RECONCILE_FINISHED")[0]!
+      assert.deepInclude(finished, {
+        trigger: "search_ready", pipeline_notes: 3, indexed_before: 3, sent: 2, epoch_updated: 0, unchanged: 0, removed: 1, failed: 0
+      })
+      assert.strictEqual(h.blocks("RECONCILE_STARTED")[0]!.trigger, "search_ready")
+      // Each send has an operation of its own, the one the child was given.
+      const sent = h.blocks("NOTE_SENT")
+      assert.lengthOf(sent, 2)
+      for (const line of sent) {
+        assert.isTrue(h.child.requests.some((request) => request.method === "PUT" && request.operationId === line.operation_id))
+        assert.match(line.note_sha256, /^[0-9a-f]{64}$/)
+        assert.strictEqual(line.outcome, "indexed")
+      }
+      assert.sameMembers(sent.map((line) => line.digest), [hexOf(idOf("b")), hexOf(idOf("c"))])
+      assert.notInclude(JSON.stringify(h.lines), "changed note")
+
+      // A pipeline whose items can't be read: nothing is removed, and the walk is tried again.
+      fake.itemsFail = true
+      fake.starts += 1
+      fake.workerStartedAt = "2026-11-30T09:30:00Z"
+      h.child.notes.set(idOf("e"), { noteContentId: `sha256:${sha("kept\n")}`, epoch: 1, markdown: "kept\n" })
+      yield* h.wait(() => h.blocks("RECONCILE_FINISHED").some((line) => line.reason === "pipeline_unreadable"))
+      assert.isTrue(h.child.notes.has(idOf("e")))
+      assert.isFalse((yield* h.search.progress).complete)
+      fake.itemsFail = false
+      yield* h.wait(() => !h.child.notes.has(idOf("e")))
+      yield* h.complete
+    })), 60_000)
+
+  it.live("reconciles again when the pipeline's worker starts again, and says epoch-only updates as such", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      writeNote(fake, idOf("a"), "a note\n", 1, false)
+      const h = yield* harness({ fake })
+      yield* h.ready
+      yield* h.complete
+      assert.lengthOf(h.blocks("RECONCILE_FINISHED"), 1)
+      // The same note, processed again by a new worker: only the epoch moves.
+      writeNote(fake, idOf("a"), "a note\n", 2, false)
+      fake.starts += 1
+      fake.workerStartedAt = "2026-11-30T09:45:00Z"
+      yield* h.wait(() => h.blocks("RECONCILE_FINISHED").length >= 2)
+      yield* h.complete
+      const second = h.blocks("RECONCILE_FINISHED")[1]!
+      assert.deepInclude(second, { trigger: "pipeline_ready", sent: 1, epoch_updated: 1, failed: 0 })
+      assert.strictEqual(h.child.notes.get(idOf("a"))!.epoch, 2)
+      assert.strictEqual(h.blocks("NOTE_SENT").at(-1)!.outcome, "epoch_updated")
+    })), 60_000)
+})
+
+describe("following the feed", () => {
+  it.live("sends a note when the pipeline writes it, a replaced note and an epoch-only run, and nothing for other events", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      const h = yield* harness({ fake })
+      yield* h.ready
+      yield* h.complete
+      assert.lengthOf(h.blocks("NOTE_SENT"), 0)
+
+      writeNote(fake, idOf("a"), "# one\nwords\n")
+      yield* h.wait(() => h.child.notes.has(idOf("a")))
+      assert.strictEqual(h.blocks("NOTE_SENT").at(-1)!.outcome, "indexed")
+
+      // An event that is not a note written sends nothing.
+      fake.events.push({ seq: fake.events.length + 1, item_id: fake.rows[0]!.itemId, change: "step_started" })
+      // The enriched note replaces the base one.
+      writeNote(fake, idOf("a"), "# one\nwords and more\n", 1)
+      yield* h.wait(() => h.child.notes.get(idOf("a"))?.markdown === "# one\nwords and more\n")
+      // The same note again, in a new run.
+      writeNote(fake, idOf("a"), "# one\nwords and more\n", 2)
+      yield* h.wait(() => h.child.notes.get(idOf("a"))?.epoch === 2)
+      yield* eventually(h.search.progress.pipe(Effect.map((progress) => progress.complete)))
+      assert.deepStrictEqual(h.blocks("NOTE_SENT").map((line) => line.outcome), ["indexed", "indexed", "epoch_updated"])
+      assert.lengthOf(h.blocks("RECONCILE_STARTED"), 1)
+    })), 60_000)
+
+  it.live("learns an item it did not know from the item pages, and reconciles again when the feed's position goes back", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      writeNote(fake, idOf("a"), "old store note\n")
+      fake.feedOffset = 100
+      const h = yield* harness({ fake })
+      yield* h.ready
+      yield* h.complete
+      assert.lengthOf(h.blocks("RECONCILE_STARTED"), 1)
+      // A new item, never listed: the follower reads the item pages after the last one it saw.
+      writeNote(fake, idOf("b"), "new item\n")
+      yield* h.wait(() => h.child.notes.has(idOf("b")))
+      assert.lengthOf(h.blocks("RECONCILE_STARTED"), 1)
+      // A new store: the feed starts again from a smaller number.
+      fake.feedOffset = 0
+      writeNote(fake, idOf("c"), "after reset\n", 1, false)
+      yield* h.wait(() => h.blocks("RECONCILE_STARTED").length >= 2 && h.child.notes.has(idOf("c")))
+      assert.strictEqual(h.blocks("RECONCILE_STARTED")[1]!.trigger, "feed_reset")
+    })), 60_000)
+})
+
+describe("holders", () => {
+  it.live("sends the holders of every content, then every change of them: a trash, a new version, a second file", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness()
+      const one = yield* h.file(idOf("a"), "one.md")
+      const copyOfOne = yield* h.file(idOf("a"), "copy.md")
+      yield* h.ready
+      yield* h.wait(() => h.child.holders.has(idOf("a")))
+      assert.deepStrictEqual(h.child.holders.get(idOf("a")), [one.id, copyOfOne.id].sort())
+
+      // Moved to the trash: no holder of it any more.
+      yield* h.copy.run(Objects.trash({ id: copyOfOne.id }))
+      yield* h.wait(() => h.child.holders.get(idOf("a"))?.length === 1)
+      assert.deepStrictEqual(h.child.holders.get(idOf("a")), [one.id])
+      // A new file with another content.
+      const other = yield* h.file(idOf("b"), "other.md")
+      yield* h.wait(() => h.child.holders.has(idOf("b")))
+      assert.deepStrictEqual(h.child.holders.get(idOf("b")), [other.id])
+      // The only holder trashed: the content has none.
+      yield* h.copy.run(Objects.trash({ id: other.id }))
+      yield* h.wait(() => !h.child.holders.has(idOf("b")))
+      const sent = h.blocks("HOLDERS_SENT")
+      assert.isAbove(sent.length, 3)
+      for (const line of sent) {
+        assert.isTrue(h.child.requests.some((request) => request.path === "/v1/holders" && request.operationId === line.operation_id))
+        assert.isNumber(line.contents)
+        assert.isNumber(line.files)
+      }
+    })), 60_000)
+
+  it.live("sends the holders of a content whose note is not in yet, and all of them again to a child that started again", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness()
+      const file = yield* h.file(idOf("a"), "one.md")
+      yield* h.ready
+      yield* h.wait(() => h.child.holders.has(idOf("a")))
+      assert.isFalse(h.child.notes.has(idOf("a")))
+      h.child.holders.clear()
+      process.kill(h.child.hellos[0]!.pid, "SIGKILL")
+      yield* h.wait(() => h.child.hellos.length >= 2)
+      yield* h.wait(() => h.child.holders.has(idOf("a")))
+      assert.deepStrictEqual(h.child.holders.get(idOf("a")), [file.id])
+    })), 60_000)
+
+  it.live("leaves out a content ID that is not the app's form, says how many, and sends the others", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness()
+      // The Lake's events take any string as a content ID, as a synced device can send one.
+      yield* h.copy.run(commit(
+        events.objectCreated({ id: "odd-file", typeId: "system:file", name: "", ...remote(1) }),
+        events.fileVersionStarted({ id: "odd-file", contentId: "not-a-content-id", size: 1, modifiedAt: "2026-11-30T09:00:00Z", ...remote(2) })
+      ))
+      const good = yield* h.file(idOf("a"), "one.md")
+      yield* h.ready
+      yield* h.wait(() => h.child.holders.has(idOf("a")))
+      assert.deepStrictEqual(h.child.holders.get(idOf("a")), [good.id])
+      assert.deepStrictEqual([...h.child.holders.keys()], [idOf("a")])
+      yield* h.wait(() => h.blocks("HOLDERS_SKIPPED").length >= 1)
+      assert.lengthOf(h.blocks("HOLDERS_SKIPPED"), 1)
+      assert.strictEqual(h.blocks("HOLDERS_SKIPPED")[0]!.files, 1)
+      assert.notInclude(JSON.stringify(h.lines), "not-a-content-id")
+    })), 60_000)
+
+  it.live("waits before it sends holders again after a refusal, and then catches up", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness()
+      h.child.fail.set("/v1/holders", 400)
+      yield* h.file(idOf("a"), "one.md")
+      yield* h.ready
+      yield* h.wait(() => h.blocks("HOLDERS_SEND_FAILED").length >= 1)
+      const before = h.child.requests.filter((request) => request.path === "/v1/holders").length
+      yield* Effect.sleep(700)
+      const during = h.child.requests.filter((request) => request.path === "/v1/holders").length
+      // Ticks are 15 ms here: without a wait there would be dozens.
+      assert.isBelow(during - before, 3)
+      assert.lengthOf(h.blocks("HOLDERS_SEND_FAILED"), 1)
+      h.child.fail.clear()
+      yield* h.wait(() => h.child.holders.has(idOf("a")))
+    })), 60_000)
+
+  it.live("tells the contents that lost their last holder to a child that came back, from what its index holds", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness()
+      // The child holds a note and holders from before; no file in the Lake has the content now.
+      h.child.notes.set(idOf("z"), { noteContentId: `sha256:${sha("old\n")}`, epoch: 1, markdown: "old\n" })
+      h.child.holders.set(idOf("z"), ["a-file-of-an-older-run"])
+      yield* h.ready
+      yield* h.wait(() => !h.child.holders.has(idOf("z")))
+    })), 60_000)
+})
+
+describe("sends that fail", () => {
+  it.live("tells a refusal and tries a retryable one again, tells a note that is not there, and drops one that can never pass", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      writeNote(fake, idOf("a"), "will be refused once\n", 1, false)
+      const h = yield* harness({ fake })
+      h.child.fail.set("/v1/notes/" + encodeURIComponent(idOf("a")), 500)
+      yield* h.ready
+      yield* h.wait(() => h.blocks("NOTE_SEND_FAILED").length >= 1)
+      const first = h.blocks("NOTE_SEND_FAILED")[0]!
+      assert.deepInclude(first, { reason: "refused", retryable: true, digest: hexOf(idOf("a")) })
+      assert.strictEqual(first.importance, 10)
+      const progress = yield* h.search.progress
+      assert.strictEqual(progress.pendingNotes, 1)
+      assert.isFalse(progress.complete)
+      // The child takes it on the next try, and the index is complete then.
+      h.child.fail.clear()
+      yield* h.wait(() => h.child.notes.has(idOf("a")))
+      yield* h.complete
+
+      // The pipeline's note can't be read now: told, retryable as the view says.
+      writeNote(fake, idOf("b"), "unreadable\n")
+      fake.noteFail = new NoteUnavailable({ reason: "read_failed", retryable: true })
+      yield* h.wait(() => h.blocks("NOTE_SEND_FAILED").some((line) => line.reason === "note_unavailable"))
+      fake.noteFail = undefined
+      yield* h.wait(() => h.child.notes.has(idOf("b")))
+
+      // A note whose bytes do not match its digest: the child says so, and it is never sent again.
+      writeNote(fake, idOf("c"), "tampered\n")
+      fake.notes.get(idOf("c"))!.sha256 = sha("something else")
+      yield* h.wait(() => h.blocks("NOTE_SEND_FAILED").some((line) => line.reason === "note_digest_mismatch"))
+      const mismatch = h.blocks("NOTE_SEND_FAILED").find((line) => line.reason === "note_digest_mismatch")!
+      assert.isFalse(mismatch.retryable)
+      yield* eventually(h.search.progress.pipe(Effect.map((value) => value.pendingNotes === 0)))
+      assert.isFalse(h.child.notes.has(idOf("c")))
+    })), 60_000)
+
+  it.live("tells a child that cannot be reached as search_unavailable, and indexes the note after it has come back", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      const h = yield* harness({ fake })
+      yield* h.ready
+      yield* h.complete
+      h.child.fail.set("/v1/notes/" + encodeURIComponent(idOf("a")), 503)
+      writeNote(fake, idOf("a"), "while it is stopping\n")
+      yield* h.wait(() => h.blocks("NOTE_SEND_FAILED").some((line) => line.reason === "search_unavailable"))
+      assert.isTrue(h.blocks("NOTE_SEND_FAILED").every((line) => line.retryable === true))
+      h.child.fail.clear()
+      yield* h.wait(() => h.child.notes.has(idOf("a")))
+    })), 60_000)
+})
+
+describe("the question", () => {
+  it.live("goes to the child with its keys in the child's form, and its counts are kept", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness()
+      yield* h.ready
+      h.child.search = () => ({
+        status: 200,
+        json: {
+          engines: { words: "used", exact: "used", vectors: "pending", reranker: "not_configured" },
+          index: { notes: 4, units: 9, pendingVectors: 3 },
+          notes: [{ contentId: idOf("a") }]
+        }
+      })
+      const operationId = "00000000-0000-4000-8000-0000000000aa"
+      const answer = yield* h.search.query(operationId, {
+        query: "words", limit: 5, unitsPerNote: 2, versions: "all",
+        filters: { kinds: ["pdf"], docTypes: ["note"], people: ["Ann"], fileIds: ["f1"], contentIds: [idOf("a")] }
+      })
+      assert.deepStrictEqual(answer.engines, { words: "used", exact: "used", vectors: "pending", reranker: "not_configured" })
+      const request = h.child.requests.find((candidate) => candidate.path === "/v1/search")!
+      assert.strictEqual(request.operationId, operationId)
+      assert.deepStrictEqual(request.body, {
+        query: "words", limit: 5, units_per_note: 2, versions: "all",
+        filters: { kinds: ["pdf"], doc_types: ["note"], people: ["Ann"], file_ids: ["f1"], content_ids: [idOf("a")] }
+      })
+      assert.deepInclude(yield* h.search.progress, { notes: 4, units: 9, pendingVectors: 3 })
+    })), 60_000)
+
+  it.live("says the child is stopping, down or starting, and fails on an answer that is not the contract's", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness()
+      const ask = (id: string) =>
+        h.search.query(`00000000-0000-4000-8000-${id}`, { query: "x", limit: 8, unitsPerNote: 3, versions: "current", filters: {} }).pipe(Effect.result)
+      const early = yield* ask("000000000001")
+      assert.strictEqual(early._tag, "Failure")
+      assert.strictEqual((early as any).failure._tag, "Search/Unavailable")
+      yield* h.ready
+      h.child.search = () => ({ status: 503, json: { error: "stopping" } })
+      assert.deepStrictEqual(((yield* ask("000000000002")) as any).failure.state, { state: "stopping" })
+      h.child.search = () => ({ status: 500, json: { error: "unexpected" } })
+      const failed = (yield* ask("000000000003")) as any
+      assert.strictEqual(failed.failure._tag, "Search/QueryFailed")
+      assert.strictEqual(failed.failure.reason, "child_status_500")
+      h.child.search = () => ({ status: 200, json: { engines: { words: "maybe" } } })
+      assert.strictEqual(((yield* ask("000000000004")) as any).failure.reason, "invalid_answer")
+    })), 60_000)
+})
+
+describe("the child's lines", () => {
+  const classify = (key: string, value: string) => String(searchFields(key, value) as unknown)
+  it("accepts the contract's identifiers, counts, codes and flags and drops anything else", () => {
+    const op = "00000000-0000-4000-8000-000000000001"
+    const accepted = (key: string, value: string) => assert.notStrictEqual(typeof searchFields(key, value), "symbol", `${key}=${value}`)
+    const dropped = (key: string, value: string) => assert.strictEqual(typeof searchFields(key, value), "symbol", `${key}=${value}`)
+    accepted("operation_id", op)
+    accepted("operation_id", "a".repeat(32))
+    accepted("digest", "a".repeat(64))
+    accepted("note_sha256", "b".repeat(64))
+    accepted("port", "8123")
+    accepted("per_second", "33.5")
+    accepted("reader", "compact")
+    accepted("reason", "missing_or_malformed_references")
+    accepted("offline_flags", "given")
+    dropped("key_present", "false")
+    accepted("replaced", "True")
+    accepted("model_id", "0123456789abcdef")
+    accepted("device", "mps")
+    accepted("error_class", "OSError")
+    assert.strictEqual(classify("units", "12"), "12")
+    assert.strictEqual(classify("replaced", "false"), "false")
+    // The jobs' events: states, provider, model, host, upstream, cost as given, timings and counts.
+    accepted("job", "rerank")
+    accepted("purpose", "query")
+    accepted("provider", "openrouter")
+    accepted("model", "qwen/qwen3-embedding-8b")
+    accepted("embed_model", "qwen/qwen3-embedding-8b")
+    accepted("host", "openrouter.ai")
+    accepted("host", "127.0.0.1:8123")
+    accepted("upstream", "DeepInfra")
+    accepted("status", "429")
+    accepted("status", "abandoned")
+    accepted("tokens", "123")
+    accepted("attempts", "6")
+    accepted("embed_ms", "1450")
+    accepted("rerank_ms", "0")
+    accepted("retry_after_ms", "30000")
+    accepted("timed_out", "true")
+    accepted("vectors", "timed_out")
+    accepted("reranker", "not_needed")
+    accepted("key_readable", "false")
+    accepted("key_reason", "key_file_unsafe")
+    dropped("key_reason", "has space")
+    accepted("embed_locality", "cloud")
+    assert.strictEqual(classify("cost", "4.8e-07"), "4.8e-07")
+    assert.strictEqual(classify("cost", "0.0051366"), "0.0051366")
+    accepted("cost", "-")
+    // Never a URL, a path, a key, a key file's place or text.
+    dropped("host", "https://openrouter.ai/api/v1")
+    dropped("host", "openrouter.ai/api")
+    dropped("model", "/weights/bge")
+    dropped("model", "https://x.example/m")
+    dropped("model", "a/b/c")
+    dropped("upstream", "a b")
+    dropped("cost", "12 dollars")
+    dropped("status", "has space")
+    dropped("key_file", "/home/x/key.env")
+    dropped("key", "sk-123")
+    dropped("origin", "env")
+    dropped("base_url", "https://x.example")
+    dropped("operation_id", "not-an-operation")
+    dropped("query", "words of a user")
+    dropped("path", "/home/x")
+    dropped("units", "twelve")
+    dropped("reader", "has space")
+    dropped("model_id", "/weights/bge")
+    dropped("digest", "xyz")
+  })
+
+  // The child's own lines, as the child writes them (apps/search/src/kos_search/log.py), through the relay.
+  const relay = (...texts: Array<string>) => {
+    const kept: Array<{ block: string; fields: Record<string, unknown> }> = []
+    const dropped: Array<string> = []
+    const write = pipelineStderr("0123456789abcdefsecret", ((_fn: string, block: string, fields: Record<string, unknown>) => {
+      if (block === "RELAY_DROPPED") dropped.push(String(fields.block))
+      else kept.push({ block, fields })
+    }) as any, new Set(), { classify: searchFields, everyMs: 0 })
+    for (const text of texts) write(Buffer.from(`2026-11-30 10:00:00,123 [IMP:8]${text}\n`))
+    return { kept, dropped }
+  }
+  const op = "operation_id=00000000-0000-4000-8000-000000000001"
+  const call = (fields: string) =>
+    `[provider_call][PROVIDER_CALL] ${op} job=embed purpose=query provider=open-router model=qwen/qwen3-embedding-8b:nitro host=openrouter.ai ${fields}`
+
+  it("keeps the child's failed, timed-out, hedged and abandoned provider calls with their fields", () => {
+    const { kept, dropped } = relay(
+      call("upstream=- status=429 attempt=1 documents=16 tokens=- cost=- elapsed_ms=312"),
+      call("upstream=- status=timeout attempt=1 documents=16 tokens=- cost=- elapsed_ms=6500"),
+      call("upstream=- status=unreachable attempt=1 documents=1 tokens=- cost=- elapsed_ms=2"),
+      call("upstream=DeepInfra status=200 attempt=2 documents=1 tokens=57 cost=4.8e-07 elapsed_ms=900"),
+      call("upstream=- status=abandoned attempt=1 documents=1 tokens=- cost=- elapsed_ms=900"),
+      call("upstream=Fireworks status=500 attempt=1 documents=20 tokens=- cost=0.0036379999999999997 elapsed_ms=40")
+    )
+    assert.deepStrictEqual(dropped, [])
+    assert.deepStrictEqual(kept.map((line) => line.fields.status), ["429", "timeout", "unreachable", "200", "abandoned", "500"])
+    assert.deepInclude(kept[3]!.fields, {
+      attempt: 2, tokens: 57, cost: "4.8e-07", provider: "open-router", model: "qwen/qwen3-embedding-8b:nitro", upstream: "DeepInfra"
+    })
+    assert.deepInclude(kept[4]!.fields, { tokens: "-", cost: "-", status: "abandoned" })
+    assert.strictEqual(kept[5]!.fields.cost, "0.0036379999999999997")
+  })
+
+  it("keeps a query's answer with a long summed cost, and a vectors fill with its cost", () => {
+    const { kept, dropped } = relay(
+      `[search][QUERY_ANSWERED] ${op} query_chars=21 query_terms=3 allowed_contents=0 words=4 exact=0 vector=20 notes=5 units=9 ` +
+        "elapsed_ms=1500 vectors=used vector_ms=40 embed_ms=700 embed_requests=2 reranker=used reranked=20 rerank_ms=800 " +
+        "rerank_requests=1 cost=0.0032004800000000003",
+      `[fill_vectors][VECTORS_FILLED] ${op} count=16 pending=0 elapsed_ms=2100 per_second=7.619 requests=1 retries=0 cost=1e-06`,
+      `[fill_vectors][VECTORS_FILLED] ${op} count=16 pending=0 elapsed_ms=2100 per_second=7.619 requests=1 retries=0 cost=-`
+    )
+    assert.deepStrictEqual(dropped, [])
+    assert.strictEqual(kept[0]!.fields.cost, "0.0032004800000000003")
+    assert.deepInclude(kept[0]!.fields, { embed_requests: 2, rerank_requests: 1, reranked: 20, vectors: "used" })
+    assert.deepInclude(kept[1]!.fields, { count: 16, requests: 1, cost: "1e-06" })
+    assert.strictEqual(kept[2]!.fields.cost, "-")
+  })
+
+  it("still drops a cost or a model that is not what the child writes", () => {
+    const { kept, dropped } = relay(
+      call("upstream=- status=200 attempt=1 documents=1 tokens=1 cost=0.00000000000000000000000001 elapsed_ms=1"),
+      call("upstream=- status=200 attempt=1 documents=1 tokens=abc cost=- elapsed_ms=1"),
+      call("upstream=- status=200 attempt=1 documents=1 tokens=1 cost=- elapsed_ms=1").replace("qwen/qwen3-embedding-8b:nitro", "https://x.example/m")
+    )
+    assert.deepStrictEqual(kept, [])
+    assert.lengthOf(dropped, 3)
+  })
+})

@@ -12,11 +12,11 @@ import { stepEnvironment, type Step, type StepExtras } from "./PipelineEnvironme
 
 const ps = promisify(execFile)
 const contract = "memory-os-door/2"
-const readyLine = Schema.decodeUnknownSync(Schema.Struct({
+const readyLineFor = (expected: string) => Schema.decodeUnknownSync(Schema.Struct({
   ready: Schema.Literal(true),
   url: Schema.String,
   pid: Schema.Int,
-  contract: Schema.Literal(contract)
+  contract: Schema.Literal(expected)
 }))
 const ModelRoles = Schema.Struct({ text: Schema.Boolean, page: Schema.Boolean, flag: Schema.Literal(false) })
 const statusBody = Schema.decodeUnknownSync(Schema.Struct({
@@ -119,11 +119,48 @@ type Decoded =
   | { readonly event: { readonly fn: string; readonly block: string; readonly fields: TraceFields; readonly importance: number } }
   | { readonly dropped: string }
 
+/** What a classifier answers for a field it does not accept: the whole line is then dropped. */
+export const rejected = Symbol("rejected")
+
+/** Decides, for one `key=value` of a relayed line, the value to keep, or `rejected`. */
+export type FieldClassifier = (key: string, value: string) => TraceFields[string] | typeof rejected
+
+/** The pipeline's own fields (the sets above); `configuredModels` are the model names a line may carry. */
+function pipelineFields(configuredModels: ReadonlySet<string>): FieldClassifier {
+  return (key, value) => {
+    if (identifiers.has(key) && (operation.test(value) || (key === "item_id" || key === "submission_id") && value === "-")) {
+      return value
+    } else if (digests.has(key) && /^(?:[a-f0-9]{64}|-)$/.test(value)) {
+      return value
+    } else if ((counters.has(key) || key === "previous_epoch") && /^\d{1,15}$/.test(value)) {
+      return Number(value)
+    } else if (nullableCounters.has(key) && (value === "-" || value === "None")) {
+      return null
+    } else if (versions.has(key) && /^[A-Za-z0-9._+-]{1,80}$/.test(value)) {
+      return value
+    } else if (Object.hasOwn(mediaFacts, key) && mediaFacts[key]!.has(value)) {
+      return value
+    } else if (key === "stage" && /^speech_description_(?:authorization|base|discovery|synthesis|packaging|final_identity)$/.test(value)) {
+      return value
+    } else if (Object.hasOwn(keyForms, key) && keyForms[key]!.test(value)) {
+      return value
+    } else if (codes.has(key) && /^(?:[A-Za-z][A-Za-z0-9_]{0,29}|-)$/.test(value)) {
+      return value
+    } else if (key === "model" && /^(?:[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}|-)$/.test(value) &&
+        (value === "-" || configuredModels.has(value))) {
+      return value
+    } else if (flags.has(key) && (value === "True" || value === "False")) {
+      return value === "True"
+    }
+    return rejected
+  }
+}
+
 /**
  * A line in the trace format is relayed whole or dropped whole. A line that is not in the format at
  * all (uv's own output, a Python warning) gives undefined and is ignored, not counted.
  */
-function decodePipelineTrace(line: string, token: string, configuredModels: ReadonlySet<string>): Decoded | undefined {
+function decodePipelineTrace(line: string, token: string, classify: FieldClassifier): Decoded | undefined {
   const match = childEvent.exec(line)
   if (match === null) return undefined
   const [, timestamp, importance, fn, block, details] = match
@@ -138,32 +175,9 @@ function decodePipelineTrace(line: string, token: string, configuredModels: Read
     if (key === undefined || value === undefined || extra !== undefined || reservedKeys.has(key) || Object.hasOwn(fields, key)) {
       return dropped
     }
-    if (identifiers.has(key) && (operation.test(value) || (key === "item_id" || key === "submission_id") && value === "-")) {
-      fields[key] = value
-    } else if (digests.has(key) && /^(?:[a-f0-9]{64}|-)$/.test(value)) {
-      fields[key] = value
-    } else if ((counters.has(key) || key === "previous_epoch") && /^\d{1,15}$/.test(value)) {
-      fields[key] = Number(value)
-    } else if (nullableCounters.has(key) && (value === "-" || value === "None")) {
-      fields[key] = null
-    } else if (versions.has(key) && /^[A-Za-z0-9._+-]{1,80}$/.test(value)) {
-      fields[key] = value
-    } else if (Object.hasOwn(mediaFacts, key) && mediaFacts[key]!.has(value)) {
-      fields[key] = value
-    } else if (key === "stage" && /^speech_description_(?:authorization|base|discovery|synthesis|packaging|final_identity)$/.test(value)) {
-      fields[key] = value
-    } else if (Object.hasOwn(keyForms, key) && keyForms[key]!.test(value)) {
-      fields[key] = value
-    } else if (codes.has(key) && /^(?:[A-Za-z][A-Za-z0-9_]{0,29}|-)$/.test(value)) {
-      fields[key] = value
-    } else if (key === "model" && /^(?:[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}|-)$/.test(value) &&
-        (value === "-" || configuredModels.has(value))) {
-      fields[key] = value
-    } else if (flags.has(key) && (value === "True" || value === "False")) {
-      fields[key] = value === "True"
-    } else {
-      return dropped
-    }
+    const accepted = classify(key, value)
+    if (accepted === rejected) return dropped
+    fields[key] = accepted
   }
   if (!fields.operation && !fields.operation_id) return dropped
   return { event: { fn, block, fields, importance: Number(importance) } }
@@ -172,6 +186,8 @@ function decodePipelineTrace(line: string, token: string, configuredModels: Read
 /** When dropped lines are reported: the first at once, later ones at most once in `everyMs`. */
 export interface RelayOptions {
   readonly operationId?: string
+  /** The fields a line may carry; the pipeline's own when absent. */
+  readonly classify?: FieldClassifier
   readonly everyMs?: number
   readonly now?: () => number
   readonly later?: (run: () => void, ms: number) => void
@@ -179,6 +195,7 @@ export interface RelayOptions {
 
 export function pipelineStderr(token: string, write: typeof pipelineTrace = pipelineTrace,
   configuredModels: ReadonlySet<string> = new Set(), relay: RelayOptions = {}) {
+  const classify = relay.classify ?? pipelineFields(configuredModels)
   const everyMs = relay.everyMs ?? 60_000
   const now = relay.now ?? (() => Date.now())
   const later = relay.later ?? ((run: () => void, ms: number) => { setTimeout(run, ms).unref() })
@@ -223,7 +240,7 @@ export function pipelineStderr(token: string, write: typeof pipelineTrace = pipe
       if (!overlong) partial += part
       if (index === lines.length - 1) break
       if (!overlong) {
-        const decoded = decodePipelineTrace(partial, token, configuredModels)
+        const decoded = decodePipelineTrace(partial, token, classify)
         if (decoded !== undefined && "event" in decoded) {
           write(decoded.event.fn, decoded.event.block, decoded.event.fields, decoded.event.importance)
         } else if (decoded !== undefined) {
@@ -335,7 +352,7 @@ export function syncReason(output: string) {
 }
 
 /** The commands that start the worker, and how long each step may take. The tests replace them with stubs. */
-export interface Launch {
+export interface BaseLaunch {
   readonly cwd: string
   /** The environment sync, before every start (uv: `uv sync --locked`). */
   readonly sync: readonly [string, ...Array<string>]
@@ -343,11 +360,7 @@ export interface Launch {
   readonly serve: (instance: string) => readonly [string, ...Array<string>]
   /** The store's migration, between the sync and the service (uv: `uv run --locked --no-sync memory-os migrate --instance …`). */
   readonly migrate: (instance: string) => readonly [string, ...Array<string>]
-  /** What the models file says, before the migration (uv: `uv run --locked --no-sync memory-os config check --json --defer-env-keys`). */
-  readonly check: readonly [string, ...Array<string>]
   readonly syncLimitMs: number
-  /** The check's own limit. */
-  readonly checkLimitMs: number
   /** The migration's own limit; it reads every stored note once, so it must not count against `startupMs`. */
   readonly migrateLimitMs: number
   /** The window of `serve` alone, from its spawn to a valid status. */
@@ -355,6 +368,18 @@ export interface Launch {
   /** How long a failed step waits to see the process it started exit; a test shortens or lengthens it. */
   readonly exitWaitMs?: number
 }
+
+/**
+ * The pipeline's launch: the base and the models file's check, which the pipeline's start cannot go without (uv: `uv run
+ * --locked --no-sync memory-os config check --json --defer-env-keys`) and its own limit. The type keeps both required.
+ */
+export interface Launch extends BaseLaunch {
+  readonly check: readonly [string, ...Array<string>]
+  readonly checkLimitMs: number
+}
+
+/** A child that reads no models file (the search module) has no check: it is a base launch and nothing more. */
+export type ChildLaunch = BaseLaunch & { readonly check?: undefined; readonly checkLimitMs?: undefined }
 
 export const defaultLaunch: Launch = {
   cwd: moduleDir,
@@ -378,6 +403,64 @@ export interface Backoff {
 }
 
 export const defaultBackoff: Backoff = { firstMs: 1_000, maxMs: 60_000, stableMs: 10 * 60_000 }
+
+/**
+ * What differs between the children this supervisor can run (the pipeline's worker, the search module): where its
+ * instance lives under the data directory, its contract and the variable that carries its token, how its status
+ * answer is read, which fields of its log lines are relayed, and the environment it is given. The pipeline's values
+ * are the defaults; a second child gives its own through `child`.
+ */
+export interface ChildKind {
+  /** Added to the supervisor's own events as `child`, to tell two supervisors apart in one log. */
+  readonly label?: string
+  /** The instance's directory under the data directory. */
+  readonly directory: string
+  readonly contract: string
+  readonly tokenVariable: string
+  /** Reads the child's status answer; throws when it is not the contract's. `trace` is what the log says of it. */
+  readonly status: (body: unknown) => {
+    readonly startedAt?: string | undefined
+    readonly models: typeof ModelRoles.Type
+    readonly trace: TraceFields
+  }
+  /** The fields a relayed line may carry; the pipeline's own when absent. */
+  readonly classify?: FieldClassifier
+  /**
+   * The steps of one start, in order: `sync`, `config_check` (only a child that reads the models file has it), `migrate`
+   * (the child's preparation of its store) and `serve`. A child without `config_check` goes from the sync to its
+   * preparation and relays through its own classifier alone.
+   */
+  readonly steps: ReadonlyArray<Step>
+  /**
+   * The environment of one step, from the host's: a pure function that returns the names it holds with it. The door
+   * token reaches `serve` alone, as `extras.doorToken`; the child's kind puts it in its own variable.
+   */
+  readonly environment: (
+    step: Step, source: NodeJS.ProcessEnv, extras?: StepExtras
+  ) => { readonly env: Record<string, string>; readonly names: ReadonlyArray<string> }
+  /** Called once for each spawn of the service, just before it, with the host's environment; the pipeline's has none. */
+  readonly onSpawn?: (source: NodeJS.ProcessEnv) => void
+}
+
+export const pipelineChild: ChildKind = {
+  directory: "mdfy-pipeline",
+  contract,
+  tokenVariable: "MEMORY_OS_DOOR_TOKEN",
+  status: (body) => {
+    const status = statusBody(body)
+    return {
+      startedAt: status.started_at,
+      models: status.models,
+      trace: {
+        models: Number(status.models.page) + Number(status.models.text),
+        page_model: status.models.page, text_model: status.models.text, worker_state: status.workers[0].state
+      }
+    }
+  },
+  steps: ["sync", "config_check", "migrate", "serve"],
+  // The allow-list of PipelineEnvironment.ts holds no `SEARCH_*` name for any step.
+  environment: stepEnvironment
+}
 
 /** What the host holds of the worker's supervisor: its phase, and a close that ends it. */
 export interface PipelineProcess {
@@ -409,7 +492,15 @@ export function disabledPipelineProcess(): PipelineProcess {
   }
 }
 
-export function startPipelineProcess(options: {
+/**
+ * The pipeline's worker (no `child`) is started with the pipeline's `Launch`, whose check is required by the type. A
+ * child given brings its own kind and a launch that may have no check; the start refuses one whose steps need it.
+ */
+export type StartLaunch =
+  | { readonly child?: undefined; readonly launch?: Launch }
+  | { readonly child: ChildKind; readonly launch: Launch | ChildLaunch }
+
+export function startPipelineProcess(options: StartLaunch & {
   readonly dataDir: string
   readonly blobDir: string
   /** The models file's check has been read at a start: whether a page or text job is configured (the queue's document limit). */
@@ -417,7 +508,6 @@ export function startPipelineProcess(options: {
   readonly ready: (ready: ReadyPipeline) => void
   /** The worker is gone: it exited after it was ready, or it failed to start. A restart follows. */
   readonly exited: (reason: string) => void
-  readonly launch?: Launch
   readonly backoff?: Backoff
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
   readonly env?: NodeJS.ProcessEnv
@@ -425,13 +515,18 @@ export function startPipelineProcess(options: {
   readonly now?: () => number
 }): PipelineProcess {
   const now = options.now ?? (() => performance.now())
-  const launch = options.launch ?? defaultLaunch
+  const launch: Launch | ChildLaunch = options.launch ?? defaultLaunch
+  const kind = options.child ?? pipelineChild
+  if (kind.steps.includes("config_check") && launch.check === undefined) throw new Error("a child with a config_check step needs a launch with the check")
+  const readyLine = readyLineFor(kind.contract)
   const backoff = options.backoff ?? defaultBackoff
   const sleep = options.sleep ?? ((ms: number, signal: AbortSignal) => delay(ms, undefined, { signal }).then(() => undefined))
   const operationId = randomUUID()
   const stop = new AbortController()
   const trace = (block: string, fields: TraceFields = {}, importance = 8) =>
-    pipelineTrace("PipelineProcess", block, { operation_id: operationId, ...fields }, importance)
+    pipelineTrace("PipelineProcess", block, {
+      operation_id: operationId, ...(kind.label === undefined ? {} : { child: kind.label }), ...fields
+    }, importance)
   const groups = new Map<number, Promise<void>>()
   // The process groups that run now: shutdown stops them.
   const live = new Set<number>()
@@ -475,9 +570,9 @@ export function startPipelineProcess(options: {
     return done
   }
 
-  // One named environment per step (PipelineEnvironment.ts); the names it holds, never a value, go to the log.
+  // One named environment per step, from the child's kind; the names it holds, never a value, go to the log.
   const environment = (step: Step, extras: StepExtras = {}) => {
-    const { env, names } = stepEnvironment(step, options.env ?? process.env, extras)
+    const { env, names } = kind.environment(step, options.env ?? process.env, extras)
     trace("STEP_ENVIRONMENT", { step, names: `[${names.join(",")}]` })
     return env
   }
@@ -524,7 +619,9 @@ export function startPipelineProcess(options: {
     child.stderr?.on("data", (chunk: Buffer) => { tail = (tail + chunk.toString("utf8")).slice(-2_000) })
     // The migration has no token to keep out of the log; the relay's check needs one, so it gets a fresh unused one.
     if (step.relay === true) {
-      child.stderr?.on("data", pipelineStderr(randomBytes(32).toString("hex"), pipelineTrace, new Set(), { operationId }))
+      child.stderr?.on("data", pipelineStderr(randomBytes(32).toString("hex"), pipelineTrace, new Set(), {
+        operationId, ...(kind.classify === undefined ? {} : { classify: kind.classify })
+      }))
     }
     const group = child.pid
     if (group !== undefined) live.add(group)
@@ -604,7 +701,7 @@ export function startPipelineProcess(options: {
     // The model names the relay may show: what the check of this start said, none before it.
     let models: ReadonlySet<string> = new Set()
     try {
-      const instancePath = join(await realpath(options.dataDir), "mdfy-pipeline")
+      const instancePath = join(await realpath(options.dataDir), kind.directory)
       const blobDir = await realpath(options.blobDir)
       // Resolve before creation to catch a blob store that owns the proposed instance path.
       const parent = dirname(instancePath)
@@ -623,31 +720,36 @@ export function startPipelineProcess(options: {
       // step's relayed stderr has already named; any other failure, or an answer that is not the one JSON object, is
       // `model_config_check_failed`. The host never parses the file and never resolves a key.
       const configPath = join(await realpath(options.dataDir), "models.toml")
-      const checking = await runStep({
-        command: launch.check, limitMs: launch.checkLimitMs, name: "CONFIG_CHECK", done: "CONFIG_CHECKED",
-        env: environment("config_check", { configPath }), capture: true,
-        failed: "model_config_check_failed", timedOut: "model_config_check_failed", byStatus: { 2: "invalid_model_config" }, relay: true
-      })
-      if (checking.failed !== undefined) {
-        reason = checking.failed
-        exitedWith = checking.exit
-        throw new Error(reason)
-      }
-      const checked = decodeModelConfigCheck(checking.stdout)
-      if (checked === undefined) {
-        reason = "model_config_check_failed"
-        trace("CONFIG_CHECK_INVALID", { reason }, 10)
-        throw new Error(reason)
-      }
-      models = checked.models
-      options.configured?.(checked.modelsConfigured)
-      // A key the file refers to by name must be in this server's environment before `serve` is spawned (names only).
-      const hostEnvironment = options.env ?? process.env
-      const missing = checked.envNames.find((name) => (hostEnvironment[name] ?? "") === "")
-      if (missing !== undefined) {
-        reason = "invalid_model_config"
-        trace("MODEL_CONFIG_REFUSED", { reason: "key_missing", variable: missing }, 10)
-        throw new Error(reason)
+      // A child without the step (the search module reads no models file) goes straight to its preparation.
+      let envNames: ReadonlyArray<string> = []
+      if (kind.steps.includes("config_check")) {
+        const checking = await runStep({
+          command: launch.check as NonNullable<typeof launch.check>, limitMs: launch.checkLimitMs ?? 0, name: "CONFIG_CHECK", done: "CONFIG_CHECKED",
+          env: environment("config_check", { configPath }), capture: true,
+          failed: "model_config_check_failed", timedOut: "model_config_check_failed", byStatus: { 2: "invalid_model_config" }, relay: true
+        })
+        if (checking.failed !== undefined) {
+          reason = checking.failed
+          exitedWith = checking.exit
+          throw new Error(reason)
+        }
+        const checked = decodeModelConfigCheck(checking.stdout)
+        if (checked === undefined) {
+          reason = "model_config_check_failed"
+          trace("CONFIG_CHECK_INVALID", { reason }, 10)
+          throw new Error(reason)
+        }
+        models = checked.models
+        options.configured?.(checked.modelsConfigured)
+        envNames = checked.envNames
+        // A key the file refers to by name must be in this server's environment before `serve` is spawned (names only).
+        const hostEnvironment = options.env ?? process.env
+        const missing = checked.envNames.find((name) => (hostEnvironment[name] ?? "") === "")
+        if (missing !== undefined) {
+          reason = "invalid_model_config"
+          trace("MODEL_CONFIG_REFUSED", { reason: "key_missing", variable: missing }, 10)
+          throw new Error(reason)
+        }
       }
       // The store's migration, outside the service's window. A failure or timeout is this start's failure, with the
       // exit of the migrate process.
@@ -667,11 +769,12 @@ export function startPipelineProcess(options: {
       const child: ChildProcess = spawn(command, args, {
         cwd: launch.cwd,
         detached: true,
-        env: environment("serve", { configPath, doorToken: token, envNames: checked.envNames }),
+        env: environment("serve", { configPath, doorToken: token, envNames }),
         stdio: ["ignore", "pipe", "pipe"]
       })
       group = child.pid
       if (group !== undefined) live.add(group)
+      kind.onSpawn?.(options.env ?? process.env)
       trace("SPAWN", { launcher_pid: group })
       const exited = new Promise<string>((resolve) => {
         child.once("error", () => resolve("spawn_failed"))
@@ -686,7 +789,9 @@ export function startPipelineProcess(options: {
         })
       })
       exitedSeen = exited
-      child.stderr!.on("data", pipelineStderr(token, pipelineTrace, models, { operationId }))
+      child.stderr!.on("data", pipelineStderr(token, pipelineTrace, models, {
+        operationId, ...(kind.classify === undefined ? {} : { classify: kind.classify })
+      }))
 
       reason = "invalid_readiness"
       const line = new Promise<string>((resolve, reject) => {
@@ -717,12 +822,9 @@ export function startPipelineProcess(options: {
           signal: AbortSignal.any([startup, AbortSignal.timeout(10_000)])
         })
         if (!response.ok) throw new Error("status_unavailable")
-        const status = statusBody(await response.json())
-        trace("WORKER_STATUS", {
-          launcher_pid: group, worker_pid: workerPid, status: response.status, models: Number(status.models.page) + Number(status.models.text),
-          page_model: status.models.page, text_model: status.models.text, worker_state: status.workers[0].state
-        })
-        return { origin: record.url, token, pid: record.pid, launcherPid: group, models: status.models, startedAt: status.started_at }
+        const status = kind.status(await response.json())
+        trace("WORKER_STATUS", { launcher_pid: group, worker_pid: workerPid, status: response.status, ...status.trace })
+        return { origin: record.url, token, pid: record.pid, launcherPid: group, models: status.models, startedAt: status.startedAt }
       }
       const bounded = new Promise<string>((resolve) => {
         const cancel = () => resolve(stop.signal.aborted ? "stopped" : "startup_timeout")

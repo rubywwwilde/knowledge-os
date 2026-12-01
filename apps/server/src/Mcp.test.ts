@@ -13,6 +13,8 @@ import { BlobStore } from "./BlobStore.ts"
 import * as Look from "./Look.ts"
 import { instructions, McpRoutes } from "./Mcp.ts"
 import { PipelineView } from "./PipelineView.ts"
+import { Search } from "./Search.ts"
+import { idleSearch } from "./SearchFake.ts"
 import { largest, pictureAtMost } from "./ReadFile.ts"
 import * as ServerLake from "./ServerLake.ts"
 import type { SyncHistory } from "./SyncHistory.ts"
@@ -20,8 +22,8 @@ import { browser, eventually, freshHistory, serverCopy, syncEndpoint } from "./t
 import { Files, Folders, type Lake, Objects as ObjectOperations } from "@knowledge-os/lake/operations"
 import { Reads } from "@knowledge-os/lake/queries"
 
-// The pipeline as MCP's two reading tools see it when nothing is going on: ready, and knowing nothing. They are
-// tested on a pipeline of their own in McpPipeline.test.ts.
+// The pipeline as MCP's reading tools see it when nothing is going on: ready, and knowing nothing. They are
+// tested on a pipeline of their own in McpPipeline.test.ts, and `search` in McpSearch.test.ts.
 const idlePipeline = Layer.mock(PipelineView)({
   availability: Effect.succeed({ state: "ready" }),
   states: (versions) => Effect.succeed({
@@ -138,7 +140,9 @@ const connect = Effect.fnUntraced(function*(
       HttpRouter.toWebHandler(
         // Node's services last: HttpServer.layerServices has a file system that finds no file, and
         // read_file reads the blobs through the file system.
-        McpRoutes.pipe(Layer.provide([Layer.succeedContext(context), store, idlePipeline, HttpServer.layerServices, NodeServices.layer])),
+        McpRoutes.pipe(Layer.provide([
+          Layer.succeedContext(context), store, idlePipeline, Layer.succeed(Search, idleSearch), HttpServer.layerServices, NodeServices.layer
+        ])),
         { disableLogger: true }
       )
     ),
@@ -233,7 +237,7 @@ const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Sc
 
 // Which tools only read, which only add, and which change nothing more when
 // repeated. The rest overwrite or remove.
-const readTools = ["get_object", "list_objects", "list_types", "get_properties", "read_file", "processing", "read_note"]
+const readTools = ["get_object", "list_objects", "list_types", "get_properties", "read_file", "processing", "read_note", "search"]
 const addingTools = ["create_object", "create_type", "create_property", "add_property", "add_value", "restore"]
 const repeatableTools = [
   ...readTools, "add_property", "rename", "set_type", "remove_value", "set_text", "trash", "restore"

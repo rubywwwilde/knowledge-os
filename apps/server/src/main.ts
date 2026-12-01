@@ -9,6 +9,7 @@ import { FolderWatches } from "./FolderWatches.ts"
 import { McpRoutes } from "./Mcp.ts"
 import * as Pipeline from "./Pipeline.ts"
 import { ProcessingRoutes } from "./ProcessingRoutes.ts"
+import * as Search from "./Search.ts"
 import * as ServerLake from "./ServerLake.ts"
 import { SyncHistory } from "./SyncHistory.ts"
 import { SyncRoutes } from "./SyncServer.ts"
@@ -60,10 +61,16 @@ const BlobsLive = BlobStore.layerConfig.pipe(Layer.provide(NodeServices.layer))
 // Where an upload's bytes are written as they arrive, ready before the server listens.
 const UploadsLive = Uploads.layerConfig.pipe(Layer.provide(NodeServices.layer))
 
+// The pipeline reads the list of the watched folders for its reconciliation (Pipeline.ts).
+const PipelineLive = Pipeline.layer.pipe(Layer.provide(WatchedFolders.layerConfig), Layer.provide(NodeServices.layer))
+
+// The search module, a second child beside the pipeline's, fed from the pipeline's view and the Lake (Search.ts).
+// It is built on the same pipeline layer, so the two share one queue and one supervisor of the worker.
+const SearchLive = Search.layer.pipe(Layer.provideMerge(PipelineLive), Layer.provide(NodeServices.layer))
+
 const ServerLive = HttpLive.pipe(
   Layer.provide(WatchLive),
-  // The pipeline reads the list of the watched folders for its reconciliation (Pipeline.ts).
-  Layer.provide(Pipeline.layer.pipe(Layer.provide(WatchedFolders.layerConfig), Layer.provide(NodeServices.layer))),
+  Layer.provide(SearchLive),
   Layer.provide([BlobsLive, UploadsLive]),
   Layer.provide(LakeLive)
 )

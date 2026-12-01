@@ -1,0 +1,179 @@
+// A stand-in for the search child, for tests (kos-search/1, apps/search/docs/child-interface.md): an HTTP server in the
+// test's own process that keeps what it is sent, and a tiny program the supervisor starts in its place, which only
+// reports the server's address as its own and stays. A test reads what the child "has" from the server's maps and
+// ends the program, as a crash would, to see the supervisor start another.
+import { Effect } from "effect"
+import { createHash } from "node:crypto"
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import type { AddressInfo } from "node:net"
+import type { SearchApi } from "./Search.ts"
+
+export interface FakeNote {
+  noteContentId: string
+  epoch: number
+  markdown: string
+}
+
+export interface FakeRequest {
+  readonly method: string
+  readonly path: string
+  readonly operationId: string | undefined
+  readonly authorization: string | undefined
+  readonly body: any
+}
+
+export interface FakeChild {
+  readonly origin: string
+  /** The notes the child "indexes", by content ID. */
+  readonly notes: Map<string, FakeNote>
+  /** The holders it has, by content ID. */
+  readonly holders: Map<string, Array<string>>
+  readonly requests: Array<FakeRequest>
+  /** What the stand-in program said of itself when it started: its process ID and the names of its environment. */
+  readonly hellos: Array<{ pid: number; environment: Array<string>; values: Record<string, string> }>
+  /** A status to answer instead of success for the next requests of that path (a test sets and clears it). */
+  readonly fail: Map<string, number>
+  /** What `POST /v1/search` answers; the default has no notes. */
+  search: (body: any) => { status: number; json: unknown }
+  readonly close: () => Promise<void>
+}
+
+const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex")
+
+const bodyOf = (request: IncomingMessage) =>
+  new Promise<string>((resolve) => {
+    const chunks: Array<Buffer> = []
+    request.on("data", (chunk: Buffer) => chunks.push(chunk))
+    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")))
+  })
+
+const send = (response: ServerResponse, status: number, json: unknown) => {
+  response.statusCode = status
+  response.setHeader("content-type", "application/json")
+  response.end(JSON.stringify(json))
+}
+
+export const startFakeChild = async (): Promise<FakeChild> => {
+  const notes = new Map<string, FakeNote>()
+  const holders = new Map<string, Array<string>>()
+  const requests: Array<FakeRequest> = []
+  const hellos: FakeChild["hellos"] = []
+  const fail = new Map<string, number>()
+  const fake: FakeChild = {
+    origin: "",
+    notes, holders, requests, hellos, fail,
+    search: () => ({
+      status: 200,
+      json: {
+        engines: { words: "used", exact: "no_terms", vectors: "not_configured", reranker: "not_configured" },
+        index: { notes: notes.size, units: notes.size, pendingVectors: 0 },
+        notes: []
+      }
+    }),
+    close: () => new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1")
+    const text = await bodyOf(request)
+    const body = text === "" ? undefined : JSON.parse(text)
+    if (url.pathname === "/__hello") {
+      hellos.push(body)
+      return send(response, 200, {})
+    }
+    const authorization = request.headers.authorization
+    const operationId = request.headers["x-operation-id"]
+    requests.push({
+      method: request.method ?? "", path: url.pathname + url.search,
+      operationId: typeof operationId === "string" ? operationId : undefined, authorization, body
+    })
+    if (authorization === undefined || !/^Bearer .{16,}$/.test(authorization)) return send(response, 401, { error: "unauthorized" })
+    const failure = fail.get(url.pathname)
+    if (failure !== undefined) return send(response, failure, { error: failure === 503 ? "stopping" : "unexpected" })
+
+    if (request.method === "GET" && url.pathname === "/v1/status") {
+      return send(response, 200, {
+        contract: "kos-search/1", started_at: "2026-11-30T10:00:00.000Z", index_version: 1, cut_version: 1,
+        index: { notes: notes.size, units: notes.size, cards: 0, pending_vectors: 0 },
+        vectors: { state: "not_configured" }, reranker: { state: "not_configured" }
+      })
+    }
+    if (request.method === "GET" && url.pathname === "/v1/notes") {
+      const after = url.searchParams.get("after")
+      const limit = Number(url.searchParams.get("limit") ?? 500)
+      const ids = [...notes.keys()].sort().filter((id) => after === null || id > after)
+      const page = ids.slice(0, limit)
+      return send(response, 200, {
+        notes: page.map((id) => ({ content_id: id, note_content_id: notes.get(id)!.noteContentId, epoch: notes.get(id)!.epoch })),
+        next: ids.length > limit ? page.at(-1)! : null
+      })
+    }
+    const noteRoute = /^\/v1\/notes\/(.+)$/.exec(url.pathname)
+    if (noteRoute !== null) {
+      const contentId = decodeURIComponent(noteRoute[1]!)
+      if (request.method === "PUT") {
+        if (`sha256:${sha(body.markdown)}` !== body.note_content_id) return send(response, 409, { error: "note_digest_mismatch" })
+        const before = notes.get(contentId)
+        const outcome = before === undefined || before.noteContentId !== body.note_content_id
+          ? "indexed"
+          : before.epoch === body.epoch ? "unchanged" : "epoch_updated"
+        notes.set(contentId, { noteContentId: body.note_content_id, epoch: body.epoch, markdown: body.markdown })
+        return send(response, 200, {
+          outcome, replaced: before !== undefined && outcome === "indexed", reader: "fallback", reader_refusal: null, units: 1, cards: 0
+        })
+      }
+      if (request.method === "DELETE") {
+        const had = notes.delete(contentId)
+        return send(response, 200, { outcome: had ? "removed" : "absent", units: had ? 1 : 0 })
+      }
+    }
+    if (request.method === "PUT" && url.pathname === "/v1/holders") {
+      for (const entry of body.contents) {
+        if (entry.file_ids.length === 0) holders.delete(entry.content_id)
+        else holders.set(entry.content_id, entry.file_ids)
+      }
+      return send(response, 200, { updated: body.contents.length })
+    }
+    if (request.method === "POST" && url.pathname === "/v1/search") {
+      const answer = fake.search(body)
+      return send(response, answer.status, answer.json)
+    }
+    return send(response, 404, { error: "not_found" })
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  ;(fake as { origin: string }).origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  return fake
+}
+
+// The program the supervisor starts as `kos-search serve`: it tells the fake who it is and what it was given, says it is
+// ready at the fake's address, and stays until it is killed.
+const stub = `
+const origin = process.argv[2]
+const names = Object.keys(process.env).sort()
+await fetch(origin + "/__hello", {
+  method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify({ pid: process.pid, environment: names, values: Object.fromEntries(names.map((name) => [name, process.env[name]])) })
+})
+process.stdout.write(JSON.stringify({ ready: true, url: origin, pid: process.pid, contract: "kos-search/1" }) + "\\n")
+setInterval(() => {}, 1 << 30)
+`
+
+/** Writes the stand-in program into `directory`; its path. */
+export const writeStub = (directory: string) => {
+  mkdirSync(directory, { recursive: true })
+  const path = join(directory, "serve.mjs")
+  writeFileSync(path, stub)
+  return path
+}
+
+/** A search module that is ready and holds nothing: what the MCP endpoint's tests give where search is not their subject. */
+export const idleSearch: SearchApi = {
+  state: Effect.succeed({ state: "ready" }),
+  progress: Effect.succeed({ notes: 0, units: 0, pendingVectors: 0, pendingNotes: 0, complete: true }),
+  query: () => Effect.succeed({
+    engines: { words: "used", exact: "no_terms", vectors: "not_configured", reranker: "not_configured" },
+    index: { notes: 0, units: 0, pendingVectors: 0 },
+    notes: []
+  })
+}
