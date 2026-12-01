@@ -9,7 +9,7 @@ updated: 2026-12-01
 
 ## What we build
 
-A description no longer ends `section_map_invalid` because the model returned one invalid answer to one synthesis request. The rejected request is asked once more, with the same rows and schema and a fixed hint that names the violated rule. A second rejection ends the description as it does today. The task is [T-083](../../tasks/active/T-083-retry-a-rejected-synthesis-answer.md).
+A description no longer ends `section_map_invalid` because the model returned one invalid answer to one synthesis request. The rejected request is asked once more, with the same rows and schema and a fixed hint that names the violated rule. A second rejection ends the description as it does today. The task is [T-083](../../tasks/done/T-083-retry-a-rejected-synthesis-answer.md).
 
 **The failure.** On 2026-11-30 the owner had DeepSeek V4.1 Flash measured as the text role, with reasoning switched off, on invented inputs, through the unchanged pipeline at `f0611d8`. Seven of 24 descriptions failed. Each failure was one rejected synthesis answer with no second attempt:
 

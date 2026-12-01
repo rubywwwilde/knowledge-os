@@ -1,7 +1,7 @@
 ---
 id: T-083
 title: Retry a rejected synthesis answer and measure DeepSeek Flash again
-status: active
+status: done
 roadmap: R-04
 spec: SPEC-065
 created: 2026-11-30
@@ -31,6 +31,7 @@ From [SPEC-065](../../docs/specs/SPEC-065-retry-a-rejected-synthesis-answer.md),
 
 ## Evidence
 
+- Published: `c722929` on `main`, fast-forward from `2721fb9`; CI passed ([run 46653243678](https://github.com/rubywwwilde/knowledge-os/actions/runs/46653243678), 2026-12-01).
 - The Verifier's account and scenario: [T-083-retry-a-rejected-synthesis-answer.md](../../scenarios/T-083-retry-a-rejected-synthesis-answer.md).
 - The Verifier's raw evidence (scratch drivers, proxy logs, the AC-5 check) and the full-suite logs are kept outside the repository; the scenario above records their figures.
 
@@ -117,3 +118,4 @@ From [SPEC-065](../../docs/specs/SPEC-065-retry-a-rejected-synthesis-answer.md),
   - **Re-acceptance on `2721fb9`.** The Verifier's entry above. It ran while the round-3 fix was being made. That fix touches only a branch no run reaches (a transport check other than `answer_format`), so its runs hold for the final code.
   - **Suite on the final code.** 3,055 passed, 2 skipped, 1 deselected.
   - **Remaining.** The owner's word to commit and push; the task then moves to `tasks/done/`. Nothing is committed.
+- 2026-12-01 · Orchestrator (Opus). Committed as `c722929` and pushed to `main` as a fast-forward from `2721fb9` on the owner's word, given in this session (translation: "Yes, commit and push"). CI passed on `c722929` ([run 46653243678](https://github.com/rubywwwilde/knowledge-os/actions/runs/46653243678)). Task done. Deviations: none from the specification's behaviour; after review round 3 a transport check with no hint of its own is logged with its own code and gets the `answer_format` hint (recorded in SPEC-065's closing section), and the speech-failure scenario reads a published guide by presence. Follow-up, not in this task: the source review on the `duplicate-brief` speech case failed in 4 of 7 runs on 2026-11-30 (1 of 6 on the unchanged source) and in 0 of 4 on 2026-12-01; it belongs to the shared pipeline and is passed to its session through the product session.
