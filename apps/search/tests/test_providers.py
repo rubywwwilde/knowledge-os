@@ -15,11 +15,12 @@ import pytest
 from kos_search.cut import cut_note
 from kos_search.embed import VectorEngine
 from kos_search.jobs import INSTRUCTION, CloudJob, Timing, parse_job
+from kos_search.models import Models
 from kos_search.rank import search
 from kos_search.rerank import Reranker
 from kos_search.store import Index
 from stub import Stub
-from support import content_id, note_id, plain_note
+from support import content_id, note_id, plain_note, stub_models
 
 KEY_NAME = "SEARCH_TEST_KEY"
 OP = "00000000-0000-0000-0000-000000000001"
@@ -44,16 +45,6 @@ def put(index, name: str, raw: bytes) -> str:
     return cid
 
 
-def job_text(role: str, stub: Stub, model: str | None = None, dimensions: int | None = None, base_url: str | None = None,
-             routing=None) -> str:
-    request = {"dimensions": dimensions} if dimensions else {}
-    if routing is not None:
-        request["provider"] = routing
-    return json.dumps({"provider": "openrouter", "protocol": "embeddings" if role == "embed" else "rerank",
-                       "base_url": base_url or stub.url, "request": request, "locality": "cloud", "origin": "test",
-                       "model": model or ("qwen/qwen3-embedding-8b" if role == "embed" else "qwen/qwen3-reranker-8b")})
-
-
 class Rig:
     def __init__(self, tmp_path, stub: Stub, *, embed: bool = True, rerank: bool = True, dimensions: int | None = None,
                  key_mode: int = 0o600, model: str | None = None, index: Index | None = None, base_url: str | None = None,
@@ -65,18 +56,28 @@ class Rig:
         self.index = index or Index(tmp_path / "search").open()
         self.owns_index = index is None
         timing = Timing(**FAST)
+        self.routing = routing          # given to the job as its answer's routing: a file cannot carry every shape (see `cloud`)
+        embed_request = {"dimensions": dimensions} if dimensions else {}
+        self.models = Models(stub_models(tmp_path, base_url or stub.url, self.key_path, KEY_NAME, embed=embed, rerank=rerank,
+                                         embed_model=model or "qwen/qwen3-embedding-8b", embed_request=embed_request))
         self.embed_job = self.rerank_job = None
         if embed:
-            kind, job = parse_job(job_text("embed", stub, model, dimensions, base_url, routing), "embeddings")
-            self.embed_job = CloudJob("embed", job, str(self.key_path), KEY_NAME, timing)
+            self.embed_job = self.cloud("embed", "embeddings", timing)
         if rerank:
-            kind, job = parse_job(job_text("rerank", stub, None, None, base_url, routing), "rerank")
-            self.rerank_job = CloudJob("rerank", job, str(self.key_path), KEY_NAME, timing)
+            self.rerank_job = self.cloud("rerank", "rerank", timing)
         self.vectors = VectorEngine(self.index, None, cloud=self.embed_job)
         self.reranker = Reranker(self.rerank_job)
         if start:
             self.vectors.start()
             self.reranker.start()
+
+    def cloud(self, role: str, protocol: str, timing: Timing) -> CloudJob:
+        """The job as the child builds it: the module's answer, parsed, with the module's key for it."""
+        answer = self.models.answer(role)
+        shown = answer if self.routing is None else {**answer, "request": {**(answer.get("request") or {}), "provider": self.routing}}
+        kind, job = parse_job(shown, protocol)       # a routing a valid file cannot carry (a bad `order`) is set on the answer
+        assert kind == "configured", (kind, job, answer)
+        return CloudJob(role, job, lambda: self.models.resolve(answer), timing)
 
     def ask(self, query: str, **body):
         return search(self.index, self.vectors, {"query": query, "versions": "all", **body}, OP, self.reranker)
@@ -142,6 +143,59 @@ def test_an_unsafe_key_file_fails_the_job_without_a_call_and_a_fixed_file_recove
     until(lambda: r.vectors.state == "ready")
     err = capsys.readouterr().err
     assert "MODEL_FAILED" in err and "reason=key_file_unsafe" in err and "purpose=key" in err and "MODEL_READY" in err
+
+
+def test_a_key_file_swapped_after_the_start_is_seen_as_the_modules_refusal_with_purpose_key(rig, stub, tmp_path, capsys):
+    stub.mode = {"status": 401}                       # the job is failed (unauthorized); each later probe asks the module again
+    r = rig(rerank=False)
+    until(lambda: r.vectors.state == "failed" and r.vectors.reason == "unauthorized")
+    os.chmod(r.key_path, 0o644)                       # the file the module resolves is now unsafe
+    until(lambda: r.vectors.reason == "key_file_unsafe")
+    r.key_path.unlink()
+    until(lambda: r.vectors.reason == "key_missing")
+    err = capsys.readouterr().err
+    assert "purpose=key" in err and "reason=key_missing" in err
+    assert str(r.key_path) not in err and KEY_NAME not in err and stub.key not in err
+
+
+def test_a_key_the_module_gives_in_any_other_shape_is_key_missing(tmp_path):
+    from kos_search.models import Models
+
+    class Module:
+        def __init__(self, got):
+            self.got = got
+
+        def embed_job(self, environ):
+            return {}
+
+        rerank_job = embed_job
+
+        def resolve_key(self, job, environ):
+            if isinstance(self.got, Exception):
+                raise self.got
+            return self.got
+
+    class Held:
+        def value(self):
+            return "sk-invented-held"
+
+        def __repr__(self):
+            return "<key>"
+
+    for got, expected in (({"refused": "key_file_unsafe"}, "key_file_unsafe"), ({"refused": "Bad Code"}, "key_missing"),
+                          ({"other": 1}, "key_missing"), ("a string", "key_missing"), (None, "key_missing"),
+                          (RuntimeError("x"), "config_unreadable")):
+        assert Models({}, module=Module(got)).resolve({"provider": "p"}) == (None, expected)
+    secret, reason = Models({}, module=Module(Held())).resolve({"provider": "p"})
+    assert reason is None and secret.reveal() == "sk-invented-held" and "sk-invented" not in f"{secret!r}{secret}"
+
+
+def test_the_models_environment_holds_the_three_names_only_and_only_when_not_empty():
+    from kos_search.models import module_environment
+
+    given = {"KOS_MODELS_CONFIG": "/a", "SEARCH_EMBEDDING_MODEL": "/w", "SEARCH_RERANKER_MODEL": "", "MEMORY_OS_RESTRICT_MODEL_ACCESS": "1",
+             "OPENAI_API_KEY": "x", "SEARCH_KEY_FILE": "/k"}
+    assert module_environment(given) == {"KOS_MODELS_CONFIG": "/a", "SEARCH_EMBEDDING_MODEL": "/w"}
 
 
 @pytest.mark.parametrize("mode,state,reason", [({"status": 429, "retry_after": 1}, "unavailable", "rate_limited"),

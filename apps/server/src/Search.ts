@@ -153,8 +153,10 @@ const searchCodes = new Set([
   "action", "reason", "offline_flags", "reader", "device", "error_class", "state", "outcome", "trigger",
   // The jobs: their states, who serves them and for what (never where the key is, nor its name's value).
   "job", "purpose", "provider", "locality", "vectors", "reranker", "embed", "rerank", "embed_provider", "embed_locality",
-  "rerank_provider", "rerank_locality", "key_file", "key_name", "key_readable", "key_reason", "embed_job", "rerank_job",
-  "embedding_model"
+  "rerank_provider", "rerank_locality", "embedding_model",
+  // Where the jobs came from (SPEC-067): the models file given or absent, each job's origin (`file`, `env`, `none`, `-`), and
+  // each key's state (`found`, the refusal's code, `-`). Never the file's path, the key's source or any name of a key.
+  "models_config", "embed_origin", "rerank_origin", "embed_key", "rerank_key"
 ])
 const searchFlags = new Set(["replaced", "timed_out", "retryable"])
 // A model's name as a provider gives it: `qwen/qwen3-embedding-8b`, one slash at most, no path, no URL.
@@ -191,13 +193,18 @@ export const searchFields: FieldClassifier = (key, value) => {
 }
 
 /**
- * The variables of the host the child is given, each only when set and not empty, and passed unchanged: the two job
- * descriptions, the place of the key file and the name of the variable that holds the key in it, and the local weights'
- * folder (SPEC-063, "Jobs"). The server never reads the key file or the key, and no variable of its own holds one.
+ * The variables of the host the child is given, each only when set and not empty and passed unchanged: the local weights'
+ * folder of each of the two jobs (SPEC-063, "Jobs"; SPEC-067). The jobs and the key come from the instance's models file,
+ * which the child reads through `model_config.py`; the server reads neither the file nor a key.
  */
-export const searchVariables = [
-  "SEARCH_EMBED_JOB", "SEARCH_RERANK_JOB", "SEARCH_KEY_FILE", "SEARCH_KEY_NAME", "SEARCH_EMBEDDING_MODEL"
-] as const
+export const searchVariables = ["SEARCH_EMBEDDING_MODEL", "SEARCH_RERANKER_MODEL"] as const
+
+/**
+ * The names of the first way of giving search its jobs and its key (SPEC-063): the two job descriptions, the key file's place
+ * and the name of the variable that holds the key. They are retired (DEC-067): never passed to any step and never read by the
+ * child; each one still set in the server's environment is named, never its value, at each spawn.
+ */
+export const retiredSearchVariables = ["SEARCH_EMBED_JOB", "SEARCH_RERANK_JOB", "SEARCH_KEY_FILE", "SEARCH_KEY_NAME"] as const
 
 const isSet = (value: string | undefined): value is string => value !== undefined && value !== ""
 
@@ -243,25 +250,31 @@ export const searchChild: ChildKind = {
   },
   classify: searchFields,
   // Each step holds what it needs. `sync` takes what the pipeline's install takes (main's `stepEnvironment`: the base, the
-  // proxy and certificate names, uv's settings); `prepare` the base and the offline flags; neither holds a `SEARCH_*` name,
-  // so the key file's path reaches `serve` alone, with the job variables and the token.
+  // proxy and certificate names, uv's settings); `prepare` the base and the offline flags; neither holds a `SEARCH_*` name
+  // or the models file's path, which reach `serve` alone, with the token.
   steps: ["sync", "migrate", "serve"],
   environment: (step, source, extras) => {
     if (step === "sync") return stepEnvironment("sync", source)
     const env: Record<string, string> = step === "serve" ? {} : { ...baseEnvironment(source), ...offlineFlags }
     if (step === "serve") {
       for (const [name, value] of Object.entries(searchEnvironment(source))) if (value !== undefined) env[name] = value
+      // The instance's models file, the same path the pipeline's check and `serve` get; a path where nothing exists is the
+      // child's no-file mode.
+      if (extras?.configPath !== undefined) env.KOS_MODELS_CONFIG = extras.configPath
       if (extras?.doorToken !== undefined) env[searchChild.tokenVariable] = extras.doorToken
     }
     return { env, names: Object.keys(env).sort() }
   },
-  // At each spawn, whether it reaches ready or not: which of the job variables this start was given, never their values.
+  // At each spawn, whether it reaches ready or not: which of the override variables this start was given, never their values;
+  // and the retired variables still set, by name.
   onSpawn: (source) => {
     const given = (name: string) => isSet(source[name]) ? "set" : "unset"
     pipelineTrace("Search", "SEARCH_JOBS", {
-      operation_id: randomUUID(), embed_job: given("SEARCH_EMBED_JOB"), rerank_job: given("SEARCH_RERANK_JOB"),
-      key_file: given("SEARCH_KEY_FILE"), key_name: given("SEARCH_KEY_NAME"), embedding_model: given("SEARCH_EMBEDDING_MODEL")
+      operation_id: randomUUID(), embedding_model: given("SEARCH_EMBEDDING_MODEL"), reranker_model: given("SEARCH_RERANKER_MODEL")
     })
+    for (const variable of retiredSearchVariables) {
+      if (isSet(source[variable])) pipelineTrace("Search", "SEARCH_VARIABLE_RETIRED", { operation_id: randomUUID(), variable }, 9)
+    }
   }
 }
 
@@ -868,7 +881,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
 
 /**
  * The search of this server: the child under its supervisor, fed from the pipeline and the Lake. `SEARCH_DISABLED=true`
- * starts no child; the job variables of `searchVariables` pass to the child unchanged when set.
+ * starts no child; the weights variables of `searchVariables` pass to the child unchanged when set, and its models file's path with them.
  */
 export const layer = Layer.effect(Search, Effect.gen(function*() {
   const view = yield* PipelineView

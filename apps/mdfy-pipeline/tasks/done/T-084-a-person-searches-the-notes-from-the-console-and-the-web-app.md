@@ -32,6 +32,8 @@ A person tries search by hand. In the console, `pnpm --silent run search "questi
 
 ## Evidence
 
+- Published: `5b14a64` on `main`, on top of `c722929`; CI passed ([run 46653539620](https://github.com/rubywwwilde/knowledge-os/actions/runs/46653539620), 2026-12-01).
+
 Verifier (Sonnet), 2026-12-01: an independent pass on the running app, in installed Chrome and in the console. It used three stands: words only, cloud jobs on invented data, and search turned off. Code state: the uncommitted working copy of `app/search-ui` on base `2721fb9`. Recorded scenario with expected and observed per criterion: [T-084](../../scenarios/T-084-a-person-searches-the-notes-from-the-console-and-the-web-app.md). Scripts, logs and screenshots are outside the repository, with the stand.
 
 Verdict: **accepted**; all 15 criteria passed (12 at the first pass, AC-6, AC-8 and AC-12 after a stand with search turned off and a dated correction of the specification). Final run (auxiliary): lake 131, server 643, web 166 unit and 79 browser tests passed; `pnpm check` and `pnpm build` exit 0. A separate read-only checker (Sonnet) matched these figures with their files.
@@ -66,3 +68,7 @@ After the Orchestrator's changes (a disabled launch entry, the amended "May chan
 
 - The owner answered "Yes, commit and push" (2026-12-01) to a structured question in the search session, "Commit the console and web search and push it to main?". Scope: this slice's files, committed on `main` and pushed to `origin`.
 - Deviations: none from SPEC-066's behaviour as corrected. The specification's dated lines record the deviations the reviews accepted: the full content ID on the console's `read_note` line, `--` and exit 130, exit 4 for a JSON-RPC error that is not the tool's refusal, the place in the status line only from this tab's answers, the wording of single rows and segments, and answers kept only for Back and Forward. They also record the module's records added to "May change".
+
+### 2026-12-01 · Orchestrator, publication
+
+- On the owner's words "Yes, commit and push", `main` took the commit. `origin` had gained `c722929` (T-083) meanwhile, so the commit was put on top of it as `5b14a64`. The check and tests were run again after that (server 643, web 166 unit and 79 browser), then it was pushed; CI passed on it. The owner first answered "Yes, add and push" for this record alone. Asked again in a structured question when another answer came through the product session, the owner chose (2026-12-01) "Together with models.toml": the record goes in the same push as T-085.

@@ -17,7 +17,7 @@ def test_serve_says_ready_once_on_stdout_and_nothing_else(child):
     assert instance.ready["ready"] is True and instance.ready["contract"] == "kos-search/1"
     assert instance.ready["url"].startswith("http://127.0.0.1:") and instance.ready["pid"] == instance.process.pid
     status, body = instance.call("GET", "/v1/status")
-    assert status == 200 and body["contract"] == "kos-search/1" and body["vectors"] == {"state": "not_configured"} and body["reranker"] == {"state": "not_configured"}
+    assert status == 200 and body["contract"] == "kos-search/1" and body["vectors"] == {"state": "not_configured", "reason": "model_not_configured"} and body["reranker"] == {"state": "not_configured", "reason": "model_not_configured"}
     assert body["index"] == {"notes": 0, "units": 0, "cards": 0, "pending_vectors": 0}
     assert (body["index_version"], body["cut_version"]) == (1, 4)
     assert instance.stop() == 0
@@ -146,7 +146,7 @@ def test_the_log_is_in_the_pipelines_form_and_holds_no_query_note_text_or_path(c
     for event in ("JOBS_CONFIGURED", "SERVICE_READY", "MODEL_NOT_CONFIGURED", "NOTE_INDEXED", "QUERY_ANSWERED"):
         assert event in text, event
     jobs = next(line for line in lines if "JOBS_CONFIGURED" in line)
-    assert "offline_flags=given" in jobs and "embed=not_configured" in jobs and "key_readable=-" in jobs
+    assert "offline_flags=given" in jobs and "embed=not_configured" in jobs and "embed_key=-" in jobs
     assert "NETWORK_GUARD" not in text
     assert all("operation_id=" in line for line in lines)
     assert any(("operation_id=" + "c" * 32) in line and "QUERY_ANSWERED" in line for line in lines)

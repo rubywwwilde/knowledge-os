@@ -28,49 +28,71 @@ def start_state(kind: str, value) -> tuple[str, str | None]:
     return "failed", kind               # malformed_job, job_not_run
 
 
-def configure_jobs(index, env) -> tuple:
-    """Read the jobs from the environment: (vector engine, reranker). Logs `JOBS_CONFIGURED` once, never a value of a secret."""
+def configure_jobs(index, env, models=None) -> tuple:
+    """Read the jobs from the models file, through `model_config.py`: (vector engine, reranker). Logs `JOBS_CONFIGURED` once,
+    never a value of a secret, a path or a name. A module that cannot be loaded fails both jobs (`model_config_unloadable`)."""
     from kos_search.embed import VectorEngine, stay_offline
-    from kos_search.jobs import CloudJob, describe, read_key
+    from kos_search.jobs import CloudJob, parse_job
+    from kos_search.models import UNLOADABLE, Models
     from kos_search.rerank import Reranker
 
     flags = stay_offline()
-    key_file, key_name = env.get("SEARCH_KEY_FILE") or None, env.get("SEARCH_KEY_NAME") or None
-    (embed_kind, embed_job), (rerank_kind, rerank_job) = describe(env)
+    models = models or Models(env)
+    answers = {"embed": models.answer("embed"), "rerank": models.answer("rerank")}
+    if models.loadable:
+        (embed_kind, embed_job), (rerank_kind, rerank_job) = (parse_job(answers["embed"], "embeddings"),
+                                                              parse_job(answers["rerank"], "rerank"))
+    else:
+        embed_kind, embed_job = rerank_kind, rerank_job = "failed", UNLOADABLE
+    # Each cloud key is resolved once here: `JOBS_CONFIGURED` says its state and the job's first call uses that result; it is
+    # read again only when the job is failed (the recovery), as SPEC-063 says.
+    keys = {name: models.resolve(answers[name]) for name, job in (("embed", embed_job if embed_kind == "configured" else None),
+                                                                 ("rerank", rerank_job if rerank_kind == "configured" else None))
+            if kind_cloud(job)}
     if embed_kind == "configured" and embed_job.locality == "cloud":
-        vectors = VectorEngine(index, None, cloud=CloudJob("embed", embed_job, key_file, key_name))
+        vectors = VectorEngine(index, None, cloud=CloudJob("embed", embed_job, lambda: models.resolve(answers["embed"]),
+                                                           first_key=keys["embed"]))
     elif embed_kind == "configured":
         vectors = VectorEngine(index, embed_job.weights, local_job=embed_job)
     else:
         vectors = VectorEngine(index, None, start_state=start_state(embed_kind, embed_job))
     if rerank_kind == "configured":
-        reranker = Reranker(CloudJob("rerank", rerank_job, key_file, key_name))
+        reranker = Reranker(CloudJob("rerank", rerank_job, lambda: models.resolve(answers["rerank"]), first_key=keys["rerank"]))
     else:
         reranker = Reranker(start_state=start_state(rerank_kind, rerank_job))
     embed = embed_job if embed_kind == "configured" else None
     rerank = rerank_job if rerank_kind == "configured" else None
-    readable = reason = "-"
-    if any(kind_cloud(j) for j in (embed, rerank)):
-        key, why = read_key(key_file, key_name)
-        readable, reason = key is not None, why or "-"
 
     def word(kind: str, value) -> str:
         """The spec's words: `configured`, `not_configured`, `refused` (any other refusal), `malformed_job`, `job_not_run`,
-        `override_provider_mismatch`."""
+        `override_provider_mismatch`, `model_config_unloadable`."""
         if kind == "refused":
-            return "not_configured" if value == "model_not_configured" else "refused"
+            return value if value == "override_provider_mismatch" else "not_configured" if value == "model_not_configured" else "refused"
         if kind == "failed":
-            return value if value == "override_provider_mismatch" else "failed"
+            return value
         return kind
 
-    log.event(9, "jobs", "JOBS_CONFIGURED", operation_id=log.new_operation_id(), embed=word(embed_kind, embed_job),
-              rerank=word(rerank_kind, rerank_job),
+    def origin(job, answer) -> str:
+        if job is None:
+            return "none"
+        value = answer.get("origin") if isinstance(answer, dict) else None
+        return value if value in ("file", "env") else "-"
+
+    def key_word(name: str) -> str:
+        if name not in keys:
+            return "-"
+        secret, reason = keys[name]
+        return "found" if secret is not None else reason or "key_missing"
+
+    log.event(9, "jobs", "JOBS_CONFIGURED", operation_id=log.new_operation_id(),
+              models_config="given" if models.given else "absent", embed=word(embed_kind, embed_job),
+              rerank=word(rerank_kind, rerank_job), embed_origin=origin(embed, answers["embed"]),
+              rerank_origin=origin(rerank, answers["rerank"]),
               embed_provider=embed.provider if embed else "-", embed_model=embed.model or "-" if embed else "-",
               embed_locality=embed.locality if embed else "-",
               rerank_provider=rerank.provider if rerank else "-", rerank_model=rerank.model if rerank else "-",
               rerank_locality=rerank.locality if rerank else "-",
-              key_file="named" if key_file else "absent", key_name="named" if key_name else "absent",
-              key_readable=readable, key_reason=reason, offline_flags=flags)
+              embed_key=key_word("embed"), rerank_key=key_word("rerank"), offline_flags=flags)
     return vectors, reranker
 
 

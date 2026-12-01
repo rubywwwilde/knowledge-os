@@ -29,7 +29,7 @@ test("a test server never starts the search module, with or without the pipeline
   expect(childEnv({}, { SEARCH_EMBEDDING_MODEL: "/weights" })).toEqual({})
 })
 
-test("a test server gets none of the search module's jobs, key file or key name", () => {
+test("a test server gets none of the search module's weights or the retired job and key variables", () => {
   const env = childEnv({ PORT: "1" }, {
     PATH: "/bin", SEARCH_EMBED_JOB: "{}", SEARCH_RERANK_JOB: "{}", SEARCH_KEY_FILE: "<key file>", SEARCH_KEY_NAME: "<KEY_NAME>",
     SEARCH_EMBEDDING_MODEL: "/weights", SEARCH_RERANKER_MODEL: "/old"

@@ -7,14 +7,11 @@ are; it sends nothing, and no real models file or key file is read. Every file h
 
 from __future__ import annotations
 
-import importlib.util
 import json
-import sys
 
 import pytest
 
-from kos_search.cli import start_state
-from kos_search.jobs import describe, parse_job
+from kos_search.jobs import parse_job
 from support import PIPELINE
 
 PATH = PIPELINE / "src" / "memory_os" / "model_config.py"
@@ -30,12 +27,11 @@ OWNER_RULE = ('[[egress]]\nto = "openrouter"\nlayers = ["owner"]\nmaterial = ["t
 
 @pytest.fixture(scope="module")
 def config():
-    spec = importlib.util.spec_from_file_location("kos_search_test_model_config", PATH)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module            # dataclasses look their module up here
-    spec.loader.exec_module(module)
+    from kos_search.models import load_module
+
+    module = load_module(PATH)
+    assert module is not None
     yield module
-    sys.modules.pop(spec.name, None)
 
 
 def openrouter(tmp_path, embed_request="", rerank_request="", layer="synthetic"):
@@ -55,15 +51,6 @@ def environ(tmp_path, text, name="models.toml", **more):
     path.write_text(text)
     path.chmod(0o600)
     return {"KOS_MODELS_CONFIG": str(path), **more}
-
-
-def child_state(answer, protocol):
-    """What the child makes of one answer: its start state, or `run` with the job's essentials."""
-    kind, value = parse_job(json.dumps(answer), protocol)
-    if kind == "configured":
-        return ("run", value.locality, value.provider, value.protocol, value.model or None, value.weights, value.dimensions,
-                value.routing)
-    return start_state(kind, value)
 
 
 CASES = [
@@ -105,41 +92,51 @@ CASES = [
 ]
 
 
+def serve_log(tmp_path, env, capsys):
+    """The child's own start, as `kos-search serve` runs it: its jobs and its `JOBS_CONFIGURED` line, then the engines' states."""
+    from kos_search.cli import configure_jobs
+    from kos_search.models import Models
+    from kos_search.store import Index
+
+    index = Index(tmp_path / "start").open()
+    try:
+        vectors, reranker = configure_jobs(index, env, Models(env, module=None))
+        return vectors, reranker, capsys.readouterr().err
+    finally:
+        index.close()
+
+
 @pytest.mark.parametrize(("name", "build", "override", "embed", "rerank"), CASES, ids=[c[0] for c in CASES])
-def test_the_child_reads_every_answer_of_the_real_configuration(config, tmp_path, name, build, override, embed, rerank):
+def test_the_child_start_reaches_the_state_and_reason_of_every_case_from_a_file(
+        config, tmp_path, capsys, name, build, override, embed, rerank):
+    """Each of the 14 cases through the child's own start (`configure_jobs` with a loaded module), not through the parser alone."""
     text = build(tmp_path)
     env = environ(tmp_path, text) if text is not None else {}
     if override:
         env["SEARCH_EMBEDDING_MODEL"] = override
-    assert child_state(config.embed_job(env), "embeddings") == embed
-    assert child_state(config.rerank_job(env), "rerank") == rerank
+    vectors, reranker, err = serve_log(tmp_path, env, capsys)
+    for engine, expected in ((vectors, embed), (reranker, rerank)):
+        assert (engine.state, engine.reason) == (("loading", None) if expected[0] == "run" else expected), name
+        if expected[0] == "run":
+            assert built(engine) == expected[1:], name
+    line = next(line for line in err.splitlines() if "JOBS_CONFIGURED" in line)
+    assert "models_config=" in line
+    for role, answer, expected in (("embed", config.embed_job(env), embed), ("rerank", config.rerank_job(env), rerank)):
+        origin = answer.get("origin") if expected[0] == "run" else None
+        assert f"{role}_origin={origin or 'none'} " in line, (name, role)
 
 
-@pytest.mark.parametrize(("name", "build", "override", "embed", "rerank"), CASES, ids=[c[0] for c in CASES])
-def test_the_interim_variables_with_the_child_applying_the_override_reach_the_same_states(
-        config, tmp_path, name, build, override, embed, rerank):
-    """Until search is wired to the configuration the server passes the descriptions the file alone gives, and the child
-    applies the override itself; the result must be what `embed_job`/`rerank_job` give with the override in their environment."""
-    text = build(tmp_path)
-    plain = environ(tmp_path, text) if text is not None else {}
-    given = {"SEARCH_EMBED_JOB": json.dumps(config.embed_job(plain)), "SEARCH_RERANK_JOB": json.dumps(config.rerank_job(plain))}
-    if override:
-        given["SEARCH_EMBEDDING_MODEL"] = override
-    (embed_kind, embed_value), (rerank_kind, rerank_value) = describe(given)
-
-    def view(kind, value):
-        if kind == "configured":
-            return ("run", value.locality, value.provider, value.protocol, value.model or None, value.weights, value.dimensions,
-                    value.routing)
-        return start_state(kind, value)
-
-    assert view(embed_kind, embed_value) == embed
-    assert view(rerank_kind, rerank_value) == rerank
+def built(engine):
+    """What the child made of a job: (locality, provider, protocol, model, weights, dimensions, routing)."""
+    job = engine.cloud.job if getattr(engine, "cloud", None) else getattr(engine, "job", None) or engine.local_job
+    if hasattr(job, "job"):
+        job = job.job
+    return (job.locality, job.provider, job.protocol, job.model or None, job.weights, job.dimensions, job.routing)
 
 
 def test_an_answer_with_a_null_request_and_one_with_dimensions_parse_alike_apart_from_dimensions(config, tmp_path):
     null = config.embed_job(environ(tmp_path, openrouter(tmp_path)))
     sized = config.embed_job(environ(tmp_path, openrouter(tmp_path, "[jobs.embed.request]\ndimensions = 1024\n"), name="b.toml"))
     assert null["request"] is None and sized["request"] == {"dimensions": 1024}
-    assert parse_job(json.dumps(null), "embeddings")[1].dimensions is None
-    assert parse_job(json.dumps(sized), "embeddings")[1].dimensions == 1024
+    assert parse_job(null, "embeddings")[1].dimensions is None
+    assert parse_job(sized, "embeddings")[1].dimensions == 1024

@@ -378,7 +378,10 @@ export interface Launch extends BaseLaunch {
   readonly checkLimitMs: number
 }
 
-/** A child that reads no models file (the search module) has no check: it is a base launch and nothing more. */
+/**
+ * A child without the models file's check (the search module) is a base launch and nothing more: it reads the file itself
+ * through `model_config.py` (SPEC-067), and the pipeline's own check shows its jobs beside the pipeline's.
+ */
 export type ChildLaunch = BaseLaunch & { readonly check?: undefined; readonly checkLimitMs?: undefined }
 
 export const defaultLaunch: Launch = {
@@ -720,7 +723,8 @@ export function startPipelineProcess(options: StartLaunch & {
       // step's relayed stderr has already named; any other failure, or an answer that is not the one JSON object, is
       // `model_config_check_failed`. The host never parses the file and never resolves a key.
       const configPath = join(await realpath(options.dataDir), "models.toml")
-      // A child without the step (the search module reads no models file) goes straight to its preparation.
+      // A child without the step (the search module reads the file itself, through `model_config.py`) goes straight to its
+      // preparation; both children get the same `configPath`.
       let envNames: ReadonlyArray<string> = []
       if (kind.steps.includes("config_check")) {
         const checking = await runStep({

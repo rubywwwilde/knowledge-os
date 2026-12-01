@@ -29,8 +29,8 @@ base_url = "https://api.openai.com/v1"
 key = { env = "OPENAI_API_KEY" }
 
 # A cloud provider that serves chat, embeddings and reranking with one account, one address and one key. Search's
-# jobs (embed, rerank) take the key by file or Keychain only: the search child reads it itself, and the server never
-# hands it a key. The file is a regular file, mode 600, lines NAME=value.
+# jobs (embed, rerank) take the key by file or Keychain only: the search child resolves it itself through this module's
+# `resolve_key` (it reads this same file, its path given as KOS_MODELS_CONFIG), and the server never hands it a key. The file is a regular file, mode 600, lines NAME=value.
 [providers.openrouter]
 protocol = ["chat-completions", "embeddings", "rerank"]
 locality = "cloud"

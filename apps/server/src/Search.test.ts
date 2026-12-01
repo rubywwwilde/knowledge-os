@@ -174,55 +174,58 @@ const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Sc
   effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 
 describe("the child under the supervisor", () => {
-  it.live("passes the job variables, the key file's place and its name unchanged, only when set, and no other new variable", () =>
+  it.live("passes the models file's path and the weights overrides only when set, names each retired variable and never passes it", () =>
     live(Effect.gen(function*() {
-      const embed = JSON.stringify({ provider: "openrouter", protocol: "embeddings", base_url: "https://provider.example/api/v1", model: "m/embed", request: {}, locality: "cloud", origin: "env" })
-      const rerank = JSON.stringify({ refused: "layer_not_synthetic" })
       const h = yield* harness({
         env: {
-          SEARCH_EMBED_JOB: embed, SEARCH_RERANK_JOB: rerank, SEARCH_KEY_FILE: "<key file>", SEARCH_KEY_NAME: "<KEY_NAME>",
-          SEARCH_RERANKER_MODEL: "/old/reranker", SEARCH_DISABLED: "false", SEARCH_TEST_KEY: "sk-not-for-the-child",
-          OPENAI_API_KEY: "sk-not-for-the-child", OPENROUTER_API_KEY: "sk-not-for-the-child"
+          SEARCH_EMBED_JOB: "{}", SEARCH_RERANK_JOB: "<job>", SEARCH_KEY_FILE: "<key file>", SEARCH_KEY_NAME: "<KEY_NAME>",
+          SEARCH_EMBEDDING_MODEL: "", SEARCH_RERANKER_MODEL: "/old/reranker", SEARCH_DISABLED: "false",
+          SEARCH_TEST_KEY: "sk-not-for-the-child", OPENAI_API_KEY: "sk-not-for-the-child", OPENROUTER_API_KEY: "sk-not-for-the-child"
         }
       })
       yield* h.ready
       const hello = h.child.hellos[0]!
-      assert.deepStrictEqual(hello.environment.filter((name) => name.startsWith("SEARCH_")), [
-        "SEARCH_EMBED_JOB", "SEARCH_KEY_FILE", "SEARCH_KEY_NAME", "SEARCH_RERANK_JOB"
+      assert.deepStrictEqual(hello.environment.filter((name) => name.startsWith("SEARCH_") || name.startsWith("KOS_")), [
+        "KOS_MODELS_CONFIG", "KOS_SEARCH_TOKEN", "SEARCH_RERANKER_MODEL"
       ])
-      assert.strictEqual(hello.values.SEARCH_EMBED_JOB, embed)
-      assert.strictEqual(hello.values.SEARCH_RERANK_JOB, rerank)
-      assert.strictEqual(hello.values.SEARCH_KEY_FILE, "<key file>")
-      assert.strictEqual(hello.values.SEARCH_KEY_NAME, "<KEY_NAME>")
+      assert.strictEqual(hello.values.SEARCH_RERANKER_MODEL, "/old/reranker")
+      assert.match(hello.values.KOS_MODELS_CONFIG!, /\/models\.toml$/)
       assert.notInclude(JSON.stringify(hello.values), "sk-not-for-the-child")
-      // The log says which variables were given, never their values.
+      for (const name of ["SEARCH_EMBED_JOB", "SEARCH_RERANK_JOB", "SEARCH_KEY_FILE", "SEARCH_KEY_NAME"]) {
+        assert.notProperty(hello.values, name)
+      }
+      // The log says which override variables were given, never their values, before the child says anything of itself.
       const jobs = h.blocks("SEARCH_JOBS")
       assert.isAbove(jobs.length, 0)
-      // Logged at the spawn, before the child says anything of itself.
       assert.isBelow(h.lines.findIndex((line) => line.block === "SEARCH_JOBS"), h.lines.findIndex((line) => line.block === "SPAWN"))
-      assert.deepInclude(jobs[0]!, {
-        embed_job: "set", rerank_job: "set", key_file: "set", key_name: "set", embedding_model: "unset"
-      })
+      assert.deepInclude(jobs[0]!, { embedding_model: "unset", reranker_model: "set" })
+      for (const gone of ["embed_job", "rerank_job", "key_file", "key_name", "models_config"]) assert.notProperty(jobs[0]!, gone)
+      // Each retired variable that is set is named once at the spawn, at importance 9, with no value; an empty one is not.
+      const retired = h.blocks("SEARCH_VARIABLE_RETIRED")
+      assert.deepStrictEqual(retired.map((line) => line.variable).sort(), ["SEARCH_EMBED_JOB", "SEARCH_KEY_FILE", "SEARCH_KEY_NAME", "SEARCH_RERANK_JOB"])
+      assert.isTrue(retired.every((line) => line.importance === 9 && line.function === "Search"))
+      assert.isBelow(h.lines.findIndex((line) => line.block === "SEARCH_VARIABLE_RETIRED"), h.lines.findIndex((line) => line.block === "SPAWN"))
       const log = JSON.stringify(h.lines)
-      for (const value of [embed, "<key file>", "<KEY_NAME>", "layer_not_synthetic"]) assert.notInclude(log, value)
+      for (const value of ["<job>", "<key file>", "<KEY_NAME>", "/old/reranker", hello.values.KOS_MODELS_CONFIG!]) assert.notInclude(log, value)
     })), 60_000)
 
-  it("gives the child each job variable only when it is set and not empty", () => {
+  it("gives the child each override variable only when it is set and not empty", () => {
     const given = searchEnvironment({
-      PATH: "/bin", SEARCH_EMBED_JOB: "", SEARCH_RERANK_JOB: "{}", SEARCH_KEY_FILE: undefined, SEARCH_KEY_NAME: "N",
+      PATH: "/bin", SEARCH_EMBED_JOB: "{}", SEARCH_RERANK_JOB: "{}", SEARCH_KEY_FILE: "/k", SEARCH_KEY_NAME: "N",
       SEARCH_EMBEDDING_MODEL: "", SEARCH_RERANKER_MODEL: "x"
     })
-    assert.deepStrictEqual(Object.keys(given).filter((name) => name.startsWith("SEARCH_")).sort(), ["SEARCH_KEY_NAME", "SEARCH_RERANK_JOB"])
-    assert.strictEqual(given.SEARCH_RERANK_JOB, "{}")
+    assert.deepStrictEqual(Object.keys(given).filter((name) => name.startsWith("SEARCH_")).sort(), ["SEARCH_RERANKER_MODEL"])
+    assert.strictEqual(given.SEARCH_RERANKER_MODEL, "x")
   })
 
-  it("gives each start step only what it needs, and the key file's path to `serve` alone", () => {
+  it("gives each start step only what it needs, and the models file's path to `serve` alone", () => {
     const host = {
       PATH: "/bin", HOME: "/h", LANG: "C", TMPDIR: "/t", USER: "u", HTTPS_PROXY: "http://p", SSL_CERT_FILE: "/c", UV_CACHE_DIR: "/uv",
       UV_PUBLISH_TOKEN: "t", OPENAI_API_KEY: "sk", SEARCH_EMBED_JOB: "{}", SEARCH_KEY_FILE: "/secret/keys.env", SEARCH_KEY_NAME: "N",
-      SEARCH_EMBEDDING_MODEL: "/w", MEMORY_OS_TEXT_MODEL: "m", UNRELATED: "x"
+      SEARCH_EMBEDDING_MODEL: "/w", MEMORY_OS_TEXT_MODEL: "m", KOS_MODELS_CONFIG: "/host/own.toml", UNRELATED: "x"
     }
-    const names = (step: "sync" | "migrate" | "serve") => searchChild.environment(step, host, { doorToken: "tok" }).names
+    const extras = { doorToken: "tok", configPath: "/data/models.toml" }
+    const names = (step: "sync" | "migrate" | "serve") => searchChild.environment(step, host, extras).names
     // `sync`: what the pipeline's install gets (main's `stepEnvironment`), no `SEARCH_*`, no key, no token.
     assert.deepStrictEqual(names("sync"), [
       "HOME", "HTTPS_PROXY", "LANG", "PATH", "PYTHONDONTWRITEBYTECODE", "SSL_CERT_FILE", "TMPDIR", "USER", "UV_CACHE_DIR"
@@ -231,17 +234,19 @@ describe("the child under the supervisor", () => {
     assert.deepStrictEqual(names("migrate"), [
       "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "LANG", "PATH", "PYTHONDONTWRITEBYTECODE", "TMPDIR", "TRANSFORMERS_OFFLINE", "USER"
     ])
-    // `serve`: the job variables, the key file's path and name, the weights, the token.
+    // `serve`: the models file's path, the weights override, the token; none of the four retired variables.
     assert.deepStrictEqual(names("serve"), [
-      "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "KOS_SEARCH_TOKEN", "PATH", "PYTHONDONTWRITEBYTECODE", "SEARCH_EMBEDDING_MODEL",
-      "SEARCH_EMBED_JOB", "SEARCH_KEY_FILE", "SEARCH_KEY_NAME", "TRANSFORMERS_OFFLINE"
+      "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "KOS_MODELS_CONFIG", "KOS_SEARCH_TOKEN", "PATH", "PYTHONDONTWRITEBYTECODE",
+      "SEARCH_EMBEDDING_MODEL", "TRANSFORMERS_OFFLINE"
     ])
     for (const step of ["sync", "migrate"] as const) {
-      const given = searchChild.environment(step, host, { doorToken: "tok" })
-      assert.isFalse(Object.values(given.env).some((value) => value === "/secret/keys.env" || value === "tok"), step)
-      assert.isFalse(Object.keys(given.env).some((name) => name.startsWith("SEARCH_") || name === "KOS_SEARCH_TOKEN"), step)
+      const given = searchChild.environment(step, host, extras)
+      assert.isFalse(Object.values(given.env).some((value) => value === "/secret/keys.env" || value === "tok" || value === "/data/models.toml"), step)
+      assert.isFalse(Object.keys(given.env).some((name) => name.startsWith("SEARCH_") || name.startsWith("KOS_")), step)
     }
-    assert.strictEqual(searchChild.environment("serve", host, { doorToken: "tok" }).env.SEARCH_KEY_FILE, "/secret/keys.env")
+    // The path is the instance's, passed always: the host's own variable of that name is not the child's source.
+    assert.strictEqual(searchChild.environment("serve", host, extras).env.KOS_MODELS_CONFIG, "/data/models.toml")
+    assert.isFalse(Object.values(searchChild.environment("serve", host, extras).env).includes("/secret/keys.env"))
   })
 
   it.live("starts with its own environment and nothing of the server's keys, and is ready when its status reads", () =>
@@ -254,8 +259,8 @@ describe("the child under the supervisor", () => {
       const hello = h.child.hellos[0]!
       // (macOS adds `__CF_USER_TEXT_ENCODING` to every process it starts.)
       assert.deepStrictEqual(hello.environment.filter((name) => !name.startsWith("__CF")), [
-        "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "KOS_SEARCH_TOKEN", "PATH", "PYTHONDONTWRITEBYTECODE",
-        "SEARCH_EMBEDDING_MODEL", "TRANSFORMERS_OFFLINE"
+        "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "KOS_MODELS_CONFIG", "KOS_SEARCH_TOKEN", "PATH",
+        "PYTHONDONTWRITEBYTECODE", "SEARCH_EMBEDDING_MODEL", "TRANSFORMERS_OFFLINE"
       ])
       assert.strictEqual(hello.values.HF_HUB_OFFLINE, "1")
       assert.strictEqual(hello.values.TRANSFORMERS_OFFLINE, "1")
@@ -661,9 +666,14 @@ describe("the child's lines", () => {
     accepted("timed_out", "true")
     accepted("vectors", "timed_out")
     accepted("reranker", "not_needed")
-    accepted("key_readable", "false")
-    accepted("key_reason", "key_file_unsafe")
-    dropped("key_reason", "has space")
+    accepted("models_config", "given")
+    accepted("embed_origin", "file")
+    accepted("rerank_origin", "none")
+    accepted("embed_key", "key_file_unsafe")
+    accepted("rerank_key", "found")
+    accepted("embed", "model_config_unloadable")
+    dropped("embed_key", "has space")
+    dropped("embed_origin", "/data/models.toml")
     accepted("embed_locality", "cloud")
     assert.strictEqual(classify("cost", "4.8e-07"), "4.8e-07")
     assert.strictEqual(classify("cost", "0.0051366"), "0.0051366")
@@ -678,6 +688,9 @@ describe("the child's lines", () => {
     dropped("cost", "12 dollars")
     dropped("status", "has space")
     dropped("key_file", "/home/x/key.env")
+    dropped("key_name", "SOME_KEY")
+    dropped("key_readable", "false")
+    dropped("key_reason", "key_file_unsafe")
     dropped("key", "sk-123")
     dropped("origin", "env")
     dropped("base_url", "https://x.example")

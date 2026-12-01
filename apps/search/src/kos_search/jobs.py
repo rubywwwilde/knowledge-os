@@ -8,16 +8,14 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import queue
 import re
 import socket
-import stat
 import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -29,7 +27,6 @@ MIN_RETRY_AFTER = 1.0
 MAX_REQUEST_THREADS = 16
 INSTRUCTION = "Instruct: Given a question, retrieve passages of personal notes that answer it\nQuery: "
 MAX_ANSWER_BYTES = 64 * 1024 * 1024
-MAX_KEY_FILE_BYTES = 1024 * 1024
 
 
 @dataclass
@@ -71,41 +68,6 @@ class Secret:
         raise TypeError("a secret is not serialised")
 
 
-def read_key(path: str | None, name: str | None) -> tuple[Secret | None, str | None]:
-    """The key by the rule of `resolve_key`: (secret, None) or (None, `key_missing` | `key_file_unsafe`)."""
-    if not path or not name or not NAME.fullmatch(name):
-        return None, "key_missing"
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return None, "key_missing"
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        return None, "key_file_unsafe"
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-    except OSError:
-        return None, "key_missing"             # as `resolve_key`: a file swapped for a link after the check is missing, not unsafe
-    try:
-        opened = os.fstat(fd)
-        if (not stat.S_ISREG(opened.st_mode) or opened.st_uid != os.getuid() or opened.st_mode & 0o077
-                or (opened.st_ino, opened.st_dev) != (info.st_ino, info.st_dev)):
-            return None, "key_file_unsafe"
-        with os.fdopen(fd, "rb", closefd=False) as stream:
-            data = stream.read(MAX_KEY_FILE_BYTES)
-    except OSError:
-        return None, "key_missing"
-    finally:
-        os.close(fd)
-    for line in data.decode("utf-8", "replace").splitlines():
-        text, separator, value = line.partition("=")
-        if not separator or text.strip() != name:
-            continue
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] == '"':
-            value = value[1:-1]
-        return (Secret(value), None) if value else (None, "key_missing")      # the first matching line decides
-    return None, "key_missing"
-
 
 # -- the job's description -----------------------------------------------------------------------------------------
 
@@ -139,18 +101,15 @@ def _strings(data: dict, keys: tuple[str, ...]) -> dict | None:
     return out
 
 
-def parse_job(text: str | None, protocol: str) -> tuple[str, Job | str | None]:
-    """The description of one job, in SPEC-064's three forms (`protocol` is `embeddings` or `rerank`, the job's own).
+def parse_job(data, protocol: str) -> tuple[str, Job | str | None]:
+    """The answer of `embed_job` or `rerank_job` for one job, in SPEC-064's three forms, given as the object it is
+    (`protocol` is `embeddings` or `rerank`, the job's own).
 
     (`not_configured`, None); (`refused`, code); (`malformed_job`, None); (`job_not_run`, `http` | `local`), a valid description
     this slice does not run; or (`configured`, Job), an HTTP job on a cloud provider or the local embed job.
     """
-    if not text:
+    if data is None:
         return "not_configured", None
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return "malformed_job", None
     if not isinstance(data, dict):
         return "malformed_job", None
     if "refused" in data:
@@ -198,25 +157,6 @@ def parse_job(text: str | None, protocol: str) -> tuple[str, Job | str | None]:
     return "configured", Job(strings["provider"], protocol, base.rstrip("/"), more["model"], dimensions, routing, "cloud")
 
 
-def describe(environ) -> tuple[tuple[str, object], tuple[str, object]]:
-    """The embed and the rerank description of a child's environment, with `SEARCH_EMBEDDING_MODEL` applied as `embed_job`
-    applies its override. Each is a `parse_job` result, or (`failed`, reason) for `override_provider_mismatch`."""
-    embed = parse_job(environ.get("SEARCH_EMBED_JOB") or None, "embeddings")
-    rerank = parse_job(environ.get("SEARCH_RERANK_JOB") or None, "rerank")
-    weights = environ.get("SEARCH_EMBEDDING_MODEL") or None
-    if weights is None:
-        return embed, rerank
-    kind, value = embed
-    if kind == "configured" and value.locality == "local":
-        return ("configured", replace(value, weights=weights)), rerank
-    if kind in ("configured", "job_not_run") and (kind == "configured" or value == "http"):
-        mismatch = ("failed", "override_provider_mismatch")      # the configuration refuses both jobs
-        return mismatch, mismatch
-    if kind == "not_configured" or (kind == "refused" and value == "model_not_configured"):
-        return ("configured", Job("env_embed", "sentence-transformers", None, "", None, None, "local", weights)), rerank
-    return embed, rerank                                          # another refusal or a malformed description: ignored
-
-
 # -- one request ----------------------------------------------------------------------------------------------------
 
 
@@ -231,7 +171,7 @@ def make_opener() -> urllib.request.OpenerDirector:
 
 @dataclass
 class Outcome:
-    kind: str                      # ok, rate_limited, server_error, unreachable, timeout, unauthorized, bad_answer, key_missing, key_file_unsafe
+    kind: str                      # ok, rate_limited, server_error, unreachable, timeout, unauthorized, bad_answer; or, with `key_refused`, the refusal of `resolve_key`
     status: str = "-"              # for the log: an HTTP status, timeout, unreachable, abandoned, or - when nothing was sent
     data: Any = None
     retry_after: float | None = None
@@ -240,6 +180,7 @@ class Outcome:
     cost: float | None = None
     elapsed_ms: int = 0
     requests: int = 0              # requests sent for the call (1, or 2 with a hedge)
+    key_refused: bool = False      # the key was refused before any request: `kind` is the refusal of `resolve_key`
 
     @property
     def ok(self) -> bool:
@@ -250,12 +191,12 @@ class Outcome:
         """What the answer states for this call's own outcome (never the live state another thread may have changed)."""
         if self.kind == "timeout":
             return "timed_out"
-        if self.kind in FAILED_KINDS:
+        if self.kind in FAILED_KINDS or self.key_refused:
             return "failed"
         return "unavailable"
 
 
-FAILED_KINDS = ("unauthorized", "bad_answer", "key_missing", "key_file_unsafe")
+FAILED_KINDS = ("unauthorized", "bad_answer")
 MAX_COST_CHARS = 24
 
 
@@ -323,13 +264,14 @@ def rotated_routing(routing) -> dict | None:
 class CloudJob:
     """One cloud job: its state machine, its calls and its recovery."""
 
-    def __init__(self, role: str, job: Job, key_file: str | None, key_name: str | None, timing: Timing | None = None,
-                 max_threads: int = MAX_REQUEST_THREADS) -> None:
+    def __init__(self, role: str, job: Job, get_key: Callable[[], tuple[Secret | None, str | None]],
+                 timing: Timing | None = None, max_threads: int = MAX_REQUEST_THREADS,
+                 first_key: tuple[Secret | None, str | None] | None = None) -> None:
         self.role = role                              # embed | rerank
         self.job = job
         self.timing = timing or Timing()
         self.prefix = "MODEL" if role == "embed" else "RERANKER"
-        self.key_file, self.key_name = key_file, key_name
+        self.get_key = get_key                        # `resolve_key` of the models module: (secret, None) or (None, reason)
         self.opener = make_opener()
         self.cond = threading.Condition()
         self.state = "loading"
@@ -344,6 +286,7 @@ class CloudJob:
         self.key: Secret | None = None
         self.key_reason: str | None = None
         self.key_lock = threading.Lock()
+        self.first_key = first_key                    # the result of the start's resolution, used once by the first call
         self.slots = threading.BoundedSemaphore(max_threads)       # the request threads of this job, at most
         self.was_ready = False
         self.adopt_hook: Callable[[Any], None] | None = None       # the first valid answer of any purpose goes through it
@@ -357,8 +300,11 @@ class CloudJob:
         """The key for a call, read again when there is none or the job is `failed`. One lock: no worker sees a half-set key,
         and a call keeps the key it was given even when the file changes under it."""
         with self.key_lock:
-            if self.key is None or self.state == "failed":
-                self.key, self.key_reason = read_key(self.key_file, self.key_name)
+            if self.first_key is not None:
+                self.key, self.key_reason = self.first_key
+                self.first_key = None
+            elif self.key is None or self.state == "failed":
+                self.key, self.key_reason = self.get_key()
             return self.key, self.key_reason
 
     # -- state -----------------------------------------------------------------------------------------------
@@ -451,7 +397,7 @@ class CloudJob:
                     # the state and the count of deadlines in a row are the table's.
                     self.cooldown_until = time.monotonic() + self.timing.cooldown
                 return
-            state = "failed" if kind in ("unauthorized", "bad_answer", "key_missing", "key_file_unsafe") else "unavailable"
+            state = "failed" if kind in FAILED_KINDS or purpose == "key" else "unavailable"
             self._set(state, kind, op, purpose, outcome.retry_after)
 
     # -- the calls -------------------------------------------------------------------------------------------
@@ -557,7 +503,7 @@ class CloudJob:
         """One call with a whole-call deadline and, when `hedge_after` is given, one hedge. Moves the state once."""
         key, reason = self.ensure_key()
         if key is None:
-            outcome = Outcome(reason or "key_missing")
+            outcome = Outcome(reason or "key_missing", key_refused=True)
             self.observe(outcome, "key", op)
             return outcome
         if purpose != "query":
@@ -678,7 +624,7 @@ class CloudJob:
         op = log.new_operation_id()
         key, reason = self.ensure_key()
         if key is None:
-            outcome = Outcome(reason or "key_missing")
+            outcome = Outcome(reason or "key_missing", key_refused=True)
             self.observe(outcome, "key", op)
             return outcome
         with self.cond:

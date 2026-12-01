@@ -1,8 +1,9 @@
 // The environment for the servers the tests start: the tests' own, without the options Playwright gives its
 // workers (its TypeScript loader in NODE_OPTIONS), which the server's Node would load too, and without the
 // developer's `OPENAI_API_KEY` and `MEMORY_OS_*` settings: the server starts the pipeline, which would send the
-// invented files of a test to the model those name. The search module's variables (the two jobs, the key file's place
-// and name, the local weights) are dropped the same way, so no test calls a provider or loads a model.
+// invented files of a test to the model those name. The search module's variables (the local weights, and the four retired
+// ones that named its jobs and key file, which the server would only report) are dropped the same way, so no test calls a
+// provider or loads a model.
 const dropped = new Set(["NODE_OPTIONS", "OPENAI_API_KEY"])
 const searchVariables = new Set([
   "SEARCH_EMBED_JOB", "SEARCH_RERANK_JOB", "SEARCH_KEY_FILE", "SEARCH_KEY_NAME", "SEARCH_EMBEDDING_MODEL", "SEARCH_RERANKER_MODEL"

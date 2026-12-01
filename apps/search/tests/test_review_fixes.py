@@ -14,7 +14,7 @@ import pytest
 
 from kos_search import jobs
 from kos_search.embed import REJECTED_LIMIT, VectorEngine
-from kos_search.jobs import Outcome, _retry_after, embeddings_validator, format_cost, read_key
+from kos_search.jobs import Outcome, _retry_after, embeddings_validator, format_cost
 from kos_search.rank import Malformed, check_request
 from kos_search.store import Index
 from test_providers import OP, KEY_NAME, lantern_note, put, rig, stub, until  # noqa: F401  (fixtures)
@@ -105,7 +105,7 @@ def test_a_query_that_makes_the_job_ready_first_empties_the_vectors_of_another_w
                                          ("server_error", "unavailable"), ("unauthorized", "failed"), ("bad_answer", "failed"),
                                          ("key_missing", "failed"), ("key_file_unsafe", "failed")])
 def test_a_failed_call_states_its_own_outcome_never_ready(kind, status):
-    assert Outcome(kind).engine_status == status
+    assert Outcome(kind, key_refused=kind.startswith("key_")).engine_status == status
 
 
 def test_the_answer_of_a_failed_call_is_not_ready_when_another_thread_made_the_job_ready(rig, stub, monkeypatch):
@@ -165,34 +165,6 @@ def test_the_child_trims_the_query_as_str_strip_does_and_the_reranker_gets_the_s
     r.filled()
     r.ask("  lantern ")
     assert stub.of("/rerank")[-1]["body"]["query"] == "lantern"
-
-
-# -- the key -------------------------------------------------------------------------------------------------------------
-
-
-def test_a_link_swapped_in_after_the_check_is_missing_as_resolve_key_says(tmp_path, monkeypatch):
-    real = tmp_path / "real.env"
-    real.write_text("K=sk-invented-e\n")
-    os.chmod(real, 0o600)
-    link = tmp_path / "link.env"
-    link.symlink_to(real)
-    assert read_key(str(link), "K") == (None, "key_file_unsafe")           # a real link, seen by lstat
-    genuine = os.lstat
-    monkeypatch.setattr(jobs.os, "lstat", lambda path: genuine(real))      # the link was swapped in after the check
-    try:
-        os.open(link, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError as error:
-        assert error.errno == errno.ELOOP
-    assert read_key(str(link), "K") == (None, "key_missing")               # `_key_file_value`: an open that fails is `missing`
-
-
-def test_the_key_line_after_64_kib_is_found_up_to_one_mib(tmp_path):
-    path = tmp_path / "big.env"
-    path.write_text("# " + "x" * 200_000 + "\nK=sk-invented-late\n")
-    os.chmod(path, 0o600)
-    assert read_key(str(path), "K")[0].reveal() == "sk-invented-late"
-    path.write_text("# " + "x" * (1024 * 1024 + 10) + "\nK=sk-invented-late\n")
-    assert read_key(str(path), "K") == (None, "key_missing")
 
 
 # -- the filler and the threads ------------------------------------------------------------------------------------------
