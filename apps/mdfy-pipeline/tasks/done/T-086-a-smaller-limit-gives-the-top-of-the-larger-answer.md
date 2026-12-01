@@ -57,3 +57,7 @@ Accepted AC-1 to AC-10 live and by the tests, on the uncommitted change over `5d
 ### 2026-12-01 · Orchestrator, the owner's decision on the commit
 
 - To the structured question "Commit and push T-086 to main?", the owner answered "Yes, commit and push" (2026-12-01). Scope: this slice's files, committed on `main` and pushed to `origin`. All criteria are accepted, so the task moves to `tasks/done/`.
+
+### 2026-12-01 · Orchestrator, after publication
+
+- `9dc4dde` was pushed on the owner's word. CI failed (run 46700245878) in an older server test from T-081, "following the feed > sends a note when the pipeline writes it…". The test waited until the fake child held the note, then read `NOTE_SENT`, which the server logs only after the child's answer. A reviewer (Sonnet) found the same race in the holders test (`HOLDERS_SENT`). Both waits now also wait for the log lines. The change is test-only, reviewed with 0 blocking findings; `pnpm check` is clean and the 644 server tests pass. On the owner's words "Yes, commit and push", it went in a commit of its own.

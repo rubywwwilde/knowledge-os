@@ -397,17 +397,18 @@ describe("following the feed", () => {
       assert.lengthOf(h.blocks("NOTE_SENT"), 0)
 
       writeNote(fake, idOf("a"), "# one\nwords\n")
-      yield* h.wait(() => h.child.notes.has(idOf("a")))
+      // The child holds the note before the server logs its answer: wait for the log line itself.
+      yield* h.wait(() => h.child.notes.has(idOf("a")) && h.blocks("NOTE_SENT").length >= 1)
       assert.strictEqual(h.blocks("NOTE_SENT").at(-1)!.outcome, "indexed")
 
       // An event that is not a note written sends nothing.
       fake.events.push({ seq: fake.events.length + 1, item_id: fake.rows[0]!.itemId, change: "step_started" })
       // The enriched note replaces the base one.
       writeNote(fake, idOf("a"), "# one\nwords and more\n", 1)
-      yield* h.wait(() => h.child.notes.get(idOf("a"))?.markdown === "# one\nwords and more\n")
+      yield* h.wait(() => h.child.notes.get(idOf("a"))?.markdown === "# one\nwords and more\n" && h.blocks("NOTE_SENT").length >= 2)
       // The same note again, in a new run.
       writeNote(fake, idOf("a"), "# one\nwords and more\n", 2)
-      yield* h.wait(() => h.child.notes.get(idOf("a"))?.epoch === 2)
+      yield* h.wait(() => h.child.notes.get(idOf("a"))?.epoch === 2 && h.blocks("NOTE_SENT").length >= 3)
       yield* eventually(h.search.progress.pipe(Effect.map((progress) => progress.complete)))
       assert.deepStrictEqual(h.blocks("NOTE_SENT").map((line) => line.outcome), ["indexed", "indexed", "epoch_updated"])
       assert.lengthOf(h.blocks("RECONCILE_STARTED"), 1)
@@ -454,7 +455,8 @@ describe("holders", () => {
       assert.deepStrictEqual(h.child.holders.get(idOf("b")), [other.id])
       // The only holder trashed: the content has none.
       yield* h.copy.run(Objects.trash({ id: other.id }))
-      yield* h.wait(() => !h.child.holders.has(idOf("b")))
+      // The child holds the change before the server logs its answer: wait for the log lines too.
+      yield* h.wait(() => !h.child.holders.has(idOf("b")) && h.blocks("HOLDERS_SENT").length > 3)
       const sent = h.blocks("HOLDERS_SENT")
       assert.isAbove(sent.length, 3)
       for (const line of sent) {
