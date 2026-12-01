@@ -36,6 +36,8 @@ An agent asks the app's `/mcp` a question in words and gets the passages of the 
 
 ## Evidence
 
+- Published: `59b5649` on `main`, on top of `5ec7605`; CI passed ([run 46630089121](https://github.com/rubywwwilde/knowledge-os/actions/runs/46630089121), 2026-12-01).
+
 Verifier (Sonnet), third live acceptance, 2026-11-30, an independent pass on the running app over MCP with correlated logs. Code state: the uncommitted working copy of `app/search` on base `f3f57b6`. Recorded scenario with expected and observed per criterion: [T-081-search-notes-by-words-and-meaning-over-mcp.md](../../scenarios/T-081-search-notes-by-words-and-meaning-over-mcp.md). Raw evidence (logs per run, stub records, tables) was kept outside the repository with the stand. A separate read-only checker (Sonnet) matched every figure of the report with its file.
 
 Verdict: **accepted**; all 19 criteria passed. Recall on the invented stand, MRR with the reranker against without it: stand 0.872 / 0.786, cross-language 0.806 / 0.567, chat 0.751 / 0.647, quoted 0.819 / 0.674. Latency with both cloud jobs ready, 50 queries: median 3.3 s, p95 7.7 s, max 10.1 s, 2 answers lacking a part. Tests (auxiliary): search module 195 passed, pipeline 3008 passed, `pnpm check` and `pnpm test` exit 0.
@@ -143,3 +145,7 @@ Re-checked live after the rebase onto `knowledge-os` main `f3f57b6` (T-082) and 
 - Before the commit: the changed files were scanned for names of people, the persona, user names and machine-only paths. Three evidence paths and one name in this log were replaced by neutral words.
 - Criteria are all accepted with evidence, so the task moves to `tasks/done/`.
 - Deviations: none from SPEC-063's behaviour as amended. The specification was corrected in place several times during the work, each correction recorded by a dated line at its end. AC-17 rests on one run of 50 queries with 2 answers lacking a part against the allowed 3. The cloud jobs are read from interim environment variables until they are wired to `models.toml`.
+
+### 2026-12-01 · Orchestrator, publication
+
+- On the owner's words "Yes, merge and push", `main` took the commit. `origin` had gained `5ec7605` meanwhile (`docs/ontology.md` only), so the commit was put on top of it as `59b5649` and pushed; CI passed on it. On the owner's words "Yes, add and push", this record went in a docs commit of its own.
