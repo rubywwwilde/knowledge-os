@@ -315,7 +315,8 @@ export function verifyNote(
     if (!kept && description.state !== "done" && description.model !== undefined) {
       throw PipelineFailure.withReason("invalid_response")
     }
-    const catalog = [parsed.doc_type, parsed.topic, parsed.summary, parsed.tags, parsed.people, parsed.organizations, parsed.places]
+    const catalog = [parsed.doc_type, parsed.topic, parsed.summary, parsed.tags, parsed.people, parsed.organizations, parsed.places,
+      parsed.summary_points, parsed.topics, parsed.facts, parsed.outcomes, parsed.dates]
     if ((parsed.speech_guide_version !== undefined) !== enriched ||
         parsed.enriched_by !== (enriched ? description.model : undefined) || (kept && description.model === undefined) ||
 

@@ -913,3 +913,30 @@ describe("the relay of the models file's lines (SPEC-064)", () => {
     expect(relay("origin=filesystem").dropped).toHaveLength(1)
   })
 })
+
+describe("the relay of the note header's events (SPEC-073)", () => {
+  const relay = (facts: string) => {
+    const relayed: Array<Record<string, unknown>> = []
+    const dropped: Array<Record<string, unknown>> = []
+    pipelineStderr("a".repeat(64), (_fn, block, fields) => {
+      if (block === "RELAY_DROPPED") dropped.push(fields)
+      else relayed.push(fields)
+    }, new Set())(Buffer.from(`${stampOf} [IMP:9][notes][NOTE_HEADER_WRITTEN] operation_id=${operationOf} ${facts}\n`))
+    return { relayed, dropped }
+  }
+
+  it("relays NOTE_HEADER_WRITTEN with every key of the specification, and summary_line", () => {
+    const written = relay("family=compact version=6 summary_points=3 topics=4 facts=7 facts_identity=2 outcomes=1 dates=2 anchors=5 header_bytes=2048 header_lines=40 quoted=2")
+    expect(written.dropped).toEqual([])
+    expect(written.relayed[0]).toMatchObject({
+      family: "compact", version: 6, summary_points: 3, topics: 4, facts: 7, facts_identity: 2, outcomes: 1, dates: 2,
+      anchors: 5, header_bytes: 2048, header_lines: 40, quoted: 2
+    })
+    expect(relay("summary_line=18").relayed[0]).toMatchObject({ summary_line: 18 })
+    // Parts (SPEC-076): the count of parts and the part evidence spans dropped as outside their part.
+    const parted = relay("family=compact version=6 topics=600 parts=65 part_spans_dropped=1")
+    expect(parted.dropped).toEqual([])
+    expect(parted.relayed[0]).toMatchObject({ topics: 600, parts: 65, part_spans_dropped: 1 })
+    expect(relay("family=not.a.family!").dropped).toHaveLength(1)
+  })
+})

@@ -15,14 +15,16 @@ from pathlib import Path
 from time import monotonic
 
 import pytest
+import yaml
 
+import speech_note_reader
 from memory_os import door_steps, text_synthesis
 from memory_os.speech import guide
 from memory_os.speech.brief import caps
 from memory_os.speech.guide_wire import SpeechWireError, read_note
 from memory_os.speech.timeline import build_base, read_base
 from memory_os.text_fragments import FRAGMENT_SCHEMA
-from speech_golden_cases import CASES, DURATION, FIXTURES, V2, build, head, recording
+from speech_golden_cases import CASES, DURATION, FIXTURES, V2, V3, build, head, recording
 from speech_guide_harness import CATALOG, chapter, final_answer, outcome, refs_for, roles, run
 
 D = "–"
@@ -95,7 +97,9 @@ def shown(text):
 
 
 def test_there_is_a_golden_note_for_every_case_and_no_other():
-    assert sorted(CASES) == sorted(EXPECTED) == sorted(path.stem for path in FIXTURES.glob("*.md") if path.stem not in {"meeting_editorial", "keywords_escaped"})
+    skipped = {"meeting_editorial", "keywords_escaped"}
+    assert sorted(CASES) == sorted(EXPECTED) == sorted(path.stem for path in FIXTURES.glob("*.md") if path.stem not in skipped)
+    assert sorted(CASES) == sorted(path.stem for path in V3.glob("*.md") if path.stem not in skipped)
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED))
@@ -104,12 +108,91 @@ def test_the_writer_still_produces_the_golden_bytes(monkeypatch, name):
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED))
-def test_the_reader_accepts_the_golden_note_and_it_shows_the_hand_written_timecodes(name):
-    markdown = (FIXTURES / f"{name}.md").read_text(encoding="utf-8")
+def test_the_reader_accepts_the_version_3_golden_note_and_it_shows_the_hand_written_timecodes(name):
+    markdown = (V3 / f"{name}.md").read_text(encoding="utf-8")
     note = read_note(markdown, expected_digest="b" * 64)
     assert note.version == 3
     assert shown(markdown) == EXPECTED[name]
     assert {row.row_id: row.links for row in note.rows} == EXPECTED[name]
+
+
+def header_of(markdown):
+    return yaml.safe_load(markdown[4:].split("\n---\n\n", 1)[0])
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_the_reader_accepts_the_version_5_golden_note_and_its_contents_shows_the_hand_written_timecodes(name):
+    markdown = (FIXTURES / f"{name}.md").read_text(encoding="utf-8")
+    note = read_note(markdown, expected_digest="b" * 64)
+    assert note.version == 5 and "speech_guide_version: 5" in markdown
+    guide = markdown.split("<!--mdfy-speech-guide-->\n\n")[1].split("<!--mdfy-speech-guide-end-->")[0]
+    assert guide.startswith("## Contents\n\n") and "## Brief" not in guide and "## Outcomes" not in guide
+    assert shown(markdown) == {"t1": EXPECTED[name]["t1"]}
+    # The visible Contents is the only place with timecodes; the other items name passages in the header.
+    assert {row.row_id: row.links for row in note.rows if row.row_id == "t1"} == {"t1": EXPECTED[name]["t1"]}
+    reader = speech_note_reader.read_speech_note(markdown.encode("utf-8"))
+    assert reader["guide_version"] == 5 and len(reader["rows"]) == len(note.rows)
+
+
+# Passages written by hand from the recordings' times (a segment N starts at the given second): ten seconds
+# or less apart (here 20) and within 120 s of the first start, segments are one passage.
+ANCHORS = {
+    ("three_timecodes", "summary_points", "b1"): ["speech-s1..speech-s1", "speech-s2..speech-s4", "speech-s5..speech-s5"],
+    ("three_timecodes", "outcomes", "o1"): ["speech-s2..speech-s3"],
+    ("facts_all", "facts", "k3"): ["speech-s2..speech-s3"],
+    ("facts_all", "facts", "k4"): ["speech-s4..speech-s4"],
+    ("facts_all", "topics", "t1"): ["speech-s1..speech-s1", "speech-s4..speech-s4", "speech-s5..speech-s5"],
+    ("outcome_qualifiers", "outcomes", "o1"): ["speech-s1..speech-s1", "speech-s2..speech-s2", "speech-s3..speech-s3"],
+}
+
+
+@pytest.mark.parametrize(("name", "key", "ident"), sorted(ANCHORS))
+def test_the_version_5_header_names_the_hand_written_passages(name, key, ident):
+    header = header_of((FIXTURES / f"{name}.md").read_text(encoding="utf-8"))
+    assert next(item for item in header[key] if item["id"] == ident)["anchors"] == ANCHORS[name, key, ident]
+
+
+def test_the_version_5_note_with_a_long_row_cites_every_passage_and_keeps_every_span():
+    markdown = (FIXTURES / "guide_more.md").read_text(encoding="utf-8")
+    anchors = header_of(markdown)["summary_points"][0]["anchors"]
+    # s89 to s600 every ten seconds: passages of twelve segments, the last with eight.
+    assert len(anchors) == 43 and anchors[0] == "speech-s89..speech-s100" and anchors[-1] == "speech-s593..speech-s600"
+    assert markdown.count('["guide\\u002dmore","b1","statement",null,[') == 2
+    note = read_note(markdown)
+    assert note.rows[0].bindings["statement"] == list(range(89, 601)) and len(note.spans) == 600
+
+
+def test_the_version_5_facts_note_lists_identity_first_then_the_other_facts_by_topic():
+    markdown = (FIXTURES / "facts_all.md").read_text(encoding="utf-8")
+    note = read_note(markdown)
+    assert [(row.row_id, row.kind) for row in note.rows] == [
+        ("b1", None), ("t1", None), ("k1", "identity"), ("k2", "event"), ("k3", "quantity"), ("k4", "quantity"),
+        ("k5", "requirement"), ("k6", "target"), ("k7", "target")]
+    facts = header_of(markdown)["facts"]
+    assert [item.get("topic") for item in facts] == [None, *["t1"] * 6]
+    assert facts[0] == {"id": "k1", "kind": "identity", "party": "Ilse Brandt", "role": "Harbor Office",
+                        "anchors": ["speech-s1..speech-s1"]}
+    assert [(d["id"], d["date"], d["items"]) for d in header_of(markdown)["dates"]] == [
+        ("d1", "3 March", ["k2"]), ("d2", "before 18:00", ["k5"])]
+
+
+def test_the_version_5_typed_note_keeps_one_kind_and_drops_the_other():
+    markdown = (FIXTURES / "brief_typed.md").read_text(encoding="utf-8")
+    assert [(row.row_id, row.kind) for row in read_note(markdown).rows] == [
+        ("b1", "action"), ("b2", None), ("t1", None), ("o1", "action")]
+    assert [point.get("kind") for point in header_of(markdown)["summary_points"]] == ["action", None]
+
+
+def test_the_version_5_keywords_note_holds_each_keyword_as_written_in_the_header():
+    markdown = KEYWORDS_NOTE_V5.read_text(encoding="utf-8")
+    assert header_of(markdown)["topics"][0]["keywords"] == KEYWORDS
+    row, = (row for row in read_note(markdown).rows if row.row_id == "t1")
+    assert row.values["keywords"] == KEYWORDS and "Keywords" not in markdown.split("<!--mdfy-speech-guide-end-->")[0]
+
+
+@pytest.mark.parametrize("name", ["meeting_editorial", "keywords_escaped"])
+def test_the_version_3_notes_beside_the_cases_are_still_read(name):
+    assert read_note((V3 / f"{name}.md").read_text(encoding="utf-8")).version == 3
 
 
 @pytest.mark.parametrize("name", sorted(path.stem for path in V2.glob("*.md")))
@@ -120,8 +203,8 @@ def test_the_reader_still_reads_the_version_2_notes_of_the_earlier_writer(name):
     assert {row.row_id: row.links for row in note.rows} == EXPECTED[name]
 
 
-def test_the_facts_golden_note_shows_identity_first_and_nests_the_other_facts():
-    note = read_note((FIXTURES / "facts_all.md").read_text(encoding="utf-8"))
+def test_the_version_3_facts_golden_note_shows_identity_first_and_nests_the_other_facts():
+    note = read_note((V3 / "facts_all.md").read_text(encoding="utf-8"))
     assert [(row.row_id, row.kind) for row in note.rows] == [
         ("b1", None), ("k1", "identity"), ("t1", None), ("k2", "event"), ("k3", "quantity"), ("k4", "quantity"),
         ("k5", "requirement"), ("k6", "target"), ("k7", "target")]
@@ -132,16 +215,16 @@ def test_the_facts_golden_note_shows_identity_first_and_nests_the_other_facts():
     assert [note.spans[i][0] for i in note.rows[4].bindings["amount"]] == [2, 3]
 
 
-def test_the_golden_note_with_a_long_row_has_continuation_lines_and_every_span():
-    markdown = (FIXTURES / "guide_more.md").read_text(encoding="utf-8")
+def test_the_version_3_golden_note_with_a_long_row_has_continuation_lines_and_every_span():
+    markdown = (V3 / "guide_more.md").read_text(encoding="utf-8")
     assert markdown.count('["guide\\u002dmore","b1","statement",null,[') == 2
     note = read_note(markdown)
     assert note.rows[0].bindings["statement"] == list(range(89, 601))
     assert len(note.spans) == 600
 
 
-def test_the_typed_golden_note_keeps_one_kind_and_drops_the_other():
-    note = read_note((FIXTURES / "brief_typed.md").read_text(encoding="utf-8"))
+def test_the_version_3_typed_golden_note_keeps_one_kind_and_drops_the_other():
+    note = read_note((V3 / "brief_typed.md").read_text(encoding="utf-8"))
     assert [(row.row_id, row.kind) for row in note.rows] == [
         ("b1", "action"), ("b2", None), ("t1", None), ("o1", "action")]
 
@@ -154,7 +237,8 @@ def test_the_typed_golden_note_keeps_one_kind_and_drops_the_other():
 
 ESCAPED = list(string.punctuation + "·")
 KEYWORDS = ["observations, not procedures", *(f"p{char} q{char}" for char in ESCAPED)]
-KEYWORDS_NOTE = FIXTURES / "keywords_escaped.md"
+KEYWORDS_NOTE = V3 / "keywords_escaped.md"  # version 3: the visible row carries the escaped keywords
+KEYWORDS_NOTE_V5 = FIXTURES / "keywords_escaped.md"  # version 5: the header holds the keywords as written
 
 
 def build_keywords_note(monkeypatch):
@@ -176,7 +260,7 @@ def keyword_line(markdown):
 
 
 def test_the_writer_reproduces_the_escaped_keywords_note(monkeypatch):
-    assert build_keywords_note(monkeypatch) == KEYWORDS_NOTE.read_text(encoding="utf-8")
+    assert build_keywords_note(monkeypatch) == KEYWORDS_NOTE_V5.read_text(encoding="utf-8")
 
 
 def test_the_reader_returns_each_keyword_as_written_and_the_fixture_holds_every_escape():
@@ -224,6 +308,7 @@ def test_the_reader_refuses_non_canonical_keyword_writing(mutation):
 APPS = Path(__file__).resolve().parents[2]
 MEETING = APPS / "server" / "src" / "fixtures" / "speech-meeting-base.md"
 FIXTURE = FIXTURES / "meeting_editorial.md"
+FIXTURE_V3 = V3 / "meeting_editorial.md"
 BLOB = b"fictional media bytes"
 DIGEST = hashlib.sha256(BLOB).hexdigest()
 EMPTY_REVIEW = {"chapters": [], "overview": [], "outcomes": [], "concepts": [], "catalog": None}
@@ -393,8 +478,8 @@ if __name__ == "__main__":
     import tempfile
 
     with pytest.MonkeyPatch.context() as patch:
-        KEYWORDS_NOTE.write_text(build_keywords_note(patch), encoding="utf-8")
-        print("wrote", KEYWORDS_NOTE.name)
+        KEYWORDS_NOTE_V5.write_text(build_keywords_note(patch), encoding="utf-8")
+        print("wrote", KEYWORDS_NOTE_V5.name)
     with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as patch:
         outcome_, *_ = describe_entry(Path(directory), patch)
         assert outcome_.outcome == "done", outcome_

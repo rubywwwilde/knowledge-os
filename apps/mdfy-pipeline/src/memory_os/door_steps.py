@@ -14,14 +14,15 @@ import yaml
 from . import not_run
 from .direct_summary import INPUT_LIMIT as DIRECT_SUMMARY_LIMIT, build_guide as build_direct_guide, has_visible_text
 from .model_roles import (ModelError, ModelRoles, direct_allowed_of, text_allowed_of, text_limit_of)
-from .notes import MAX_MARKDOWN_BYTES, enrich_note, render_note, split_note
+from . import header_items
+from .notes import MAX_MARKDOWN_BYTES, enrich_note, quoted_strings, render_note, split_note
 from .provenance import assemble_body, scan_ocr_spans
 from .reader import _identity, SourceError, check_source_identity, read_eligible_text
 from .routes import FORMATS, SHEET_KINDS, convert_format, convert_source, read_source_text, source_reason
-from .facts import finish_pdf
+from .facts import finish_pdf, pdf_records
 from .section_evidence import withheld_roles
 from .section_map import SectionMapError, build_section_map, document_credits
-from .section_render import contents_text, render_sections, section_prefix
+from .section_render import contents_titles, render_sections, section_prefix
 from .section_models import SectionModels
 from .section_windows import SectionSource
 from .text_fragments import build_fragments
@@ -644,12 +645,16 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
                 identity = finish_pdf(toc, credits, withheld, models.fact_counts, trace)
             for section in toc.values():
                 section.pop("credits")
+            pdf_facts = pdf_records(toc, identity)
             marked_body = render_sections(body.encode("utf-8"), section_prefix(body), toc,
-                                          navigation=contents_text(section_prefix(body), toc, identity))
+                                          navigation=contents_titles(section_prefix(body), toc))
             trace(9, "DOCUMENT_EVIDENCE_PACKAGED", sections=len(toc),
                   claims=sum(len(entry["claims"]) for entry in toc.values()),
                   credits=len(credits.get("authors", [])) + int("title" in credits) + int("date" in credits))
-            fields.update(evidence_version=1, document_credits=credits, section_map_version=1, fact_version=1,
+            fields = {**{key: value for key, value in fields.items() if key in header_items.CATALOG_KEYS},
+                      **header_items.header_fields(facts_=pdf_facts),
+                      **{key: value for key, value in fields.items() if key not in header_items.CATALOG_KEYS}}
+            fields.update(evidence_version=1, document_credits=credits, section_map_version=1, fact_version=2,
                           section_toc=toc)
         phase = "packaging"
         markdown = enrich_note(base["markdown"], fields, marked_body=marked_body)
@@ -658,12 +663,14 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
             raise SectionMapError("section_map_limit")
         note = _note(markdown)
         if fragments_route:
-            guide_heading_line = markdown.count("\n", 0, len(markdown) - len(marked_body)) + 3
-            if guide_heading_line > 20:
+            summary_line = header_items.first_item_line(markdown)
+            if summary_line is None or summary_line > 20:
                 raise SectionMapError("section_map_limit")
             trace(9, "TEXT_NOTE_PACKAGED", note_sha256=note["sha256"], markdown_bytes=markdown_bytes,
                   markdown_lines=markdown.count("\n") + int(not markdown.endswith("\n")),
-                  guide_heading_line=guide_heading_line)
+                  summary_line=summary_line)
+        header_items.written_event(trace, "compact" if fragments_route else "pdf",
+                                   6 if fragments_route else 2, fields, markdown, quoted_strings())
         models.check_deadline()
         # The source's identity is confirmed once more after packaging and before publication.
         phase = "final_identity"

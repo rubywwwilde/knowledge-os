@@ -1,6 +1,7 @@
-"""Standalone reader of a PDF note with facts (SPEC-020). Needs only PyYAML and the note bytes.
+"""Standalone reader of a PDF note with facts (SPEC-020, SPEC-073). Needs only PyYAML and the note bytes.
 
-`read_note(bytes)` refuses a note without `fact_version: 1`, recovers the unmarked body between the section
+`read_note(bytes)` refuses a note without `fact_version: 1` or `2` (version 2 holds the facts as top-level
+records with anchors, see `_read_v2`), recovers the unmarked body between the section
 markers, checks every fact's evidence against the body, the kind's fields and the literal rule, and requires the
 visible Contents rows to equal the published records: the identity rows (every native credit of
 `document_credits` and the identity facts of `section_toc`), then each section's other facts, in order. Caps bind
@@ -141,10 +142,12 @@ def _read(markdown):
     need(markdown.startswith("---\n") and "\r" not in markdown, "YAML opening or newline format")
     block, marked = markdown[4:].split("\n---\n\n", 1)
     header = yaml.safe_load(block)
-    need(header.get("kind") == "pdf" and header.get("fact_version") == 1 and header.get("section_map_version") == 1
-         and header.get("evidence_version") == 1, "not a PDF note with fact_version 1")
+    need(header.get("kind") == "pdf" and header.get("fact_version") in (1, 2) and header.get("section_map_version") == 1
+         and header.get("evidence_version") == 1, "not a PDF note with fact_version 1 or 2")
     toc = header["section_toc"]
     prefix = re.match(r"<!--mdfy:toc:(mdfy-smap-(?:0|[1-9][0-9]*)-)-->\n", marked)[1]
+    if header["fact_version"] == 2:
+        return _read_v2(header, marked, toc, prefix)
     contents, body = _body(marked, prefix, toc)
     credits = header.get("document_credits", {})
     identity = []  # (group, position, row)
@@ -192,3 +195,114 @@ def _read(markdown):
                         for row in nested[identifier])
     need(contents == "\n## Contents\n\n" + "\n".join(expected) + "\n\n", "visible rows differ from the records")
     return {"header": header, "body": body, "identity": [row for _, _, row in identity], "facts": nested}
+
+
+RECORD_ORDER = ("id", "kind", "source", "topic", "statement", "evidence", *FACT_FIELDS, "title", "anchors")
+CREDIT_ORDER = ("id", "kind", "source", *LABELLED, "anchors")
+ANCHOR = re.compile(r"mdfy-smap-(0|[1-9][0-9]*)-([1-9][0-9]*)")
+
+
+def _anchor_key(anchor):
+    return tuple(int(part) for part in re.findall(r"[0-9]+", anchor))
+
+
+def _spans(record):
+    spans = []
+    for name, value in record.items():
+        if name == "evidence":
+            spans.extend(_span(item) for item in value)
+        elif isinstance(value, dict) and "evidence" in value:
+            evidence = value["evidence"]
+            spans.extend(_span(item) for item in (evidence if isinstance(evidence, list) else [evidence]))
+    return spans
+
+
+def _read_v2(header, marked, toc, prefix):
+    """Fact version 2: top-level `facts` with anchors; the visible Contents holds the section rows only."""
+    need(all("facts" not in entry for entry in toc.values()), "facts inside a section")
+    contents, body = _body(marked, prefix, toc)
+    rows = [f"{number}. [{entry['title'].translate(SECTION_ESCAPES)}]({entry['anchor']})"
+            for number, entry in enumerate(toc.values(), 1)]
+    need(contents == "\n## Contents\n\n" + "\n".join(rows) + "\n\n", "visible rows differ from the sections")
+    nonce = prefix[len("mdfy-smap-"):-1]
+    sections = [(identifier, entry["start_byte"], entry["end_byte"]) for identifier, entry in toc.items()]
+    credits = header.get("document_credits", {})
+    native = {}
+    for role, items in (("title", [credits.get("title")]), ("author", credits.get("authors", [])),
+                        ("date", [credits.get("date")])):
+        for item in filter(None, items):
+            if item["evidence"].get("source") == "native":
+                native[(role, item["value"], json.dumps(item["evidence"], sort_keys=True))] = item
+    facts = header.get("facts", [])
+    need(isinstance(facts, list) and (facts or "facts" not in header), "facts list")
+    identity, nested, credit_keys, seen_keys, previous = [], {}, set(), set(), None
+    order_identity, content_order, last_section = [], {}, 0
+    for number, record in enumerate(facts, 1):
+        need(isinstance(record, dict) and record.get("id") == f"k{number}", "fact identifier")
+        source = record.get("source")
+        need(source in ("credit", "fact") and record.get("kind") in KINDS, "fact source or kind")
+        order = CREDIT_ORDER if source == "credit" else RECORD_ORDER
+        need(list(record) == [key for key in order if key in record] and "anchors" in record, "fact keys or order")
+        if source == "credit":
+            need(record["kind"] == "identity" and "topic" not in record, "credit record kind")
+            (role,) = [name for name in LABELLED if name in record]
+            need(role in ROLES_OF_CREDITS, "credit record field")
+            cell = record[role]
+            need(isinstance(cell, dict) and cell.keys() == {"value", "evidence"}, "value record")
+            key = (role, cell["value"], json.dumps(cell["evidence"], sort_keys=True))
+            need(key in native and key not in credit_keys, "credit record differs from document_credits")
+            credit_keys.add(key)
+            _evidence(cell["evidence"], body, (0, len(body)))
+            kind, statement, values = "identity", None, {role: cell["value"]}
+            evidence = {role: [cell["evidence"]]}
+            quotes = []
+        else:
+            need(record.get("topic") in toc, "fact topic")
+            kind, statement, values, evidence = _fact_values(
+                record, body, (toc[record["topic"]]["start_byte"], toc[record["topic"]]["end_byte"]))
+            quotes = record["evidence"]
+        position = _position(kind, statement, evidence, quotes)
+        row = {"kind": kind, "statement": statement, "values": values}
+        tie = _tie(kind, statement, values, evidence, quotes)
+        found = sorted({identifier for lo, hi in _spans(record) for identifier, start, end in sections
+                        if start < hi and lo < end}, key=_anchor_key)
+        anchors = record["anchors"]
+        need(isinstance(anchors, list) and anchors and all(isinstance(a, str) and ANCHOR.fullmatch(a) and
+                                                          ANCHOR.fullmatch(a)[1] == nonce for a in anchors)
+             and anchors == found, "anchors differ from the evidence")
+        if kind == "identity":
+            need(not content_order, "identity after a content fact")
+            group = next(name for name in IDENTITY if name in values)
+            order_identity.append((IDENTITY.index(group), (position, tie)))
+            identity.append(row)
+            seen_keys.add((kind, tuple(values.items()), position))
+        else:
+            need(source == "fact", "content record source")
+            index = list(toc).index(record["topic"]) + 1
+            need(index >= last_section, "fact order by section")
+            if index != last_section:
+                previous = None
+            last_section = index
+            need(previous is None or (position, tie) >= previous, "fact order")
+            previous = (position, tie)
+            content_order[number] = True
+            nested.setdefault(record["topic"], []).append(row)
+    need(order_identity == sorted(order_identity), "identity row order")
+    need(credit_keys == set(native), "credit without its identity record")
+    need(len(seen_keys) == len(identity), "repeated identity row")
+    items = [(record["id"], record) for record in facts]
+    found = {}
+    for _, record in items:
+        for name in ("date", "period"):
+            if name in record:
+                carriers = found.setdefault(" ".join(record[name]["value"].split()), [])
+                if record not in carriers:
+                    carriers.append(record)
+    expected = [{"id": f"d{n}", "date": literal, "items": [r["id"] for r in carriers],
+                 "anchors": sorted({a for r in carriers for a in r["anchors"]}, key=_anchor_key)}
+                for n, (literal, carriers) in enumerate(found.items(), 1)]
+    need(header.get("dates", []) == expected, "dates differ from the records")
+    return {"header": header, "body": body, "identity": identity, "facts": nested, "dates": expected}
+
+
+ROLES_OF_CREDITS = ("title", "author", "date")

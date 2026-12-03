@@ -6,10 +6,12 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 
 from . import facts as header_facts
+from . import header_items
 from .compact_index import KINDS, QUALIFIERS, checked_record, encode_record, fragment_records, guide_records
 from .compact_wire import prefix_for, render_wire, value
 from .converters.text import _frontmatter_end
 from .section_evidence import _LABELS, _text
+from .section_map import MAX_SECTIONS
 from .section_windows import SectionMapError, SectionSource, markdown_blocks
 
 
@@ -303,6 +305,64 @@ def _guide_rows(fields, index):
     return brief, topics, outcomes
 
 
+def _resolved(index, evidence):
+    """The spans of a part's evidence; anything that does not resolve is a `section_map_invalid`."""
+    try:
+        return index.links(evidence, store=False)
+    except SectionMapError:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise SectionMapError() from None
+
+
+def _part_rows(fields, topic_rows, index):
+    """The parts of a long text (SPEC-076): `(rows, part_of, dropped)`.
+
+    `rows` hold each part's id, its display (`title`, optional `summary`), its support (the spans that bind each
+    field, all inside the part's fragments), its fragment extent and its chapter positions. A span outside the
+    extent (one that review windows carried in from a neighbour) is dropped and counted once per part; a field
+    left with no span refuses the note."""
+    parts = fields["parts"]
+    if type(parts) is not list or not parts:
+        raise SectionMapError()
+    reached = [header_items.ordinals(row[3]) for row in topic_rows]
+    rows, part_of, cursor, previous_last, dropped = [], {}, 1, 0, 0
+    for number, part in enumerate(parts, 1):
+        if type(part) is not dict:
+            raise SectionMapError()
+        bounds = part.get("chapters")
+        if type(bounds) is not list or len(bounds) != 2 or any(type(item) is not int for item in bounds):
+            raise SectionMapError()
+        first_chapter, last_chapter = bounds
+        if first_chapter != cursor or not first_chapter <= last_chapter <= len(topic_rows):
+            raise SectionMapError()
+        cursor = last_chapter + 1
+        extent = set().union(*reached[first_chapter - 1:last_chapter])
+        first, last = min(extent), max(extent)
+        if first <= previous_last:
+            raise SectionMapError()
+        previous_last = last
+        display = {"title": value(part.get("title"))}
+        if "summary" in part:
+            display["summary"] = value(part["summary"])
+        shared = part.get("evidence")
+        support, outside = {}, set()
+        for name in display:
+            found = _resolved(index, part.get(f"{name}_evidence", shared))
+            support[name] = [ref for ref in found if first <= ref[0] <= last]
+            outside.update(set(found) - set(support[name]))
+            if not support[name]:
+                raise SectionMapError()
+        index.registry.update(ref for refs in support.values() for ref in refs)
+        dropped += len(outside)
+        rows.append({"id": f"p{number}", "display": display, "support": support, "first": first, "last": last,
+                     "chapters": (first_chapter, last_chapter)})
+        part_of.update({f"t{chapter}": f"p{number}" for chapter in range(first_chapter, last_chapter + 1)})
+    if cursor != len(topic_rows) + 1:
+        raise SectionMapError()
+    return rows, part_of, dropped
+
+
 def _encode_annotations(annotations, ids):
     for field, rows in annotations.items():
         encoded = {}
@@ -329,6 +389,8 @@ def _encode_annotations(annotations, ids):
 def publish_text(body, spans, fragments, credits, fields, trace, counts=None, *, kind="text"):
     """Validate references, allocate shared IDs, and render one byte-exact publishable body."""
     fragment_store = fragments
+    if len(fields["chapters"]) > MAX_SECTIONS:
+        raise SectionMapError("section_map_limit")
     index = _Evidence(body, spans, fragments, kind)
     physical, offsets, attributed_lines = _physical_cues(
         body, [lo for lo, _ in index.ranges], index.eligible_end,
@@ -345,6 +407,8 @@ def publish_text(body, spans, fragments, credits, fields, trace, counts=None, *,
     document_credits = credits
     credits = list(_credits(credits, index))
     brief_rows, topic_rows, outcome_rows = _guide_rows(fields, index)
+    part_rows, part_of, dropped = _part_rows(fields, topic_rows, index) if "parts" in fields else ([], None, 0)
+    prefix = prefix_for(body)
     counts = Counter() if counts is None else counts
     cap = header_facts.cap_for(index.eligible_bytes)
     identity, nested = header_facts.plan_rows(fields["chapters"], fragment_store, document_credits,
@@ -353,16 +417,24 @@ def publish_text(body, spans, fragments, credits, fields, trace, counts=None, *,
     ids = {ref: span_id for span_id, ref in enumerate(sorted(index.registry), 1)}
     identity, nested = header_facts.sequence(identity, nested, ids)
 
-    def fact_tuple(row, indented):
+    def fact_tuple(row):
         display = {**({"statement": value(row["statement"])} if "statement" in row else {}),
                    **{field: value(text) for field, text in row["values"].items()}}
-        return row["id"], row["kind"], display, row["support"], indented
+        return row["id"], row["kind"], display, row["support"]
 
-    contents = [fact_tuple(row, False) for row in identity]
-    for topic, rows in zip(topic_rows, nested, strict=True):
-        contents.append(topic)
-        contents.extend(fact_tuple(row, True) for row in rows)
-    groups = (brief_rows, contents, outcome_rows)
+    topic_of = {row["id"]: topic[0] for topic, rows in zip(topic_rows, nested, strict=True) for row in rows}
+    fact_rows = [*identity, *(row for rows in nested for row in rows)]
+    anchors = header_items.compact_anchors(prefix)
+    items = header_items.header_fields(
+        header_items.summary_points(brief_rows, anchors), header_items.topics(topic_rows, anchors, part_of),
+        header_items.facts(
+            [{**row, "values": {field: value(text) for field, text in row["values"].items()},
+              **({"statement": value(row["statement"])} if "statement" in row else {})} for row in fact_rows],
+            anchors, lambda row: topic_of[row["id"]]),
+        header_items.outcomes([(row_id, kind, display, support) for row_id, kind, display, support in outcome_rows],
+                              anchors),
+        parts_=header_items.parts([(row["id"], row["display"], row["first"], row["last"]) for row in part_rows],
+                                  anchors))
     by_fragment = defaultdict(list)
     for (number, lo, hi), span_id in ids.items():
         start, _ = index.ranges[number - 1]
@@ -373,25 +445,34 @@ def publish_text(body, spans, fragments, credits, fields, trace, counts=None, *,
         records.extend(fragment_records(number, lo, hi, sections))
     for role, label, refs in credits:
         records.append(checked_record(["credit", role, label, sorted({ids[ref] for ref in refs})]))
-    display_groups = []
+    topic_display = []
     references = 0
-    for group in groups:
-        display_group = []
-        for row_id, row_kind, display, support, *rest in group:
-            bindings = {}
-            fragments = set()
-            for name, refs in support.items():
-                items = refs if name == "keywords" else [refs]
-                bindings[name] = [sorted({ids[ref] for ref in item}) for item in items]
-                fragments.update(ref[0] for item in items for ref in item)
-                references += sum(map(len, bindings[name]))
-                if name != "keywords":
-                    bindings[name] = bindings[name][0]
-            display_group.append((row_id, row_kind, display, sorted(fragments), *rest))
-            records.extend(guide_records(row_id, row_kind, bindings))
-        display_groups.append(display_group)
+    # The index follows the header items: summary points, topics, parts, facts, outcomes.
+    part_tuples = [(row["id"], None, row["display"], row["support"]) for row in part_rows]
+    for row_id, row_kind, display, support in [*brief_rows, *topic_rows, *part_tuples, *map(fact_tuple, fact_rows),
+                                               *outcome_rows]:
+        bindings = {}
+        fragments = set()
+        for name, refs in support.items():
+            group = refs if name == "keywords" else [refs]
+            bindings[name] = [sorted({ids[ref] for ref in item}) for item in group]
+            fragments.update(ref[0] for item in group for ref in item)
+            references += sum(map(len, bindings[name]))
+            if name != "keywords":
+                bindings[name] = bindings[name][0]
+        if row_id.startswith("t"):
+            topic_display.append((row_id, row_kind, display, sorted(fragments)))
+        records.extend(guide_records(row_id, row_kind, bindings))
     digest = sha256(index.raw).hexdigest()
-    marked = render_wire(prefix_for(body), index.raw, index.ranges, display_groups, records)
+    contents = topic_display
+    if part_rows:
+        # The Contents tree: each part row, then its topic rows.
+        contents = []
+        for row in part_rows:
+            first, last = row["chapters"]
+            contents.append((row["id"], None, {"title": row["display"]["title"]}, sorted({row["first"], row["last"]})))
+            contents.extend(topic_display[first - 1:last])
+    marked = render_wire(prefix, index.raw, index.ranges, contents, records, topics_only=True)
     header_facts.published_event(trace, kind, counts, identity, nested, cap, fragment_store)
     if trace:
         trace(9, "TEXT_GUIDE_VERIFIED", fragments=len(index.ranges), anchors=len(index.ranges),
@@ -400,6 +481,9 @@ def publish_text(body, spans, fragments, credits, fields, trace, counts=None, *,
               body_bytes=len(index.raw), eligible_bytes=index.eligible_bytes,
               unique_spans=len(ids), field_references=references, index_lines=len(records),
               unmarked_body_sha256=digest)
-    return {**{key: fields[key] for key in _CATALOG_FIELDS if key in fields},
-            "section_map_version": 4, "evidence_version": 2, "unmarked_body_sha256": digest,
-            **({"eligible_runs": index.runs} if kind != "text" or "summary_method" in fields else {})}, marked
+    header = header_items.HeaderFields(
+        {**{key: fields[key] for key in _CATALOG_FIELDS if key in fields},
+         **items, "section_map_version": 6, "evidence_version": 2, "unmarked_body_sha256": digest,
+         **({"eligible_runs": index.runs} if kind != "text" or "summary_method" in fields else {})})
+    header.part_spans_dropped = dropped
+    return header, marked

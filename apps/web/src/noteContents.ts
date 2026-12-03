@@ -1,5 +1,5 @@
-// The navigation subset of the compact v4 note wire. Generated Contents rows and
-// direct Terra Brief rows get controls. The source is displayed as literal text.
+// The navigation subset of the compact v4 and v6 note wire. Version 4: generated Contents rows and
+// direct Terra Brief rows get controls. Version 6 (SPEC-073): the guide holds only Contents, one row per topic. The source is displayed as literal text.
 
 interface Fragment {
   readonly at: number
@@ -39,7 +39,7 @@ const compactPptx = /^---\n\{\n  kind: pptx, media_type: application\/vnd\.openx
 const compactXlsx = /^---\n\{\n  kind: xlsx, media_type: application\/vnd\.(?:openxmlformats-officedocument\.spreadsheetml\.(?:sheet|template)|ms-excel\.(?:sheet|template)\.macroEnabled\.12), converter: xlsx-ooxml\/2,\n/
 const compactCsv = /^---\n\{\n  kind: csv, media_type: text\/csv, converter: csv-rfc4180\/1,\n/
 const compactText = /^---\n\{\n  kind: text, media_type: text\/plain, converter: utf8,\n/
-const compactDigest = /^  section_map_version: 4, evidence_version: 2, unmarked_body_sha256: ([a-f0-9]{64})$/gm
+const compactDigest = /^  section_map_version: (4|6), evidence_version: 2, unmarked_body_sha256: ([a-f0-9]{64})$/gm
 const blockDigest = /^unmarked_body_sha256: ([a-f0-9]{64})$/gm
 const blockPptx = /^---\nkind: pptx\n/
 const punct = new Set(`!"#$%&'()*+,-./:;<=>?@[\\]^_\`{|}~·`)
@@ -129,7 +129,8 @@ function navigationIndex(
   fragments: ReadonlyArray<Fragment>,
   runs: ReadonlyArray<[number, number]>,
   rowId: RegExp,
-  allowIncomplete: boolean
+  allowIncomplete: boolean,
+  strict = false
 ): NavigationIndex | undefined {
   const spans = new Map<number, Span>()
   const bindings = new Map<string, Binding>()
@@ -149,6 +150,7 @@ function navigationIndex(
   let creditOrder = -1
   let firstCreditSpan = -1
   let active: string | undefined
+  const ordinals: Record<string, number> = {}
   for (const line of appendix.split("\n")) {
     if (line.length > 2048 || encoder.encode(line).length > 2048) return undefined
     const row: unknown = JSON.parse(line)
@@ -217,6 +219,11 @@ function navigationIndex(
     }
     if (tag !== "guide" && tag !== "guide-more") return undefined
     if (typeof id !== "string") return undefined
+    if (strict && tag === "guide") {
+      // Version 6: the guide records of each row kind follow the header order (b1, b2, ... and t1, t2, ...).
+      const ordered = /^([a-z])([1-9][0-9]*)$/.exec(id)
+      if (ordered && Number(ordered[2]) !== (ordinals[ordered[1]!] = (ordinals[ordered[1]!] ?? 0) + 1)) return undefined
+    }
     if (tag === "guide") {
       active = id
       if (!rowId.test(id)) continue
@@ -246,6 +253,7 @@ function navigationIndex(
       binding.fields[low] = [...(binding.fields[low] as Array<number> | undefined ?? []), ...sections]
     } else ambiguous.add(id)
   }
+  if (strict && ambiguous.size) return undefined
   for (const id of ambiguous) bindings.delete(id)
   return number === fragments.length ? { spans, bindings, credits } : undefined
 }
@@ -403,6 +411,30 @@ function fieldSpans(
     }
   }
   return { ids: [...ids].sort((a, b) => a - b), usable, missing: missing.size }
+}
+
+/** Version 6: the spans of a topic row, from every field its index record binds (title, description, keywords). */
+function topicSpans(
+  binding: Binding,
+  index: NavigationIndex,
+  allowIncomplete: boolean
+): { ids: Array<number>; usable: ReadonlySet<number>; missing: number } | undefined {
+  const ids = new Set<number>()
+  const missing = new Set<number>()
+  for (const value of Object.values(binding.fields)) {
+    const groups: ReadonlyArray<unknown> = Array.isArray(value) && Array.isArray(value[0]) ? value : [value]
+    for (const group of groups) {
+      if (!refs(group)) return undefined
+      for (const id of group) {
+        if (index.spans.has(id)) ids.add(id)
+        else if (allowIncomplete) missing.add(id)
+        else return undefined
+      }
+    }
+  }
+  if (!ids.size) return undefined
+  const sorted = [...ids].sort((a, b) => a - b)
+  return { ids: sorted, usable: new Set(sorted), missing: missing.size }
 }
 
 type SpreadsheetKind = "xlsx" | "csv"
@@ -624,6 +656,9 @@ export async function noteContents(markdown: string, limit: number): Promise<Rea
     if (!compact && !(/^section_map_version: 4$/m.test(header) && /^evidence_version: 2$/m.test(header))) return []
     const declarations = [...header.matchAll(compact ? compactDigest : blockDigest)]
     if (declarations.length !== 1) return []
+    const digestOf = declarations[0]![compact ? 2 : 1]!
+    // Version 6 holds only Contents in the guide; the facts, outcomes and Brief live in the header.
+    const v6 = compact && declarations[0]![1] === "6"
     const guideStart = headerEnd + "\n---\n\n".length
     const open = /^<!--(mdfy-v3-(?:0|[1-9][0-9]*)-)guide-->\n\n/.exec(markdown.slice(guideStart, guideStart + 100))
     if (!open) return []
@@ -636,25 +671,27 @@ export async function noteContents(markdown: string, limit: number): Promise<Rea
     if (guideEnd < 0 || indexStart < 0 || !markdown.endsWith(indexEnd)) return []
     const fragments = fragmentsOf(markdown, prefix, guideEnd + close.length, indexStart)
     if (!fragments) return []
-    const body = await verifiedBody(fragments, declarations[0]![1]!)
+    const body = await verifiedBody(fragments, digestOf)
     if (!body) return []
     const runs = eligibleRuns(header, body.length, compact)
     if (!runs) return []
-    const rowLetters = directText ? "[bt]" : "[tk]"
+    // Version 6: topic rows `tN`, and with a Contents tree (SPEC-076) part rows `pN`.
+    const rowLetters = v6 ? "[tp]" : directText ? "[bt]" : "[tk]"
     const rowIdPattern = `${rowLetters}[1-9][0-9]*`
     const index = navigationIndex(markdown.slice(indexStart + indexOpen.length, -indexEnd.length),
-      fragments, runs, new RegExp(`^${rowIdPattern}$`, "u"), Boolean(kind))
+      fragments, runs, new RegExp(`^${v6 ? "t" : rowLetters}[1-9][0-9]*$`, "u"), Boolean(kind), v6)
     if (!index) return []
     const guideAt = guideStart + open[0].length
     const guide = markdown.slice(guideAt, guideEnd)
     const briefHeading = "## Brief\n\n"
-    if (!guide.startsWith(briefHeading)) return []
-    const contentsAt = guide.indexOf("\n\n## Contents\n\n")
+    const contentsHeading = "## Contents\n\n"
+    if (!guide.startsWith(v6 ? contentsHeading : briefHeading)) return []
+    const contentsAt = v6 ? 0 : guide.indexOf("\n\n## Contents\n\n")
     if (contentsAt < 0) return []
-    const contentsStart = contentsAt + "\n\n## Contents\n\n".length
+    const contentsStart = v6 ? contentsHeading.length : contentsAt + "\n\n## Contents\n\n".length
     const lastRow = guide.indexOf("\n\n", contentsStart)
-    if (lastRow < 0 || !["", "## Outcomes\n\n"].some((ending) =>
-      ending ? guide.startsWith(ending, lastRow + 2) : lastRow + 2 === guide.length)) return []
+    if (lastRow < 0 || (v6 ? lastRow + 2 !== guide.length : !["", "## Outcomes\n\n"].some((ending) =>
+      ending ? guide.startsWith(ending, lastRow + 2) : lastRow + 2 === guide.length))) return []
     const rowPattern = new RegExp(`^(  )?- (.+?)((?: \\[§[1-9][0-9]*\\]\\(#${prefix}f[1-9][0-9]*\\))+)` +
       ` <!--${prefix}(${rowIdPattern})-->$`, "u")
     const linkPattern = new RegExp(`\\[§([1-9][0-9]*)\\]\\(#${prefix}f\\1\\)`, "gu")
@@ -664,38 +701,80 @@ export async function noteContents(markdown: string, limit: number): Promise<Rea
     const outlineLines = directText ? outlineLineNumbers(body, fragments, index.spans) : undefined
     const candidates = new Map<string, NoteContentsRow>()
     const seen = new Set<string>()
-    const counts = { b: 0, t: 0, k: 0 }
+    const counts = { b: 0, t: 0, k: 0, p: 0 }
     let topicSeen = false
-    const firstRow = directText ? briefHeading.length : contentsStart
+    // The Contents tree: the part rows so far (`tree`) and the one whose topic rows are being read.
+    let tree: boolean | undefined
+    let currentPart: { first: number; last: number; topics: number } | undefined
+    const firstRow = directText && !v6 ? briefHeading.length : contentsStart
     let at = guideAt + firstRow
     for (const line of guide.slice(firstRow, lastRow).split("\n")) {
       const start = at
       const end = start + line.length
       at = end + 1
       const rowId = rowMarker.exec(line)?.[1]
-      if (!rowId) continue
-      const letter = rowId[0] as "b" | "t" | "k"
-      if (directText && (start < guideAt + contentsAt) !== (letter === "b")) continue
+      // Version 6: a structural fault of the Contents shows no control at all; a row cut off by the display limit does not count.
+      if (!rowId) {
+        if (v6) return []
+        continue
+      }
+      const letter = rowId[0] as "b" | "t" | "k" | "p"
+      if (directText && !v6 && (start < guideAt + contentsAt) !== (letter === "b")) continue
       if (seen.has(rowId)) {
+        if (v6) return []
         candidates.delete(rowId)
         continue
       }
       seen.add(rowId)
-      if (rowId !== `${letter}${++counts[letter]}`) continue
+      if (rowId !== `${letter}${++counts[letter]}`) {
+        if (v6) return []
+        continue
+      }
       const match = rowPattern.exec(line)
-      if (!match || end >= limit) continue
+      if (!match && v6) return []
+      if (!match || (end >= limit && !v6)) continue
       const [, indent = "", display, links] = match
-      const visible = visibleFields(indent, display!, rowId, directText)
-      const binding = index.bindings.get(rowId)
-      if (!visible || !binding) continue
-      if (letter === "t") topicSeen = true
-      else if (letter === "k" && topicSeen === (visible.kind === "identity")) continue
-      const evidence = fieldSpans(visible, binding, index, fragments, Boolean(kind))
-      if (!evidence) continue
-      if (outlineLines && letter === "t") {
-        const sourceLine = outlineLines.get(evidence.ids[0]!)
-        if (evidence.ids.length !== 1 || sourceLine === undefined || visible.fields[1]?.[1] !== `Строка ${sourceLine}`) {
+      if (v6) {
+        // The tree rules: with any part row the first row is a part row, part rows are not indented and topic rows are.
+        if (tree === undefined) tree = letter === "p"
+        if (Boolean(indent) !== (tree && letter === "t") || (letter === "p" && !tree)) return []
+        const shown = [...links!.matchAll(linkPattern)].map((item) => Number(item[1]))
+        if (!refs(shown) || shown.at(-1)! > fragments.length) return []
+        if (letter === "p") {
+          if (shown.length > 2 || !plain(display!, directText)) return []
+          if (currentPart && (!currentPart.topics || currentPart.last >= shown[0]!)) return []
+          currentPart = { first: shown[0]!, last: shown.at(-1)!, topics: 0 }
           continue
+        }
+        if (tree) {
+          if (!currentPart || shown[0]! < currentPart.first || shown.at(-1)! > currentPart.last) return []
+          currentPart.topics++
+        }
+      }
+      // A row cut off by the display limit still counts in the tree, but has no control.
+      if (end >= limit) continue
+      const binding = index.bindings.get(rowId)
+      let visible: ReturnType<typeof visibleFields>
+      let evidence: ReturnType<typeof fieldSpans>
+      if (v6) {
+        // The row shows the title only; the description and keywords are header items, bound by the same index record.
+        const title = plain(display!, directText)
+        if (!title || !binding || binding.kind !== null) return []
+        visible = { kind: null, fields: [["title", title]], text: title }
+        evidence = topicSpans(binding, index, Boolean(kind))
+        if (!evidence || (outlineLines && outlineLines.get(evidence.ids[0]!) === undefined)) return []
+      } else {
+        visible = visibleFields(indent, display!, rowId, directText)
+        if (!visible || !binding) continue
+        if (letter === "t") topicSeen = true
+        else if (letter === "k" && topicSeen === (visible.kind === "identity")) continue
+        evidence = fieldSpans(visible, binding, index, fragments, Boolean(kind))
+        if (!evidence) continue
+        if (outlineLines && letter === "t") {
+          const sourceLine = outlineLines.get(evidence.ids[0]!)
+          if (evidence.ids.length !== 1 || sourceLine === undefined || visible.fields[1]?.[1] !== `Строка ${sourceLine}`) {
+            continue
+          }
         }
       }
       const byFragment = new Map<number, Array<number>>()
@@ -707,11 +786,14 @@ export async function noteContents(markdown: string, limit: number): Promise<Rea
       }
       const linkMatches = [...links!.matchAll(linkPattern)]
       const linked = linkMatches.map((item) => Number(item[1]))
+      const linkedSet = new Set(linked)
       if (linkMatches.map((item) => " " + item[0]).join("") !== links ||
         !refs(linked) || linked.at(-1)! > fragments.length ||
-        linked.length > byFragment.size + evidence.missing) continue
-      const linkedSet = new Set(linked)
-      if ([...byFragment.keys()].some((number) => !linkedSet.has(number))) continue
+        linked.length > byFragment.size + evidence.missing ||
+        [...byFragment.keys()].some((number) => !linkedSet.has(number))) {
+        if (v6) return []
+        continue
+      }
       const references = linkMatches.map((item, i) => {
         const selected = byFragment.get(linked[i]!) ?? []
         const resolved = selected.flatMap((id) => evidence.usable.has(id) ? citations.get(id) ?? [] : [])
@@ -723,6 +805,7 @@ export async function noteContents(markdown: string, limit: number): Promise<Rea
         candidates.set(rowId, { start, end, text: `${indent}- ${visible.text}`, references })
       }
     }
+    if (v6 && currentPart && !currentPart.topics) return []
     return [...candidates.values()]
   } catch {
     return []

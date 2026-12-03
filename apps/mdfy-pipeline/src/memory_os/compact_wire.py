@@ -59,8 +59,24 @@ def _guide_row(prefix, row_id, kind, fields, fragments, nested=False):
     return f"{'  ' if nested else ''}- {' · '.join(display)} {links} <!--{prefix}{row_id}-->\n".encode("utf-8")
 
 
-def _guide(prefix, groups):
+def _topic_row(prefix, row_id, fields, fragments, nested=False):
+    """A Contents row of version 6: the title and the links of the item's anchors, nothing else. A part row
+    (`pN`, SPEC-076) is unindented and its links are its first and last fragment; with part rows present a
+    topic row is indented by two spaces."""
+    links = " ".join(f"[§{number}](#{prefix}f{number})" for number in fragments)
+    return f"{'  ' if nested else ''}- {_literal(fields['title'])} {links} <!--{prefix}{row_id}-->\n".encode("utf-8")
+
+
+def _guide(prefix, groups, topics_only=False):
     yield f"<!--{prefix}guide-->\n\n".encode("ascii")
+    if topics_only:
+        yield b"## Contents\n\n"
+        tree = any(row_id.startswith("p") for row_id, *_ in groups)
+        for row_id, _, fields, fragments in groups:
+            yield _topic_row(prefix, row_id, fields, fragments, nested=tree and row_id.startswith("t"))
+        yield b"\n"
+        yield f"<!--{prefix}guide-end-->\n".encode("ascii")
+        return
     for heading, rows in zip(("Brief", "Contents", "Outcomes"), groups, strict=True):
         if rows:
             yield f"## {heading}\n\n".encode("ascii")
@@ -70,9 +86,13 @@ def _guide(prefix, groups):
     yield f"<!--{prefix}guide-end-->\n".encode("ascii")
 
 
-def render_wire(prefix, raw, ranges, groups, records):
-    """Check Markdown placement against the supported block parser and recover all source bytes."""
-    chunks = list(_guide(prefix, groups))
+def render_wire(prefix, raw, ranges, groups, records, *, topics_only=False):
+    """Check Markdown placement against the supported block parser and recover all source bytes.
+
+    With `topics_only` (version 6) `groups` is the list of topic rows `(id, None, fields, fragments)` and the
+    guide holds only `## Contents`. With parts (SPEC-076) `groups` also holds the part rows `(pN, None, fields,
+    fragments)` before their topics, and the topic rows are indented."""
+    chunks = list(_guide(prefix, groups, topics_only))
     expected = []
     offset = sum(map(len, chunks))
     line_number = sum(chunk.count(b"\n") for chunk in chunks)

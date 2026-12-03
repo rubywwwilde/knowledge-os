@@ -188,7 +188,7 @@ def verify_v2_note(case, note, model):
 
 
 def verify_note(case, note, model):
-    if note["header"].get("section_map_version") not in (3, 4):
+    if note["header"].get("section_map_version") not in (3, 4, 6):
         return verify_v2_note(case, note, model)
     markdown = note["markdown"]
     recovered = read_note(markdown)
@@ -196,7 +196,13 @@ def verify_note(case, note, model):
     assert header == note["header"]
     assert header["sha256"] == digest(case.raw) and header["size_bytes"] == len(case.raw)
     assert header["enriched_by"] == model
-    assert markdown.splitlines().index("## Brief") < 20
+    if header["section_map_version"] == 6:
+        # SPEC-073: the header's `summary` key starts by line 20, and no Brief section is generated.
+        assert next(n for n, line in enumerate(markdown.splitlines(), 1) if line.startswith("  summary:")) <= 20
+        guide = markdown.split("-guide-->", 1)[1].split("-guide-end-->", 1)[0]
+        assert "## Brief" not in guide and "## Outcomes" not in guide
+    else:
+        assert markdown.splitlines().index("## Brief") < 20
     assert recovered["source"] == (case.front + case.body).encode()
     assert recovered["eligible_start"] == len(case.front.encode())
     assert recovered["markdown_sha256"] == note["sha256"]

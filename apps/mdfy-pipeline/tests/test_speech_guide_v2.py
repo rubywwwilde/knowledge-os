@@ -1,4 +1,5 @@
-"""Guide version 2 of a speech note: typed Brief, caps, derived timecodes, writer and reader."""
+"""The speech guide: typed summary points, caps, derived timecodes, writer and reader (guide version 5; the
+earlier versions are read from the goldens)."""
 
 import json
 import re
@@ -85,7 +86,7 @@ def described(monkeypatch, segments, plan, final, review=None):
 PLAN = [(0, [0, 1, 2, 3, 4, 5, 6, 7])]
 
 
-def test_new_enriched_note_is_version_3_with_the_base_unchanged_and_typed_brief_rows(monkeypatch):
+def test_new_enriched_note_is_version_5_with_the_base_unchanged_and_typed_summary_points(monkeypatch):
     segments = meeting()
     hs = heads(8)
 
@@ -101,24 +102,27 @@ def test_new_enriched_note_is_version_3_with_the_base_unchanged_and_typed_brief_
     assert (state, reason) == ("done", "described")
     header, body = split_note(markdown)
     base_header, base_body = split_note(wire)
-    assert header["speech_guide_version"] == 3 and header["speech_timeline_version"] == 1
+    assert header["speech_guide_version"] == 5 and header["speech_timeline_version"] == 1
     assert all(header[key] == value for key, value in base_header.items())
     assert base_body.removesuffix("-->\n") in body and APPENDIX in body
     assert read_base(wire)[2][0].text == segments[0][2]
 
     guide = guide_text(markdown)
     rows = [line for line in guide.splitlines() if line.startswith("- ")]
-    assert rows[0] == ("- **action** We will build the new pier [0:01:00–0:01:05](#speech-s3) "
-                       "[0:03:00–0:03:05](#speech-s7) <!--mdfy-speech-b1-->")
-    assert rows[1].startswith("- A quay might be added [0:02:00") and "**" not in rows[1]
-    assert rows[2].startswith("- The harbor has a tide [0:02:30")
+    assert guide.startswith("## Contents\n\n") and "## Brief" not in guide and "## Outcomes" not in guide
+    assert len(rows) == 1 and rows[0].startswith("- Harbor topic [0:00:00") and rows[0].endswith("<!--mdfy-speech-t1-->")
+    points = header["summary_points"]
+    assert [(p["id"], p.get("kind"), p["statement"]) for p in points] == [
+        ("b1", "action", "We will build the new pier"), ("b2", None, "A quay might be added"),
+        ("b3", None, "The harbor has a tide")]
+    assert points[0]["anchors"] == ["speech-s3..speech-s3", "speech-s7..speech-s7"]
     index = records(markdown)
     assert [s[0] for s in spans_of(markdown, "b1")] == [3, 7]
     assert next(r for r in index if r[0] == "guide" and r[1] == "b1")[2] == "action"
     assert next(r for r in index if r[0] == "guide" and r[1] == "b2")[2] is None
     outcome_rows = [r for r in index if r[0] == "guide" and r[1].startswith("o")]
     assert [r[2] for r in outcome_rows] == ["action", "proposal"]
-    assert "Actor=harbor" in guide and "<!--mdfy-speech-o1-->" in guide
+    assert header["outcomes"][0]["actor"] == "harbor" and header["outcomes"][0]["id"] == "o1"
 
     selected = counts(events, "SPEECH_REFERENCES_SELECTED")
     assert selected["typed_brief"] == 1 and selected["brief_kind_unmatched"] == 1
@@ -126,12 +130,12 @@ def test_new_enriched_note_is_version_3_with_the_base_unchanged_and_typed_brief_
     assert selected["rows"] == 6 and selected["shown"] == sum(
         row.count("](#speech-s") for row in guide.splitlines() if row.startswith("- "))
     assert selected["max_shown_row"] == 2 and selected["longest_shown_ms"] == 5_000
-    assert counts(events, "SPEECH_GUIDE_VALIDATED")["guide_version"] == 3
+    assert counts(events, "SPEECH_GUIDE_VALIDATED")["guide_version"] == 5
     names = [event for event, _ in events]
     assert names.index("SPEECH_REFERENCES_SELECTED") < names.index("SPEECH_GUIDE_VALIDATED")
     # The note can be opened from its bytes alone.
     note = read_note(markdown, expected_digest=DIGEST)
-    assert note.version == 3 and [row.kind for row in note.rows if row.row_id[0] == "b"] == ["action", None, None]
+    assert note.version == 5 and [row.kind for row in note.rows if row.row_id[0] == "b"] == ["action", None, None]
 
 
 def test_the_index_keeps_every_span_of_every_field_though_only_three_are_shown(monkeypatch):
@@ -143,8 +147,9 @@ def test_the_index_keeps_every_span_of_every_field_though_only_three_are_shown(m
 
     state, _, markdown, _, _, _ = described(monkeypatch, segments, PLAN, final)
     assert state == "done"
-    row = next(line for line in guide_text(markdown).splitlines() if "mdfy-speech-b1" in line)
-    assert row.count("](#speech-s") == 3 and "(#speech-s3)" in row
+    anchors = split_note(markdown)[0]["summary_points"][0]["anchors"]
+    assert anchors == ["speech-s1..speech-s1", "speech-s2..speech-s2", "speech-s3..speech-s6",
+                       "speech-s7..speech-s7", "speech-s8..speech-s8"]
     index = records(markdown)
     statement = next(r for r in index if r[0] == "guide" and r[1] == "b1")[3]["statement"]
     assert len(statement) == 8
@@ -182,8 +187,8 @@ def test_review_replace_extend_and_remove_decide_the_kind(monkeypatch, review_ki
         assert [r[2] for r in briefs] == [None]  # the plain remark is what is left, as b1
     else:
         assert briefs[0][2] == expected_kind
-        text = next(line for line in guide_text(markdown).splitlines() if "mdfy-speech-b1" in line)
-        assert text.startswith(f"- **{expected_kind}** " if expected_kind else "- Pier")
+        first = split_note(markdown)[0]["summary_points"][0]
+        assert first.get("kind") == expected_kind and first["statement"] == "Pier and quay"
     # An extension of the action keeps its statement spans and still matches its outcome.
     assert counts(events, "SPEECH_REFERENCES_SELECTED")["brief_kind_unmatched"] == 0
 
@@ -204,7 +209,7 @@ def test_review_replace_to_a_kind_without_a_matching_outcome_is_dropped_and_coun
     state, _, markdown, _, _, events = described(monkeypatch, segments, PLAN, final, review)
     assert state == "done"
     assert counts(events, "SPEECH_REFERENCES_SELECTED")["brief_kind_unmatched"] == 1
-    assert "**" not in next(line for line in guide_text(markdown).splitlines() if "mdfy-speech-b1-->" in line)
+    assert "kind" not in split_note(markdown)[0]["summary_points"][0]
     assert next(r for r in records(markdown) if r[0] == "guide" and r[1] == "b1")[2] is None
 
 
@@ -417,8 +422,7 @@ def test_two_brief_items_that_become_identical_once_a_kind_is_dropped_publish_on
     assert state == "done"
     selected = counts(events, "SPEECH_REFERENCES_SELECTED")
     assert (selected["duplicate_rows_dropped"], selected["brief_kind_unmatched"]) == (1, 1)
-    rows = [line for line in guide_text(markdown).splitlines() if line.startswith("- ")]
-    assert [row.split(" <!--")[0].split(" [")[0] for row in rows[:2]] == ["- Same words", "- Other words"]
+    assert [point["statement"] for point in split_note(markdown)[0]["summary_points"]] == ["Same words", "Other words"]
     assert [r[1] for r in records(markdown) if r[0] == "guide" and r[1].startswith("b")] == ["b1", "b2"]
     assert len(read_note(markdown).rows) == 3  # two Brief rows and one Contents row
 

@@ -111,7 +111,7 @@ Without a note the JSON is `{operationId, pipeline, fileId, contentId, found: fa
 
 **`search`** finds notes by words and by meaning, in the Markdown notes the pipeline made. It is a toolkit tool, so its answer is `structuredContent`, and it only reads. It holds no search logic: the server starts a search module beside the pipeline (`apps/search`, [architecture.md](architecture.md)), feeds it every note and the files that hold each content, and the tool shapes the question and the answer.
 
-A **passage** (the answer's `units`) is a part of one note that can be cited: a fragment, a section, a window of speech, a slide, a block of spreadsheet rows, or a section under a heading, at most 2,000 characters. A guide row of a note (its Brief, a Contents topic, a fact, an outcome, a credit, a PDF section entry, or its topic, summary and tags) is searched too, and a hit on one returns the passage it cites, with the row in `via`.
+A **passage** (the answer's `units`) is a part of one note that can be cited: a fragment, a section, a window of speech, a slide, a block of spreadsheet rows, or a section under a heading, at most 2,000 characters. A guide row of a note (a summary point, a Contents part or topic, a fact, an outcome, a credit, a PDF section entry, or its topic, summary and tags) is searched too, and a hit on one returns the passage it cites, with the row in `via`.
 
 Input, all strict (an unknown field, a value out of range, an empty list, an unknown kind or document type, or a malformed content ID is `-32602`):
 

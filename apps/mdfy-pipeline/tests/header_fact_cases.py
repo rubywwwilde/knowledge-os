@@ -1,7 +1,7 @@
 """Invented sources, scripted model answers and the golden notes of SPEC-020 for text and PDF.
 
-`python -B tests/header_fact_cases.py` (from the module directory) rewrites `tests/fixtures/text_v4/*.md` and
-`tests/fixtures/pdf_facts/*.md`; `tests/test_header_facts.py` pins the writer to those bytes and reads them back.
+`python -B tests/header_fact_cases.py` (from the module directory) rewrites `tests/fixtures/text_v6/*.md` and
+`tests/fixtures/pdf_facts_v2/*.md` (`text_v4/` and `pdf_facts/` are the earlier writer's bytes: read, never written); `tests/test_header_facts.py` pins the writer to those bytes and reads them back.
 """
 
 import json
@@ -218,8 +218,8 @@ def describe_pdf(tmp_path, monkeypatch, lines=PDF_LINES, facts=PDF_FACTS, credit
     return result, events, sent
 
 
-CASES = {"text_v4": ("text_v4", lambda tmp, patch: describe_text(tmp, patch)[0]),
-         "pdf_facts": ("pdf_facts", lambda tmp, patch: describe_pdf(tmp, patch)[0])}
+CASES = {"text_v6": ("text_v6", lambda tmp, patch: describe_text(tmp, patch)[0]),
+         "pdf_facts_v2": ("pdf_facts_v2", lambda tmp, patch: describe_pdf(tmp, patch)[0])}
 
 if __name__ == "__main__":
     import sys

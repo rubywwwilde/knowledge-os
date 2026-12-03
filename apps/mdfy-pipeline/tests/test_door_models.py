@@ -402,5 +402,5 @@ def test_oversized_compact_tuple_preserves_base_note_and_reprocesses(tmp_path, m
         oversized = False
         recovered = door.again(digest, 3, "reprocess")
         assert recovered["final"] and recovered["epoch"] > failed["epoch"]
-        assert recovered["note"]["header"]["section_map_version"] == 4
+        assert recovered["note"]["header"]["section_map_version"] == 6
         assert recovered["note"]["sha256"] != base["note"]["sha256"]

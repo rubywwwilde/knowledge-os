@@ -79,8 +79,8 @@ def test_compact_note_keeps_word_body_but_sends_only_native_ranges(tmp_path, mon
     markdown = result.note["markdown"]
     header = result.note["header"]
     assert all(header[key] == value for key, value in base_header.items())
-    assert header["section_map_version"] == 4 and header["eligible_runs"] == spans
-    assert "## Brief" in markdown and "## Contents" in markdown and "The bar is labelled 4172." in markdown
+    assert header["section_map_version"] == 6 and header["eligible_runs"] == spans
+    assert "## Brief" not in markdown and "## Contents" in markdown and header["summary_points"] and "The bar is labelled 4172." in markdown
     assert read_note(markdown)["source"] == raw
 
 

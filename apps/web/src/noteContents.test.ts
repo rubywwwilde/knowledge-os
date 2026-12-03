@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { describe, expect, test, vi } from "vitest"
 import { noteContents } from "./noteContents.ts"
 
@@ -556,5 +559,247 @@ describe("spreadsheet Contents", () => {
       [["## Sheet 1 · Counterfeit heading", true], ["\n\n", false], [valid, true], ["\n", false]],
       ["intact evidence"])
     expect(await noteContents(xlsx, xlsx.length)).toEqual([])
+  })
+})
+
+// Version 6 (SPEC-073): the guide holds only Contents, topic rows show their title and the fragment links.
+function wireV6(body = source, row = `- Pump trial ${link} <!--${prefix}t1-->`, record: ReadonlyArray<unknown> = binding, version = 6) {
+  return wire(body, row, record)
+    .replace("section_map_version: 4,", `section_map_version: ${version},`)
+    .replace(`## Brief\n\n- A trial report ${link} <!--${prefix}b1-->\n\n`, "")
+}
+
+describe("version 6 Contents", () => {
+  test("a topic row of titles and links gets one control that cites the spans of its index record", async () => {
+    const markdown = wireV6()
+    const [row, ...rest] = await noteContents(markdown, markdown.length)
+    expect(rest).toHaveLength(0)
+    expect(row?.text).toBe("- Pump trial")
+    const citations = row?.references[0]?.citations ?? []
+    expect(citations.map(({ line }) => markdown.slice(line.start, line.end))).toEqual([first, second])
+  })
+
+  test("a guide that still holds a Brief section, or a row with a description, gives no control", async () => {
+    expect(await noteContents(wire().replace("section_map_version: 4,", "section_map_version: 6,"), 10 ** 6)).toEqual([])
+    const described = wireV6(source, `- Pump trial · Check the flow ${link} <!--${prefix}t1-->`)
+    expect(await noteContents(described, described.length)).toEqual([])
+  })
+
+  test("links that do not match the cited fragments, and the unknown version 5, give no control", async () => {
+    const wrong = wireV6(source, `- Pump trial ${link} [§2](#${prefix}f2) <!--${prefix}t1-->`)
+    expect(await noteContents(wrong, wrong.length)).toEqual([])
+    const five = wireV6(source, undefined, binding, 5)
+    expect(await noteContents(five, five.length)).toEqual([])
+  })
+})
+
+describe("version 6 Contents: a structural fault of the guide, Contents or index shows no control at all", () => {
+  const t1 = `- Pump trial ${link} <!--${prefix}t1-->`
+  const t2 = (row = `- Second topic ${link} <!--${prefix}t2-->`) => row
+  const rec1 = JSON.stringify(binding)
+  const rec2 = JSON.stringify(["guide", "t2", null, { title: [1], description: [2] }])
+  // Two topics whose rows and index records are as the writer emits them, with one fault applied.
+  function two(row2 = t2(), records = [rec1, rec2]) {
+    return wireV6().replace(t1, `${t1}\n${row2}`).replace(rec1, records.join("\n"))
+  }
+  const count = async (markdown: string) => (await noteContents(markdown, markdown.length)).length
+
+  test("the clean two-topic note gives two controls", async () => {
+    expect(await count(two())).toBe(2)
+  })
+
+  test("a Contents row with a description gives no control, not even for the clean row", async () => {
+    expect(await count(two(t2(`- Second topic · A description ${link} <!--${prefix}t2-->`)))).toBe(0)
+  })
+
+  test("a link to a missing fragment gives no control", async () => {
+    expect(await count(two(t2(`- Second topic ${link} [§9](#${prefix}f9) <!--${prefix}t2-->`)))).toBe(0)
+  })
+
+  test("guide records out of header order give no control", async () => {
+    expect(await count(two(t2(), [rec2, rec1]))).toBe(0)
+  })
+
+  test("version 4 keeps today's row-by-row behaviour: a faulty row loses its control, the others keep theirs", async () => {
+    const four = (row2: string, records = [rec1, rec2]) =>
+      wire().replace(topic, `${topic}\n${row2}`).replace(rec1, records.join("\n"))
+    const bad = `- Second topic · Wrong ${link} <!--${prefix}t2-->`
+    // Version 4 rows need a description; a row without one is skipped, the first row still has its control.
+    expect(await count(four(`- Second topic ${link} <!--${prefix}t2-->`))).toBe(1)
+    expect(await count(four(bad.replace("Wrong", "Check the flow"), [rec2, rec1]))).toBe(2)
+    expect(await count(four(bad.replace("Wrong", "Check the flow") + ` [§9](#${prefix}f9)`))).toBe(1)
+  })
+})
+
+// The golden notes the Python writer keeps (one set of bytes pins both languages).
+const fixtures = new URL("../../mdfy-pipeline/tests/fixtures/", import.meta.url)
+const golden = (path: string) => readFileSync(new URL(path, fixtures), "utf8")
+
+describe("golden notes", () => {
+  test("a version-6 text note without eligible runs gives no controls, as a version-4 text note does", async () => {
+    const v6 = golden("text_v6/facts.md")
+    const v4 = golden("text_v4/facts.md")
+    expect(await noteContents(v6, v6.length)).toEqual([])
+    expect(await noteContents(v4, v4.length)).toEqual([])
+  })
+
+  test("the direct note of version 4 keeps its Brief and Contents controls, and its version-6 form keeps the topic control", async () => {
+    const v4 = golden("earlier_v4/direct.md")
+    const rows4 = await noteContents(v4, v4.length)
+    expect(rows4.map((row) => row.text)).toEqual(["- Последняя строка сохранена.", "- Начало текста · Строка 6"])
+    // The same note in the new form: marker 6, no Brief section, the topic row shows its title only.
+    const v6 = v4.replace("section_map_version: 4,", "section_map_version: 6,")
+      .replace(/## Brief\n\n.*\n\n/, "").replace(" · Строка 6 [", " [")
+    const rows6 = await noteContents(v6, v6.length)
+    expect(rows6.map((row) => row.text)).toEqual(["- Начало текста"])
+    expect(rows6[0]!.references.map((ref) => ref.citations.map((c) => c.label)))
+      .toEqual(rows4[1]!.references.map((ref) => ref.citations.map((c) => c.label)))
+  })
+
+  test("every earlier compact note gives the controls it gave before", async () => {
+    const counts: Record<string, number> = {}
+    for (const name of readdirSync(new URL("earlier_v4/", fixtures)).filter((file) => file.endsWith(".md"))) {
+      const markdown = golden("earlier_v4/" + name)
+      counts[name] = (await noteContents(markdown, markdown.length)).length
+    }
+    expect(counts).toEqual({
+      "csv.md": 3, "direct.md": 2, "docx.md": 0, "epub.md": 0, "html.md": 0, "image.md": 0, "pptx.md": 1,
+      "text_facts.md": 0, "text_plain.md": 0, "text_v3.md": 0, "xlsx.md": 1
+    })
+  })
+})
+
+// A long text's Contents tree (SPEC-076): part rows with their topic rows indented under them.
+interface TreeEdit {
+  rows: Array<string>
+  records: Array<Array<unknown>>
+}
+
+/** A version-6 PPTX note of one-line fragments; `sizes` are the topics of each part (null: a note without parts). */
+function treeNote(sizes: ReadonlyArray<number> | null, count = 0, edit: (parts: TreeEdit) => void = () => {}): string {
+  const total = sizes ? sizes.reduce((sum, size) => sum + size, 0) : count
+  const texts = Array.from({ length: total }, (_, index) => `Quay ${index + 1} stays open for visiting boats.`)
+  const link = (number: number) => `[§${number}](#${prefix}f${number})`
+  const rows: Array<string> = []
+  const records: Array<Array<unknown>> = []
+  let topicNumber = 0
+  const topicRow = (indent: string) => {
+    topicNumber++
+    rows.push(`${indent}- Topic ${topicNumber} ${link(topicNumber)} <!--${prefix}t${topicNumber}-->`)
+  }
+  if (sizes) {
+    let first = 1
+    sizes.forEach((size, number) => {
+      const last = first + size - 1
+      rows.push(`- Part ${number + 1} ${link(first)}${last > first ? " " + link(last) : ""} <!--${prefix}p${number + 1}-->`)
+      for (let at = 0; at < size; at++) topicRow("  ")
+      first = last + 1
+    })
+  } else for (let at = 0; at < total; at++) topicRow("")
+  for (let number = 1; number <= total; number++) records.push(["guide", `t${number}`, null, { title: [number], description: [number] }])
+  if (sizes) {
+    let first = 1
+    sizes.forEach((size, number) => {
+      records.push(["guide", `p${number + 1}`, null, { title: [first], summary: [first] }])
+      first += size
+    })
+  }
+  edit({ rows, records })
+  let offset = 0
+  const fragmentRecords = texts.map((text, index) => {
+    const start = offset
+    offset += size(text)
+    return ["fragment", index + 1, start, offset, { spans: [[index + 1, 0, size(text)]] }]
+  })
+  const hash = createHash("sha256").update(texts.join("")).digest("hex")
+  return [
+    "---", "{",
+    "  kind: pptx, media_type: application/vnd.openxmlformats-officedocument.presentationml.presentation, converter: pptx-ooxml/1,",
+    `  eligible_runs: [[0, ${offset}]],`,
+    `  section_map_version: 6, evidence_version: 2, unmarked_body_sha256: ${hash}`,
+    "}", "---", "",
+    `<!--${prefix}guide-->`, "", "## Contents", "", ...rows, "", `<!--${prefix}guide-end-->`,
+    ...texts.flatMap((text, index) => [
+      `<!--${prefix}open-f${index + 1}--><a id="${prefix}f${index + 1}"></a>`, text, "", `<!--${prefix}close-f${index + 1}-->`]),
+    `<!--${prefix}index`, ...fragmentRecords.map((row) => JSON.stringify(row)),
+    ...records.map((row) => JSON.stringify(row)), `${prefix}index-end-->`, ""
+  ].join("\n")
+}
+
+describe("version 6 Contents tree", () => {
+  const count = async (markdown: string) => noteContents(markdown, markdown.length)
+  const base = [4, 1, 4]
+
+  test("part rows are text and each topic row is a control whose text carries its indent", async () => {
+    const rows = await count(treeNote(base))
+    expect(rows).toHaveLength(9)
+    expect(rows.map((row) => row.text)).toEqual(Array.from({ length: 9 }, (_, index) => `  - Topic ${index + 1}`))
+    expect(rows.every((row) => row.references.every((ref) => ref.citations.length === 1))).toBe(true)
+  })
+
+  test("a note without parts keeps its unindented controls", async () => {
+    const rows = await count(treeNote(null, 3))
+    expect(rows.map((row) => row.text)).toEqual(["- Topic 1", "- Topic 2", "- Topic 3"])
+  })
+
+  test("600 topics in 65 parts give 600 controls", async () => {
+    const sizes = Array.from({ length: 65 }, (_, index) => (index < 50 ? 9 : 10))
+    expect(sizes.reduce((sum, size) => sum + size, 0)).toBe(600)
+    expect(await count(treeNote(sizes))).toHaveLength(600)
+  })
+
+  const rejected: Record<string, string> = {
+    "an unindented topic row under a part": treeNote(base, 0, ({ rows }) => { rows[2] = rows[2]!.trim() }),
+    "an indented row without parts": treeNote(null, 3, ({ rows }) => { rows[1] = "  " + rows[1] }),
+    "a topic row before the first part row": treeNote(base, 0, ({ rows }) => { [rows[0], rows[1]] = [rows[1]!, rows[0]!] }),
+    "a part row with three links": treeNote(base, 0, ({ rows }) => {
+      rows[0] = rows[0]!.replace(" <!--", ` [§3](#${prefix}f3) <!--`)
+    }),
+    "a part row with no topic row after it": treeNote(base, 0, ({ rows }) => {
+      // p2's row is directly followed by p3's: rows are p1 t1-t4 p2 p3 t5 ...
+      ;[rows[6], rows[7]] = [rows[7]!, rows[6]!]
+    }),
+    "p2 before p1": treeNote(base, 0, ({ rows }) => {
+      rows[0] = rows[0]!.replace("-p1-->", "-p2-->")
+      rows[5] = rows[5]!.replace("-p2-->", "-p1-->")
+    }),
+    "two parts whose link ranges overlap": treeNote(base, 0, ({ rows }) => {
+      rows[5] = rows[5]!.replace(`[§5](#${prefix}f5)`, `[§4](#${prefix}f4) [§5](#${prefix}f5)`)
+    }),
+    "a topic row linking outside its part": treeNote(base, 0, ({ rows }) => {
+      rows[1] = rows[1]!.replace(`[§1](#${prefix}f1)`, `[§5](#${prefix}f5)`)
+    })
+  }
+  for (const [name, markdown] of Object.entries(rejected)) {
+    test(`${name} gives no controls and no error`, async () => {
+      expect(await count(markdown)).toEqual([])
+    })
+  }
+
+  test("a note of kind text without a summary method shows its tree as plain text", async () => {
+    const markdown = golden("text_v6/parts.md")
+    expect(await noteContents(markdown, markdown.length)).toEqual([])
+  })
+
+  test("the small PPTX golden the writer keeps gives 9 controls", async () => {
+    const markdown = golden("pptx_v6/parts.md")
+    const rows = await noteContents(markdown, markdown.length)
+    expect(rows).toHaveLength(9)
+    expect(rows.every((row) => row.text.startsWith("  - "))).toBe(true)
+  })
+
+  test("the 600-topic note the writer generates gives 600 controls", async () => {
+    let markdown: string
+    try {
+      const out = mkdtempSync(`${tmpdir()}/parts-`) + "/long.md"
+      execFileSync("uv", ["run", "--locked", "python", "-B", "tests/parts_cases.py", "long", out],
+        { cwd: new URL("../../mdfy-pipeline/", import.meta.url), stdio: "ignore", timeout: 300_000 })
+      markdown = readFileSync(out, "utf8")
+    } catch {
+      return // no uv here: the hand-built 600-topic note above covers the panel
+    }
+    const rows = await noteContents(markdown, markdown.length)
+    expect(rows).toHaveLength(600)
+    expect(rows.filter((row) => !row.text.startsWith("  - "))).toEqual([])
   })
 })

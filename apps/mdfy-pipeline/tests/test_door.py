@@ -9,6 +9,7 @@ from uuid import uuid7
 
 import pytest
 
+from earlier_notes import as_version_3
 from memory_os import door
 from memory_os.door import Door, DoorError, DoorHooks
 from memory_os.door_store import DoorStore
@@ -356,7 +357,7 @@ def test_describe_only_replaces_the_guide_without_recognition_and_in_the_listed_
     with describing(instance, digest) as service, caplog.at_level(logging.INFO, logger=door.logger.name):
         first = settle(service, digest)
         kept = first["note"]
-        assert first["stages"]["describe"]["state"] == "done" and kept["header"]["speech_guide_version"] == 3
+        assert first["stages"]["describe"]["state"] == "done" and kept["header"]["speech_guide_version"] == 5
         before = feed(service)
         model.use("brief_untyped")
         reply = service.again(digest, 30, "again", step="describe")
@@ -635,26 +636,27 @@ def test_a_kept_note_of_either_version_is_rebuilt_to_its_base_and_described_agai
         first = settle(service, digest)
         kept = first["note"]["markdown"]
         if version == 1:
-            kept = as_version_1(kept)
+            kept = as_version_1(as_version_3(kept))
             assert read_note(kept).version == 1
             put_note(service, kept)
         else:
             # A guide without fact rows is the same bytes under version 2, which stays a readable note.
-            kept = kept.replace("speech_guide_version: 3", "speech_guide_version: 2")
+            kept = as_version_3(kept).replace("speech_guide_version: 3", "speech_guide_version: 2")
             assert read_note(kept).version == 2
             put_note(service, kept)
         model.use("brief_untyped")
         before = feed(service)[-1]["seq"]
         reply = service.again(digest, 30, "again", step="describe")
         assert reply["stages"]["describe"]["state"] == "done" and reply["note"]["markdown"] != kept
-        assert reply["note"]["header"]["speech_guide_version"] == 3
+        assert reply["note"]["header"]["speech_guide_version"] == 5
         assert [e for e in feed(service, before) if e["change"] == "note_written"][0]["note_sha256"] == sha(kept)
 
 
 def test_a_failed_describe_only_restart_keeps_a_version_2_note_byte_for_byte(tmp_path, model):
     instance, digest, base = seed(tmp_path)
     with describing(instance, digest) as service:
-        kept = settle(service, digest)["note"]["markdown"].replace("speech_guide_version: 3", "speech_guide_version: 2")
+        kept = as_version_3(settle(service, digest)["note"]["markdown"]).replace(
+            "speech_guide_version: 3", "speech_guide_version: 2")
         put_note(service, kept)
         model.final = lambda rows: {}  # an invalid final answer: the description fails
         reply = service.again(digest, 30, "again", step="describe")
@@ -668,7 +670,8 @@ def test_a_kept_note_whose_rebuilt_base_does_not_match_its_provenance_fails_clos
     instance, digest, base = seed(tmp_path)
     with describing(instance, digest) as service:
         first = settle(service, digest)
-        kept = as_version_1(first["note"]["markdown"]) if version == 1 else first["note"]["markdown"]
+        kept = as_version_3(first["note"]["markdown"])
+        kept = as_version_1(kept) if version == 1 else kept.replace("speech_guide_version: 3", "speech_guide_version: 2")
         put_note(service, kept)
         row = service.store.item(digest)
         wrong = json.loads(row["provenance"]) | {"note_sha256": OTHER}

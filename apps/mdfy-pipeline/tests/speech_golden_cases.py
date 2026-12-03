@@ -1,7 +1,8 @@
-"""Six invented recordings and the controlled model answers that make the golden version-3 notes.
+"""Seven invented recordings and the controlled model answers that make the golden version-5 notes.
 
 `python -B tests/speech_golden_cases.py` (from the module directory, with the module's environment)
-rewrites `tests/fixtures/speech_v3/*.md` (the version-2 notes of `tests/fixtures/speech_v2/` are read, never written); the golden test then pins the writer to those bytes.
+rewrites `tests/fixtures/speech_v5/*.md` (the version-2 and version-3 notes of `tests/fixtures/speech_v2/` and
+`speech_v3/` are the earlier writers' bytes: they are read, never written); the golden test then pins the writer to those bytes.
 """
 
 from pathlib import Path
@@ -11,7 +12,8 @@ import pytest
 from header_fact_cases import fact
 from speech_guide_harness import chapter, final_answer, outcome, run
 
-FIXTURES = Path(__file__).parent / "fixtures" / "speech_v3"
+FIXTURES = Path(__file__).parent / "fixtures" / "speech_v5"
+V3 = Path(__file__).parent / "fixtures" / "speech_v3"
 V2 = Path(__file__).parent / "fixtures" / "speech_v2"
 DURATION = 7_200_000
 PAD = " Quiet tide words." * 6

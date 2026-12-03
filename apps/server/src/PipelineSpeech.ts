@@ -14,6 +14,32 @@ function intBetween(min: number, max: number) {
   return Schema.Int.check(Schema.isGreaterThanOrEqualTo(min), Schema.isLessThanOrEqualTo(max))
 }
 
+const optionalText = Schema.optionalKey(Schema.String)
+const anchorList = Schema.Array(Schema.String)
+// Version 5 (SPEC-073): the header items that the Brief, Contents rows, facts and Outcomes used to show. A Struct drops
+// the keys it does not list, so every key of an item is listed here.
+const SummaryPoint = Schema.Struct({id: Schema.String, kind: optionalText, statement: Schema.String, anchors: anchorList})
+const Topic = Schema.Struct({
+  id: Schema.String, title: Schema.String, description: Schema.String,
+  keywords: Schema.optionalKey(Schema.Array(Schema.String)), anchors: anchorList
+})
+const Fact = Schema.Struct({
+  id: Schema.String, kind: Schema.String, topic: optionalText, statement: optionalText, title: optionalText,
+  force: optionalText, target: optionalText, value: optionalText, amount: optionalText, date: optionalText,
+  author: optionalText, period: optionalText, party: optionalText, role: optionalText, anchors: anchorList
+})
+const Outcome = Schema.Struct({
+  id: Schema.String, kind: Schema.String, statement: Schema.String, attribution: optionalText, actor: optionalText,
+  due: optionalText, condition: optionalText, scope: optionalText, modality: optionalText, certainty: optionalText,
+  anchors: anchorList
+})
+const DateItem = Schema.Struct({id: Schema.String, date: Schema.String, items: Schema.Array(Schema.String), anchors: anchorList})
+type SummaryPoint = typeof SummaryPoint.Type
+type Topic = typeof Topic.Type
+type Fact = typeof Fact.Type
+type Outcome = typeof Outcome.Type
+type DateItem = typeof DateItem.Type
+
 export const SpeechHeaderFields = {
   media_kind: Schema.Literals(["audio", "video"]),
   container: Schema.Literals(["ogg", "wav", "mp3", "mov", "aac", "flac", "matroska"]),
@@ -25,8 +51,16 @@ export const SpeechHeaderFields = {
   speech_timeline_version: Schema.Literal(1),
   transcript_sha256: digest,
   timeline_sha256: digest,
-  speech_guide_version: Schema.optionalKey(Schema.Literals([1, 2, 3]))
+  speech_guide_version: Schema.optionalKey(Schema.Literals([1, 2, 3, 5])),
+  summary_points: Schema.optionalKey(Schema.Array(SummaryPoint)),
+  topics: Schema.optionalKey(Schema.Array(Topic)),
+  facts: Schema.optionalKey(Schema.Array(Fact)),
+  outcomes: Schema.optionalKey(Schema.Array(Outcome)),
+  dates: Schema.optionalKey(Schema.Array(DateItem))
 }
+
+/** The keys of the header items; present only in a version-5 note, and then each only when it has an item. */
+export const speechItemKeys = ["summary_points", "topics", "facts", "outcomes", "dates"] as const
 const SpeechHeader = Schema.Struct(SpeechHeaderFields)
 type SpeechHeader = typeof SpeechHeader.Type
 
@@ -97,6 +131,8 @@ function factFieldsAllowed(kind: string, names: string[]) {
     names.every((name) => required.includes(name) || optionalFacts[kind]?.includes(name))
 }
 
+type Version = 1 | 2 | 3 | 5
+
 type GuideRow = {
   id: string
   /** The heading it sits under: 0 Brief, 1 Contents, 2 Outcomes. */
@@ -108,6 +144,8 @@ type GuideRow = {
   /** Version 1: the visible segment links. Version 2: empty, the visible timecodes are in `timecodes`. */
   links: number[]
   timecodes: string
+  /** Version 5: the item's anchors as the header gives them. */
+  anchors?: ReadonlyArray<string>
 }
 type Times = ReadonlyArray<readonly [number, number]>
 type Span = {ordinal: number; start: number; end: number; text: string}
@@ -124,14 +162,8 @@ function timecode(seconds: number) {
   return h + ":" + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0")
 }
 
-/**
- * The one selection of visible timecodes of a version-2 row (SPEC-011, "Visible timecodes"), from the span IDs of
- * its fields, the ordinal of every span and the timeline rows.
- */
-function selectTimecodes(row: GuideRow, fields: Record<string, number[]>, spans: Span[], times: Times) {
-  const primaryKey = row.id[0] === "t" ? "description" : fields.statement
-    ? "statement" : identityFields.find((name) => fields[name])!
-  const primary = new Set(fields[primaryKey]!)
+/** All the passages the grouping of SPEC-011 forms from the segments of an item's evidence spans. */
+function passagesOf(fields: Record<string, number[]>, spans: Span[], times: Times) {
   const reached = [...new Set(Object.values(fields).flat().map((id) => spans[id - 1]!.ordinal))].sort((a, b) => a - b)
   const passages: Array<{first: number; last: number}> = []
   for (const ordinal of reached) {
@@ -143,6 +175,23 @@ function selectTimecodes(row: GuideRow, fields: Record<string, number[]>, spans:
       passages.push({first: ordinal, last: ordinal})
     }
   }
+  return passages
+}
+
+/** Version 5 anchors: `speech-sA..speech-sB` per passage, also when A = B. */
+function derivedAnchors(fields: Record<string, number[]>, spans: Span[], times: Times) {
+  return passagesOf(fields, spans, times).map(({first, last}) => "speech-s" + first + "..speech-s" + last)
+}
+
+/**
+ * The one selection of visible timecodes of a version-2 row (SPEC-011, "Visible timecodes"), from the span IDs of
+ * its fields, the ordinal of every span and the timeline rows.
+ */
+function selectTimecodes(row: GuideRow, fields: Record<string, number[]>, spans: Span[], times: Times) {
+  const primaryKey = row.id[0] === "t" ? "description" : fields.statement
+    ? "statement" : identityFields.find((name) => fields[name])!
+  const primary = new Set(fields[primaryKey]!)
+  const passages = passagesOf(fields, spans, times)
   const passageOf = (id: number) => passages.findLastIndex((passage) => passage.first <= spans[id - 1]!.ordinal)
   const weight = new Map<number, number>()
   for (const id of primary) weight.set(passageOf(id), (weight.get(passageOf(id)) ?? 0) + 1)
@@ -202,7 +251,7 @@ function readGuide(visible: string, version: 1 | 2 | 3): GuideRow[] {
       let kind: string | null = null
       if (past === 0) {
         need(parts.length === 0)
-        const typed = version >= 2 ? /^\*\*([a-z_]+)\*\* (.+)$/.exec(first) : null
+        const typed = version === 2 || version === 3 ? /^\*\*([a-z_]+)\*\* (.+)$/.exec(first) : null
         if (typed) {
           need(outcomeKinds.has(typed[1]!))
           kind = typed[1]!
@@ -278,7 +327,7 @@ function ascendingRefs(value: unknown, spanCount: number): number[] {
   return value as number[]
 }
 
-function readGuideRecords(rows: GuideRow[], records: string[], segments: Buffer[], times: Times, version: 1 | 2 | 3) {
+function readGuideRecords(rows: GuideRow[], records: string[], segments: Buffer[], times: Times, version: Version) {
   const used = new Set<number>()
   const spans: Span[] = []
   const seenRows = new Set<string>()
@@ -351,10 +400,15 @@ function readGuideRecords(rows: GuideRow[], records: string[], segments: Buffer[
     if (version === 1) {
       need(JSON.stringify([...links].sort((a, b) => a - b)) === JSON.stringify(row.links))
     } else {
-      need(selectTimecodes(row, ids, spans, times) === row.timecodes)
+      if (version === 5) {
+        need(row.anchors !== undefined && JSON.stringify(derivedAnchors(ids, spans, times)) === JSON.stringify(row.anchors))
+        if (row.id[0] === "t") need(selectTimecodes(row, ids, spans, times) === row.timecodes)
+      } else {
+        need(selectTimecodes(row, ids, spans, times) === row.timecodes)
+      }
       if (row.id[0] === "b" || row.id[0] === "o") statements.push({row, ids: ids.statement!})
       if (row.id[0] === "k") {
-        need(version === 3 && row.kind !== null)
+        need((version === 3 || version === 5) && row.kind !== null)
         // The literal rule, per value field: its spans' text, joined by one space, holds the visible value.
         for (const [key, value] of Object.entries(row.values)) {
           if (key !== "statement") need(holdsLiteral(value as string, ids[key]!.map((id) => spans[id - 1]!.text).join(" ")))
@@ -379,6 +433,7 @@ function readGuideRecords(rows: GuideRow[], records: string[], segments: Buffer[
   need(index === records.length && used.size === spans.length)
   // Identity rows go by group, nested facts per topic; each by the smallest span ID of its evidence, then by the bytes
   // (not the UTF-16 code units) of its canonical record. Caps bind the writer only, as the Brief caps do.
+  // Version 5: a content fact's `topic` must not go back to an earlier topic, so the facts are grouped in topic order.
   const inOrder = <T extends readonly [number, ...unknown[]]>(keys: T[], compare: (a: T, b: T) => number) =>
     keys.every((key, n) => n === 0 || compare(keys[n - 1]!, key) <= 0)
   need(inOrder(identityKeys, (a, b) => a[0] - b[0] || a[1] - b[1] || Buffer.compare(a[2], b[2])))
@@ -392,6 +447,129 @@ function readGuideRecords(rows: GuideRow[], records: string[], segments: Buffer[
     need(statements.some((outcome) => outcome.row.id[0] === "o" && outcome.row.kind === brief.row.kind &&
       outcome.ids.some((id) => brief.ids.some((other) => intersects(id, other)))))
   }
+}
+
+const anchorPattern = /^speech-s([1-9][0-9]*)\.\.speech-s([1-9][0-9]*)$/
+
+function plainValue(value: unknown): string {
+  need(typeof value === "string" && value && !/[\x00-\x1f\x7f]/.test(value) &&
+    value.replace(whitespace, " ").replace(/^ | $/g, "") === value)
+  return value
+}
+
+function wellFormedAnchors(anchors: ReadonlyArray<string>) {
+  need(anchors.length > 0)
+  let previous: [number, number] = [0, 0]
+  for (const anchor of anchors) {
+    const match = anchorPattern.exec(anchor)
+    need(match)
+    const pair: [number, number] = [Number(match[1]), Number(match[2])]
+    // Numeric order of the ordinals, never string order; a one-segment passage is still written as a pair.
+    need(pair[0] <= pair[1] && (pair[0] > previous[0] || pair[0] === previous[0] && pair[1] > previous[1]))
+    previous = pair
+  }
+}
+
+/** Version 5: the header items as guide rows in header order, and the Contents rows checked against the topics. */
+function guideFromHeader(header: SpeechHeader, visible: string): GuideRow[] {
+  const points = header.summary_points ?? []
+  const topics = header.topics ?? []
+  const facts = header.facts ?? []
+  const outcomes = header.outcomes ?? []
+  need(topics.length > 0)
+  const rows: GuideRow[] = []
+  const numbered = (letter: string, count: number, id: string) => need(id === letter + (count + 1))
+  const topicIndex = new Map<string, number>()
+  const heading = "## Contents\n\n"
+  need(visible.startsWith(heading) && visible.endsWith("\n\n"))
+  const lines = visible.slice(heading.length, -2).split("\n")
+  need(lines.length === topics.length)
+  for (const [n, point] of points.entries()) {
+    numbered("b", n, point.id)
+    need(point.kind === undefined || outcomeKinds.has(point.kind))
+    rows.push({id: point.id, section: 0, under: 0, kind: point.kind ?? null, values: {statement: plainValue(point.statement)},
+      links: [], timecodes: "", anchors: point.anchors})
+  }
+  for (const [n, topic] of topics.entries()) {
+    numbered("t", n, topic.id)
+    topicIndex.set(topic.id, n + 1)
+    const values: GuideRow["values"] = {title: plainValue(topic.title), description: plainValue(topic.description)}
+    if (topic.keywords !== undefined) {
+      need(topic.keywords.length > 0)
+      values.keywords = topic.keywords.map(plainValue)
+    }
+    // The Contents row shows the title and the timecodes only: `- {title} {timecodes} <!--mdfy-speech-tN-->`.
+    const marker = " <!--mdfy-speech-" + topic.id + "-->"
+    const line = lines[n]!
+    const shown = "- " + literal(topic.title) + " "
+    need(line.startsWith(shown) && line.endsWith(marker) && line.length > shown.length + marker.length)
+    rows.push({id: topic.id, section: 1, under: n + 1, kind: null, values, links: [],
+      timecodes: line.slice(shown.length, -marker.length), anchors: topic.anchors})
+  }
+  const identityFirst = facts.findIndex((fact) => fact.kind !== "identity")
+  for (const [n, fact] of facts.entries()) {
+    numbered("k", n, fact.id)
+    need(fact.kind === "identity" ? identityFirst === -1 || n < identityFirst : factKinds.has(fact.kind))
+    const values: GuideRow["values"] = {}
+    if (fact.statement !== undefined) values.statement = plainValue(fact.statement)
+    for (const name of factFieldOrder) if (fact[name] !== undefined) values[name] = plainValue(fact[name])
+    need(factFieldsAllowed(fact.kind, Object.keys(values)))
+    need((fact.kind === "identity") === (fact.topic === undefined))
+    const under = fact.topic === undefined ? 0 : topicIndex.get(fact.topic) ?? 0
+    need(fact.topic === undefined || under > 0)
+    rows.push({id: fact.id, section: 1, under, kind: fact.kind, values, links: [], timecodes: "", anchors: fact.anchors})
+  }
+  for (const [n, outcome] of outcomes.entries()) {
+    numbered("o", n, outcome.id)
+    need(outcomeKinds.has(outcome.kind))
+    const values: GuideRow["values"] = {statement: plainValue(outcome.statement)}
+    for (const name of qualifiers) if (outcome[name] !== undefined) values[name] = plainValue(outcome[name])
+    rows.push({id: outcome.id, section: 2, under: 0, kind: outcome.kind, values, links: [], timecodes: "",
+      anchors: outcome.anchors})
+  }
+  for (const row of rows) wellFormedAnchors(row.anchors!)
+  // Content facts follow the topics in topic order.
+  const underOrder = rows.filter((row) => row.id[0] === "k" && row.kind !== "identity").map((row) => row.under)
+  need(underOrder.every((value, n) => n === 0 || value >= underOrder[n - 1]!))
+  checkDates(header.dates ?? [], rows)
+  return rows
+}
+
+const collapseText = (value: string) => value.replace(whitespace, " ").replace(/^ | $/g, "")
+
+/** Dates are derived: one per distinct literal of a fact's `date` and `period` and an outcome's `due`, by first appearance. */
+function checkDates(dates: ReadonlyArray<DateItem>, rows: GuideRow[]) {
+  const derived = new Map<string, {items: string[]; anchors: ReadonlyArray<string>[]}>()
+  for (const row of rows) {
+    if (row.id[0] !== "k" && row.id[0] !== "o") continue
+    const literals = new Set<string>()
+    for (const name of ["date", "period", "due"]) {
+      const value = row.values[name]
+      if (typeof value === "string") literals.add(collapseText(value))
+    }
+    for (const date of literals) {
+      const entry = derived.get(date) ?? {items: [], anchors: []}
+      entry.items.push(row.id)
+      entry.anchors.push(row.anchors!)
+      derived.set(date, entry)
+    }
+  }
+  need(dates.length === derived.size)
+  for (const [n, item] of dates.entries()) {
+    need(item.id === "d" + (n + 1))
+    const entry = derived.get(item.date)
+    need(entry && JSON.stringify(entry.items) === JSON.stringify(item.items))
+    wellFormedAnchors(item.anchors)
+    const union = new Map<string, [number, number]>()
+    for (const anchor of entry.anchors.flat()) {
+      const match = anchorPattern.exec(anchor)!
+      union.set(anchor, [Number(match[1]), Number(match[2])])
+    }
+    const expected = [...union.entries()].sort((a, b) => a[1][0] - b[1][0] || a[1][1] - b[1][1]).map(([anchor]) => anchor)
+    need(JSON.stringify(expected) === JSON.stringify(item.anchors))
+  }
+  // `date` is the literal as the source wrote it: the first row that carries it must agree after collapsing whitespace.
+  need([...derived.keys()].every((date, n) => dates[n]!.date === date))
 }
 
 /** Verify visible timestamps, UTF-8 ranges and the evidence links without the source or SQLite. */
@@ -410,7 +588,11 @@ export function validateSpeechBody(body: string, header: SpeechHeader, wholeNote
   if (header.speech_guide_version !== undefined) {
     const end = visible.indexOf(guideEnd)
     need(visible.startsWith(guideStart) && end > guideStart.length)
-    guide = readGuide(visible.slice(guideStart.length, end), header.speech_guide_version)
+    const version = header.speech_guide_version
+    const hasItems = speechItemKeys.some((key) => header[key] !== undefined)
+    need(version === 5 || !hasItems)
+    guide = version === 5 ? guideFromHeader(header, visible.slice(guideStart.length, end))
+      : readGuide(visible.slice(guideStart.length, end), version)
     visible = visible.slice(end + guideEnd.length)
   }
 

@@ -1,4 +1,4 @@
-"""Offline reader of a watched-speech note (base, guide version 1, 2 or 3).
+"""Offline reader of a watched-speech note (base, guide version 1, 2, 3 or 5).
 
 Written from SPEC-010 and SPEC-011 alone. From the exported bytes it verifies the header and the
 two digests, parses the transcript and the timeline, recovers every span of every field of every
@@ -20,6 +20,8 @@ import string
 import sys
 
 import yaml
+
+from literal_rule import holds
 
 KINDS = ("agreement", "proposal", "goal", "action", "open_question")
 FIELDS = ("statement", "title", "description", "keywords", "attribution", "actor", "due",
@@ -204,7 +206,7 @@ def read_header(header):
     need(header.get("media_kind") in ("audio", "video"), "invalid_note_header", "media_kind")
     if "speech_guide_version" in header:
         version = header["speech_guide_version"]
-        need(integer(version) and version in (1, 2, 3), "invalid_note_header", "guide version value")
+        need(integer(version) and version in (1, 2, 3, 5), "invalid_note_header", "guide version value")
         need(isinstance(header.get("enriched_by"), str) and header["enriched_by"],
              "invalid_note_header", "enriched_by missing")
         return version
@@ -333,7 +335,144 @@ def read_spans(records, texts_bytes):
     return position, spans
 
 
+ITEM_ORDER = {
+    "summary_points": ("id", "kind", "statement", "anchors"),
+    "topics": ("id", "title", "description", "keywords", "anchors"),
+    "facts": ("id", "kind", "topic", "statement", "title", *FIELDS[11:], "anchors"),
+    "outcomes": ("id", "kind", "statement", *QUALIFIERS, "anchors"),
+}
+SECTION = {"summary_points": "brief", "topics": "contents", "facts": "fact", "outcomes": "outcomes"}
+LETTER = {"summary_points": "b", "topics": "t", "facts": "k", "outcomes": "o"}
+ANCHOR = re.compile(r"speech-s([1-9][0-9]*)\.\.speech-s([1-9][0-9]*)")
+DATE_FIELDS = ("date", "period", "due")
+
+
+def read_topic_rows(lines):
+    """Guide version 5: `## Contents` and one row per topic, its title and its timecodes."""
+    need(lines[:2] == ["## Contents", ""], "invalid_structure", "guide heading")
+    rows = []
+    position = 2
+    while position < len(lines) and lines[position]:
+        number = len(rows) + 1
+        marker = f" <!--mdfy-speech-t{number}-->"
+        line = lines[position]
+        need(line.startswith("- ") and line.endswith(marker), "invalid_structure", "guide row")
+        match = TOKENS_V2_TAIL.match(line[2:-len(marker)])
+        need(match is not None, "missing_or_malformed_references", f"row t{number} lacks timecodes")
+        rows.append({"id": f"t{number}", "title": plain(match[1]), "timecodes": re.findall(_T2, match[2])})
+        position += 1
+    need(rows and lines[position:] == [""], "invalid_structure", "empty list, extra guide lines or missing blank line")
+    return rows
+
+
+def flat(value):
+    return isinstance(value, str) and bool(value) and " ".join(value.split()) == value and all(
+        ord(c) >= 32 and c != "\x7f" for c in value)
+
+
+def item_rows(header, topics, segment_count):
+    """Guide version 5: the rows built from the header items, in header order (`b`, `t`, `k`, `o`)."""
+    rows = []
+    for name, order in ITEM_ORDER.items():
+        items = header.get(name, [])
+        need(isinstance(items, list) and (items or name not in header), "invalid_note_header", f"{name} list")
+        for number, item in enumerate(items, 1):
+            need(isinstance(item, dict) and {"id", "anchors"} <= set(item)
+                 and list(item) == [key for key in order if key in item], "invalid_note_header", f"{name} item keys")
+            need(item["id"] == f"{LETTER[name]}{number}", "invalid_note_header", f"{name} item identifier")
+            values = {key: value for key, value in item.items() if key not in ("id", "kind", "topic", "anchors")}
+            for key, value in values.items():
+                need(all(flat(word) for word in value) and value if key == "keywords" and isinstance(value, list)
+                     else flat(value), "invalid_note_header", f"{name} item value")
+            kind = item.get("kind")
+            if name == "summary_points":
+                need(kind is None and "kind" not in item or kind in KINDS, "invalid_note_header", "summary point kind")
+            elif name == "outcomes":
+                need(kind in KINDS, "invalid_note_header", "outcome kind")
+            elif name == "facts":
+                need(kind in FACT_KINDS and ("topic" in item) == (kind != "identity"), "invalid_note_header",
+                     "fact kind or topic")
+            anchors = item["anchors"]
+            need(isinstance(anchors, list) and anchors, "invalid_note_header", "empty anchors")
+            ends = []
+            for anchor in anchors:
+                found = isinstance(anchor, str) and ANCHOR.fullmatch(anchor)
+                need(found and int(found[1]) <= int(found[2]) <= segment_count, "invalid_note_header",
+                     "anchor form or segment")
+                ends.append((int(found[1]), int(found[2])))
+            need(ends == sorted(set(ends)), "invalid_note_header", "anchor order or repeat")
+            rows.append({"id": item["id"], "section": SECTION[name], "kind": kind, "visible": values,
+                         "tokens": anchors, "item": item})
+    topic_ids = [row["id"] for row in rows if row["section"] == "contents"]
+    need(topic_ids == [row["id"] for row in topics]
+         and [r["visible"]["title"] for r in rows if r["section"] == "contents"] == [t["title"] for t in topics],
+         "invalid_structure", "Contents rows differ from the header topics")
+    for row in rows:
+        if row["section"] == "contents":
+            row["timecodes"] = topics[int(row["id"][1:]) - 1]["timecodes"]
+        elif row["section"] == "fact":
+            need(row["item"].get("topic") is None or row["item"]["topic"] in topic_ids, "invalid_note_header",
+                 "fact topic")
+            names = set(row["visible"])
+            if row["kind"] == "identity":
+                main = names & set(IDENTITY_FIELDS)
+                need(len(main) == 1 and names - main <= ({"role"} if "party" in main else set()),
+                     "invalid_note_header", "identity fields")
+            else:
+                required = {"statement", *{"event": ("date",), "quantity": ("amount",),
+                                           "requirement": ("force",), "target": ("target",)}[row["kind"]]}
+                optional = {"requirement": {"date"}, "target": {"value"}}.get(row["kind"], set())
+                need(required <= names <= required | optional, "invalid_note_header", "fact fields")
+    return rows
+
+
+def check_items(note):
+    """Guide version 5: the facts' values hold literally in their spans, the order of the facts, the derived dates."""
+    spans, texts = note["spans"], note["segments"]
+    header = note["header"]
+    identity_keys, nested_keys, last = [], {}, 0
+
+    def piece(span_id):
+        span = spans[span_id]
+        return texts[span["segment"] - 1].encode()[span["start"]:span["end"]].decode()
+
+    for row in note["rows"]:
+        if row["section"] != "fact":
+            continue
+        for name, value in row["visible"].items():
+            if name != "statement":
+                need(holds(value, " ".join(piece(i) for i in sorted(row["evidence"][name]))), "value_not_literal",
+                     f"row {row['id']}")
+        low = min(i for ids in row["evidence"].values() for i in ids)
+        key = encode_record([row["kind"], row["visible"], row["evidence"]])
+        if row["kind"] == "identity":
+            need(last == 0, "fact_order", "identity after a content fact")
+            group = next(n for n in IDENTITY_FIELDS if n in row["visible"])
+            identity_keys.append((IDENTITY_FIELDS.index(group), low, key))
+        else:
+            number = int(row["item"]["topic"][1:])
+            need(number >= last, "fact_order", "topic order")
+            last = number
+            nested_keys.setdefault(number, []).append((low, key))
+    need(all(keys == sorted(keys) for keys in [identity_keys, *nested_keys.values()]), "fact_order", "row order")
+    found = {}
+    for row in note["rows"]:
+        if row["section"] in ("fact", "outcomes"):
+            for name in DATE_FIELDS:
+                if name in row["item"]:
+                    carriers = found.setdefault(" ".join(row["item"][name].split()), [])
+                    if row["item"] not in carriers:
+                        carriers.append(row["item"])
+    expected = [{"id": f"d{n}", "date": literal, "items": [i["id"] for i in carriers],
+                 "anchors": sorted({a for i in carriers for a in i["anchors"]},
+                                   key=lambda a: tuple(int(x) for x in re.findall(r"[0-9]+", a)))}
+                for n, (literal, carriers) in enumerate(found.items(), 1)]
+    need(header.get("dates", []) == expected, "dates_differ", f"{len(expected)} expected")
+
+
 def read_guide_visible(lines, version):
+    if version == 5:
+        return read_topic_rows(lines)
     rows = []
     position = 0
     counts = Counter()
@@ -360,11 +499,11 @@ def read_guide_visible(lines, version):
             indent = "  " if fact and not re.match(r"- \*\*identity\*\* ", line.lstrip()) else ""
             need(line.startswith(indent + "- ") and line.endswith(marker), "invalid_structure", "guide row")
             value = line[len(indent) + 2:-len(marker)]
-            tail = TOKENS_V2_TAIL if version >= 2 else TOKENS_V1_TAIL
+            tail = TOKENS_V2_TAIL if version in (2, 3) else TOKENS_V1_TAIL
             match = tail.match(value)
             need(match is not None, "missing_or_malformed_references",
                  f"row {ident} lacks references of version {version}")
-            tokens = re.findall(_T2 if version >= 2 else r"\[§[1-9][0-9]*\]\(#speech-s[1-9][0-9]*\)",
+            tokens = re.findall(_T2 if version in (2, 3) else r"\[§[1-9][0-9]*\]\(#speech-s[1-9][0-9]*\)",
                                 match[2])
             rows.append({"id": ident, "section": "fact" if fact else section, "text": match[1], "tokens": tokens,
                          **(fact_visible(match[1]) if fact else visible_fields(match[1], section))})
@@ -527,6 +666,9 @@ def _read(raw):
         return result
     rows = read_guide_visible(guide_lines, version)
     position, spans = read_spans(records, data)
+    if version == 5:
+        rows = item_rows(header, rows, len(data))
+        need(len({row["id"] for row in rows}) == len(rows), "duplicate_row")
     read_bindings(records, position, rows, spans)
     result.update(rows=rows, spans=spans)
     used = {i for row in rows for ids in row["evidence"].values()
@@ -538,6 +680,8 @@ def _read(raw):
         need(key not in seen, "duplicate_row")
         seen.add(key)
     judge(result)
+    if version == 5:
+        check_items(result)
     return result
 
 
@@ -548,7 +692,18 @@ def judge(note):
     for row in note["rows"]:
         reached, passages, chosen, owned = select_passages(row, spans, timeline)
         row.update(reached=reached, passages=passages, chosen=chosen)
-        if version == 1:
+        if version == 5:
+            found = [f"speech-s{p['first']}..speech-s{p['last']}" for p in passages]
+            need(row["tokens"] == found, "anchors_disagree", f"row {row['id']}: {len(row['tokens'])} cited, {len(found)} derived")
+            if row["section"] == "contents":
+                expected = render_timecodes(passages, chosen, timeline)
+                need(row["timecodes"] == expected and 1 <= len(expected) <= MAX_SHOWN, "timecode_mismatch",
+                     f"row {row['id']}: label or target differs")
+                row["shown"] = [{"first": passages[i]["first"], "start_ms": passages[i]["start_ms"],
+                                 "end_ms": passages[i]["end_ms"], "last": passages[i]["last"]} for i in chosen]
+            else:
+                row["shown"] = []
+        elif version == 1:
             expected = [f"[§{n}](#speech-s{n})" for n in reached]
             need(row["tokens"] == expected, "links_disagree",
                  f"row {row['id']}: {len(row['tokens'])} shown, {len(expected)} reached")
@@ -561,8 +716,8 @@ def judge(note):
             row["shown"] = [{"first": passages[i]["first"], "start_ms": passages[i]["start_ms"],
                              "end_ms": passages[i]["end_ms"], "last": passages[i]["last"]}
                             for i in chosen]
-        shown_total.append(len(row["tokens"]))
-        row["shown_count"] = len(row["tokens"])
+        row["shown_count"] = len(row["shown"]) if version == 5 else len(row["tokens"])
+        shown_total.append(row["shown_count"])
         need(row["kind"] == row["record_kind"], "invalid_guide_record", "visible kind differs from record")
         if row["section"] == "outcomes":
             need(row["kind"] in KINDS, "invalid_guide_record", "outcome without kind")
@@ -629,7 +784,7 @@ def counts(note, raw=None):
                passages=sum(len(r["passages"]) for r in rows), shown=sum(shown),
                shown_median_per_row=statistics.median(shown), max_shown_row=max(shown),
                kinds=dict(Counter(r["kind"] for r in rows if r["kind"])))
-    if note["guide_version"] >= 2:
+    if note["guide_version"] in (2, 3, 5):
         spans_ms = [s["end_ms"] - s["start_ms"] for r in rows for s in r["shown"]]
         out["longest_shown_ms"] = max(spans_ms)
         out["longest_shown_label_s"] = max(

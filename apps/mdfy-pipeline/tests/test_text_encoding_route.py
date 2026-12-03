@@ -335,7 +335,7 @@ def test_ac_9_a_described_note_keeps_the_encoding_keys_and_its_spans_map_to_sour
     row, result = described(tmp_path, monkeypatch, item.data)
     assert result.outcome == "done", result.reason
     header, _ = split_note(result.note["markdown"])
-    assert header["section_map_version"] == 4 and header["evidence_version"] == 2
+    assert header["section_map_version"] == 6 and header["evidence_version"] == 2
     assert (header["source_encoding"], header["source_encoding_basis"]) == (item.encoding, item.basis)
     decoded = read_note(result.note["markdown"])
     assert decoded["header"]["source_encoding"] == item.encoding

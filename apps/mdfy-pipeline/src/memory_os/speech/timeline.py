@@ -137,8 +137,15 @@ def _records(segments):
             for n, segment in enumerate(segments, 1)]
 
 
-def _serialize(header, base_body, records, guide="", bindings=()):
+def _serialize(header, base_body, records, guide="", bindings=(), enriched=None):
+    """`enriched` (guide version 5 on) is the part of the header from `speech_guide_version` on: the base keys
+    are dumped as before, byte for byte, and these follow as further lines of the same block mapping."""
     yaml_header = yaml.safe_dump(header, sort_keys=False, allow_unicode=True)
+    if enriched is not None:
+        from ..notes import dump_block, reset_quoted
+
+        reset_quoted()
+        yaml_header += dump_block(enriched)
     appendix = APPENDIX + "".join(records) + "".join(line.decode("utf-8") + "\n" for line in bindings) + "-->\n"
     markdown = f"---\n{yaml_header}---\n\n{guide}{base_body}{appendix}"
     if len(markdown.encode("utf-8")) > MAX_MARKDOWN_BYTES:
@@ -200,5 +207,8 @@ def read_base(markdown, *, expected_digest=None):
 
 def build_enriched(header, visible, segments, fields, guide, bindings, guide_version=2):
     """Keep the canonical base body and timeline rows while appending semantic bindings."""
+    if guide_version >= 5:
+        return _serialize(header, visible, _records(segments), guide, bindings,
+                          {"speech_guide_version": guide_version, **fields})
     return _serialize({**header, "speech_guide_version": guide_version, **fields},
                       visible, _records(segments), guide, bindings)

@@ -157,7 +157,7 @@ def verify(host, name, sample, model):
     header = yaml.safe_load(fields)
     assert note["header"] == header and header["kind"] == "text" and header["sha256"] == source_hash
     assert header["size_bytes"] == len(raw) and header["enriched_by"] == model
-    assert header["topic"] and header["section_map_version"] in (3, 4)
+    assert header["topic"] and header["section_map_version"] in (3, 4, 6)
     assert note["markdown"] == markdown
     assert note["sha256"] == result["markdownSha256"] == digest(markdown.encode())
     assert result["bodySha256"] == digest(marked.encode())

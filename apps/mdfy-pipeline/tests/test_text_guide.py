@@ -54,10 +54,10 @@ def test_generated_guide_keeps_markup_inert_and_anchor_active():
     header, marked = publish_text(body, spans, fragments, {}, data, None)
     html = MarkdownIt("commonmark", {"html": True}).render(marked)
     assert "<img " not in html and "<b>" not in html and "<h1>" not in html
-    assert html.count("href=") == html.count('href="#mdfy-v3-1-f1"') == 3
+    assert html.count("href=") == html.count('href="#mdfy-v3-1-f1"') == 1
     assert '<a id="mdfy-v3-1-f1"></a>' in html
     assert "&#38;&#35;60&#59;" in marked and "&#183;" in marked
-    assert "<h2>Brief</h2>" in html and "<h2>Outcomes</h2>" in html
+    assert "<h2>Contents</h2>" in html and "<h2>Brief</h2>" not in html and "<h2>Outcomes</h2>" not in html
     assert header["unmarked_body_sha256"] == sha256(body.encode()).hexdigest()
     first, *rows = _index(marked)
     assert first == ["fragment", 1, 0, len(body), {"spans": [[1, 0, len(ref["quote"])]]}]
@@ -119,7 +119,7 @@ def test_reused_evidence_is_serialized_as_literal_historical_yaml():
     assert header["chapter"]["evidence"] == header["statement"]["evidence"] == [link]
 
 
-def test_full_catalog_keeps_first_heading_within_twenty_lines():
+def test_full_catalog_keeps_the_summary_within_twenty_lines():
     body = "Sample text."
     spans, fragments, evidence = _fixture(body)
     catalog = {"doc_type": "note", "topic": "[literal topic]", "summary": " ".join(["長い"] * 500),
@@ -129,9 +129,9 @@ def test_full_catalog_keeps_first_heading_within_twenty_lines():
     note = enrich_note(render_note(body, "0" * 64, len(body), "utf8", kind="text"), fields, marked_body=marked)
     header, _ = split_note(note)
     assert all(header[key] == value for key, value in (catalog | {
-        "evidence_version": 2, "section_map_version": 4,
+        "evidence_version": 2, "section_map_version": 6,
     }).items())
-    assert note.split("\n").index("## Brief") + 1 <= 20
+    assert next(n for n, line in enumerate(note.split("\n"), 1) if line.startswith("  summary:")) <= 20
 
 
 def test_clocked_lowercase_speaker_and_multibyte_continuation():

@@ -1,4 +1,4 @@
-"""Standalone SPEC-009 / SPEC-020 reader of compact notes, versions 3 and 4. Needs only MarkdownIt, PyYAML and the
+"""Standalone SPEC-009 / SPEC-020 / SPEC-073 reader of compact notes, versions 3, 4 and 6. Needs only MarkdownIt, PyYAML and the
 note bytes (and `literal_rule.py`, the one rule for a literal value)."""
 
 from bisect import bisect_right
@@ -20,9 +20,9 @@ ROLES = ("title", "author", "date")
 SECTIONS = ("spans", "cues", "claims", "concepts", "mentions")
 FIELDS = ("statement", "title", "description", "keywords", "attribution", "actor",
           "due", "condition", "scope", "modality", "certainty",
-          "force", "target", "value", "amount", "date", "author", "period", "party", "role")
+          "force", "target", "value", "amount", "date", "author", "period", "party", "role", "summary")
 QUALIFIERS = FIELDS[4:11]
-FACT_FIELDS = FIELDS[11:]
+FACT_FIELDS = FIELDS[11:20]   # `summary` (SPEC-076) is the field of a part record only
 KINDS = {"agreement", "proposal", "goal", "action", "open_question"}
 FACT_KINDS = ("identity", "event", "quantity", "requirement", "target")
 IDENTITY = ("title", "author", "date", "period", "party")
@@ -137,6 +137,146 @@ def fact_fields(rest, kind, parts):
     return fields
 
 
+ITEM_ORDER = {
+    "summary_points": ("id", "statement", "anchors"),
+    "topics": ("id", "part", "title", "description", "keywords", "anchors"),
+    "parts": ("id", "title", "summary", "anchors"),
+    "facts": ("id", "kind", "topic", "statement", "title", *FACT_FIELDS, "anchors"),
+    "outcomes": ("id", "kind", "statement", *QUALIFIERS, "anchors"),
+}
+LETTERS = {"summary_points": "b", "topics": "t", "parts": "p", "facts": "k", "outcomes": "o"}
+DATE_FIELDS = ("date", "period", "due")
+
+
+def topic_rows(lines, prefix):
+    """Version 6: the guide holds `## Contents` and nothing else. A row is a topic's title and its links; with
+    parts (SPEC-076) a part row (`pN`, one or two links, not indented) is followed by its topic rows, indented by
+    two spaces, and the first row is a part row."""
+    need(lines[:2] == ["## Contents", ""], "guide heading or blank line")
+    parsed = []
+    counts = Counter()
+    position = 2
+    while position < len(lines) and lines[position]:
+        found = re.fullmatch(r"(  )?- (.*) <!--" + re.escape(prefix) + r"([pt])([1-9][0-9]*)-->", lines[position])
+        need(found is not None, "topic row wire format")
+        indent, letter = bool(found[1]), found[3]
+        counts[letter] += 1
+        need(int(found[4]) == counts[letter], "topic row wire format")
+        if not parsed:
+            tree = letter == "p"
+        need(indent == (letter == "t" and tree) and (tree or letter == "t"), "Contents tree indentation")
+        match = re.search(r" ((?:\[§[1-9][0-9]*\]\(#" + re.escape(prefix) + r"f[1-9][0-9]*\)(?: |$))+)$", found[2])
+        need(match is not None, "missing or malformed source links")
+        links = [int(m[1]) for m in re.finditer(r"\[§([1-9][0-9]*)\]\(#" + re.escape(prefix) + r"f\1\)", match[1])]
+        need(len(links) == match[1].count("[§") and links == sorted(set(links)), "source link ordering or target")
+        need(letter == "t" or len(links) <= 2, "part row links")
+        parsed.append({"id": f"{letter}{counts[letter]}", "kind": None,
+                       "fields": {"title": plain(found[2][:match.start()])}, "links": links, "indent": indent})
+        position += 1
+    need(parsed and lines[position:] == [""], "empty list, extra guide lines or missing blank line")
+    return parsed
+
+
+def anchor_key(anchor):
+    return tuple(int(part) for part in re.findall(r"[0-9]+", anchor))
+
+
+def header_entries(header, visible, prefix, fragment_count):
+    """Version 6: the guide entries (`id`, `kind`, `fields`, `links`, `indent`, `topic`) built from the header items
+    in header order, after the visible Contents rows are checked against the topics."""
+    nonce = prefix[len("mdfy-v3-"):-1]
+    entries = []
+    for name, order in ITEM_ORDER.items():
+        items = header.get(name, [])
+        need(isinstance(items, list) and (items or name not in header), "header item list")
+        for number, item in enumerate(items, 1):
+            need(isinstance(item, dict) and {"id", "anchors"} <= set(item)
+                 and list(item) == [key for key in order if key in item], "header item keys or order")
+            ident = f"{LETTERS[name]}{number}"
+            need(item["id"] == ident, "header item identifier")
+            need(name != "parts" or "title" in item, "part title")
+            fields = {key: value for key, value in item.items() if key not in ("id", "kind", "topic", "part", "anchors")}
+            for key, value in fields.items():
+                need(all(flat(word) for word in value) and value if key == "keywords" and isinstance(value, list)
+                     else flat(value), "header item value")
+            kind = item.get("kind")
+            if name == "outcomes":
+                need(kind in KINDS, "invalid outcome kind")
+            elif name == "facts":
+                need(kind in FACT_KINDS and ("topic" in item) == (kind != "identity"), "fact kind or topic")
+            else:
+                need("kind" not in item, "kind outside outcomes and facts")
+            anchors = item["anchors"]
+            need(isinstance(anchors, list) and anchors, "empty anchors")
+            links = []
+            for anchor in anchors:
+                found = isinstance(anchor, str) and re.fullmatch(r"mdfy-v3-(0|[1-9][0-9]*)-f([1-9][0-9]*)", anchor)
+                need(found and found[1] == nonce and int(found[2]) <= fragment_count, "anchor outside the body")
+                links.append(int(found[2]))
+            need(links == sorted(set(links)), "anchor order or repeat")
+            entries.append({"id": ident, "kind": kind, "fields": fields, "links": links,
+                            "indent": name == "facts" and kind != "identity",
+                            **({"topic": item["topic"]} if "topic" in item else {}),
+                            **({"part": item["part"]} if "part" in item else {})})
+    topics = [entry for entry in entries if entry["id"][0] == "t"]
+    parts = [entry for entry in entries if entry["id"][0] == "p"]
+    check_parts(topics, parts, visible, header)
+    known = {entry["id"] for entry in topics}
+    need(all(entry["topic"] in known for entry in entries if "topic" in entry), "fact topic")
+    return entries
+
+
+def check_parts(topics, parts, visible, header):
+    """SPEC-076: `part` on every topic exactly when `parts` is present, the membership and extent rules, and the
+    Contents tree equal to the header (part rows with their links, then their topic rows)."""
+    need(("parts" in header) == bool(parts) and all(("part" in topic) == bool(parts) for topic in topics),
+         "topic part without parts or parts without topic part")
+    if parts:
+        names = [part["id"] for part in parts]
+        order = [names.index(topic["part"]) if topic["part"] in names else -1 for topic in topics]
+        need(order[0] == 0 and all(b - a in (0, 1) for a, b in zip(order, order[1:])) and order[-1] == len(parts) - 1,
+             "topic part membership")
+        previous = 0
+        for part in parts:
+            mine = [topic["links"] for topic in topics if topic["part"] == part["id"]]
+            low, high = min(map(min, mine)), max(map(max, mine))
+            need(part["links"] == sorted({low, high}) and low > previous, "part anchors are not its first and last fragment")
+            previous = high
+        shown = [row for part in parts for row in (
+            {"id": part["id"], "fields": {"title": part["fields"]["title"]}, "links": part["links"], "indent": True},
+            *({"id": topic["id"], "fields": {"title": topic["fields"]["title"]}, "links": topic["links"],
+               "indent": True} for topic in topics if topic["part"] == part["id"]))]
+    else:
+        shown = [{"id": topic["id"], "fields": {"title": topic["fields"]["title"]}, "links": topic["links"],
+                  "indent": False} for topic in topics]
+    for row in shown:
+        row["indent"] = row["id"][0] == "t" and bool(parts)
+    need([(row["id"], row["fields"], row["links"], row["indent"]) for row in visible]
+         == [(row["id"], row["fields"], row["links"], row["indent"]) for row in shown],
+         "Contents rows differ from the header topics")
+
+
+def flat(text):
+    return isinstance(text, str) and bool(text) and " ".join(text.split()) == text and all(
+        ord(c) >= 32 and c != "\x7f" for c in text)
+
+
+def dates_of(header, entries):
+    """The derived `dates`, as the writer builds them: one record per distinct literal, in header order."""
+    items = [(item, entry) for name in ("facts", "outcomes") for item, entry in zip(header.get(name, []),
+             [e for e in entries if e["id"][0] == LETTERS[name]], strict=True)]
+    found = {}
+    for item, _ in items:
+        for name in DATE_FIELDS:
+            if name in item:
+                carriers = found.setdefault(" ".join(item[name].split()), [])
+                if item not in carriers:
+                    carriers.append(item)
+    return [{"id": f"d{n}", "date": literal, "items": [item["id"] for item in carriers],
+             "anchors": sorted({a for item in carriers for a in item["anchors"]}, key=anchor_key)}
+            for n, (literal, carriers) in enumerate(found.items(), 1)]
+
+
 def guide_rows(lines, prefix, facts):
     parsed = []
     position = 0
@@ -220,13 +360,13 @@ class AnchorIds(HTMLParser):
                 self.active[value] += 1
 
 
-def framing(marked, facts):
+def framing(marked, facts, version=4):
     lines = marked.split("\n")
     opening = re.fullmatch(r"<!--(mdfy-v3-(0|[1-9][0-9]*)-)guide-->", lines[0])
     need(opening is not None and lines[1] == "" and lines[-1] == "", "guide framing")
     prefix = opening[1]
     stop = lines.index(f"<!--{prefix}guide-end-->")
-    guide = guide_rows(lines[2:stop], prefix, facts)
+    guide = topic_rows(lines[2:stop], prefix) if version == 6 else guide_rows(lines[2:stop], prefix, facts)
     source = bytearray()
     fragments = []
     active = [lines[0], lines[stop]]
@@ -338,18 +478,21 @@ def _read(markdown):
     yaml_block, marked = content[4:].split("\n---\n\n", 1)
     header = yaml.safe_load(yaml_block)
     need(isinstance(header, dict) and isinstance(header["kind"], str) and header["kind"]
-         and type(header["section_map_version"]) is int and header["section_map_version"] in (3, 4)
+         and type(header["section_map_version"]) is int and header["section_map_version"] in (3, 4, 6)
          and type(header["evidence_version"]) is int and header["evidence_version"] == 2,
          "wrong header version or kind")
-    facts = header["section_map_version"] == 4
+    version = header["section_map_version"]
+    facts = version in (4, 6)
     legacy_fields = {"section_toc", "fragment_map", "chapters", "synthesis"}
     if header["kind"] != "image":
         legacy_fields.add("document_credits")
     need(not (legacy_fields & header.keys()), "legacy data in v3 header")
-    source, fragments, guide, rows = framing(marked, facts)
+    source, fragments, guide, rows = framing(marked, facts, version)
     need(sha256(source).hexdigest() == header["unmarked_body_sha256"], "unmarked body digest mismatch")
     runs = eligible_runs(header, source)
     position, spans = fragment_records(rows, fragments, runs)
+    if version == 6:
+        guide = header_entries(header, guide, re.match(r"<!--(mdfy-v3-(?:0|[1-9][0-9]*)-)guide-->", marked)[1], len(fragments))
     note_id = sha256(raw).hexdigest()
     nodes, edges = {}, []
 
@@ -455,7 +598,7 @@ def _read(markdown):
         key = f"guide/{ident}"
         node(key, kind=kind, **entry["fields"])
         if ident[0] == "k" and kind != "identity":
-            edge(key, "topic", f"guide/t{topic}")
+            edge(key, "topic", f"guide/{entry['topic']}" if version == 6 else f"guide/t{topic}")
         for field, value in fields.items():
             if field == "keywords":
                 need(isinstance(value, list) and len(value) == len(entry["fields"][field]),
@@ -467,15 +610,24 @@ def _read(markdown):
                 refs(ids)
                 attach(key, field, ids)
                 links.update(spans[i]["fragment"] for i in ids)
-        need(sorted(links) == entry["links"], "guide links disagree with typed bindings")
+        if ident[0] == "p":
+            # A part's anchors are a range (DEC-078): its spans lie between its first and its last fragment.
+            need(links and entry["links"][0] <= min(links) and max(links) <= entry["links"][-1],
+                 "part span outside the part's fragments")
+        else:
+            need(sorted(links) == entry["links"], "guide links disagree with typed bindings")
         binding = encode([ident[0], kind, entry["fields"], fields])
         need(binding not in seen_bindings, "duplicate guide row")
         seen_bindings.add(binding)
         entry["evidence"] = fields
     need(position == len(rows), "unexpected trailing records")
-    if facts:
+    if version == 6:
+        check_facts(guide, credits, spans, nested_topics=True)
+        need(dates_of(header, guide) == header.get("dates", []), "dates differ from the items")
+    elif facts:
         check_facts(guide, credits, spans)
-    return {"source": source, "header": header, "fragments": fragments, "spans": spans,
+    return {**({"dates": header.get("dates", [])} if version == 6 else {}),
+            **({"parts": header["parts"]} if version == 6 and "parts" in header else {}), "source": source, "header": header, "fragments": fragments, "spans": spans,
             "guide": guide, "credits": credits, "graph": {"nodes": nodes, "edges": edges},
             "markdown_sha256": note_id, **({"eligible_runs": runs} if "eligible_runs" in header
                                           else {"eligible_start": runs[0][0] if runs else len(source)})}
@@ -485,7 +637,7 @@ def literal(value, ids, spans):
     need(holds(value, " ".join(spans[i]["text"] for i in sorted(ids))), "value is not a literal of its source")
 
 
-def check_facts(guide, credits, spans):
+def check_facts(guide, credits, spans, nested_topics=False):
     """SPEC-020: identity rows before the first topic, other facts under a topic, each by its kind's fields;
     literal values; order and the identity row of every credit. Caps bind the writer only."""
     credit_keys = [(c["role"], c["value"], tuple(c["evidence"])) for c in credits]
@@ -493,11 +645,21 @@ def check_facts(guide, credits, spans):
     topic = 0
     identity_order = []
     nested = {}
+    last = 0
     for entry in guide:
         letter = entry["id"][0]
         topic += letter == "t"
         if letter != "k":
             continue
+        if nested_topics:
+            # Version 6: every fact follows every topic row; a content fact names its topic.
+            number = int(entry["topic"][1:]) if "topic" in entry else 0
+            if number:
+                need(number >= last, "fact row order by topic")
+                last = number
+            else:
+                need(last == 0, "identity row after a content fact")
+            topic = number
         kind, fields, ids = entry["kind"], entry["fields"], entry["evidence"]
         names = set(fields)
         low = min(i for found in ids.values() for i in found)

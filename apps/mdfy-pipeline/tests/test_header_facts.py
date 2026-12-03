@@ -13,9 +13,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 import literal_rule
 import pdf_note_reader
+import speech_note_reader
 from compact_note_reader import read_note as read_text_note
 from header_fact_cases import (
     CATALOG, FACTS, FIXTURES, PDF_CREDITS, PDF_FACTS, TEXT, describe_pdf, describe_text, fact, facts_object, rows_of,
@@ -28,7 +30,7 @@ from memory_os.speech.timeline import SpeechWireError
 from memory_os.text_fragments import _parse_window, build_fragments
 from memory_os.text_synthesis import synthesize_text
 from memory_os.section_windows import Rejection, SectionMapError, Window
-from speech_golden_cases import FIXTURES as SPEECH, V2
+from speech_golden_cases import FIXTURES as SPEECH, V2, V3
 
 # --- the one rule for a literal value ------------------------------------------------------------------
 
@@ -97,10 +99,10 @@ def test_the_known_limits_are_accepted_by_code():
 def test_the_text_golden_note_is_the_writer_output_and_the_independent_reader_accepts_it(tmp_path, monkeypatch):
     result, events, sent = describe_text(tmp_path, monkeypatch)
     assert (result.outcome, result.reason) == ("done", "described")
-    golden = (FIXTURES / "text_v4" / "facts.md").read_text(encoding="utf-8")
+    golden = (FIXTURES / "text_v6" / "facts.md").read_text(encoding="utf-8")
     assert result.note["markdown"] == golden
     note = read_text_note(golden)
-    assert note["header"]["section_map_version"] == 4
+    assert note["header"]["section_map_version"] == 6
     kinds = [(row["id"], row["kind"]) for row in note["guide"] if row["id"][0] == "k"]
     assert kinds[:6] == [("k1", "identity")] * 0 + [(f"k{n}", "identity") for n in range(1, 7)]
     assert Counter(kind for _, kind in kinds) == {"identity": 6, "requirement": 3, "quantity": 2, "target": 3,
@@ -127,28 +129,31 @@ def test_requests_carry_aliases_of_at_most_sixteen_characters_never_stable_ids(t
 def test_the_pdf_golden_note_is_the_writer_output_and_the_independent_reader_accepts_it(tmp_path, monkeypatch):
     result, events, _ = describe_pdf(tmp_path, monkeypatch)
     assert (result.outcome, result.reason) == ("done", "described")
-    golden = (FIXTURES / "pdf_facts" / "facts.md").read_text(encoding="utf-8")
+    golden = (FIXTURES / "pdf_facts_v2" / "facts.md").read_text(encoding="utf-8")
     assert result.note["markdown"] == golden
     read = pdf_note_reader.read_note(golden)
     assert [row["values"] for row in read["identity"]] == [
         {"title": "Harbour Works Agreement"}, {"author": "Wen Okafor"}, {"date": "14 January 2027"},
         {"party": "Kestrel Shelving Ltd", "role": "Supplier"}]
-    assert read["header"]["fact_version"] == 1 and list(read["facts"].values())[0][0]["values"] == {
+    assert read["header"]["fact_version"] == 2 and list(read["facts"].values())[0][0]["values"] == {
         "force": "shall", "date": "by 1 March 2027"}
     published = next(facts for block, facts in events if block == "HEADER_FACTS_PUBLISHED")
     assert published["route"] == "pdf" and published["facts"] == 3 and published["identity_rows"] == 4
     window = next(info for name, info in events if name == "SECTION_WINDOW_VALIDATED")
     assert [window[f"facts_{kind}"] for kind in header_facts.READ_ORDER] == [1, 1, 2, 0, 0]
     assert sum(window[f"facts_{kind}"] for kind in header_facts.READ_ORDER) == window["facts"] == 4
-    assert [fact["id"].rsplit(".", 1)[1] for fact in read["header"]["section_toc"]["mdfy-smap-0-1"]["facts"]] \
-        == ["k1", "k2", "k3", "k4"]  # the reading order: identity, requirement, then the two quantities
-    # A fact the writer drops does not stay in section_toc: the cap is 4, so no trim here, but each shown fact is there.
-    assert "facts" in read["header"]["section_toc"]["mdfy-smap-0-1"]
+    # Identity records first (the three credits, then the supplier), then the section's other facts in order; every
+    # record names its section, and the sections hold no `facts` of their own.
+    assert [(fact["id"], fact["source"], fact.get("topic")) for fact in read["header"]["facts"]] == [
+        ("k1", "credit", None), ("k2", "credit", None), ("k3", "credit", None), ("k4", "fact", "mdfy-smap-0-1"),
+        ("k5", "fact", "mdfy-smap-0-1"), ("k6", "fact", "mdfy-smap-0-1"), ("k7", "fact", "mdfy-smap-0-1")]
+    assert "facts" not in read["header"]["section_toc"]["mdfy-smap-0-1"]
+    assert [item["id"] for item in read["header"]["dates"]] == ["d1", "d2"]
 
 
 def test_the_speech_golden_note_is_covered_by_the_speech_golden_tests():
     note = read_speech_note((SPEECH / "facts_all.md").read_text(encoding="utf-8"))
-    assert note.version == 3 and any(row.row_id == "k1" and row.kind == "identity" for row in note.rows)
+    assert note.version == 5 and any(row.row_id == "k1" and row.kind == "identity" for row in note.rows)
 
 
 # --- discovery: grounding by code -------------------------------------------------------------------------
@@ -341,7 +346,7 @@ def test_stable_ids_and_the_note_do_not_depend_on_the_order_the_lists_are_writte
     (tmp_path / "b").mkdir()
     first = describe_text(tmp_path / "a", monkeypatch, script=forward)[0].note["markdown"]
     second = describe_text(tmp_path / "b", monkeypatch, script=reverse)[0].note["markdown"]
-    assert first == second == (FIXTURES / "text_v4" / "facts.md").read_text(encoding="utf-8")
+    assert first == second == (FIXTURES / "text_v6" / "facts.md").read_text(encoding="utf-8")
 
 
 def test_the_per_kind_counts_of_a_window_sum_to_its_facts():
@@ -984,7 +989,8 @@ def test_identical_rows_are_dropped_once_and_the_row_order_is_the_source_order()
 
 # --- readers refuse what the rules forbid -----------------------------------------------------------------
 
-GOLD = (FIXTURES / "text_v4" / "facts.md").read_text(encoding="utf-8")
+GOLD = (FIXTURES / "text_v6" / "facts.md").read_text(encoding="utf-8")
+EARLIER = (FIXTURES / "text_v4" / "facts.md").read_text(encoding="utf-8")
 P = "mdfy-v3-0-"
 
 
@@ -993,34 +999,64 @@ def altered(text, old, new):
     return text.replace(old, new, 1)
 
 
-def swap_rows(text, first, second):
-    """Swap the content of two fact rows in the visible list and in the index, keeping their IDs in place."""
-    for pattern in (rf"(?m)^(\s*- )(.*?)( <!--{P}k{{}}-->)$", r'(?m)^(\["guide","k{}",)(.*)(\])$'):
-        a = re.search(pattern.format(first), text)
-        b = re.search(pattern.format(second), text)
-        ca, cb = a[2], b[2]
-        text = text.replace(a[0], a[1] + "\0" + a[3]).replace(b[0], b[1] + ca + b[3]).replace("\0", cb)
-    return text
+def swap_lines(text, first, second):
+    """Swap two whole lines that begin with the given strings."""
+    lines = text.split("\n")
+    a = next(n for n, line in enumerate(lines) if line.startswith(first))
+    b = next(n for n, line in enumerate(lines) if line.startswith(second))
+    lines[a], lines[b] = lines[b], lines[a]
+    return "\n".join(lines)
+
+
+def swap_items(text, first, second):
+    """Swap the content of two header fact items, keeping their ids in place."""
+    pattern = r"(?m)^    \{id: %s, (.*)\},?$"
+    a, b = re.search(pattern % first, text), re.search(pattern % second, text)
+    text = text.replace(a[0], "\0" + ("," if a[0].endswith(",") else "")).replace(b[0], "\1" + ("," if b[0].endswith(",") else ""))
+    return text.replace("\0", f"    {{id: {first}, {b[1]}}}", 1).replace("\1", f"    {{id: {second}, {a[1]}}}", 1)
 
 
 MUTATIONS = {
-    "a fact row in the Brief": lambda t: altered(
-        t, "## Brief\n\n", f"## Brief\n\n- **event** X · Date=18 March [§2](#{P}f2) <!--{P}k1-->\n"),
-    "an unknown kind": lambda t: altered(t, "**target** The schedule", "**fiction** The schedule"),
-    "a required field missing": lambda t: altered(t, " · Force=shall", "", ),
-    "an outcome qualifier on a fact row": lambda t: altered(t, " · Force=shall", " · Actor=shall"),
-    "an extra field": lambda t: altered(t, "The fee · Amount=EUR 14&#44;200&#46;50",
-                                        "The fee · Amount=EUR 14&#44;200&#46;50 · Date=EUR 14"),
-    "a value that cuts a digit group": lambda t: altered(t, "Amount=EUR 14&#44;200&#46;50", "Amount=200&#46;50"),
-    "a value the source does not hold": lambda t: altered(t, "Force=shall", "Force=must"),
-    "wrong order": lambda t: swap_rows(t, 7, 8),
-    "a duplicate row": lambda t: altered(altered(
-        t, "The Supplier does not resell the data · Force=may not",
-        "The Supplier answers in time · Force=should · Date=within 15 days of receiving it"), "may not", "should"),
-    "a credit without its identity row": lambda t: altered(t, '"Wen Okafor"', '"Wen Okafur"'),
-    "a nested row not indented": lambda t: altered(t, "  - **requirement** The Client", "- **requirement** The Client"),
-    "an identity row after a topic row": lambda t: swap_rows(t, 6, 7),
-    "facts in a version 3 note": lambda t: altered(t, "section_map_version: 4", "section_map_version: 3"),
+    "an anchor to a missing fragment": lambda t: altered(
+        t, "date: 18 March, anchors: [mdfy-v3-0-f2]", "date: 18 March, anchors: [mdfy-v3-0-f9]"),
+    "anchors that differ from the spans": lambda t: altered(
+        t, "date: 18 March, anchors: [mdfy-v3-0-f2]", "date: 18 March, anchors: [mdfy-v3-0-f1]"),
+    "anchors out of numeric order": lambda t: altered(
+        t, "anchors: [mdfy-v3-0-f1, mdfy-v3-0-f2]", "anchors: [mdfy-v3-0-f2, mdfy-v3-0-f1]"),
+    "a repeated anchor": lambda t: altered(
+        t, "anchors: [mdfy-v3-0-f1, mdfy-v3-0-f2]", "anchors: [mdfy-v3-0-f1, mdfy-v3-0-f1, mdfy-v3-0-f2]"),
+    "an anchor of another note": lambda t: altered(
+        t, "date: 18 March, anchors: [mdfy-v3-0-f2]", "date: 18 March, anchors: [mdfy-v3-7-f2]"),
+    "an item without anchors": lambda t: altered(
+        t, "date: 18 March, anchors: [mdfy-v3-0-f2]", "date: 18 March, anchors: []"),
+    "a generated Brief section": lambda t: altered(
+        t, "## Contents\n\n", f"## Brief\n\n- X [§1](#{P}f1) <!--{P}b1-->\n\n## Contents\n\n"),
+    "a generated Outcomes section": lambda t: altered(
+        t, f"<!--{P}guide-end-->", f"## Outcomes\n\n- **goal** X [§1](#{P}f1) <!--{P}o1-->\n\n<!--{P}guide-end-->"),
+    "a Contents row with a description": lambda t: altered(
+        t, f"- Part 1 [§1]", f"- Part 1 · A fictional chapter&#46; [§1]"),
+    "a fact row in the Contents": lambda t: altered(
+        t, f"- Part 2 [§2](#{P}f2) <!--{P}t2-->\n", f"- Part 2 [§2](#{P}f2) <!--{P}t2-->\n  - **event** X [§2](#{P}f2) <!--{P}k15-->\n"),
+    "compact version 5": lambda t: altered(t, "section_map_version: 6", "section_map_version: 5"),
+    "version 3 with header items": lambda t: altered(t, "section_map_version: 6", "section_map_version: 3"),
+    "a duplicate item id": lambda t: altered(t, "{id: k2, kind: identity", "{id: k1, kind: identity"),
+    "an item id out of sequence": lambda t: altered(t, "{id: k2, kind: identity", "{id: k22, kind: identity"),
+    "a guide record out of header order": lambda t: swap_lines(t, '["guide","k1",', '["guide","k2",'),
+    "a record of another item": lambda t: swap_lines(t, '["guide","t1",', '["guide","t2",'),
+    "an unknown kind": lambda t: altered(t, "kind: target, topic: t2, statement: The schedule", "kind: fiction, topic: t2, statement: The schedule"),
+    "a required field missing": lambda t: altered(t, ", force: shall, date: by 1 March 2027", ", date: by 1 March 2027"),
+    "an outcome qualifier on a fact row": lambda t: altered(t, "force: shall,", "actor: shall,"),
+    "an extra field": lambda t: altered(t, "amount: 'EUR 14,200.50',", "amount: 'EUR 14,200.50', date: EUR 14,"),
+    "a value that cuts a digit group": lambda t: altered(t, "amount: 'EUR 14,200.50'", "amount: '200.50'"),
+    "a value the source does not hold": lambda t: altered(t, "force: shall,", "force: must,"),
+    "wrong order": lambda t: swap_items(t, "k12", "k13"),
+    "an identity item with a topic": lambda t: altered(t, "{id: k1, kind: identity,", "{id: k1, kind: identity, topic: t1,"),
+    "a content fact of an unknown topic": lambda t: altered(t, "kind: event, topic: t2", "kind: event, topic: t9"),
+    "a content fact without a topic": lambda t: altered(t, "kind: event, topic: t2, ", "kind: event, "),
+    "a credit without its identity item": lambda t: altered(t, '"Wen Okafor"', '"Wen Okafur"'),
+    "dates that differ from the items": lambda t: altered(t, "    {id: d5, date: 18 March, items: [k15], anchors: [mdfy-v3-0-f2]}\n", ""),
+    "a date of an item that does not carry it": lambda t: altered(t, "items: [k3]", "items: [k4]"),
+    "an unknown header item key": lambda t: altered(t, "{id: b1, statement", "{id: b1, kind: goal, statement"),
 }
 
 
@@ -1030,51 +1066,104 @@ def test_the_text_reader_refuses(name):
         read_text_note(MUTATIONS[name](GOLD))
 
 
-def test_the_text_reader_still_reads_a_note_of_the_earlier_version(tmp_path, monkeypatch):
-    # A v4 note with no credits and no fact rows is the v3 bytes but for its version, which stays readable.
+def test_the_text_reader_reads_the_golden_and_the_numeric_order_is_the_rule():
+    assert read_text_note(GOLD)["header"]["section_map_version"] == 6
+    from memory_os.header_items import anchor_key
+
+    # `f2` comes before `f10`, never by string order.
+    assert sorted([f"{P}f10", f"{P}f2", f"{P}f1"], key=anchor_key) == [f"{P}f1", f"{P}f2", f"{P}f10"]
+
+
+def test_the_text_reader_still_reads_the_note_of_the_earlier_version_and_refuses_what_the_earlier_form_forbids():
+    # The version-4 golden keeps its Brief, Contents with fact rows and Outcomes; it reads as it did.
+    assert read_text_note(EARLIER)["header"]["section_map_version"] == 4
+    assert "## Contents" in EARLIER and "  - **requirement**" in EARLIER
+    with pytest.raises(ValueError):
+        read_text_note(altered(EARLIER, "section_map_version: 4", "section_map_version: 5"))
+    # A version-6 header over a version-4 body (and the reverse) is not a note.
+    with pytest.raises(ValueError):
+        read_text_note(altered(EARLIER, "section_map_version: 4", "section_map_version: 6"))
+
+
+def test_the_text_reader_reads_a_note_the_writer_made_without_facts_or_outcomes(tmp_path, monkeypatch):
+    # No credits and no fact rows: the header holds summary points and topics only, and no `facts` or `dates` key.
     result, _, _ = two_part(tmp_path, monkeypatch, [], empty_review)
     markdown = result.note["markdown"]
-    assert read_text_note(markdown)["header"]["section_map_version"] == 4
-    earlier = markdown.replace("section_map_version: 4", "section_map_version: 3")
-    assert read_text_note(earlier)["header"]["section_map_version"] == 3
+    note = read_text_note(markdown)
+    assert note["header"]["section_map_version"] == 6 and "facts" not in note["header"] and "dates" not in note["header"]
+    assert note["dates"] == []
 
 
 SPEECH_GOLD = (SPEECH / "facts_all.md").read_text(encoding="utf-8")
+SPEECH_TYPED = (SPEECH / "brief_typed.md").read_text(encoding="utf-8")
 S = "mdfy-speech-"
 SPEECH_MUTATIONS = {
-    "a fact row in the Brief": lambda t: altered(
-        t, "## Brief\n\n", f"## Brief\n\n- **event** X · Date=3 March [0:00:00–0:00:04](#speech-s1) <!--{S}k1-->\n"),
-    "an unknown kind": lambda t: altered(t, "**target** The notes", "**fiction** The notes"),
-    "a required field missing": lambda t: altered(t, " · Force=must not", ""),
-    "an outcome qualifier on a fact row": lambda t: altered(t, " · Force=must not", " · Actor=must not"),
-    "a value that cuts a digit group": lambda t: altered(t, "Amount=EUR 14&#44;200", "Amount=200"),
+    "an anchor to a missing segment": lambda t: altered(t, "- id: k6\n  kind: target\n  topic: t1\n  statement: The notes are under clause 4\n  target: clause 4\n  anchors:\n  - speech-s5..speech-s5", "- id: k6\n  kind: target\n  topic: t1\n  statement: The notes are under clause 4\n  target: clause 4\n  anchors:\n  - speech-s9..speech-s9"),
+    "anchors that differ from the spans": lambda t: altered(t, "  date: 3 March\n  anchors:\n  - speech-s1..speech-s1", "  date: 3 March\n  anchors:\n  - speech-s4..speech-s4"),
+    "a passage of one segment written as one anchor": lambda t: altered(t, "  amount: EUR 14,200\n  anchors:\n  - speech-s4..speech-s4", "  amount: EUR 14,200\n  anchors:\n  - speech-s4"),
+    "anchors out of numeric order": lambda t: altered(
+        t, "  - speech-s4..speech-s4\n  - speech-s5..speech-s5\nfacts:", "  - speech-s5..speech-s5\n  - speech-s4..speech-s4\nfacts:"),
+    "a passage that ends before it starts": lambda t: altered(t, "speech-s2..speech-s3", "speech-s3..speech-s2"),
+    "a value the source does not hold": lambda t: altered(t, "date: 3 March", "date: 4 March"),
+    "a generated Brief section": lambda t: altered(t, "## Contents\n\n", "## Brief\n\n- X [0:00:00–0:00:04](#speech-s1) <!--mdfy-speech-b1-->\n\n## Contents\n\n"),
+    "a generated Outcomes section": lambda t: altered(
+        t, "<!--mdfy-speech-guide-end-->", "## Outcomes\n\n- **goal** X [0:00:00–0:00:04](#speech-s1) <!--mdfy-speech-o1-->\n\n<!--mdfy-speech-guide-end-->"),
+    "a Contents row with a description": lambda t: altered(t, "- Harbor topic [", "- Harbor topic · A fictional chapter&#46; ["),
+    "an unknown kind": lambda t: altered(t, "kind: event", "kind: fiction"),
+    "a required field missing": lambda t: altered(t, "  date: 3 March\n", ""),
+    "an outcome qualifier on a fact row": lambda t: altered(t, "  force: must not\n", "  actor: must not\n"),
+    "a value that cuts a digit group": lambda t: altered(t, "  amount: EUR 14,200\n", "  amount: '200'\n"),
     "a timecode that differs from the selection": lambda t: altered(
-        t, "[0:00:00–0:00:04](#speech-s1) <!--mdfy-speech-k2-->", "[0:00:00–0:00:05](#speech-s1) <!--mdfy-speech-k2-->"),
-    "a nested row not indented": lambda t: altered(t, "  - **event**", "- **event**"),
-    "an identity row after a topic row": lambda t: altered(
-        altered(t, f"- **identity** Party=Ilse Brandt · Role=Harbor Office [0:00:00–0:00:04](#speech-s1) <!--{S}k1-->\n", ""),
-        f"<!--{S}k6-->\n", f"<!--{S}k6-->\n- **identity** Party=Ilse Brandt · Role=Harbor Office [0:00:00–0:00:04](#speech-s1) <!--{S}k1-->\n"),
-    "an unknown version": lambda t: altered(t, "speech_guide_version: 3", "speech_guide_version: 4"),
-    "version 2 with fact rows": lambda t: altered(t, "speech_guide_version: 3", "speech_guide_version: 2"),
+        t, "[0:00:00–0:00:04](#speech-s1) [0:03:00", "[0:00:00–0:00:05](#speech-s1) [0:03:00"),
+    "an identity item after a content fact": lambda t: swap_lines(t, "- id: k1", "- id: k2"),
+    "an unknown version": lambda t: altered(t, "speech_guide_version: 5", "speech_guide_version: 4"),
+    "version 2 with items": lambda t: altered(t, "speech_guide_version: 5", "speech_guide_version: 2"),
+    "a duplicate item id": lambda t: altered(t, "- id: k3\n", "- id: k2\n"),
+    "a guide record out of header order": lambda t: swap_lines(t, '["guide","k1",', '["guide","k2",'),
+    "a date of an item that does not carry it": lambda t: altered(t, "  items:\n  - k2\n", "  items:\n  - k3\n"),
+    "dates missing": lambda t: altered(t, "dates:\n", "skipped:\n"),
 }
 
 
 @pytest.mark.parametrize("name", sorted(SPEECH_MUTATIONS))
 def test_the_speech_reader_refuses(name):
+    mutated = SPEECH_MUTATIONS[name](SPEECH_GOLD)
     with pytest.raises(SpeechWireError):
-        read_speech_note(SPEECH_MUTATIONS[name](SPEECH_GOLD), expected_digest="b" * 64)
+        read_speech_note(mutated, expected_digest="b" * 64)
+    # The offline reader refuses it too (the generated sections are refused for their form, the rest for a reason).
+    with pytest.raises(speech_note_reader.NoteRefused):
+        speech_note_reader.read_speech_note(mutated.encode("utf-8"))
 
 
-PDF_GOLD = (FIXTURES / "pdf_facts" / "facts.md").read_text(encoding="utf-8")
+def test_a_typed_summary_point_without_an_outcome_of_its_kind_is_refused_by_every_reader():
+    mutated = altered(altered(SPEECH_TYPED, "- id: b2\n", "- id: b2\n  kind: proposal\n"),
+                      '["guide","b2",null,', '["guide","b2","proposal",')
+    with pytest.raises(SpeechWireError):
+        read_speech_note(mutated, expected_digest="b" * 64)
+    with pytest.raises(speech_note_reader.NoteRefused, match="kind_unmatched"):
+        speech_note_reader.read_speech_note(mutated.encode("utf-8"))
+
+
+PDF_GOLD = (FIXTURES / "pdf_facts_v2" / "facts.md").read_text(encoding="utf-8")
+PDF_EARLIER = (FIXTURES / "pdf_facts" / "facts.md").read_text(encoding="utf-8")
 PDF_MUTATIONS = {
-    "a note without fact_version": lambda t: altered(t, "fact_version: 1\n", ""),
-    "a visible row that differs from the records": lambda t: altered(t, "Amount=EUR 14&#44;200&#46;50", "Amount=EUR 14"),
-    "a missing identity row": lambda t: altered(t, "- **identity** Author=Wen Okafor\n", ""),
+    "a note without fact_version": lambda t: altered(t, "fact_version: 2\n", ""),
+    "an unknown fact version": lambda t: altered(t, "fact_version: 2\n", "fact_version: 3\n"),
+    "a visible row that differs from the sections": lambda t: altered(t, "1. [The agreement]", "1. [The agreements]"),
+    "a Contents row with a summary": lambda t: altered(t, "1. [The agreement](#mdfy-smap-0-1)", "1. [The agreement](#mdfy-smap-0-1) — A summary"),
+    "an anchor to a missing section": lambda t: altered(t, "  anchors:\n  - mdfy-smap-0-1\n- id: k2", "  anchors:\n  - mdfy-smap-0-9\n- id: k2"),
+    "anchors that differ from the evidence": lambda t: altered(t, "  anchors:\n  - mdfy-smap-0-1\n- id: k2", "  anchors:\n  - mdfy-smap-0-2\n- id: k2"),
+    "an item without anchors": lambda t: altered(t, "  anchors:\n  - mdfy-smap-0-1\n- id: k2", "  anchors: []\n- id: k2"),
+    "a credit record that differs from document_credits": lambda t: altered(t, "value: Wen Okafor", "value: Wen Okafur"),
+    "a credit record without its credit": lambda t: altered(t, "- id: k2\n  kind: identity\n  source: credit\n", "- id: k2\n  kind: identity\n  source: fact\n"),
+    "a fact record outside its section": lambda t: altered(t, "start_byte: 91", "start_byte: 9100"),
     "a quote that is not in the body": lambda t: altered(t, "quote: The fee is EUR 14,200.50.", "quote: The fee is EUR 14,200.51."),
-    "a value cut at a digit group": lambda t: altered(
-        altered(t, "value: EUR 14,200.50", "value: '200.50'"), "Amount=EUR 14&#44;200&#46;50", "Amount=200&#46;50"),
+    "a value cut at a digit group": lambda t: altered(t, "value: EUR 14,200.50", "value: '200.50'"),
     "an unknown kind": lambda t: altered(t, "kind: requirement", "kind: fiction"),
-    "a fact outside its section": lambda t: altered(t, "start_byte: 91", "start_byte: 9100"),
+    "a duplicate record id": lambda t: altered(t, "- id: k3\n", "- id: k2\n"),
+    "facts inside a section": lambda t: altered(t, "section_toc:\n  mdfy-smap-0-1:\n", "section_toc:\n  mdfy-smap-0-1:\n    facts: []\n"),
+    "dates that differ from the records": lambda t: altered(t, "dates:\n", "dates:\n- id: d9\n  date: 1 May 2000\n  items:\n  - k3\n  anchors:\n  - mdfy-smap-0-1\n"),
+    "a fact record before an identity record": lambda t: swap_lines(t, "- id: k1", "- id: k5"),
 }
 
 
@@ -1084,15 +1173,20 @@ def test_the_pdf_reader_refuses(name):
         pdf_note_reader.read_note(PDF_MUTATIONS[name](PDF_GOLD))
 
 
+def test_the_pdf_reader_reads_the_earlier_golden_by_its_own_rules():
+    read = pdf_note_reader.read_note(PDF_EARLIER)
+    assert read["header"]["fact_version"] == 1 and "dates" not in read
+
+
 def test_the_pdf_reader_reads_a_note_the_writer_made_without_facts(tmp_path, monkeypatch):
     result, _, _ = describe_pdf(tmp_path, monkeypatch, facts=[], credits=[])
     read = pdf_note_reader.read_note(result.note["markdown"])
-    assert read["identity"] == [] and read["header"]["fact_version"] == 1 and "facts" not in str(
-        read["header"]["section_toc"])
+    assert read["identity"] == [] and read["header"]["fact_version"] == 2 and "facts" not in read["header"]
+    assert all("facts" not in section for section in read["header"]["section_toc"].values())
 
 
 def test_a_pdf_note_of_an_earlier_version_has_no_fact_version_and_is_not_read_as_one():
-    earlier = altered(PDF_GOLD, "fact_version: 1\n", "")
+    earlier = altered(PDF_EARLIER, "fact_version: 1\n", "")
     with pytest.raises(ValueError):
         pdf_note_reader.read_note(earlier)
 
@@ -1270,16 +1364,18 @@ def test_a_text_without_facts_sends_the_requests_of_the_reference_copy():
 def test_the_scenario_speech_reader_applies_version_2_rules_to_every_row_of_a_version_3_note():
     import speech_note_reader as reader
 
-    note = reader.read_speech_note(SPEECH_GOLD.encode())
+    SPEECH_GOLD_V3 = (V3 / "facts_all.md").read_text(encoding="utf-8")
+    note = reader.read_speech_note(SPEECH_GOLD_V3.encode())
     assert note["guide_version"] == 3 and [row["id"] for row in note["rows"]][:3] == ["b1", "k1", "t1"]
     assert [row["section"] for row in note["rows"]].count("fact") == 7
     assert reader.read_speech_note((V2 / "brief_typed.md").read_bytes())["guide_version"] == 2
-    wrong = altered(SPEECH_GOLD, "[0:01:00–0:01:08](#speech-s2) <!--mdfy-speech-k3-->",
+    wrong = altered(SPEECH_GOLD_V3, "[0:01:00–0:01:08](#speech-s2) <!--mdfy-speech-k3-->",
                     "[0:01:00–0:01:04](#speech-s2) <!--mdfy-speech-k3-->")
     with pytest.raises(reader.NoteRefused):
         reader.read_speech_note(wrong.encode())
     with pytest.raises(reader.NoteRefused):
-        reader.read_speech_note(altered(SPEECH_GOLD, "speech_guide_version: 3", "speech_guide_version: 4").encode())
+        reader.read_speech_note(altered(SPEECH_GOLD_V3, "speech_guide_version: 3", "speech_guide_version: 4").encode())
+    assert reader.read_speech_note(SPEECH_GOLD.encode())["guide_version"] == 5
 
 
 # --- readers do not check caps --------------------------------------------------------------
@@ -1325,7 +1421,7 @@ def test_two_parties_in_one_quote_get_one_order_whatever_the_order_of_the_answer
     assert outputs[0] == outputs[1]
     rows = [row["fields"] for row in read_text_note(outputs[0])["guide"] if row["id"][0] == "k"]
     assert rows == [{"party": "Brightwater Ltd", "role": "Client"}, {"party": "Kestrel Ltd"}]
-    swapped = swap_rows(outputs[0], 1, 2)
+    swapped = swap_items(outputs[0], "k1", "k2")
     assert swapped != outputs[0]
     with pytest.raises(ValueError):
         read_text_note(swapped)
@@ -1345,7 +1441,7 @@ def test_two_nested_facts_sharing_their_smallest_span_and_span_ids_are_ordered_b
     rows = [row["fields"]["statement"] for row in read_text_note(outputs[0])["guide"] if row["id"][0] == "k"]
     assert rows == ["First amount", "Second amount"]
     with pytest.raises(ValueError):
-        read_text_note(swap_rows(outputs[0], 1, 2))
+        read_text_note(swap_items(outputs[0], "k1", "k2"))
 
 
 def test_the_pdf_reader_checks_the_same_tie_break_for_identity_rows(tmp_path, monkeypatch):
@@ -1357,11 +1453,12 @@ def test_the_pdf_reader_checks_the_same_tie_break_for_identity_rows(tmp_path, mo
     markdown = result.note["markdown"]
     read = pdf_note_reader.read_note(markdown)
     assert [row["values"]["party"] for row in read["identity"]] == ["Brightwater Ltd", "Kestrel Ltd"]
-    # A note whose visible identity rows are swapped no longer equals the records in their order.
-    first, second = "- **identity** Party=Brightwater Ltd · Role=Client", "- **identity** Party=Kestrel Ltd"
-    swapped = markdown.replace(first, "\0").replace(second, first.replace("Brightwater Ltd · Role=Client",
-                                                                          "Brightwater Ltd · Role=Client")).replace(
-        "\0", second)
+    # A note whose two identity records are swapped no longer follows the identity order.
+    head, rest = markdown[4:].split("\n---\n\n", 1)
+    header = yaml.safe_load(head)
+    first, second = header["facts"][0], header["facts"][1]
+    header["facts"][0], header["facts"][1] = {**second, "id": "k1"}, {**first, "id": "k2"}
+    swapped = "---\n" + yaml.dump(header, sort_keys=False, allow_unicode=True) + "---\n\n" + rest
     assert swapped != markdown
     with pytest.raises(ValueError):
         pdf_note_reader.read_note(swapped)

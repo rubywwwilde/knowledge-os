@@ -79,7 +79,7 @@ def test_ocr_only_reaches_the_shared_section_guide(tmp_path, monkeypatch, restri
     assert result.outcome == "done", result.reason
     assert FRAGMENT_SCHEMA in requests and FINAL_SCHEMA in requests
     markdown = result.note["markdown"]
-    assert "## Brief" in markdown and "## Contents" in markdown and VISUAL in markdown
+    assert "## Brief" not in markdown and "## Contents" in markdown and VISUAL in markdown
     note = read_note(markdown)
     assert note["header"]["kind"] == "image"
     assert note["header"]["picture_evidence"] == base.note["header"]["picture_evidence"]

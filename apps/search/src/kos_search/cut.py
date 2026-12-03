@@ -32,7 +32,8 @@ TABLE_HEAD = re.compile(r"^\|\s*#\s*\|")
 TABLE_RULE = re.compile(r"^\|[\s:|-]+\|?\s*$")
 HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
 FENCE = re.compile(r"^(```|~~~)")
-CARD_TYPES = {"b": "brief", "t": "contents", "k": "fact", "o": "outcome"}
+FACT_FIELDS = ("title", "force", "target", "value", "amount", "date", "author", "period", "party", "role")
+CARD_TYPES = {"b": "brief", "t": "contents", "k": "fact", "o": "outcome", "p": "contents"}   # `p`: a long text's part (SPEC-076)
 
 
 class Refused(Exception):
@@ -275,6 +276,10 @@ def field_text(fields: dict) -> str:
 # -- the entry ----------------------------------------------------------------------------------------------------
 
 
+COMPACT_VERSIONS = (3, 4, 6)   # the versions the compact reader knows
+EARLIER_VERSIONS = (1, 2)   # earlier notes that carry the marker without the compact wire (PDF, office): their own path, as before
+
+
 def cut_note(raw: bytes) -> Cut:
     """Cut a note. Never raises for a note a reader refuses: such a note is cut by its headings and the refusal is named."""
     header, body_start = parse_header(raw)
@@ -290,11 +295,14 @@ def cut_note(raw: bytes) -> Cut:
             return Cut("speech", None, meta, *cut)
         elif meta.kind == "pdf":
             reader = "pdf"
-            if header.get("fact_version") != 1:
+            if header.get("fact_version") not in (1, 2):
                 raise Refused("no_facts")
             cut = cut_pdf(raw, header, body_start, meta)
             return Cut("pdf", None, meta, *cut)
-        elif header.get("section_map_version") in (3, 4):
+        elif "section_map_version" in header and header["section_map_version"] not in COMPACT_VERSIONS + EARLIER_VERSIONS:
+            reader = "compact"   # a compact note of a version no reader knows (DEC-075: 5 is skipped): headings, the refusal named
+            raise Refused("unknown_section_map_version")
+        elif header.get("section_map_version") in COMPACT_VERSIONS:
             reader = "compact"
             cut = cut_compact(raw, header, body_start, meta)
             return Cut("compact", None, meta, *cut)
@@ -594,6 +602,7 @@ def cut_compact(raw: bytes, header: dict, body_start: int, meta: Meta) -> tuple[
         by_text.setdefault(line.t, index)
     decoding = decoding_for(meta.kind)
     topics = [entry for entry in note["guide"] if entry["id"][0] == "t"]
+    part_titles = {entry["id"]: entry["fields"]["title"] for entry in note["guide"] if entry["id"][0] == "p"}
     units: list[Unit] = []
     for fragment in note["fragments"]:
         n = fragment["id"]
@@ -606,7 +615,9 @@ def cut_compact(raw: bytes, header: dict, body_start: int, meta: Meta) -> tuple[
         if raw[content_start:content_end] != fragment["source"]:
             raise Refused("fragment_bytes")
         region = lines[opening + 1:closing - 1]
-        title = next((entry["fields"].get("title") for entry in topics if n in entry["links"]), None)
+        holder = next((entry for entry in topics if n in entry["links"]), None)
+        title = holder["fields"].get("title") if holder else None
+        part_title = part_titles.get(holder.get("part")) if holder else None
         base = f"f{n}"
         found = []
         marks = [i for i, line in enumerate(region) if scope_of(line.t)]
@@ -632,7 +643,7 @@ def cut_compact(raw: bytes, header: dict, body_start: int, meta: Meta) -> tuple[
         for unit in found:
             unit.source_start = fragment["start"] + (unit.note_start - content_start)
             unit.source_end = fragment["start"] + (unit.note_end - content_start)
-            unit.context = joined(meta.topic, title, unit.sheet_name)
+            unit.context = joined(meta.topic, part_title, title, unit.sheet_name)
             units.append(unit)
     cards: list[Card] = []
     spans = note["spans"]
@@ -704,10 +715,21 @@ def cut_pdf(raw: bytes, header: dict, body_start: int, meta: Meta) -> tuple[list
         cards.append(Card(f"section-{number}", "section", text, first_unit.get(identifier)))
         for fact in entry.get("facts", ()):
             values = [fact["statement"]] if fact.get("statement") else []
-            values += [fact[name]["value"] for name in ("title", "force", "target", "value", "amount", "date", "author",
-                                                          "period", "party", "role") if name in fact]
+            values += [fact[name]["value"] for name in FACT_FIELDS if name in fact]
             if values:
                 cards.append(Card(fact["id"], "fact", " · ".join(values), at(fact["evidence"][0]["start_byte"])))
+    if header.get("fact_version") == 2:
+        # Fact version 2 (SPEC-073): the facts are top-level records. A credit-sourced identity record is already a
+        # `credit` card from `document_credits`, so it makes no card here.
+        for fact in header.get("facts") or ():
+            if fact.get("source") == "credit":
+                continue
+            values = [fact["statement"]] if fact.get("statement") else []
+            values += [fact[name]["value"] for name in FACT_FIELDS if name in fact]
+            evidence = fact.get("evidence") or ()
+            if not values or not evidence:
+                continue
+            cards.append(Card(fact["id"], "fact", " · ".join(values), at(evidence[0]["start_byte"])))
     credits = header.get("document_credits") or {}
     for role, items in (("title", [credits.get("title")]), ("author", credits.get("authors") or []),
                         ("date", [credits.get("date")])):

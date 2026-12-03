@@ -194,10 +194,11 @@ def test_native_pipeline_builds_speech_guide_without_dispatching_generated_frami
     header, body = split_note(enriched)
     original, base_body = split_note(base)
     assert all(header[key] == original[key] for key in original)
-    assert header["speech_guide_version"] == 3
+    assert header["speech_guide_version"] == 5
     unchanged = base_body.removesuffix("-->\n")
     assert unchanged in body
-    assert "[0:00:02\u20130:00:07](#speech-s1) <!--mdfy-speech-b1-->" in body
+    assert header["summary_points"][0]["anchors"] == ["speech-s1..speech-s2"]
+    assert "[0:00:02\u20130:00:07](#speech-s1) <!--mdfy-speech-t1-->" in body
     assert "\u00a7" not in body.split("<!--mdfy-speech-guide-end-->")[0]
     first_size = len(heard.split("\n")[0].encode())
     second_size = len(heard.split("\n")[1].encode())

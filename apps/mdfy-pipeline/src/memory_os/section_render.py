@@ -48,6 +48,15 @@ def _contents(prefix: str, toc: dict, identity=()) -> str:
     return "\n".join(lines)
 
 
+def contents_titles(prefix: str, toc: dict) -> str:
+    """The Contents of a PDF note of fact version 2: one row per section, its title and its anchor."""
+    lines = [f"<!--mdfy:toc:{prefix}-->", "", "## Contents", ""]
+    lines.extend(f"{number}. [{_literal(entry['title'])}]({entry['anchor']})"
+                 for number, entry in enumerate(toc.values(), 1))
+    lines.extend(["", f"<!--/mdfy:toc:{prefix}-->", "", ""])
+    return "\n".join(lines)
+
+
 def shown(fact):
     """A stored fact as a row of visible values."""
     values = {field: fact[field]["value"] for field in ("title", *FACT_FIELDS) if field in fact}

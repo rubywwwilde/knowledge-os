@@ -9,13 +9,15 @@ LINE_LIMIT = 2048
 SECTIONS = ("spans", "cues", "claims", "concepts", "mentions")
 FIELDS = ("statement", "title", "description", "keywords", "attribution", "actor",
           "due", "condition", "scope", "modality", "certainty",
-          "force", "target", "value", "amount", "date", "author", "period", "party", "role")
+          "force", "target", "value", "amount", "date", "author", "period", "party", "role", "summary")
 KINDS = ("agreement", "proposal", "goal", "action", "open_question")
 FACT_KINDS = ("identity", "event", "quantity", "requirement", "target")
 # The outcome qualifiers and the fact fields are separate sets: an outcome row admits only qualifiers and a
 # fact row only the fields of its kind, so extending the order widens nothing an earlier version accepts.
+# `summary` (SPEC-076) is the field of a part record only: it is appended at the end of `FIELDS`, and both sets
+# stay pinned to their present names.
 QUALIFIERS = FIELDS[4:11]
-FACT_FIELDS = FIELDS[11:]
+FACT_FIELDS = FIELDS[11:20]
 
 # The encoder emits JSON punctuation itself; these characters occur only in
 # strings, or in negative numbers (which the index does not use).

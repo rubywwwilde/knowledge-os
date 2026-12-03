@@ -511,8 +511,14 @@ def mutants_of(raw):
     text = raw.decode()
     rows = note["rows"]
     out = {}
-    multi = next((r for r in rows if r["shown_count"] >= 2), None)
-    single = next((r for r in rows if r["shown_count"] >= 1), rows[0])
+    # Guide version 5 shows timecodes in the Contents rows only; its other items are header records (their
+    # mutations are the unit tests' and the acceptance Verifier's).
+    v5 = note["guide_version"] == 5
+    if v5:
+        rows = [{**r, "tokens": r["timecodes"]} if r["section"] == "contents" else r for r in rows]
+    visible = [r for r in rows if not v5 or r["section"] == "contents"]
+    multi = next((r for r in visible if r["shown_count"] >= 2), None)
+    single = next((r for r in visible if r["shown_count"] >= 1), visible[0])
     target = multi or single
 
     def put(name, new_text, reasons):
@@ -551,34 +557,35 @@ def mutants_of(raw):
         return not any(o["kind"] == candidate and set(o["evidence"]["statement"]) & set(row["evidence"]["statement"])
                        for o in rows if o["section"] == "outcomes")
 
-    kind = next(k for k in reader.KINDS if k != brief["kind"] and unmatched(brief, k))
-    if brief["kind"]:
-        mutated = edit_row(text, brief["id"], lambda l: l.replace(f"- **{brief['kind']}** ", f"- **{kind}** ", 1))
-    else:
-        mutated = edit_row(text, brief["id"], lambda l: l.replace("- ", f"- **{kind}** ", 1))
-    mutated = edit_record(mutated, brief["id"], lambda rec: rec.__setitem__(2, kind))
-    put("typed_brief_without_matching_outcome", mutated, ["kind_unmatched"])
-    # DEC-011: two identical rows of one group; every reader refuses, the writer drops the later one
-    last = briefs[-1]
-    new_id = f"b{len(briefs) + 1}"
-    lines = text.split("\n")
-    at = next(i for i, l in enumerate(lines) if l.endswith(f" <!--mdfy-speech-{last['id']}-->"))
-    lines.insert(at + 1, lines[at].replace(f"mdfy-speech-{last['id']}-->", f"mdfy-speech-{new_id}-->"))
-    rec = next(i for i, l in enumerate(lines) if l.startswith(f'["guide","{last["id"]}",'))
-    lines.insert(rec + 1, lines[rec].replace(f'["guide","{last["id"]}",', f'["guide","{new_id}",', 1))
-    put("duplicate_row", "\n".join(lines), ["duplicate_row"])
+    if not v5:
+        kind = next(k for k in reader.KINDS if k != brief["kind"] and unmatched(brief, k))
+        if brief["kind"]:
+            mutated = edit_row(text, brief["id"], lambda l: l.replace(f"- **{brief['kind']}** ", f"- **{kind}** ", 1))
+        else:
+            mutated = edit_row(text, brief["id"], lambda l: l.replace("- ", f"- **{kind}** ", 1))
+        mutated = edit_record(mutated, brief["id"], lambda rec: rec.__setitem__(2, kind))
+        put("typed_brief_without_matching_outcome", mutated, ["kind_unmatched"])
+        # DEC-011: two identical rows of one group; every reader refuses, the writer drops the later one
+        last = briefs[-1]
+        new_id = f"b{len(briefs) + 1}"
+        lines = text.split("\n")
+        at = next(i for i, l in enumerate(lines) if l.endswith(f" <!--mdfy-speech-{last['id']}-->"))
+        lines.insert(at + 1, lines[at].replace(f"mdfy-speech-{last['id']}-->", f"mdfy-speech-{new_id}-->"))
+        rec = next(i for i, l in enumerate(lines) if l.startswith(f'["guide","{last["id"]}",'))
+        lines.insert(rec + 1, lines[rec].replace(f'["guide","{last["id"]}",', f'["guide","{new_id}",', 1))
+        put("duplicate_row", "\n".join(lines), ["duplicate_row"])
     # a guide record loses one span id
     row = next(r for r in rows if any(len(v) > 1 for k, v in r["evidence"].items() if k != "keywords"))
     field = next(k for k, v in row["evidence"].items() if k != "keywords" and len(v) > 1)
     put("guide_record_span_removed", edit_record(text, row["id"], lambda rec: rec[3][field].pop(0)),
         ["timecode_mismatch", "unused_span"])
     # headers and bodies
-    current = re.search(r"^speech_guide_version: ([23])$", text, re.M)[1]  # the version of the note under test
+    current = re.search(r"^speech_guide_version: ([235])$", text, re.M)[1]  # the version of the note under test
     put("guide_version_4", text.replace(f"speech_guide_version: {current}", "speech_guide_version: 4", 1),
         ["invalid_note_header"])
     put("guide_version_string", text.replace(f"speech_guide_version: {current}", f'speech_guide_version: "{current}"', 1),
         ["invalid_note_header"])
-    put("guide_version_removed", re.sub(r"^speech_guide_version: [23]\n", "", text, count=1, flags=re.M),
+    put("guide_version_removed", re.sub(r"^speech_guide_version: [235]\n", "", text, count=1, flags=re.M),
         ["invalid_note_header"])
     first_line = note["segments"][0]
     swapped = first_line[:-1] + ("x" if first_line[-1] != "x" else "y")
@@ -586,6 +593,8 @@ def mutants_of(raw):
         ["transcript_digest"])
     start = re.search(r"^s1 (\d+) (\d+) ", text, re.M)
     put("timeline_row_changed", text.replace(start[0], f"s1 {int(start[1]) + 1} {start[2]} ", 1), ["timeline_digest"])
+    if v5:
+        return out, {}
     # a version-2 header over version-1 links
     v1_links = text
     for r in rows:

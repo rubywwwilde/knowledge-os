@@ -252,7 +252,7 @@ def legacy(root):
                     ), None), "described item", 90)
                     assert item["stages"]["describe"]["state"] == "done", (key, item["stages"]["describe"])
                     header = item["note"]["header"]
-                    assert header["converter"] == "utf8" and header["section_map_version"] == 4
+                    assert header["converter"] == "utf8" and header["section_map_version"] == 6
                     assert (header["source_encoding"], header["source_encoding_basis"]) == (
                         fixtures[names[key]].encoding, fixtures[names[key]].basis)
                     assert item["note"]["header"]["sha256"] == digests[key]

@@ -207,7 +207,7 @@ def test_multilingual_windows_use_only_eligible_literal_source(tmp_path, monkeyp
     assert result.outcome == "done" and result.model == result.note["header"]["enriched_by"] == "text-fixture"
     assert len(streams) > 1 and "".join(streams) == eligible
     header, marked = split_note(result.note["markdown"])
-    assert header["section_map_version"] == 4 and header["evidence_version"] == 2
+    assert header["section_map_version"] == 6 and header["evidence_version"] == 2
     assert not {"fragment_map", "section_toc", "document_credits", "chapters"} & header.keys()
     decoded = read_note(result.note["markdown"])
     assert decoded["source"] == (opaque + eligible).encode()

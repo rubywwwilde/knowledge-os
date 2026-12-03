@@ -656,3 +656,49 @@ def finish_pdf(toc, credits, withheld, counts, trace):
             entry.pop("facts", None)
     published_event(trace, "pdf", counts, identity, nested, cap)
     return identity
+
+
+def pdf_records(toc, identity):
+    """The top-level `facts` of a PDF note of fact version 2 (SPEC-073), and the sections' `facts` removed.
+
+    Identity rows first, in the order `identity_rows` returned them, then each section's other facts in its
+    kept order. A record keeps its fact version 1 body, gets `id` `k1, k2, ...`, `source`, `topic` (the key of
+    the section that holds it, for a fact) and `anchors`: every section whose byte range holds a byte of the
+    record's evidence."""
+    from .header_items import anchor_key
+
+    sections = [(key, entry["start_byte"], entry["end_byte"]) for key, entry in toc.items()]
+
+    def anchors(record):
+        spans = []
+        for name, value in record.items():
+            if name == "evidence":
+                spans.extend((item["start_byte"], item["end_byte"]) for item in value)
+            elif isinstance(value, dict) and "evidence" in value:
+                evidence = value["evidence"]
+                spans.extend((item["start_byte"], item["end_byte"])
+                             for item in (evidence if isinstance(evidence, list) else [evidence]))
+        return sorted({key for lo, hi in spans for key, start, end in sections if start < hi and lo < end},
+                      key=anchor_key)
+
+    stored = {fact["id"]: (key, fact) for key, entry in toc.items() for fact in entry.get("facts", ())}
+    records = []
+    for row in identity:
+        if row["source"] == "credit":
+            (field, value), = row["values"].items()
+            record = {"kind": "identity", "source": "credit",
+                      field: {"value": value, "evidence": row["evidence"][field][0]}}
+        else:
+            key, fact = stored[row["id"]]
+            record = {"kind": fact["kind"], "source": "fact", "topic": key,
+                      **{name: item for name, item in fact.items() if name not in ("id", "kind")}}
+        records.append(record)
+    for key, entry in toc.items():
+        for fact in entry.get("facts", ()):
+            if fact["kind"] != "identity":
+                records.append({"kind": fact["kind"], "source": "fact", "topic": key,
+                                **{name: item for name, item in fact.items() if name not in ("id", "kind")}})
+    result = [{"id": f"k{number}", **record, "anchors": anchors(record)} for number, record in enumerate(records, 1)]
+    for entry in toc.values():
+        entry.pop("facts", None)
+    return result

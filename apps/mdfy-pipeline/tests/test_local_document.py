@@ -147,8 +147,7 @@ def test_document_replays_picture_and_sends_only_native_text_to_enrichment(tmp_p
     note = read_note(described.note["markdown"].encode())
     assert note["source"] == body.encode()
     assert all(CONTROL not in cited["text"] for cited in note["spans"].values())
-    for heading in ("Brief", "Contents"):
-        assert heading in described.note["markdown"]
+    assert "## Contents" in described.note["markdown"] and "## Brief" not in described.note["markdown"]
 
 
 @pytest.mark.parametrize("kind", ["html", "epub", "docx", "pdf"])

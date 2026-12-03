@@ -133,7 +133,7 @@ def test_authorized_request_frozen_shape_exact_quotations_and_compact_recovery(t
     export = result["note"]["markdown"]
     assert changes[-2]["note_sha256"] == result["note"]["sha256"] == sha256(export.encode()).hexdigest()
     assert export.count(normalized.decode()) == 1
-    assert "&" in export and not any(line.startswith("- " + statement) for line in export.split("\n"))
+    assert "## Brief" not in export and not any(line.startswith("- " + statement) for line in export.split("\n"))
     restored = read_note(export)
     assert restored["source"] == normalized
     assert restored["header"]["sha256"] == digest
@@ -142,6 +142,7 @@ def test_authorized_request_frozen_shape_exact_quotations_and_compact_recovery(t
     brief = [item for item in restored["guide"] if item["id"].startswith("b")]
     statements = [item["fields"]["statement"] for item in brief]
     assert statements == [statement, "Карта сохранена."]
+    assert [point["statement"] for point in restored["header"]["summary_points"]] == statements
     assert restored["header"]["summary"] == " ".join(statements)
     for item, expected in zip(brief, ((first, multiline), (last,)), strict=True):
         assert [absolute_span(restored, reference) for reference in item["evidence"]["statement"]] == [
@@ -213,6 +214,9 @@ def test_exact_codepoint_limit_and_capped_outline_include_last_heading(tmp_path,
     assert [item["fields"]["title"] for item in outline] == [
         *(f"Раздел {i}" for i in range(1, 64)), "Последний раздел",
     ]
+    # The header's topics are the same 64: the first 63 headings and the last one.
+    topics = restored["header"]["topics"]
+    assert len(topics) == 64 and topics[-1]["title"] == "Последний раздел" and topics[-1]["id"] == "t64"
     lo, _, literal = absolute_span(restored, outline[-1]["evidence"]["title"][0])
     assert literal == "# Последний раздел" and lo == raw.index(literal.encode())
 

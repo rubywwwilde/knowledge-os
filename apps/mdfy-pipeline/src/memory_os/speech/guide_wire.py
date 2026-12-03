@@ -11,6 +11,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from ..compact_index import FACT_FIELDS, FACT_KINDS, FIELDS, KINDS, LINE_LIMIT, QUALIFIERS, encode_record, guide_records
+from .. import header_items
 from ..compact_wire import literal
 from ..facts import IDENTITY, OPTIONAL, REQUIRED
 from ..literal import holds, joined
@@ -140,7 +141,7 @@ def _check_row(row_id, kind, fields, spans, version, counters):
         _fail()
     counters[group] = number
     if group == "k":
-        if version != 3 or kind not in FACT_KINDS or _fact_fields_fault(kind, fields):
+        if version not in (3,) or kind not in FACT_KINDS or _fact_fields_fault(kind, fields):
             _fail()
         if list(fields) != [f for f in FIELDS if f in fields]:
             _fail()
@@ -153,7 +154,7 @@ def _check_row(row_id, kind, fields, spans, version, counters):
     elif group == "o":
         valid = kind in KINDS
     elif group == "b":
-        valid = kind is None or (version >= 2 and kind in KINDS)
+        valid = kind is None or (version in (2, 3) and kind in KINDS)
     else:
         valid = kind is None
     if not valid:
@@ -220,7 +221,7 @@ def _values(group, text, version):
     if group == "b":
         if parts:
             _fail()
-        if typed and version >= 2:
+        if typed and version in (2, 3):
             return typed[1], {"statement": _decode(typed[2])}
         return None, {"statement": _decode(first)}
     if group == "t":
@@ -266,13 +267,147 @@ def _visible(guide):
     return rows
 
 
+_ITEM_ORDER = {
+    "summary_points": ("id", "kind", "statement", "anchors"),
+    "topics": ("id", "title", "description", "keywords", "anchors"),
+    "facts": ("id", "kind", "topic", "statement", "title", *FACT_FIELDS, "anchors"),
+    "outcomes": ("id", "kind", "statement", *QUALIFIERS, "anchors"),
+}
+_LETTER = {"summary_points": "b", "topics": "t", "facts": "k", "outcomes": "o"}
+_META = ("id", "kind", "topic", "anchors")
+
+
+def _flat(text):
+    return type(text) is str and bool(text) and " ".join(text.split()) == text and not any(
+        ord(c) < 32 or ord(c) == 127 for c in text)
+
+
+def _header_items(header, segment_count):
+    """The header items of a version-5 note, validated by shape: `[(name, item, values)]` in header order."""
+    result = []
+    for name, order in _ITEM_ORDER.items():
+        items = header.get(name, [])
+        if type(items) is not list or (name != "dates" and name in header and not items):
+            _fail()
+        for number, item in enumerate(items, 1):
+            if type(item) is not dict or list(item) != [key for key in order if key in item] or not {"id", "anchors"} <= set(item):
+                _fail()
+            if item["id"] != f"{_LETTER[name]}{number}":
+                _fail()
+            values = {key: value for key, value in item.items() if key not in _META}
+            for key, value in values.items():
+                if not (all(_flat(word) for word in value) and value if key == "keywords" and type(value) is list
+                        else _flat(value)):
+                    _fail()
+            anchors = item["anchors"]
+            if type(anchors) is not list or not anchors:
+                _fail()
+            ends = []
+            for anchor in anchors:
+                match = type(anchor) is str and header_items.SPEECH_ANCHOR.fullmatch(anchor)
+                if not match or not int(match[1]) <= int(match[2]) <= segment_count:
+                    _fail()
+                ends.append((int(match[1]), int(match[2])))
+            if ends != sorted(set(ends)):
+                _fail()
+            kind = item.get("kind")
+            if name == "summary_points" and not (kind is None and "kind" not in item or kind in KINDS):
+                _fail()
+            if name == "outcomes" and kind not in KINDS:
+                _fail()
+            if name == "facts":
+                if kind not in FACT_KINDS or _fact_fields_fault(kind, values) or (
+                        ("topic" in item) != (kind != "identity")):
+                    _fail()
+            if name in ("topics", "summary_points", "outcomes") and "topic" in item:
+                _fail()
+            result.append((name, item, values))
+    return result
+
+
+def _read_items(header, shown, records, spans, segments, timeline):
+    """Version 5: the header items, their index records and the visible Contents rows must agree."""
+    items = _header_items(header, len(segments))
+    if any(key in header and type(header[key]) is not list for key in header_items.ITEM_KEYS):
+        _fail()
+    expected_ids = [item["id"] for _, item, _ in items]
+    if len(set(expected_ids)) != len(expected_ids) or [r[0] for r in records] != expected_ids:
+        _fail()
+    topics = {item["id"]: number for number, (name, item, _) in enumerate(items) if name == "topics"}
+    topic_rows = [(item, values) for name, item, values in items if name == "topics"]
+    if not topic_rows or [(h, i, d) for h, _, _, i, d in shown] != [
+            ("Contents", item["id"], False) for item, _ in topic_rows]:
+        _fail()
+    ordinal_of = {identifier: span[0] for identifier, span in spans.items()}
+    counters = dict.fromkeys("btko", 0)
+    used, identities, rows = set(), set(), []
+    identity_keys, nested_keys, last_topic = [], {}, 0
+    visible = {row[3]: row for row in shown}
+    for (name, item, values), (row_id, kind, fields) in zip(items, records, strict=True):
+        letter = row_id[0]
+        _check_row(row_id, kind, fields, spans, 3 if letter == "k" else 2, counters)
+        if kind != item.get("kind") or list(values) != list(fields) or len(
+                values.get("keywords", ())) != len(fields.get("keywords", ())):
+            _fail()
+        flat = {key: [i for group in ids for i in group] if key == "keywords" else ids for key, ids in fields.items()}
+        used.update(i for ids in flat.values() for i in ids)
+        reached = tuple(sorted({ordinal_of[i] for ids in flat.values() for i in ids}))
+        found = header_items.speech_anchors(timeline, timecodes.passages)(set(reached))
+        if found != item["anchors"]:
+            _fail()
+        if letter == "k":
+            for key, value in values.items():
+                if key != "statement":
+                    pieces = [segments[spans[i][0] - 1].text.encode("utf-8")[spans[i][1]:spans[i][2]].decode("utf-8")
+                              for i in sorted(fields[key])]
+                    if not holds(value, joined(pieces)):
+                        _fail()
+            low = min(i for found_ids in fields.values() for i in found_ids)
+            key = encode_record([kind, values, fields])
+            if kind == "identity":
+                if nested_keys or last_topic:
+                    _fail()
+                identity_keys.append((IDENTITY.index(next(n for n in IDENTITY if n in fields)), low, key))
+            else:
+                number = topics.get(item["topic"])
+                if number is None or int(item["topic"][1:]) < last_topic:
+                    _fail()
+                last_topic = int(item["topic"][1:])
+                nested_keys.setdefault(last_topic, []).append((low, key))
+        duplicate = json.dumps([letter, kind, values, fields])
+        if duplicate in identities:
+            _fail()
+        identities.add(duplicate)
+        selection, expected = timecodes.derive(
+            fields, ordinal_of, timeline, outcome=letter in "ok",
+            **({"rank": timecodes.FACT_RANK} if letter == "k" else {}))
+        links = " ".join(item["anchors"])
+        if letter == "t":
+            row = visible[row_id]
+            if _decode(row[1]) != values["title"] or row[2] != expected or row[4]:
+                _fail()
+            links = expected
+        rows.append(GuideRow(row_id, kind, fields, values, reached, selection, links))
+    if used != spans.keys() or any(keys != sorted(keys) for keys in [identity_keys, *nested_keys.values()]):
+        _fail()
+    if header_items.derive_dates([item for name, item, _ in items if name in ("facts", "outcomes")]) != header.get("dates", []):
+        _fail()
+
+    def statements(group):
+        return [(row.kind, [spans[i] for i in row.bindings["statement"]]) for row in rows if row.row_id[0] == group]
+
+    if matched_kinds(statements("b"), statements("o"))[1]:
+        _fail()
+    return rows
+
+
 def _read(markdown, expected_digest):
     header, body = split_note(markdown)
     version = header.get("speech_guide_version")
     if version is None:
         header, visible, segments = read_base(markdown, expected_digest=expected_digest)
         return EnrichedNote(header, 0, visible, segments, {}, ())
-    if type(version) is not int or version not in (1, 2, 3):
+    if type(version) is not int or version not in (1, 2, 3, 5):
         _fail()
     if expected_digest is not None and header["sha256"] != expected_digest:
         _fail()
@@ -297,6 +432,9 @@ def _read(markdown, expected_digest):
     spans = _spans(index_lines[:boundary], segments)
     records = _joined(index_lines[boundary:])
     shown = _visible(guide)
+    if version == 5:
+        rows = _read_items(header, shown, records, spans, segments, timeline)
+        return EnrichedNote(header, version, visible, segments, spans, tuple(rows))
     if [row[0] for row in records] != [row[3] for row in shown]:
         _fail()
     ordinal_of = {identifier: span[0] for identifier, span in spans.items()}
@@ -354,7 +492,7 @@ def _read(markdown, expected_digest):
     ordered = [identity_keys, *nested_keys.values()]
     if any(keys != sorted(keys) for keys in ordered):
         _fail()
-    if version >= 2:
+    if version in (2, 3):
         def statements(group):
             return [(row.kind, [spans[i] for i in row.bindings["statement"]])
                     for row in rows if row.row_id[0] == group]
@@ -377,10 +515,12 @@ def read_note(markdown, *, expected_digest=None):
 def reference_counts(note):
     """Counts that describe the shown timecodes of a version-2 note (no text)."""
     selections = [row.selection for row in note.rows]
-    shown = [len(selection.shown) for selection in selections]
+    # Version 5 shows timecodes in the Contents rows only; its other items are header records.
+    shown = [len(row.selection.shown) if note.version != 5 or row.row_id[0] == "t" else 0 for row in note.rows]
     timeline = [(segment.start_ms, segment.end_ms) for segment in note.segments]
     longest = max((timeline[p.last - 1][1] - timeline[p.first - 1][0]
-                   for selection in selections for p in selection.shown), default=0)
+                   for row in note.rows if note.version != 5 or row.row_id[0] == "t"
+                   for p in row.selection.shown), default=0)
     return {"rows": len(selections), "spans": len(note.spans),
             "reached_segments": sum(len(selection.reached) for selection in selections),
             "passages": sum(len(selection.passages) for selection in selections),

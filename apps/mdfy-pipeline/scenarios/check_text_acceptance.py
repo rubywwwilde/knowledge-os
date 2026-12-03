@@ -607,7 +607,7 @@ def live_artifacts(run, exports):
             artifact = exports / (Path(name).stem + ".enriched.md")
             assert artifact.read_bytes() == note["markdown"].encode()
             assert result["items"][name]["note_sha256"] == note["sha256"]
-            if note["header"]["section_map_version"] in (3, 4):
+            if note["header"]["section_map_version"] in (3, 4, 6):
                 decoded = read_note(note["markdown"])
                 assert decoded["source"] == body.encode() and audit[name]["review"] == 1
                 assert [(r["role"], r["value"]) for r in decoded["credits"]] == list(zip(("title","author","date"), expected[name]))

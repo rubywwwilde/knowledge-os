@@ -87,7 +87,7 @@ def test_hybrid_resume_checks_ocr_scope_and_preserves_native_evidence(tmp_path, 
     existing_claims = {(NATIVE, "native"), (MIXED_VISUAL, "page_model")}
     assert claims == (existing_claims | {(SCAN, "page_model"), (crossing, "page_model")}
                       if include_ocr else existing_claims | {(SHARED, "native")})
-    assert [fact["amount"]["value"] for fact in section["facts"]] == (["55 cm"] if include_ocr else ["55 cm", "447"])
+    assert [fact["amount"]["value"] for fact in header["facts"] if "amount" in fact] == (["55 cm"] if include_ocr else ["55 cm", "447"])
     for record in section["claims"]:
         evidence = record["evidence"]
         assert result["body"][evidence["start_byte"]:evidence["end_byte"]] == evidence["quote"].encode()
@@ -172,8 +172,9 @@ def test_hybrid_native_fact_quote_cannot_cross_a_section_boundary(tmp_path, monk
     assert final["reason"] == "described"
     note = read_note(final["note"]["markdown"])
     first, second = note["header"]["section_toc"].values()
-    assert first["facts"][0]["evidence"][0]["quote"] == NATIVE
-    assert len(first["facts"]) == 1 and "facts" not in second
+    facts = note["header"]["facts"]
+    assert facts[0]["evidence"][0]["quote"] == NATIVE and facts[0]["topic"] == next(iter(note["header"]["section_toc"]))
+    assert len(facts) == 1 and "facts" not in first and "facts" not in second
 
 
 @pytest.mark.parametrize("native_credit", [True, False])
@@ -205,8 +206,7 @@ def test_excluded_scan_credit_cannot_withhold_native_identity(tmp_path, monkeypa
         assert note["header"]["document_credits"]["title"]["evidence"]["source"] == "native"
     else:
         assert "title" not in note["header"]["document_credits"]
-        section, = note["header"]["section_toc"].values()
-        assert section["facts"][0]["title"]["evidence"][0]["source"] == "native"
+        assert note["header"]["facts"][0]["title"]["evidence"][0]["source"] == "native"
     assert note["header"]["page_evidence"] == base["note"]["header"]["page_evidence"]
     assert saved["visual_evidence"]["2"]["credits"] == [scanned_title]
 
