@@ -32,7 +32,7 @@ class Stub:
 
     def __init__(self, monkeypatch, *answers):
         self.requests, self.answers = [], list(answers)
-        monkeypatch.setattr(Role, "ask", lambda role, system, user, schema, timeout:
+        monkeypatch.setattr(Role, "ask", lambda role, system, user, schema, timeout, **_:
                             self.requests.append((system, user, schema)) or self.answers.pop(0))
 
 

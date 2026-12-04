@@ -137,13 +137,14 @@ def test_hybrid_discovery_and_reduction_cover_each_section_in_order(tmp_path, mo
     with running(instance, ModelRoles(text_role=ROLE, page_role=ROLE)) as door:
         final = door.get(digest, 3, "resumed")
     assert final["reason"] == "described"
-    assert transport.discovered_text() == [NATIVE + "\n\n", first + "\n\n", second + "\n\n", TITLE]
+    # The windows are in flight together, so the order of the requests is not the order of the windows.
+    assert sorted(transport.discovered_text()) == sorted([NATIVE + "\n\n", first + "\n\n", second + "\n\n", TITLE])
     result = read_note(final["note"]["markdown"])
     assert result["body"] == split_note(base["note"]["markdown"])[1].encode()
     header = result["header"]
     sections = header["section_toc"]
     leaves = [row["id"] for request in transport.reductions for row in request if "id" in row]
-    assert leaves == list(sections) and len(transport.reductions) > len(leaves)
+    assert sorted(leaves) == sorted(sections) and len(transport.reductions) > len(leaves)  # level 1 is in flight together
     final_coverage = transport.reductions[-1]
     assert final_coverage[0]["first"] == 1 and final_coverage[-1]["last"] == len(sections)
     assert [[row["evidence"]["quote"] for row in section["claims"] if row["evidence"]["source"] == "page_model"]
@@ -234,7 +235,7 @@ def test_hybrid_legacy_hyphens_use_the_current_body_after_authentication(tmp_pat
                    else reading(ocr, (SCAN,), [scan_credit]))
     transport = Transport(monkeypatch, [reading(MIXED_VISUAL, (MIXED_VISUAL,)), scan_answer])
     with monkeypatch.context() as previous:
-        previous.setattr(pdf_text.raw, "FPDFText_IsHyphen", lambda *args: 0)
+        previous.setattr(pdf_text.raw, "FPDFText_IsHyphen", lambda *args, **_: 0)
         base = saved_conversion(instance, source, digest)
     _, old_body = split_note(base["note"]["markdown"])
     assert old_body.startswith(f"work{marker}shop\n\n")

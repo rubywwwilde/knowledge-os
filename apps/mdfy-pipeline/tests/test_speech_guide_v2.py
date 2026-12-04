@@ -398,7 +398,7 @@ def test_the_synthesis_says_whether_the_editorial_path_made_the_guide(monkeypatc
     shrunk = text_synthesis._Record(1, 2, "x", {}, {"chapters": [], "synthesis": {"overview": []}})
     monkeypatch.setattr(text_synthesis, "_groups", lambda records: [[record] for record in records])
     monkeypatch.setattr(text_synthesis, "_reduce_intermediate", lambda *args, **kwargs: [shrunk])
-    monkeypatch.setattr(text_synthesis, "_editorial", lambda *args: seen.append(args[-1]) or {"topic": "t"})
+    monkeypatch.setattr(text_synthesis, "_editorial", lambda *args, **_: seen.append(args[-1]) or {"topic": "t"})
 
     class Models:
         roles = type("Roles", (), {"text": "speech-fixture"})()
@@ -471,7 +471,7 @@ def test_the_rule_on_what_a_task_is_reaches_every_request_of_a_speech_descriptio
     from memory_os.speech.brief import ACTION_RULE
 
     seen = []
-    monkeypatch.setattr(Role, "ask", lambda role, system, user, schema, timeout, speech=None: seen.append(system))
+    monkeypatch.setattr(Role, "ask", lambda role, system, user, schema, timeout, speech=None, **_: seen.append(system))
     dispatch = guide._Dispatch(roles(), DIGEST)
     # A request without the Brief rules (discovery, intermediate) gets the rule from the dispatcher.
     dispatch.ask("native discovery prompt", "{}", {}, 1)

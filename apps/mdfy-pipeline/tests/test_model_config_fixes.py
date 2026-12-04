@@ -37,7 +37,7 @@ def test_a_page_limited_item_leaves_the_docling_route_and_its_description_is_ref
     roles = roles_for(tmp_path, limited, {"STUB_KEY": "k"})
     monkeypatch.setattr(docling_dev, "interpreter", lambda kind, digest: "/python")
     taken = []
-    monkeypatch.setattr(door_steps, "_docling_convert", lambda *a: taken.append(a[0]["sha256"]) or door_steps.StepResult("done"))
+    monkeypatch.setattr(door_steps, "_docling_convert", lambda *a, **_: taken.append(a[0]["sha256"]) or door_steps.StepResult("done"))
     trace = lambda *a, **k: None   # noqa: E731
     for digest in (DIGEST, OTHER):
         try:

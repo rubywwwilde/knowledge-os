@@ -11,6 +11,7 @@ import sheet_fixtures as fixture
 from compact_note_reader import read_note
 from memory_os import door_steps, sheet_reader, text_source_review, text_synthesis
 from memory_os.converters import csv_table, sheet_render
+from memory_os.description import TYPE_SCHEMA
 from memory_os.facts import READ_ORDER
 from memory_os.model_roles import OPENAI_BASE, ModelError, ModelRoles, Role
 from memory_os.notes import split_note
@@ -68,7 +69,7 @@ class Transport:
         self.review_replacements = 0
         monkeypatch.setattr(Role, "ask", self.ask)
 
-    def ask(self, system, user, schema, timeout):
+    def ask(self, system, user, schema, timeout, **_):
         if isinstance(user, list):
             self.visual.append(user)
             return {"text": self.picture_answer(user), "claims": [], "credits": []}
@@ -78,6 +79,8 @@ class Transport:
             raise ModelError(self.failure)
         rows = [json.loads(line) for line in user.splitlines()]
         assert "assessment only when the source explicitly states it" in system
+        if schema is TYPE_SCHEMA:  # the type request (SPEC-071)
+            return {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": "other"}
         if schema is FRAGMENT_SCHEMA:
             native = "".join(row["text"] for row in rows)
             passages = [{"quote": quote} for quote in (*SHIPMENT_QUOTES, *self.extra) if quote in native]
@@ -305,7 +308,7 @@ def test_restricted_configuration_refuses_an_empty_list_or_different_recipient(c
 @pytest.mark.parametrize("kind", ["xlsx", "csv"])
 @pytest.mark.parametrize(("mode", "calls"), [
     ("epoch", 0), ("spans", 0), ("before", 0), ("during", 1),
-    ("publish", 3), ("unreachable", 2), ("disabled", 0),
+    ("publish", 4), ("unreachable", 2), ("disabled", 0),  # publish: discovery, type, final and review (SPEC-071)
 ])
 def test_description_refusals_leave_the_base_intact(tmp_path, monkeypatch, caplog, kind, mode, calls):
     caplog.set_level(logging.INFO)

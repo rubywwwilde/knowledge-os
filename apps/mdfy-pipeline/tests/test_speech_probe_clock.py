@@ -8,7 +8,7 @@ from memory_os.speech import probe_decode as media
 
 def responses(monkeypatch, *results):
     replies = iter([(0,b"ffprobe version 9"),(0,b"ffmpeg version 9"),*results])
-    monkeypatch.setattr(media,"capture",lambda *args: next(replies))
+    monkeypatch.setattr(media,"capture",lambda *args, **_: next(replies))
 
 
 def metadata(container, **fields):

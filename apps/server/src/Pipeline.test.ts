@@ -157,6 +157,23 @@ it("forwards vetted Python reader events and drops launcher output", () => {
   }])
 })
 
+// The decision of the document type (SPEC-071): every key is relayed, and a text key still drops the line.
+it("relays the document type decision with its codes and counters", () => {
+  const records: Array<{ block: string; fields: Record<string, unknown> }> = []
+  const write = pipelineStderr("a".repeat(64), (_fn, block, fields) => records.push({ block, fields }))
+  const timestamp = "2026-12-02 00:00:00,000"
+  const operation = "b".repeat(32)
+  const line = `${timestamp} [IMP:9][describe][DOC_TYPE_DECIDED] operation_id=${operation} sha256=${"c".repeat(64)} level=1 editorial=0 proposed=note decided=meeting_notes reason=meeting_grounded meeting_refs=2 meeting_refs_dropped=1 evidence_gathering=1 evidence_people=1 evidence_date=0 basis=type_request rows=40 rows_cut=3`
+  write(Buffer.from(line + "\n"))
+  write(Buffer.from(line + " ids=f1:1\n"))
+  assert.deepEqual(records.filter((record) => record.block === "DOC_TYPE_DECIDED").map((record) => record.fields), [{
+    source: "python", child_timestamp: timestamp, operation_id: operation, sha256: "c".repeat(64), level: 1, editorial: 0,
+    proposed: "note", decided: "meeting_notes", reason: "meeting_grounded", meeting_refs: 2, meeting_refs_dropped: 1,
+    evidence_gathering: 1, evidence_people: 1, evidence_date: 0, basis: "type_request", rows: 40, rows_cut: 3
+  }])
+  assert.lengthOf(records.filter((record) => record.block === "RELAY_DROPPED"), 1)
+})
+
 // One line per event, in the module's stderr trace format, shared with the Python tests: the relay must keep every key.
 // Every file of the trace-sample folder is relayed, so a new sample cannot be left out of this test.
 const sampleFiles = ["speech_v2/trace_events.txt", ...readdirSync(new URL("../../mdfy-pipeline/tests/fixtures/trace_samples/", import.meta.url))

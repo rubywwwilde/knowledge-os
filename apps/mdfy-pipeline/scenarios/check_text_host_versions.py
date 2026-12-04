@@ -216,6 +216,8 @@ def legacy(root):
 
     def answer(request):
         schema = request["response_format"]["json_schema"]["schema"]["properties"]
+        if "meeting_record" in schema:  # the type request (SPEC-071)
+            return {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": "report"}
         if "concepts" in schema and "overview" in schema:
             return {"chapters": [], "overview": [], "outcomes": [], "concepts": []}
         if "fragments" not in schema:

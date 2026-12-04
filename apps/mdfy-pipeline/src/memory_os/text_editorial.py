@@ -215,26 +215,62 @@ def _refused(check):
     return error
 
 
-def _candidates(ids, index):
-    # An unknown ID and an ID repeated within one list are not told apart here.
-    if len(set(ids)) != len(ids) or any(identifier not in index for identifier in ids):
-        raise _refused("unknown_candidate")
-    return [index[identifier] for identifier in ids]
-
-
 def _union(records, key):
     return list(dict.fromkeys(value for record in records for value in record[key]))
 
 
+class _Drops(dict):
+    """What `restore_choices` dropped, as `{(check, field): count}` in the order it was met (SPEC-077)."""
+
+    def add(self, check, field):
+        self[(check, field)] = self.get((check, field), 0) + 1
+
+    @property
+    def total(self):
+        return sum(self.values())
+
+
+def _offered(ids, index, drops, field, *, why=None):
+    """The IDs of `ids` that `index` offers, each once; an ID that is not offered or repeats is dropped and counted.
+    `why(identifier)` may name another check for an ID that is not offered."""
+    kept = []
+    for identifier in ids:
+        if identifier in kept:
+            drops.add("repeated_candidate", field)
+        elif identifier not in index:
+            drops.add(why(identifier) if why else "unknown_candidate", field)
+        else:
+            kept.append(identifier)
+    return kept
+
+
 def restore_choices(answer, indexes, optional_fields):
-    """Resolve selected candidate IDs to their original verified references."""
+    """Resolve selected candidate IDs to their original verified references (the choices only)."""
+    return resolve_choices(answer, indexes, optional_fields)[0]
+
+
+def resolve_choices(answer, indexes, optional_fields):
+    """Resolve the answer's candidate IDs to their verified references, dropping what the plan did not offer.
+
+    Returns `(choices, drops)`. An ID that was not offered or repeats within one list is dropped, and so is what
+    depends only on it: a chapter left with no candidate, an overview statement left with no citation, a concept
+    with no support. A foreign or repeated concept label, a foreign or repeated support ID, an agreement cited
+    without reviewed quotes and an outcome that needs them without them are dropped too (SPEC-077). A candidate
+    placed in two chapters still refuses (`candidate_reused`); an answer left with no chapter or no overview
+    statement is refused by the guide's own minimums."""
+    drops = _Drops()
     chapters = []
     used = set()
     for picked in answer["chapters"]:
-        ids = picked["candidates"]
-        candidates = _candidates(ids, indexes["chapters"])
+        ids = _offered(picked["candidates"], indexes["chapters"], drops, "chapters")
         if used.intersection(ids):
             raise _refused("candidate_reused")
+        if not ids:
+            drops.add("no_candidate_left", "chapters")
+            # The facts it named go with it: counted as omitted, as facts a chapter may not keep are.
+            indexes["omitted_facts"] = indexes.get("omitted_facts", 0) + len(picked.get("facts", ()))
+            continue
+        candidates = [indexes["chapters"][identifier] for identifier in ids]
         used.update(ids)
         concepts = {}
         for candidate in candidates:
@@ -249,17 +285,35 @@ def restore_choices(answer, indexes, optional_fields):
                 indexes["omitted_facts"] = indexes.get("omitted_facts", 0) + 1
             else:
                 facts.append(found[0])
-        selected_concepts = [
-            {"label": label, "evidence": _union(items, "evidence")}
-            for label, items in zip(picked["concepts"], _candidates(picked["concepts"], concepts), strict=True)
-        ]
-        labels = set(picked["concepts"])
+        selected_concepts = []
+        labels = []
+        for label in picked["concepts"]:
+            if label not in concepts:
+                drops.add("foreign_concept", "concepts")
+            elif label in labels:
+                drops.add("concept_repeated", "concepts")
+            else:
+                labels.append(label)
+                selected_concepts.append({"label": label, "evidence": _union(concepts[label], "evidence")})
         for concept in picked["grounded_concepts"]:
             label = concept["label"]
             if label in labels:
-                raise _refused("concept_repeated")
-            labels.add(label)
-            refs = _candidates(concept["evidence"], chapter_support)
+                drops.add("concept_repeated", "concepts")
+                continue
+            refs = []
+            seen = set()
+            for identifier in concept["evidence"]:
+                if identifier in seen:
+                    drops.add("concept_repeated", "concept_support")  # a repeated support ID: the repeat is dropped
+                elif identifier not in chapter_support:
+                    drops.add("foreign_support", "concept_support")
+                else:
+                    seen.add(identifier)
+                    refs.append(chapter_support[identifier])
+            if not refs:
+                drops.add("no_candidate_left", "concepts")
+                continue
+            labels.append(label)
             selected_concepts.append({"label": label, "evidence": list(dict.fromkeys(refs))})
         chapters.append({
             "title": picked["title"], "summary": picked["summary"],
@@ -273,17 +327,23 @@ def restore_choices(answer, indexes, optional_fields):
         **{identifier: candidate for identifier, candidate in indexes["outcomes"].items()
            if candidate["kind"] != "agreement" or identifier in reviewed},
     }
+    unreviewed_agreement = lambda identifier: (  # noqa: E731
+        "unreviewed_agreement" if identifier in indexes["outcomes"] else "unknown_candidate")
     overview = []
     for picked in synthesis["overview"]:
-        candidates = _candidates(picked["candidates"], overview_index)
+        ids = _offered(picked["candidates"], overview_index, drops, "overview", why=unreviewed_agreement)
+        if not ids:
+            drops.add("no_candidate_left", "overview")
+            continue
+        candidates = [overview_index[identifier] for identifier in ids]
         overview.append({"statement": picked["statement"], "evidence": _union(candidates, "evidence"),
                          **({"kind": picked["kind"]} if "kind" in picked else {})})
-    selected = _candidates(synthesis["outcomes"], indexes["outcomes"])
-    if any(_requires_quotes(candidate) and identifier not in reviewed
-           for identifier, candidate in zip(synthesis["outcomes"], selected, strict=True)):
-        raise _refused("outcome_unreviewed")
-    outcomes = [
-        {**dict.fromkeys(optional_fields), **candidate}
-        for candidate in selected
-    ]
-    return {"chapters": chapters, "synthesis": {"overview": overview, "outcomes": outcomes}}
+    selected = []
+    for identifier in _offered(synthesis["outcomes"], indexes["outcomes"], drops, "outcomes"):
+        candidate = indexes["outcomes"][identifier]
+        if _requires_quotes(candidate) and identifier not in reviewed:
+            drops.add("outcome_unreviewed", "outcomes")
+        else:
+            selected.append(candidate)
+    outcomes = [{**dict.fromkeys(optional_fields), **candidate} for candidate in selected]
+    return {"chapters": chapters, "synthesis": {"overview": overview, "outcomes": outcomes}}, drops

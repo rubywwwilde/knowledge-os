@@ -44,7 +44,7 @@ class Transport:
         self.failure = None
         monkeypatch.setattr(Role, "ask", self.ask)
 
-    def ask(self, system, user, schema, timeout):
+    def ask(self, system, user, schema, timeout, **_):
         if schema is PAGE_SCHEMA:
             self.page_requests.append(user)
             assert user[-1]["image_url"]["url"].startswith("data:image/png;base64,")
@@ -281,9 +281,10 @@ def test_failed_scan_description_retains_the_complete_conversion(tmp_path, monke
     if mode in {"refusal", "timeout"}:
         transport.failure = reason
     elif mode == "discovery_limit":
-        monkeypatch.setattr(section_map, "MAX_SECTIONS", 0)
+        monkeypatch.setattr(section_map, "MAX_PDF_SECTIONS", 0)
     elif mode == "call_limit":
         monkeypatch.setattr(section_models, "TEXT_CALLS", 1)
+        monkeypatch.setattr(door_steps, "BUDGET_TERMS", {route: (0, 0, 0, 0) for route in door_steps.BUDGET_TERMS})  # C is the floor
     else:
         execute = door_steps.describe
 
@@ -308,7 +309,7 @@ def test_failed_scan_description_retains_the_complete_conversion(tmp_path, monke
     attempted = transport.discovered_text()
     assert attempted[0] == (f"{OCR}\n\n{NATIVE}" if hybrid else OCR)
     if mode == "timeout":
-        assert len(attempted) == 2 and attempted[0].startswith(attempted[1]) and attempted[1] != attempted[0]
+        assert len(attempted) == 2 and attempted[0] == attempted[1]  # asked again at the same size, not split (SPEC-072)
     else:
         assert len(attempted) == 1
     assert len(transport.reductions) == (1 if mode == "publication" else 0)

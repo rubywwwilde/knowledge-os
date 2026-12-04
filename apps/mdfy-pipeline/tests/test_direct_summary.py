@@ -118,8 +118,9 @@ def test_authorized_request_frozen_shape_exact_quotations_and_compact_recovery(t
     assert result["stages"]["describe"]["model"] == MODEL
     assert path.read_bytes() == raw
     request, = calls
-    assert request["endpoint"] == CANONICAL and 0 < request["timeout"] <= 90
+    assert request["endpoint"] == CANONICAL and 0 < request["timeout"]  # all the time left (SPEC-072)
     payload = request["payload"]
+    assert payload["stream"] is True and request["progress"]["response"] and request["progress"]["answer"] is None
     assert payload["model"] == MODEL
     system, user = payload["messages"]
     assert system["role"] == "system"
@@ -364,7 +365,7 @@ def test_transport_failure_never_retries_and_keeps_base(tmp_path, monkeypatch, r
     calls = scripted_transport(monkeypatch, failed)
     with running(instance, configured()) as door:
         result = submit(door, path, digest)
-    assert result["final"] and result["reason"] == reason and len(calls) == 1
+    assert result["final"] and result["reason"] == ("model_budget" if reason == "model_timeout" else reason) and len(calls) == 1  # the deadline stopped the call
     assert result["stages"]["describe"]["state"] == "failed"
     assert split_note(result["note"]["markdown"])[1] == source
 
@@ -375,7 +376,7 @@ def test_redirect_returns_refusal_without_a_second_send(tmp_path, monkeypatch):
 
     class RedirectingConnection:
         def __init__(self, host, port, *, timeout):
-            assert host == "api.openai.com" and port is None and timeout <= 90
+            assert host == "api.openai.com" and port is None and timeout > 0
 
         def request(self, method, path, body, _headers):
             outbound.append((method, path, json.loads(body)))

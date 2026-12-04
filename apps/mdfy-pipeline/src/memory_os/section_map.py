@@ -11,11 +11,12 @@ from .section_evidence import (
     _find_quote, document_credits, evidence_fault, reference_heading, text_fault, validate_evidence,
 )
 from .section_render import render_sections, section_prefix
-from .section_models import _keyword_options, absorb_discovery
+from .section_models import _keyword_options, absorb_discovery, call_counter, run_units
 from .section_windows import Rejection, SectionMapError, SectionSource, Window
 
 
-MAX_SECTIONS = 2_048
+MAX_SECTIONS = 2_048  # the text schema's per-answer bound and the text route's total (text_fragments.py)
+MAX_PDF_SECTIONS = 8_192  # a PDF's total of sections, only a guard (SPEC-072)
 Discovery = Callable[..., list[dict]]
 _CLAIM_WRAP = re.compile(r" *[\r\n\t\u2028\u2029][ \r\n\t\u2028\u2029]*")
 
@@ -156,13 +157,15 @@ def _grounded_facts(result, source, window, number, trace, tags, scan_pages):
 
 def build_section_map(
     body: str, spans: list[dict], discover: Discovery, trace=None, *, recover: bool, paginated: bool = True, models=None,
-    native_evidence: bool = True, scan_pages=(),
+    native_evidence: bool = True, scan_pages=(), budget=None,
 ) -> tuple[dict, str]:
     """Return the canonical mapping and marked body, or ({}, body) without eligible text.
 
     With `recover=True` a rejected answer is asked again and its window split through `models`, the
     request layer behind `discover`. `recover=False` is a deliberate choice: a rejected answer ends
-    the map at once.
+    the map at once, and a unit gets one answer and no retry of either kind (a timeout ends the description
+    at once). With `recover=True` the windows run up to six at once, results kept in order (SPEC-072); with
+    `recover=False` one at a time.
     """
     if recover and models is None:
         raise ValueError("recovery needs the request layer")
@@ -184,8 +187,6 @@ def build_section_map(
         ]
 
     def parse(number, unit, result, tags):
-        if isinstance(result, list) and len(sections) + len(result) > MAX_SECTIONS:
-            raise SectionMapError("section_map_limit")
         # Validate the whole answer before any of it is kept.
         sections_parsed = list(
             _validated_sections(result, source, unit, number, trace, references, tags,
@@ -199,6 +200,9 @@ def build_section_map(
 
     def commit(number, unit, parsed, tags):
         parsed, found = parsed
+        # Made here, in order, because it depends on what the earlier windows kept (SPEC-072).
+        if len(sections) + len(parsed) > MAX_PDF_SECTIONS:
+            raise SectionMapError("section_map_limit")
         pending.extend((len(sections) + fact.pop("owner") + 1, fact) for fact in found)
         sections.extend(parsed)
         if fact_counts is not None:
@@ -209,7 +213,14 @@ def build_section_map(
                   grounded_credits=sum(len(row["credits"]) for _, row in sections[-len(parsed):]),
                   grounded_claims=sum(len(row["claims"]) for _, row in sections[-len(parsed):]), **tags)
 
-    for number, window in enumerate(source.windows(), 1):
+    # Every window is listed before the first request, so a body that cannot be cut fails before any model sees it.
+    windows = list(source.windows())
+    if budget is not None:
+        budget(len(windows))  # the description's budget is set once its windows are counted (SPEC-072)
+
+    def work(item, keep):
+        number, window = item
+
         def prepare(unit, tags):
             if trace:
                 trace(8, "SECTION_WINDOW_PREPARED", phase="discovery", window=number,
@@ -222,10 +233,13 @@ def build_section_map(
             return discover(candidates_of(unit), number=number, note=note, **tags)
 
         prepare(window, {})
-        absorb_discovery(trace, lambda: getattr(models, "calls", 0), number, window, ask=ask,
+        absorb_discovery(trace, calls, number, window, ask=ask,
                          parse=lambda unit, result, tags: parse(number, unit, result, tags),
-                         prepare=prepare, commit=lambda unit, parsed, tags: commit(number, unit, parsed, tags),
+                         prepare=prepare, commit=lambda unit, parsed, tags: keep(number, unit, parsed, tags),
                          recover=recover)
+
+    calls = call_counter(models)
+    run_units(models if recover else None, enumerate(windows, 1), work, commit)
 
     positions = [0, *(start for start, _ in sections[1:]), len(source.raw)]
     prefix = section_prefix(body)

@@ -14,6 +14,7 @@ from .. import header_items
 from ..notes import quoted_strings
 from ..compact_index import checked_record, guide_records
 from ..compact_wire import literal as _literal
+from ..description import TYPE_SCHEMA
 from ..model_roles import ModelError, ModelRoles, speech_text_of
 from ..reader import SourceError
 from ..section_models import INPUT_LIMIT, SectionModels, _json_line
@@ -58,10 +59,14 @@ class _Dispatch:
             raise ModelError("speech_text_not_authorized")
         return self
 
-    def ask(self, system, user, schema, timeout):
+    def ask(self, system, user, schema, timeout, *, progress=None):
         role, recipient = self.roles.authorized_speech_role(self.digest)
+        if schema is TYPE_SCHEMA:
+            # The type request says in its own text that the rows are a transcript; the speech text on tasks
+            # and identity moved the voice message's exact type (SPEC-071, Revision 2).
+            return role.ask(system, user, schema, timeout, speech=recipient, progress=progress)
         suffix = _SPEECH_BASE if ACTION_RULE in system else _SPEECH_PROMPT
-        return role.ask(system + suffix, user, schema, timeout, speech=recipient)
+        return role.ask(system + suffix, user, schema, timeout, speech=recipient, progress=progress)
 
 
 class _SpeechSource(SectionSource):
@@ -215,7 +220,7 @@ def _publish(header, visible, segments, body, fragments, fields, trace, options,
     return markdown
 
 
-def describe(item, roles, check_source, trace, deadline):
+def describe(item, roles, check_source, trace, deadline, cancelled=None):
     """Return the description outcome without replacing the base on a skip or failure."""
     digest = item["sha256"]
     phase = "authorization"
@@ -242,7 +247,8 @@ def describe(item, roles, check_source, trace, deadline):
             raise SpeechWireError("media_timeline_invalid")
         check_source()
         trace(9, "SPEECH_DESCRIPTION_AUTHORIZED", segments=len(segments))
-        models = SectionModels(_Dispatch(roles, digest), digest, trace, deadline, check_source=check_source, kind="media")
+        models = SectionModels(_Dispatch(roles, digest), digest, trace, deadline, check_source=check_source, kind="media",
+                               cancelled=cancelled)
         body = "\n".join(segment.text for segment in segments)
         options = SpeechBrief.for_transcript(len(body.encode("utf-8")))
         spans = [{"start_byte": 0, "end_byte": segments[-1].end_byte, "eligible": True}]

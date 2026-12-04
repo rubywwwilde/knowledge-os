@@ -14,7 +14,6 @@ from threading import Thread
 from time import monotonic, sleep
 
 import check_http_service as http
-from memory_os.model_roles import DISCOVERY_CALL_SECONDS
 from check_host_pipeline import MODEL_VARIABLES, Host, until
 Host.allow = MODEL_VARIABLES  # this driver sets model variables in its own environment on purpose
 from check_mixed_pdf_host import wait_result
@@ -86,19 +85,31 @@ def provider(plan):
             action = next(scenarios)
             if callable(action):
                 action = action(request)
+            if action == "trickle":
+                # A stream that sends only SSE comments: no progress, so the call ends at its first-content limit.
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    while True:
+                        self.wfile.write(b": keep-alive\n\n")
+                        self.wfile.flush()
+                        sleep(1)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
             if action == "refuse":
                 envelope = {"choices": [{"finish_reason": "stop", "message": {"refusal": "fictional refusal"}}]}
             elif action == "invalid":
                 envelope = {"choices": [{"finish_reason": "stop", "message": {"content": "{INVALID"}}]}
             else:
-                answer = DESCRIPTION if action in ("trickle", "hold") else action
+                answer = DESCRIPTION if action == "hold" else action
                 envelope = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
             payload = json.dumps(envelope).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             try:
-                if action in ("trickle", "hold"):
+                if action == "hold":
                     for byte in payload:
                         self.wfile.write(bytes((byte,)))
                         sleep(1)
@@ -134,9 +145,14 @@ def model_env(port=None, roles=()):
     return env
 
 
-def service(work, name, env):
+STALL_SECONDS = 5  # the first-content limit the timeout check lowers in its own service process (SPEC-072)
+
+
+def service(work, name, env, stall=None):
     http.ENV = {**env, "MEMORY_OS_DOOR_TOKEN": http.TOKEN, "PYTHONDONTWRITEBYTECODE": "1"}
-    http.CLI = (sys.executable, "-B", "-m", "memory_os.cli", "serve")
+    http.CLI = ((sys.executable, "-B", "-m", "memory_os.cli", "serve") if stall is None else (
+        sys.executable, "-B", "-c",
+        f"from memory_os import model_roles, cli; model_roles.FIRST_CONTENT_SECONDS = {stall}; cli.main()", "serve"))
     return http.service(work / "instance", work, name, controlled=False)
 
 
@@ -329,20 +345,21 @@ def check_missing_role_and_migration(work):
 def check_timeout(work):
     source, digest, _ = http.fixture(work, "timeout.pdf")
     following, _, _ = http.fixture(work, "following.pdf")
-    with provider(["trickle", discover, DESCRIPTION]) as (port, requests), service(work, "timeout", model_env(port, ("text",))) as server:
+    # A stalled discovery call is asked again at the same size (SPEC-072); a unit's second stall ends the description.
+    with provider(["trickle", "trickle", discover, DESCRIPTION]) as (port, requests), service(
+            work, "timeout", model_env(port, ("text",)), stall=STALL_SECONDS) as server:
         server.submit(source)
         assert requests.get(timeout=10)[0] == "/text"
         started = monotonic()
         server.submit(following)
-        # A discovery call ends at its own limit (SPEC-020), not at the shorter limit of the other calls.
-        limit = DISCOVERY_CALL_SECONDS
-        failed = until_final(server, source, limit + 5)
+        limit = 2 * STALL_SECONDS
+        failed = until_final(server, source, limit + 15)
         elapsed = monotonic() - started
-        assert limit - 3 <= elapsed <= limit + 3, elapsed
+        assert limit - 3 <= elapsed <= limit + 8, elapsed
         assert failed["stages"]["describe"]["reason"] == "model_timeout"
         assert failed["note"] and failed["stages"]["convert"]["state"] == "done"
         assert until_final(server, following)["stages"]["describe"]["state"] == "done"
-        print(f"AC-3 trickling response ended after {elapsed:.1f}s; next item completed", flush=True)
+        print(f"AC-3 two stalled calls ended the description after {elapsed:.1f}s; next item completed", flush=True)
 
 
 def main():

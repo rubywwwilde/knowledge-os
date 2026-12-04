@@ -5,7 +5,8 @@ outside the repository calls `install()` when `SPEECH_ACCEPTANCE_AUDIT` is set (
 observer"). The report is rewritten after every dispatch and holds exactly one description.
 
 Report keys (besides the per-shape counts of SPEC-011 AC-7: `discovery`, `discovery_bytes`,
-`other_calls`, `refused`, `requests`):
+`other_calls`, `refused`, `requests`; the document-type request of SPEC-071 is counted under
+`requests["type"]` only, its rows `{"id","text"}` checked against the transcript like every other row):
 - `dispatches`: one record per model request, in order. A request is one `SECTION_MODEL_REQUEST` event, a
   retry included. Each has `seq`, `shape`, `characters`, `system_sha256`, `schema_sha256`, `agreement`,
   `second_attempt` (review only) and `prefix_sha256` (the dispatched prompt without its retry span, suffix kept); a review one also `quote_form`, the yes/no facts, `rows` (row ID and
@@ -50,8 +51,10 @@ def caps(transcript_bytes):
 
 def classify(schema):
     """Request type from the response schema's shape: discovery or other, intermediate, final,
-    editorial or review."""
+    editorial, review or type (the document-type request: properties `meeting_record` and `doc_type`)."""
     props = schema.get("properties", {})
+    if {"meeting_record", "doc_type"} <= props.keys():
+        return "type"
     if {"overview", "outcomes", "concepts", "catalog"} <= props.keys():
         return "review"
     if "synthesis" in props and "chapters" in props:
@@ -255,7 +258,10 @@ def install():
                 facts = describe_request(shape, text, schema, len(transcript.encode()))
                 for name, ok in facts.items():
                     bucket[name] = bucket.get(name, 0) + bool(ok)
-            if "candidate" in rows[0]:
+            if shape == "type":
+                assert rows and all(set(r) == {"id", "text"} and re.fullmatch(r"L[1-9][0-9]*", str(r["id"]))
+                                    and isinstance(r["text"], str) and r["text"] in transcript for r in rows)
+            elif "candidate" in rows[0]:
                 assert all(set(r)=={"candidate","text"} for r in rows)
                 chunk = "".join(r["text"] for r in rows)
                 assert chunk and chunk in transcript

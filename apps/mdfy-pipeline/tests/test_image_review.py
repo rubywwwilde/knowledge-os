@@ -53,7 +53,7 @@ class Provider:
         self.calls = self.dispatched = 0
         self.users = []
 
-        def ask(role, system, user, schema, timeout):
+        def ask(role, system, user, schema, timeout, **_):
             self.calls += 1
             self.users.append(user)
             value = answer(self.calls, schema)

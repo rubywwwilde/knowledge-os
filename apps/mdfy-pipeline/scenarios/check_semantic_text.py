@@ -380,7 +380,11 @@ def controlled(work, *, oversize=False):
         return {key: None if key == "catalog" else [] for key in props}
 
     source_digest = digest(case.raw)
-    with provider([discover, synthesize, review]) as (port, requests):
+    def typed(request):
+        # The type request (SPEC-071): the type the controlled note carries, and no meeting claim.
+        return {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": "report"}
+
+    with provider([discover, typed, synthesize, review]) as (port, requests):
         env = model_env(port, ("text",))
         with patch.dict(os.environ, env, clear=True), Host(work, "host").run() as host:
             host.ready()
@@ -390,7 +394,7 @@ def controlled(work, *, oversize=False):
             summary = verify_host(host, case, result, "test-text")
             if oversize:
                 assert summary == {"reason": "section_map_limit", "note_writes": 1}
-                assert [requests.get(timeout=2)[0] for _ in range(3)] == ["/text"] * 3
+                assert [requests.get(timeout=2)[0] for _ in range(4)] == ["/text"] * 4
                 assert_empty(requests)
                 return summary
             assert summary["reason"] == "described"
@@ -411,7 +415,7 @@ def controlled(work, *, oversize=False):
             assert parsed["guide"][0]["fields"]["statement"] == CONTROL_MARKUP
             assert CONTROL_MARKUP not in result["markdown"]
             (work / "literal.note.md").write_text(result["markdown"])
-        assert [requests.get(timeout=2)[0] for _ in range(3)] == ["/text"] * 3
+        assert [requests.get(timeout=2)[0] for _ in range(4)] == ["/text"] * 4
         assert_empty(requests)
     return summary
 
@@ -434,6 +438,8 @@ def turns(work):
     def reply(request):
         rows = [json.loads(line) for line in request["messages"][-1]["content"].splitlines()]
         props = request["response_format"]["json_schema"]["schema"]["properties"]
+        if "meeting_record" in props:  # the type request (SPEC-071)
+            return {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": "note"}
         if "fragments" in props:
             splits = [1, *(row["candidate"] for row in rows[1:] if row["text"].startswith("[00:09:10]"))]
             return {"fragments": [{"start": number, "title": "Valve log", "summary": "Valve station observations.",
@@ -682,6 +688,8 @@ def historical(work, databases):
     def response(request):
         rows = [json.loads(line) for line in request["messages"][-1]["content"].splitlines()]
         props = request["response_format"]["json_schema"]["schema"]["properties"]
+        if "meeting_record" in props:  # the type request (SPEC-071)
+            return {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": "note"}
         if "fragments" in props:
             whole = "".join(row["text"] for row in rows)
             # Distinguish a native range using long enough surrounding context.

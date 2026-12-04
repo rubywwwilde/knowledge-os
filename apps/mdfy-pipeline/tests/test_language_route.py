@@ -100,7 +100,7 @@ def test_trace_keys_equal_the_shared_sample(tmp_path, caplog):
 
 def prompts(monkeypatch, roles, **keywords):
     got = []
-    monkeypatch.setattr(Role, "ask", lambda self, system, user, schema, timeout: got.append((system, user[0]["text"]))
+    monkeypatch.setattr(Role, "ask", lambda self, system, user, schema, timeout, **_: got.append((system, user[0]["text"]))
                         or {"text": "x", "claims": [], "credits": []})
     read = roles.page_reader("x")
     read(1, b"x", "mixed", **keywords)
@@ -127,7 +127,7 @@ def test_a_code_appends_only_the_one_sentence_and_names_the_language(monkeypatch
 
 def test_an_unlisted_code_is_refused_before_any_request(monkeypatch):
     roles = ModelRoles(page_role=Role("fixture", "http://127.0.0.1", ""))
-    monkeypatch.setattr(Role, "ask", lambda *a: pytest.fail("a request was sent"))
+    monkeypatch.setattr(Role, "ask", lambda *a, **_: pytest.fail("a request was sent"))
     with pytest.raises(ModelError, match="invalid_language"):
         roles.page_reader("x")(1, b"x", "mixed", language="xx")
 

@@ -15,6 +15,34 @@ MAX_RESPONSE = 512 * 1024
 # How often the child checks that its owner is alive and its own deadline holds. A constant of the
 # code, fed by no setting or request field.
 OWNER_CHECK_SECONDS = 0.5
+# The closed codes a streamed call can end with beside today's (SPEC-072); the parent adds `parent_timeout`.
+STALL_ENDS = ("first_content_stall", "silence_stall", "reasoning_stall")
+CHILD_ENDS = frozenset(STALL_ENDS + ("answer_limit", "deadline"))
+# A delta that carries one of these as a non-empty string is progress; SSE comments, empty and role-only
+# deltas are not.
+PROGRESS_KEYS = ("content", "refusal", "reasoning", "reasoning_content")
+
+
+class Stopped(Exception):
+    """A streamed call the child ends by its own rule: `code` is a member of `CHILD_ENDS`."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+# What the timer of a streamed call looks at: set by `stream_exchange`, read by the timer in `main`.
+watch = {"on": False, "sent": 0.0, "last": None, "first": 0, "silence": 0, "reasoning": None, "answered": False}
+
+
+def progress_valid(limits):
+    if limits is None:
+        return True
+    numbers = all(type(limits[key]) in (int, float) and limits[key] > 0 for key in ("first", "silence"))
+    optional = all(limits.get(key) is None or (type(limits[key]) is int and limits[key] > 0)
+                   for key in ("answer", "response"))
+    guard = limits.get("reasoning") is None or (type(limits["reasoning"]) in (int, float) and limits["reasoning"] > 0)
+    return type(limits) is dict and numbers and optional and guard
 
 
 def check_request(request):
@@ -24,7 +52,7 @@ def check_request(request):
         valid = (endpoint.scheme in ("http", "https") and bool(endpoint.hostname)
                  and type(request["payload"]) is dict and type(request["payload"]["model"]) is str
                  and type(request["key"]) is str and isinstance(request["timeout"], (int, float))
-                 and endpoint.port != 0)
+                 and endpoint.port != 0 and progress_valid(request.get("progress")))
     except (KeyError, TypeError, ValueError, AttributeError):
         valid = False
     if not valid:
@@ -33,6 +61,82 @@ def check_request(request):
 
 class RequestInvalid(Exception):
     """The request on standard input is not one this transport can send."""
+
+
+def progress_of(delta):
+    return any(type(delta.get(key)) is str and delta[key] for key in PROGRESS_KEYS)
+
+
+def iter_lines(response, first):
+    """The lines of a body, read in chunks (so a stall or a trickle is seen), starting with the bytes `first`
+    already read. A line longer than the response limit is yielded as it is, for the caller to refuse."""
+    buffer = first
+    while True:
+        while b"\n" in buffer:
+            line, buffer = buffer.split(b"\n", 1)
+            yield line
+        if len(buffer) > MAX_RESPONSE:
+            yield buffer
+            return
+        chunk = response.read1(65536)
+        if not chunk:
+            break
+        buffer += chunk
+    if buffer:
+        yield buffer
+
+
+def stream_exchange(request, response, limits, first=b""):
+    """Read a streamed Chat Completions answer. Progress is a content, refusal or reasoning delta; the
+    timer in `main` ends the call by `watch` when there is none for too long. The answer is the
+    concatenation of the content deltas, and its end is mapped as the single exchange maps it."""
+    content, size, refusal, finish = [], 0, False, None
+    answer_limit, response_limit = limits.get("answer"), limits.get("response")
+    try:
+        for line in iter_lines(response, first):
+            if len(line) > MAX_RESPONSE:
+                return {"error": "model_response_limit"}
+            line = line.strip()
+            if not line.startswith(b"data:"):
+                continue  # a comment or another SSE field: not progress
+            data = line[5:].strip()
+            if data == b"[DONE]":
+                break
+            chunk = json.loads(data.decode("utf-8"))
+            if type(chunk) is not dict:
+                return {"error": "model_answer_invalid"}
+            if "error" in chunk:
+                return {"error": "model_refused"}
+            choices = chunk.get("choices")
+            if not choices:
+                continue  # for example a trailing usage chunk
+            choice = choices[0]
+            delta = choice.get("delta") or {}
+            if progress_of(delta):
+                watch["last"] = monotonic()
+            if any(type(delta.get(key)) is str and delta[key] for key in ("content", "refusal")):
+                watch["answered"] = True  # answer content has begun: the reasoning guard is done
+            if type(delta.get("content")) is str and delta["content"]:
+                content.append(delta["content"])
+                size += len(delta["content"]) if response_limit is None else len(delta["content"].encode())
+                if response_limit is None and answer_limit is not None and size > answer_limit:
+                    return {"error": "model_answer_truncated", "child_end": "answer_limit"}
+                if response_limit is not None and size > response_limit:
+                    return {"error": "model_response_limit"}
+            if type(delta.get("refusal")) is str and delta["refusal"]:
+                refusal = True
+            if choice.get("finish_reason") is not None:
+                finish = choice["finish_reason"]
+                break
+    finally:
+        watch["on"] = False
+    if finish is None:
+        return {"error": "model_answer_invalid"}
+    if finish != "stop" or refusal:
+        if finish == "length" and not refusal:
+            return {"error": "model_answer_truncated"}
+        return {"error": "model_refused"}
+    return {"content": "".join(content)}
 
 
 def exchange(request):
@@ -44,6 +148,10 @@ def exchange(request):
     endpoint = urlsplit(request["endpoint"])
     client = http.client.HTTPSConnection if endpoint.scheme == "https" else http.client.HTTPConnection
     connection = client(endpoint.hostname, endpoint.port, timeout=request["timeout"])
+    limits = request.get("progress")
+    if limits is not None:
+        watch.update(on=True, sent=monotonic(), last=None, first=limits["first"], silence=limits["silence"],
+                     reasoning=limits.get("reasoning"), answered=False)
     try:
         headers = {"Content-Type": "application/json"}
         if request["key"]:
@@ -55,7 +163,34 @@ def exchange(request):
             return {"error": "speech_redirect_refused"}
         if response.status != 200:
             return {"error": "model_refused"}
-        data = response.read(MAX_RESPONSE + 1)
+        if limits is None:
+            data = response.read(MAX_RESPONSE + 1)
+        else:
+            first = b""
+            if "text/event-stream" not in (response.getheader("Content-Type") or "").lower():
+                # Not declared as a stream: the first bytes tell. A body that starts with `data:` is a stream
+                # (some servers declare another type; any SSE field line or comment opens one); anything else is one
+                # complete completion, read in chunks so that the first-content and silence limits still judge its
+                # bytes (SPEC-072). The headers are no progress: the first-content limit runs until the first body
+                # byte. That byte is progress, and from it the silence limit judges the chunks that follow.
+                first = response.read1(65536)
+                if not first.lstrip().startswith((b"data:", b":", b"event:", b"id:")):
+                    if first:
+                        watch["last"] = monotonic()
+                    watch["answered"] = bool(first)  # a complete completion is no stream of reasoning
+                    chunks, total = [first], len(first)
+                    while total <= MAX_RESPONSE:
+                        chunk = response.read1(65536)
+                        if not chunk:
+                            break
+                        watch["last"] = monotonic()
+                        watch["answered"] = True
+                        chunks.append(chunk)
+                        total += len(chunk)
+                    data = b"".join(chunks)
+                    first = None
+            if first is not None:
+                return stream_exchange(request, response, limits, first)
         if len(data) > MAX_RESPONSE:
             return {"error": "model_response_limit"}
         completion = json.loads(data.decode("utf-8"))
@@ -70,6 +205,7 @@ def exchange(request):
             return {"error": "model_answer_invalid"}
         return {"content": message["content"]}
     finally:
+        watch["on"] = False
         connection.close()
 
 
@@ -107,25 +243,44 @@ def main():
         if type(request) is not dict:
             raise RequestInvalid()
         check_request(request)
-        if "parent_pid" in request and hasattr(signal, "setitimer"):
+        limits = request.get("progress")
+        if ("parent_pid" in request or limits is not None) and hasattr(signal, "setitimer"):
             # A killed service cannot reap its transport. Keep the same deadline in the child
-            # and close the socket promptly if the owning worker disappears.
-            parent_pid = request["parent_pid"]
+            # and close the socket promptly if the owning worker disappears. A streamed call
+            # also judges its progress here, on a finer beat.
+            parent_pid = request.get("parent_pid")
             deadline = monotonic() + request["timeout"]
+            beat = OWNER_CHECK_SECONDS if limits is None else min(
+                OWNER_CHECK_SECONDS, max(0.02, limits["silence"] / 5))
             def check_owner(signum, frame):
-                if os.getppid() != parent_pid or monotonic() >= deadline:
+                now = monotonic()
+                if parent_pid is not None and os.getppid() != parent_pid:
+                    os._exit(1)
+                if watch["on"]:
+                    if now >= deadline:
+                        raise Stopped("deadline")
+                    if watch["last"] is None and now - watch["sent"] > watch["first"]:
+                        raise Stopped("first_content_stall")
+                    if watch["last"] is not None and now - watch["last"] > watch["silence"]:
+                        raise Stopped("silence_stall")
+                    if (watch["reasoning"] is not None and not watch["answered"]
+                            and now - watch["sent"] > watch["reasoning"]):
+                        raise Stopped("reasoning_stall")  # reasoning counts as progress, but never as an answer
+                elif now >= deadline:
                     os._exit(1)
             signal.signal(signal.SIGALRM, check_owner)
-            signal.setitimer(signal.ITIMER_REAL, OWNER_CHECK_SECONDS, OWNER_CHECK_SECONDS)
+            signal.setitimer(signal.ITIMER_REAL, beat, beat)
             check_owner(None, None)
         result = exchange(request)
     except RequestInvalid:
         result = {"error": "model_request_invalid"}
+    except Stopped as stop:
+        result = {"error": "model_timeout", "child_end": stop.code}
     except TimeoutError:
         result = {"error": "model_timeout"}
     except (OSError, http.client.HTTPException) as error:
         result = {"error": "model_unreachable", "transport_error": transport_error(error)}
-    except (KeyError, IndexError, ValueError, TypeError, RecursionError):
+    except (KeyError, IndexError, ValueError, TypeError, AttributeError, RecursionError):
         result = {"error": "model_answer_invalid"}
     finish(result)
 

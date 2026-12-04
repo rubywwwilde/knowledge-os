@@ -28,8 +28,11 @@ const pendingObservationLimit = 64
 const lookupsAtOnce = 8
 const firstRetryMs = 1_000
 const longestRetryMs = 30_000
-/** Observation limits, one per lane (SPEC-013), counted from the start of the service's work. */
-export const limits = { media: 55 * 60_000, model: 42 * 60_000, plain: 120_000 }
+/**
+ * Observation limits, one per lane (SPEC-013), counted from the start of the service's work. The model lane covers
+ * conversion (1,200 s), the longest description budget (14,400 s, SPEC-072) and slack (120 s).
+ */
+export const limits = { media: 55 * 60_000, model: (1_200 + 14_400 + 120) * 1_000, plain: 120_000 }
 const otherFailureTries = 3
 /**
  * The most digests the queue's memory for the view tracks (admission counts, drop records). The oldest goes first:

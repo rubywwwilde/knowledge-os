@@ -1,7 +1,8 @@
 """Native text and PDF requests are byte-identical to the checkpoint before guide version 2, except where SPEC-020
 adds the facts: the discovery prompt and schema, the intermediate, final and editorial prompts and the three
 synthesis schemas (the digests below are the checkpoint's with those changes; review and the synthesis catalog
-prompt are unchanged).
+prompt are unchanged). SPEC-071 (Revision 2) adds one request per description, the type request, and changes none
+of these: the final and editorial prompts and schemas are those of `fbc04d2`.
 
 The expected values are pinned digests, taken once from the code before this change: the
 SHA-256 of each prompt string and of each schema as canonical JSON (sorted keys, compact), and
@@ -11,6 +12,7 @@ of the system prompt and schema of every request one native text description sen
 import hashlib
 import json
 
+from memory_os.description import TYPE_SCHEMA
 from memory_os import text_editorial, text_fragments, text_source_review, text_synthesis
 from memory_os.model_roles import Role
 from memory_os.text_fragments import FRAGMENT_SCHEMA
@@ -58,11 +60,14 @@ def test_native_prompts_and_schemas_are_the_checkpoint_ones():
     assert {name: digest(value) for name, value in current().items()} == PINNED
 
 
-# One native text description sends four requests: discovery, the final request, source review and
-# the agreement check; each as (system prompt digest, schema digest).
+# One native text description sends five requests: discovery, the type request (SPEC-071), the final request,
+# source review and the agreement check; each as (system prompt digest, schema digest). The type request's pair is
+# new (SPEC-071, Revision 3 changed its text and schema); the other four are those of the checkpoint.
 EXPECTED_REQUESTS = [
     ("7964ee0c8512aa4bc4d5cdda53794523b89e70669626db24cd89bb65e854e630",
      "61099df33d8d51a13c0fca79c4742020e099adb4601554bd9fab9dd8ac337a68"),
+    ("e7bfde1298b579a4512b863e0c1b97cd47c531bc3ba7ad4c3264b81e56d93b93",
+     "143f70afe52607b1707825216a80df4283d3f638076f0d554626d6fff7c622e6"),
     ("dde5e63d740586896a882bde7b45c09b8b9160529847cf8dc58d42ff41c7534f",
      "64e243210fee61c9f301c122728b31fcb8c107159d5265b4aeb8e0a28aa189ed"),
     ("36dc79644dce7ddefffe69731b16fa28f37fad04987416181bf67ef18e00d654",
@@ -77,9 +82,11 @@ def test_native_description_sends_the_checkpoint_requests(tmp_path, monkeypatch)
     item, _ = source_item(tmp_path, text.encode())
     sent = []
 
-    def ask(role, system, user, schema, timeout):
+    def ask(role, system, user, schema, timeout, **_):
         sent.append((digest(system), digest(schema)))
         rows = decoded_rows(user)
+        if schema == TYPE_SCHEMA:
+            return {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": "article"}
         if "catalog" in schema["properties"]:
             return {"chapters": [], "overview": [], "outcomes": [], "concepts": [], "catalog": None}
         if schema == FRAGMENT_SCHEMA:

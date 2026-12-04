@@ -165,10 +165,11 @@ def test_native_pipeline_builds_speech_guide_without_dispatching_generated_frami
             user = request["messages"][1]["content"]
             schema = request["response_format"]["json_schema"]["schema"]
             content = json.dumps(respond(user, schema), ensure_ascii=False)
-            result = {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
+            chunk = {"choices": [{"index": 0, "delta": {"content": content}, "finish_reason": "stop"}]}
             self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            self.wfile.write(json.dumps(result).encode())
+            self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\ndata: [DONE]\n\n")
 
         def log_message(self, *args):
             pass

@@ -22,6 +22,7 @@ from .routes import HINTS, SHEET_KINDS
 from .door_store import MAX_ATTEMPTS, SCHEMA_VERSION, DoorStore, pending, timestamp
 from . import model_config
 from .model_roles import ModelError, ModelRoles
+from .section_models import UnitCancelled
 from .reader import SourceError, check_source_identity
 
 
@@ -1040,6 +1041,11 @@ class Door:
             try:
                 self._inject(item, step)
                 result = self._execute(item, step, unit, trace, started, deadline, media)
+            except UnitCancelled:
+                # The service is stopping: the step sent nothing more. Its result is dropped just below, whatever its reason.
+                result = door_steps.StepResult("failed", "unexpected")
+                if not self.stopping.is_set():  # a cancellation with no stop is a defect: say so
+                    trace(10, "UNIT_FAILED", stage=step, reason="unexpected", error_class="UnitCancelled")
             except Exception as error:
                 # A unit fails alone: whatever a step raised ends this unit, and the worker goes on.
                 trace(10, "UNIT_FAILED", stage=step, reason="unexpected", error_class=_class(error))
@@ -1064,7 +1070,8 @@ class Door:
                     trace(10, "UNIT_FAILED", stage="publication", reason="unexpected", error_class=_class(error))
                     result = door_steps.StepResult("failed", "unexpected")
             duration = int((monotonic() - started) * 1000)
-            if step == "describe" and result.outcome == "done" and monotonic() >= deadline:
+            # A description whose budget grew with its windows is checked against its own deadline (SPEC-072).
+            if step == "describe" and result.outcome == "done" and monotonic() >= (deadline if result.deadline is None else result.deadline):
                 trace(10, "PUBLICATION_REFUSED", reason="model_budget")
                 result = door_steps.StepResult(
                     "failed", "model_budget",
@@ -1114,4 +1121,5 @@ class Door:
             )
         if step == "convert":
             return door_steps.convert(item, self.roles, trace)
-        return door_steps.describe(item, self.roles, trace, started + door_steps.DESCRIBE_SECONDS)
+        return door_steps.describe(item, self.roles, trace, started + door_steps.DESCRIBE_SECONDS,
+                                   self.stopping.is_set)

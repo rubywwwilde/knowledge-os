@@ -294,7 +294,9 @@ def _links(refs, index):
     return links
 
 
-def _materialize(row, index, order):
+def _materialize(row, index, order, counts=None):
+    """The row as an item. An actor or due that is not literally in its quotes is dropped from the item and counted in
+    `counts["omitted_optional_fields"]` (SPEC-077, part 6); every other fault refuses."""
     # A provider constrained by maxLength can emit valid JSON ending mid-word.
     for field in ("summary", "statement"):
         value = row.get(field, "")
@@ -306,7 +308,7 @@ def _materialize(row, index, order):
     }
     converted["evidence"] = _links(row["evidence"], index)
     if "concepts" in row:
-        converted["concepts"] = [_materialize(item, index, order) for item in row["concepts"]]
+        converted["concepts"] = [_materialize(item, index, order, counts) for item in row["concepts"]]
     for key in QUALIFIERS:
         if key not in row:
             continue
@@ -318,7 +320,11 @@ def _materialize(row, index, order):
         if key in {"actor", "due"} and not any(
             value in " ".join(link["quote"].split()) for link in links
         ):
-            raise ValueError(f"unsupported literal {key}")
+            if counts is None:
+                # Kept on purpose, no longer reached in production: every caller passes `counts` (SPEC-077, part 6).
+                raise ValueError(f"unsupported literal {key}")
+            counts["omitted_optional_fields"] += 1  # the item stays without that qualifier, as in synthesis
+            continue
         converted[key] = {"value": value, "evidence": links}
     if "title" in row:
         converted["fragment_ids"] = sorted({link["fragment_id"] for link in converted["evidence"]},
@@ -350,7 +356,7 @@ def _apply(answer, guide, indexes, source, active, order):
             if edit == "add":
                 if identifier != "new" or row is None:
                     raise ValueError("invalid review addition")
-                item = _materialize(row, source, order)
+                item = _materialize(row, source, order, counts)
                 if not any(link["fragment_id"] in active for link in item["evidence"]):
                     raise ValueError("out of range review addition")
                 items.append(item)
@@ -367,7 +373,7 @@ def _apply(answer, guide, indexes, source, active, order):
                 else:
                     if row is None:
                         raise ValueError("invalid review replacement")
-                    item = _materialize(row, source, order)
+                    item = _materialize(row, source, order, counts)
                     old = items[position]
                     items[position] = _extend(old, item, order) if edit == "extend" else item
                     if name == "chapters" and old.get("facts"):
@@ -381,7 +387,7 @@ def _apply(answer, guide, indexes, source, active, order):
             guide[name] = [item for pos, item in enumerate(items) if pos not in removed]
     concepts = []
     for row in answer["concepts"]:
-        item = _materialize(row, source, order)
+        item = _materialize(row, source, order, counts)
         linked = {link["fragment_id"] for link in item["evidence"]}
         if len(linked) != 1 or not linked.issubset(active):
             raise ValueError("invalid local concept")
@@ -566,6 +572,22 @@ def review_guide(body, spans, fragments, result, models, trace, order, options=N
                           reason=reason)
                     subdivide()
                     return
+                elif reason == "model_answer_truncated":
+                    # An answer past the answer limit, or one the provider cut: never asked again at its size.
+                    if can_split:
+                        trace(8, "TEXT_SOURCE_REVIEW_SUBDIVIDED", window=window, first=first, last=last,
+                              reason=reason)
+                        subdivide()
+                        return
+                    # `answer_limit`: the answer passed the answer limit; `answer_truncated`: the provider cut it (`length`).
+                    trace(8, "TEXT_SOURCE_REVIEW_REJECTED", window=window, attempt=attempt, reason=reason,
+                          check="answer_limit" if getattr(error, "child_end", None) == "answer_limit"
+                          else "answer_truncated")
+                    if attempt == 1:  # one new passage: the loop's own second attempt, with its retry text
+                        retry_detail = " Rewrite the affected prose as short, complete sentences well within the character limit."
+                        continue
+                    leave_unreviewed(source[overlap], window, agreement_check)
+                    return
                 else:
                     raise
             try:
@@ -584,6 +606,8 @@ def review_guide(body, spans, fragments, result, models, trace, order, options=N
             except ValueError as error:
                 if str(error) == "review prose ended at the output limit":
                     retry_detail = " Rewrite the affected prose as short, complete sentences well within the character limit."
+                # The two hints below for an unsupported actor or due are kept on purpose and are no longer reached in
+                # production: such a qualifier is dropped and counted, not refused (SPEC-077, part 6).
                 elif row_selectors and str(error) in {"unsupported literal actor", "unsupported literal due"}:
                     retry_detail = (
                         f" The {str(error).split()[-1]} value must appear literally in a row you cite for it. "
@@ -630,7 +654,9 @@ def review_guide(body, spans, fragments, result, models, trace, order, options=N
                     local.append(item)
                     counts["concepts"] += 1
             trace(9, "TEXT_SOURCE_REVIEW_VALIDATED", window=window, records=len(source),
-                  catalog_changed=int(revision is not None), **{key: counts[key] for key in (*GUIDE_GROUPS, "concepts")})
+                  catalog_changed=int(revision is not None), **{key: counts[key] for key in (*GUIDE_GROUPS, "concepts")},
+                  **({"omitted_optional_fields": counts["omitted_optional_fields"]}
+                     if counts["omitted_optional_fields"] else {}))
             return
 
     for ordinal, (fragment, start, text) in enumerate(_passages(body.encode("utf-8"), spans, fragments), 1):

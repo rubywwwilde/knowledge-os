@@ -17,11 +17,17 @@ from . import model_config
 from .description import DESCRIPTION_SCHEMA, validate_description
 from .direct_summary import MODEL as DIRECT_TERRA_MODEL
 from .language import LANGUAGES
+from .model_transport import CHILD_ENDS, MAX_RESPONSE
 from .visual_evidence import (DESCRIBE_SCHEMA, MAX_CLAIMS, MAX_CREDITS, PAGE_SCHEMA, normalize_describe_answer,
                               validate_describe_shape, validate_visual_shape)
 
 CALL_SECONDS = 90
-DISCOVERY_CALL_SECONDS = 120  # a discovery request alone may take longer (SPEC-020); every other request keeps 90 s
+# A text-role call is judged by its progress, not its length (SPEC-072): the page role and the legacy
+# catalog description keep CALL_SECONDS and one request; every text request runs with all the time left.
+FIRST_CONTENT_SECONDS = 120  # no content, refusal or reasoning delta this long after the request was sent
+SILENCE_SECONDS = 30  # no further such delta this long after the first
+REASONING_STALL_SECONDS = 300  # no answer content (content or refusal) this long after sending, whatever else streams
+ANSWER_LIMIT = 64_000  # characters of streamed content; the direct summary keeps the response limit instead
 PAGE_BUDGET_SECONDS = 600
 PAGE_CALLS = 16
 OPENAI_BASE = "https://api.openai.com/v1"
@@ -106,7 +112,10 @@ class Role:
     request: dict | None = field(default=None, compare=False)
     provider: str = field(default="", compare=False)
 
-    def ask(self, system, user, schema, timeout, *, speech=None):
+    def ask(self, system, user, schema, timeout, *, speech=None, progress=None):
+        """One request. `progress` is None for the single exchange of the page role and the legacy description;
+        "text" streams the answer under the progress rule, and "direct" does too but keeps the direct
+        summary's response limit instead of the answer limit (SPEC-072)."""
         deadline = monotonic() + timeout
         # The job's extra request parameters come first: the keys the pipeline sets itself can never be replaced.
         payload = {**(self.request or {}), "model": self.name, "messages": [
@@ -115,6 +124,12 @@ class Role:
                 "name": "result", "strict": True, "schema": schema}}}
         envelope = {"endpoint": self.endpoint, "key": self.key,
                     "parent_pid": os.getpid(), "timeout": timeout, "payload": payload}
+        if progress is not None:
+            payload["stream"] = True
+            envelope["progress"] = {
+                "first": FIRST_CONTENT_SECONDS, "silence": SILENCE_SECONDS, "reasoning": REASONING_STALL_SECONDS,
+                "answer": None if progress == "direct" else ANSWER_LIMIT,
+                "response": MAX_RESPONSE if progress == "direct" else None}
         if speech is not None:
             envelope["speech"] = speech
         request = json.dumps(envelope, ensure_ascii=False).encode()
@@ -139,14 +154,19 @@ class Role:
             raise failed("model_unreachable", "spawn_failed") from None
         if child.returncode != 0:
             # A child that did not exit with status 0 broke its contract; its output is not an answer.
+            # A child ended by SIGTERM or SIGINT was most likely ended by the service's own shutdown, which signals
+            # its whole process group: its own end code lets the caller wait for the stop instead of retrying.
             end = ("exit_error" if child.returncode > 0 else
-                   "signal_alarm" if child.returncode == -signal.SIGALRM else "signal_other")
+                   "signal_alarm" if child.returncode == -signal.SIGALRM else
+                   "signal_stop" if child.returncode in (-signal.SIGTERM, -signal.SIGINT) else "signal_other")
             raise failed("model_unreachable", end)
         try:
             envelope = json.loads(child.stdout)
             if "error" in envelope:
                 code = envelope.get("transport_error")
-                raise failed(envelope["error"], "exit_ok", code if code in TRANSPORT_ERRORS else None)
+                ended = envelope.get("child_end")
+                raise failed(envelope["error"], ended if ended in CHILD_ENDS else "exit_ok",
+                             code if code in TRANSPORT_ERRORS else None)
             answer = json.loads(envelope["content"], object_pairs_hook=_unique, parse_constant=_invalid_constant)
         except ModelError:
             raise

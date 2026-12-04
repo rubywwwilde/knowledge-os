@@ -1056,3 +1056,5 @@ Third run against the criteria, for reference: AC-3 met (M04 s6, M25 s7 and M03 
 - the items met in the fourth run are marked: M15's trend, M22's comparison, M12 text's parties, the M12 text r4 timeout, M10's message date, C3 q5, M24 q6 and M25 q5;
 - the checker's new items are added: M12 text q4, C3 q6, M15 r2 `model_refused`, M25 f1 as a target row in r4, M26's prose comparison in 3 runs, and C2 r1's transcript clock as an event date (the checker's reading).
 
+
+- 2026-12-03 · In-place pointer (Implementer of [SPEC-072](SPEC-072-a-text-model-call-is-judged-by-its-progress-and-a-large-note-is-described-or-refused-in-time.md)). The 120 s discovery limit ("A discovery call may take 120 s") and the split of a window after a timeout are superseded by SPEC-072: a text-role call is streamed and judged by its progress (120 s to the first content, 30 s of silence, 64,000 characters), runs with all the time left, and a stalled discovery unit is asked again at the same size, never split. `DISCOVERY_CALL_SECONDS` is gone.

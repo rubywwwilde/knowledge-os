@@ -32,7 +32,7 @@ class Provider:
         self.script = list(script)
         self.requests = []  # (system, user, step)
         self.dispatches = 0
-        monkeypatch.setattr(Role, "ask", lambda role, *args: self.ask(role, *args))
+        monkeypatch.setattr(Role, "ask", lambda role, *args, **_: self.ask(role, *args))
         self.events = []
         self.models = SectionModels(ModelRoles(text_role=Role("fixture", "http://127.0.0.1", "")), DIGEST,
                                     lambda _, name, **facts: self.events.append((name, facts)),
@@ -48,6 +48,10 @@ class Provider:
             raise error
         if step == "cut":
             raise ModelError("model_answer_truncated")
+        if step == "limit":  # an answer past the answer limit (SPEC-072), not one the provider cut
+            error = ModelError("model_answer_truncated")
+            error.child_end = "answer_limit"
+            raise error
         if step == "junk":
             raise ModelError("model_answer_invalid")
         properties = schema.get("properties", {})
@@ -264,7 +268,7 @@ def test_the_deadline_falls_during_recovery_and_ends_with_the_budget_reason(monk
     provider = Provider(monkeypatch, ["bad"])
     ask = Role.ask
 
-    def late(role, system, user, schema, timeout):
+    def late(role, system, user, schema, timeout, **_):
         answer = ask(role, system, user, schema, timeout)
         provider.models.deadline = time.monotonic()  # the first answer returns at the deadline
         return answer
@@ -363,8 +367,8 @@ def test_pdf_wrapped_claim_keeps_its_literal_evidence_in_one_request(monkeypatch
     spans = [{"start_byte": 0, "end_byte": len(body.encode()), "page": 1, "eligible": True}]
     quote = "records a\n  high tide."
     class Wrapped(Provider):
-        def ask(self, *args):
-            answer = super().ask(*args)
+        def ask(self, *args, **kwargs):
+            answer = super().ask(*args, **kwargs)
             answer["sections"][0]["claims"] = [{
                 "subject": "Écho\tstation", "relation": "records\r\n  changes",
                 "object": "a high\u2028tide", "attribution": "station\u2029reading", "quote": quote,
@@ -388,8 +392,8 @@ def test_pdf_wrapped_claim_keeps_its_literal_evidence_in_one_request(monkeypatch
 ])
 def test_pdf_malformed_claim_still_rejects_the_answer(monkeypatch, field, value, rule):
     class Invalid(Provider):
-        def ask(self, *args):
-            answer = super().ask(*args)
+        def ask(self, *args, **kwargs):
+            answer = super().ask(*args, **kwargs)
             claim = dict(subject="Tide", relation="covers\na", object="bank", attribution="Observer",
                          quote="Alpha one.")
             claim[field] = value
@@ -425,8 +429,8 @@ class PdfKeywords(Provider):
         super().__init__(monkeypatch, script, kind="pdf")
         self.keywords = keywords
 
-    def ask(self, *args):
-        answer = super().ask(*args)
+    def ask(self, *args, **kwargs):
+        answer = super().ask(*args, **kwargs)
         answer["sections"][0]["keywords"] = self.keywords
         return answer
 
@@ -448,8 +452,8 @@ def test_pdf_keyword_recovery_uses_only_its_own_native_runs(monkeypatch):
              {"start_byte": lo, "end_byte": hi, "page": 1, "eligible": False},
              {"start_byte": hi, "end_byte": len(body.encode()), "page": 1, "eligible": True}]
     class TwoSections(PdfKeywords):
-        def ask(self, *args):
-            answer = super().ask(*args)
+        def ask(self, *args, **kwargs):
+            answer = super().ask(*args, **kwargs)
             answer["sections"].append({**answer["sections"][0], "start": 2, "keywords": ["École"]})
             return answer
 
@@ -561,12 +565,23 @@ def test_speech_cut_discovery_answer_splits_at_once(monkeypatch):
 
 
 def test_speech_unreachable_request_is_sent_once_more(monkeypatch):
+    # Dispatch 1 is discovery, 2 the type request (SPEC-071), 3 the first synthesis request.
     _, _, control = speech(monkeypatch, [])
-    _, events, one = speech(monkeypatch, [], dispatches={2: "drop"})
+    _, events, one = speech(monkeypatch, [], dispatches={1: "drop"})
     assert one["result"][:2] == ("done", "described") and one["all"] == control["all"] + 1
     assert dict(events)["SECTION_MODEL_RETRY"]["reason"] == "model_unreachable"
-    _, events, two = speech(monkeypatch, [], dispatches={2: "drop", 3: "drop"})
-    assert two["result"][:2] == ("failed", "model_unreachable") and two["all"] == 3
+    _, events, two = speech(monkeypatch, [], dispatches={1: "drop", 2: "drop"})
+    assert two["result"][:2] == ("failed", "model_unreachable") and two["all"] == 2
+    # The type request is sent once more as well, and a second failure leaves the type to the synthesis answer.
+    _, events, typed = speech(monkeypatch, [], dispatches={2: "drop"})
+    assert typed["result"][:2] == ("done", "described") and typed["all"] == control["all"] + 1
+    assert dict(events)["SECTION_MODEL_RETRY"]["reason"] == "model_unreachable"
+    _, events, fallback = speech(monkeypatch, [], dispatches={2: "drop", 3: "drop"})
+    assert fallback["result"][:2] == ("done", "described") and fallback["all"] == control["all"] + 1
+    assert dict(events)["DOC_TYPE_DECIDED"]["basis"] == "synthesis"
+    # A synthesis request that fails twice still fails the description.
+    _, events, last = speech(monkeypatch, [], dispatches={3: "drop", 4: "drop"})
+    assert last["result"][:2] == ("failed", "model_unreachable") and last["all"] == 4
 
 
 def test_no_script_of_answers_costs_more_than_six_per_window(monkeypatch):

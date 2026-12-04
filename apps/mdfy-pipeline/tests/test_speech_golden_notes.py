@@ -19,6 +19,7 @@ import yaml
 
 import speech_note_reader
 from memory_os import door_steps, text_synthesis
+from memory_os.description import TYPE_SCHEMA
 from memory_os.speech import guide
 from memory_os.speech.brief import caps
 from memory_os.speech.guide_wire import SpeechWireError, read_note
@@ -351,10 +352,12 @@ class Script:
     def rows(self, user):
         return [json.loads(line) for line in user.splitlines()]
 
-    def ask(self, system, user, schema, timeout):
+    def ask(self, system, user, schema, timeout, **_):
         props = schema["properties"]
         if schema == FRAGMENT_SCHEMA:
             kind = "discovery"
+        elif schema == TYPE_SCHEMA:
+            kind = "type"
         elif "catalog" in props:
             kind = "review"
         elif "doc_type" in props:
@@ -376,6 +379,10 @@ class Script:
                     "credits": [], "claims": [], "mentions": [], "time_cues": [], "signals": [], "passages": [],
                     "concepts": [{"label": f"P{n}", "quote": self.texts[n]} for n in quoted if n in window]})
         return {"fragments": fragments}
+
+    def type(self, user, schema):
+        # The type request (SPEC-071): the type the golden note carries, and no meeting claim.
+        return {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": CATALOG["doc_type"]}
 
     def intermediate(self, user, schema):
         # Smaller than its input: four records become one, and the answer is a few short rows.
@@ -426,7 +433,7 @@ class Script:
 def describe_entry(tmp_path, monkeypatch, *, two_groups=True):
     item, segments = stored_item(tmp_path)
     script = Script([s.text for s in segments])
-    monkeypatch.setattr(guide._Dispatch, "ask", lambda self, system, user, schema, timeout:
+    monkeypatch.setattr(guide._Dispatch, "ask", lambda self, system, user, schema, timeout, **_:
                         script.ask(system, user, schema, timeout))
     if two_groups:
         # The one stand-in: split the ordered records into two groups, nothing else.
@@ -440,7 +447,7 @@ def describe_entry(tmp_path, monkeypatch, *, two_groups=True):
 def test_the_editorial_request_runs_end_to_end_and_publishes_the_fixture(tmp_path, monkeypatch):
     result, events, script, segments = describe_entry(tmp_path, monkeypatch)
     assert (result.outcome, result.reason) == ("done", "described"), result
-    assert script.requests == ["discovery", "intermediate", "editorial", "review"]
+    assert script.requests == ["discovery", "type", "intermediate", "editorial", "review"]
 
     selected = next(facts for block, facts in events if block == "SPEECH_REFERENCES_SELECTED")
     assert selected["editorial"] == 1
@@ -471,7 +478,7 @@ def test_the_pass_bites_without_the_editorial_request(tmp_path, monkeypatch):
 def test_the_pass_bites_without_the_two_group_stand_in(tmp_path, monkeypatch):
     # Without the stand-in the records fit one request: the final request runs and the editorial one never does.
     result, events, script, _ = describe_entry(tmp_path, monkeypatch, two_groups=False)
-    assert result.outcome != "done" and script.requests == ["discovery", "final"]
+    assert result.outcome != "done" and script.requests == ["discovery", "type", "final"]
 
 
 if __name__ == "__main__":

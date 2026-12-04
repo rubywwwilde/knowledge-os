@@ -157,3 +157,17 @@ def test_a_text_description_through_the_stub_ends_after_one_call_with_model_refu
     assert reply["final"] and reply["stages"]["convert"]["state"] == "done"
     assert reply["stages"]["describe"]["state"] == "failed" and reply["stages"]["describe"]["reason"] == "model_refused"
     assert [json.loads(line)["event"] for line in log.read_text().splitlines()] == ["request", "answered"]
+
+
+def test_read_host_pdf_builds_its_page_reader_from_the_models_file(tmp_path):
+    """No network: the driver asks `ModelRoles.from_env` as the service does, so a configured `read_pages` job is used."""
+    import read_host_pdf
+
+    config = tmp_path / "models.toml"
+    config.write_text('version = 1\n[instance]\nlayer = "synthetic"\n[providers.mac_llm]\n'
+                      'protocol = "chat-completions"\nlocality = "local"\nbase_url = "http://127.0.0.1:9/v1"\n'
+                      '[jobs.read_pages]\nuse = ["mac_llm:fixture-model"]\n')
+    config.chmod(0o600)
+    environ = {"KOS_MODELS_CONFIG": str(config)}
+    assert callable(read_host_pdf.page_reader_of("0" * 64, environ))
+    assert read_host_pdf.page_reader_of("0" * 64, {}) is None  # no job configured: no reader, as before

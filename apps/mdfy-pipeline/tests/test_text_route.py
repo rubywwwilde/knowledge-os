@@ -9,6 +9,7 @@ import pytest
 from compact_note_reader import read_note
 
 from memory_os import door_steps
+from memory_os.description import TYPE_SCHEMA
 from memory_os.model_roles import ModelError, ModelRoles, Role
 from memory_os.notes import MAX_MARKDOWN_BYTES, render_note, split_note
 from memory_os.reader import MAX_SOURCE_BYTES, read_host_text
@@ -113,6 +114,8 @@ def test_source_and_full_markdown_limits(tmp_path):
 TEXT_ROLE = ModelRoles(text_role=Role("text-fixture", "http://127.0.0.1", ""))
 CATALOG = dict(doc_type="article", topic="Cartography", summary="A fictional note about maps.",
                tags=["maps"], people=[], organizations=[], places=[])
+# The answer to the type request (SPEC-071): the type the fixtures carry, and no meeting claim.
+TYPE_ANSWER = {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": CATALOG["doc_type"]}
 
 
 def discovered(title, summary, quote, *, credits=(), claims=()):
@@ -148,11 +151,22 @@ def decoded_rows(user):
     ("---\nsecret: opaque\n---\n```\nliteral", "section_map_invalid"),
 ])
 def test_no_dispatch_when_source_cannot_produce_a_map(tmp_path, monkeypatch, prefix, reason):
-    monkeypatch.setattr(Role, "ask", lambda *args: pytest.fail("unexpected model dispatch"))
+    monkeypatch.setattr(Role, "ask", lambda *args, **_: pytest.fail("unexpected model dispatch"))
     item, base = source_item(tmp_path, prefix.encode())
     result = describe(item, TEXT_ROLE)
     assert (result.reason, result.note, result.model) == (reason, None, None)
     assert split_note(base.note["markdown"])[1] == prefix
+
+
+def covers_in_some_order(pieces, text):
+    """True when the pieces, put in some order, concatenate to exactly `text`."""
+    def place(position, remaining):
+        if not remaining:
+            return position == len(text)
+        return any(text.startswith(piece, position) and place(position + len(piece), remaining[:i] + remaining[i + 1:])
+                   for i, piece in enumerate(remaining) if piece not in remaining[:i])
+
+    return place(0, list(pieces))
 
 
 def test_multilingual_windows_use_only_eligible_literal_source(tmp_path, monkeypatch):
@@ -171,7 +185,9 @@ def test_multilingual_windows_use_only_eligible_literal_source(tmp_path, monkeyp
     item, base = source_item(tmp_path, (opaque + eligible).encode())
     streams = []
 
-    def ask(role, system, user, schema, timeout):
+    def ask(role, system, user, schema, timeout, **_):
+        if schema == TYPE_SCHEMA:
+            return TYPE_ANSWER
         assert role.name == "text-fixture"
         assert "LOCAL_HEADER_SENTINEL" not in user and "host_blob" not in user
         rows = decoded_rows(user)
@@ -187,7 +203,7 @@ def test_multilingual_windows_use_only_eligible_literal_source(tmp_path, monkeyp
         assert all(set(row) == {"candidate", "text"} for row in rows)
         text = "".join(row["text"] for row in rows)
         streams.append(text)
-        first = len(streams) == 1
+        first = text.startswith(title)  # the windows are in flight together: the first request is not window 1
         credits = [
             {"role": "title", "value": "Карты острова", "quote": title},
             {"role": "author", "value": "Ли", "quote": "Автор: Ли"},
@@ -205,7 +221,9 @@ def test_multilingual_windows_use_only_eligible_literal_source(tmp_path, monkeyp
     monkeypatch.setattr(Role, "ask", ask)
     result = describe(item, TEXT_ROLE)
     assert result.outcome == "done" and result.model == result.note["header"]["enriched_by"] == "text-fixture"
-    assert len(streams) > 1 and "".join(streams) == eligible
+    # The windows are in flight together, so the requests are not in window order: together they still hold
+    # every character of the eligible text exactly once, in some order that concatenates to it.
+    assert len(streams) > 1 and covers_in_some_order(streams, eligible)
     header, marked = split_note(result.note["markdown"])
     assert header["section_map_version"] == 6 and header["evidence_version"] == 2
     assert not {"fragment_map", "section_toc", "document_credits", "chapters"} & header.keys()
@@ -236,7 +254,9 @@ def test_dense_text_discovery_splits_at_physical_blocks_without_repeating_source
     item, _ = source_item(tmp_path, source.encode())
     batches = []
 
-    def ask(role, system, user, schema, timeout):
+    def ask(role, system, user, schema, timeout, **_):
+        if schema == TYPE_SCHEMA:
+            return TYPE_ANSWER
         if "concepts" in schema["properties"] and "overview" in schema["properties"]:
             assert "LOCAL_HEADER_SENTINEL" not in user
             return {"chapters": [], "overview": [], "outcomes": [], "concepts": [], "catalog": None}
@@ -254,6 +274,7 @@ def test_dense_text_discovery_splits_at_physical_blocks_without_repeating_source
     monkeypatch.setattr(Role, "ask", ask)
     result = describe(item, TEXT_ROLE)
     assert result.outcome == "done"
+    batches.sort(key=lambda batch: blocks.index(batch[0]))  # the windows are in flight together
     assert [len(batch) for batch in batches] == [48, 48, 35]
     assert [chunk for batch in batches for chunk in batch] == blocks
     entries = read_note(result.note["markdown"])["fragments"]
@@ -298,13 +319,15 @@ def test_restricted_text_scope_and_identity_are_rechecked(tmp_path, monkeypatch)
         ModelRoles.from_env(model_env | {"MEMORY_OS_TEXT_MODEL": "wrong"})
     with pytest.raises(ModelError, match="invalid_model_config"):
         ModelRoles.from_env(model_env | {"MEMORY_OS_TEXT_ENDPOINT": "https://other.invalid/v1"})
-    monkeypatch.setattr(Role, "ask", lambda *args: pytest.fail("unexpected model dispatch"))
+    monkeypatch.setattr(Role, "ask", lambda *args, **_: pytest.fail("unexpected model dispatch"))
     decoy_roles = ModelRoles.from_env(model_env | {"MEMORY_OS_ALLOWED_SHA256": "4" * 64})
     assert describe(item, decoy_roles).reason == "source_not_authorized"
     bad_provenance = item | {"provenance": json.dumps({"epoch": 3, "note_sha256": "x"})}
     assert describe(bad_provenance, roles).reason == "section_map_invalid"
 
-    def ask(role, system, user, schema, timeout):
+    def ask(role, system, user, schema, timeout, **_):
+        if schema == TYPE_SCHEMA:
+            return TYPE_ANSWER
         if schema == FRAGMENT_SCHEMA:
             return discovered("Map", "The text mentions an inlet.", "Fictional cartography reports an inlet")
         assert schema == FINAL_SCHEMA
@@ -327,7 +350,9 @@ def test_opening_title_credit_requires_a_printed_cue(tmp_path, monkeypatch, text
     item, _ = source_item(tmp_path, text.encode())
     first_line = text.splitlines()[0]
 
-    def ask(role, system, user, schema, timeout):
+    def ask(role, system, user, schema, timeout, **_):
+        if schema == TYPE_SCHEMA:
+            return TYPE_ANSWER
         if "concepts" in schema["properties"] and "overview" in schema["properties"]:
             assert "LOCAL_HEADER_SENTINEL" not in user
             return {"chapters": [], "overview": [], "outcomes": [], "concepts": [], "catalog": None}

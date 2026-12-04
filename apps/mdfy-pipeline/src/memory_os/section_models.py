@@ -2,19 +2,26 @@
 
 import json
 import re
+import threading
+import time
 from collections import Counter
+from queue import Empty, SimpleQueue
 from dataclasses import dataclass
 from time import monotonic
 
 from .facts import FACTS_PROMPT, FACTS_SCHEMA, bound_note
 from .description import DESCRIPTION_SCHEMA, LIST_FIELDS, validate_description
 from .direct_summary import PROMPT as DIRECT_SUMMARY_PROMPT, SCHEMA as DIRECT_SUMMARY_SCHEMA
-from .model_roles import CALL_SECONDS, DISCOVERY_CALL_SECONDS, ModelError, ModelRoles
+from .model_roles import ModelError, ModelRoles
+from .model_transport import STALL_ENDS
 from .section_windows import Rejection, SectionMapError, split_window
 
 INPUT_LIMIT = 60_000
 INTERMEDIATE_LIMIT = 6_000
 TEXT_CALLS = 128
+STOP_WAIT_SECONDS = 1.0  # how long a child ended by SIGTERM or SIGINT waits for the service's stop to be set
+STOP_POLL_SECONDS = 0.25  # how often a pass waiting for its units looks at the service's stop
+MAX_IN_FLIGHT = 6  # independent units of one pass in flight at once (SPEC-072); speech runs one
 
 def _string(limit):
     return {"type": "string", "minLength": 1, "maxLength": limit}
@@ -196,7 +203,10 @@ def absorb_discovery(trace, calls, number, window, *, ask, parse, prepare, commi
     reports a part. Every request goes through the gates of the request layer; a refused gate or
     any other model error ends the description at once. A window of at most 6 answers: 2, then 2
     for each of two parts. A part is not split again; a truncated answer is not asked again at
-    the same size.
+    the same size. A unit has at most 2 answers and at most 2 timeouts (so at most 3 requests, a window
+    at most 9); a request that ends `model_timeout` is sent again with the same note, the unit's second
+    timeout ends the description, and a timeout never splits (SPEC-072). With `recover=False` a unit
+    gets one answer and no retry of either kind.
     """
     trace = trace or (lambda *args, **facts: None)
 
@@ -205,35 +215,50 @@ def absorb_discovery(trace, calls, number, window, *, ask, parse, prepare, commi
                 "source_characters": unit.end - unit.start}
 
     def attempts(unit, tags):
+        # A unit has two separate bounds: at most 2 answers and at most 2 timeouts, so at most 3 requests.
+        # A timeout does not use an answer; its request is sent again, with the same note (SPEC-072).
         note = ""
-        for attempt in (1, 2):
-            marked = {**tags, **({"attempt": 2} if attempt == 2 else {})}
-            if attempt == 2:
-                trace(8, "SECTION_MODEL_RETRY", call=calls(), reason="section_map_invalid",
-                      check=failed.check, **facts(unit), **marked)
-                note = RETRY_NOTE.format(check=failed.check, field=failed.field, rule=failed.rule)
+        answers = timeouts = requests = 0
+        while True:
+            requests += 1
+            marked = {**tags, **({"attempt": requests} if requests > 1 else {})}
             try:
                 return parse(unit, ask(unit, note, marked), marked), marked
             except Rejection as error:
                 failed = error
+                answers += 1
             except ModelError as error:
                 if str(error) == "model_answer_truncated":
                     failed = Rejection("answer_truncated", 0, "answer", "truncated")
+                    answers += 1
                 elif str(error) == "model_timeout":
-                    # Only a request sent with more than the call limit left gets here (`_ask_once` ends a
-                    # later one `model_budget`). It is a failure of the call, not a check: nothing is logged
-                    # as a rejected record, and the same size would run as long again.
+                    # A stall (`first_content_stall`, `silence_stall`) gets here whatever time is left; a call the
+                    # deadline stopped is `model_budget` already. It is a failure of the call, not a check: nothing is logged
+                    # as a rejected record. The unit is asked again at the same size, never split.
                     failed = Rejection("model_timeout", 0, "answer", "timeout")
+                    timeouts += 1
                 elif hasattr(error, "rejection"):
                     failed = Rejection(*error.rejection)
+                    answers += 1
                 else:
                     raise
             if failed.rule != "timeout":
                 trace(9, "SECTION_RECORD_REJECTED", phase="discovery", window=number, record=failed.record,
                       check=failed.check, field=failed.field, rule=failed.rule, **marked)
-            if failed.rule in ("truncated", "timeout") or not recover:
-                break
-        raise failed
+            if failed.rule == "truncated" or not recover:
+                raise failed
+            if failed.rule == "timeout":
+                if timeouts == 2:
+                    raise failed
+                retry = {"reason": "model_timeout"}
+            else:
+                if answers == 2:
+                    raise failed
+                note = RETRY_NOTE.format(check=failed.check, field=failed.field, rule=failed.rule)
+                retry = {"reason": "section_map_invalid", "check": failed.check}
+            if halted():
+                cancel(trace, phase="discovery", window=number, **tags)
+            trace(8, "SECTION_MODEL_RETRY", call=calls(), **retry, **facts(unit), **tags, attempt=requests + 1)
 
     def ended(error):
         if error.rule == "truncated":
@@ -249,12 +274,16 @@ def absorb_discovery(trace, calls, number, window, *, ask, parse, prepare, commi
     except Rejection as error:
         first = error
     candidates = len(window.positions)
-    if not recover or candidates < 2:
+    if first.rule == "timeout" or not recover or candidates < 2:
         raise ended(first) from None
     after = candidates // 2
+    if halted():
+        cancel(trace, phase="discovery", window=number)
     trace(8, "SECTION_WINDOW_SPLIT", phase="discovery", window=number, candidates=candidates,
           split_after=after, reason=str(ended(first)))
     for part, unit in enumerate(split_window(window, after), 1):
+        if halted():  # no part is prepared or asked once an earlier unit has failed
+            cancel(trace, phase="discovery", window=number, part=part)
         prepare(unit, {"part": part})
         try:
             parsed, tags = attempts(unit, {"part": part})
@@ -288,19 +317,203 @@ def _groups(records):
         yield group
 
 
+class UnitCancelled(Exception):
+    """Raised in a unit that would send a request after an earlier unit has failed (SPEC-072, part 3)."""
+
+
+class _Halt:
+    """The smallest index of a unit that has failed; units after it send no further request."""
+
+    def __init__(self):
+        self.index = None
+        self.lock = threading.Lock()
+
+    def fail(self, index):
+        with self.lock:
+            if self.index is None or index < self.index:
+                self.index = index
+
+
+_unit = threading.local()  # (halt, index) of the unit this thread works on
+
+
+def halted():
+    """True when an earlier unit than this thread's has failed, so no further request may be sent."""
+    state = getattr(_unit, "state", None)
+    return state is not None and state[0].index is not None and state[1] > state[0].index
+
+
+def cancel(trace, **keys):
+    """Log that this unit stops for an earlier unit's failure, once, and stop it."""
+    keys = {key: keys[key] for key in ("phase", "window", "part", "level", "first", "last") if key in keys}
+    trace(8, "SECTION_UNIT_CANCELLED", **keys, reason="earlier_unit_failed")
+    raise UnitCancelled()
+
+
+def call_counter(models):
+    """The number of the calling thread's latest request, as `absorb_discovery`'s `calls` wants it."""
+    return lambda: getattr(models, "last_call", getattr(models, "calls", 0))
+
+
+def run_units(models, units, work, apply):
+    """Run the independent units of one pass, up to `models.in_flight` at once, and keep their results in order.
+
+    `work(unit, keep)` makes the requests of one unit and calls `keep(*args)` for each result it wants kept;
+    `apply(*args)` keeps one. With one in flight (speech, or `models` without a runner) the units are read
+    one at a time from `units`, lazily, and `keep` is `apply`. With more, a unit's kept results wait and
+    are applied strictly in unit order in the calling thread, so a check that depends on what earlier
+    units kept belongs in `apply`. The first failure in order wins: no new unit starts once a failure is
+    seen, units in flight run to their end, and the pass returns or raises only when none is left. The failure
+    raised is that of the earliest unit in order, whether it came from the unit's work, from `apply`, or
+    from reading `units`."""
+    limit = getattr(models, "in_flight", 1)
+    if not hasattr(models, "stopping"):
+        models = _NeverStopping
+    if limit <= 1:
+        for unit in units:
+            if models.stopping():
+                raise UnitCancelled()
+            work(unit, apply)
+        return
+
+    halt = _Halt()
+
+    def run(unit, index):
+        kept = []
+        _unit.state = (halt, index)
+        try:
+            work(unit, lambda *args: kept.append(args))
+        except UnitCancelled as error:
+            return kept, error
+        except Exception as error:
+            halt.fail(index)  # at once, in this thread: later units in flight send nothing more
+            return kept, error
+        finally:
+            _unit.state = None
+        return kept, None
+
+    # The units run on daemon threads: a service that is stopping must not wait for requests in flight, and its
+    # transport children leave within a second of their parent (`model_transport.OWNER_CHECK_SECONDS`).
+    results = SimpleQueue()
+
+    def launch(unit, index):
+        def target():
+            result = None
+            try:
+                result = run(unit, index)
+            except BaseException as error:  # a stray `SystemExit` in a unit is the pass's failure, not a hang
+                halt.fail(index)
+                result = ([], error)
+            finally:
+                results.put((index, result))
+
+        threading.Thread(target=target, name="unit-runner", daemon=True).start()
+
+    source = iter(units)
+    started = committed = 0
+    pending, outcomes = set(), {}
+    stopped = exhausted = False
+    failure = read_failure = None
+    while True:
+        if models.stopping():  # the service is stopping: abandon the units in flight, send nothing more
+            raise UnitCancelled()
+        while not stopped and not exhausted and len(pending) < limit:
+            try:
+                unit = next(source)
+            except StopIteration:
+                exhausted = True
+                break
+            except Exception as error:
+                read_failure = (started, error)
+                exhausted = stopped = True
+                break
+            pending.add(started)
+            launch(unit, started)
+            started += 1
+        if not pending:
+            break
+        try:
+            index, outcome = results.get(timeout=STOP_POLL_SECONDS)
+        except Empty:
+            continue
+        pending.discard(index)
+        outcomes[index] = outcome
+        stopped = stopped or outcome[1] is not None
+        while failure is None and committed in outcomes:
+            kept, error = outcomes.pop(committed)
+            try:
+                for args in kept:
+                    apply(*args)
+            except Exception as raised:
+                error = raised
+            if error is not None:
+                failure = error
+                stopped = True
+                halt.fail(committed)
+                break
+            committed += 1
+    if failure is not None:
+        raise failure
+    if read_failure is not None:
+        raise read_failure[1]
+
+
+class _NeverStopping:
+    """What a pass without a request layer (`recover=False`) asks about the service's stop."""
+
+    @staticmethod
+    def stopping():
+        return False
+
+
 class SectionModels:
     """Use a fresh discovery and synthesis budget for one durable describe attempt."""
 
-    def __init__(self, roles: ModelRoles, digest, trace, deadline, check_source=None, *, kind="pdf"):
+    def __init__(self, roles: ModelRoles, digest, trace, deadline, check_source=None, *, kind="pdf", cancelled=None):
         self.roles = roles
         self.kind = kind
         self.digest = digest
         self.trace = trace
         self.deadline = deadline
         self.check_source = check_source
+        self.cancelled = cancelled  # () -> True once the service is stopping: no further request is sent
         self.calls = 0
         self.windows = 0
+        self.limit = None  # the call limit C of a description with a grown budget (SPEC-072, part 4)
         self.fact_counts = Counter()
+        # One lock guards the call and window counters and the fact counts of units in flight together.
+        self.lock = threading.Lock()
+        self._local = threading.local()
+
+    @property
+    def in_flight(self):
+        """How many independent units of a pass run at once: speech keeps today's one at a time."""
+        return 1 if self.kind == "media" else MAX_IN_FLIGHT
+
+    def stopping(self):
+        return self.cancelled is not None and self.cancelled()
+
+    def stop_follows(self):
+        """True when the service's stop is set within `STOP_WAIT_SECONDS`: the shutdown's signal reaches a transport
+        child a moment before the Door's own flag is set."""
+        if self.cancelled is None:
+            return False
+        end = monotonic() + STOP_WAIT_SECONDS
+        while monotonic() < end:
+            if self.cancelled():
+                return True
+            time.sleep(0.02)
+        return self.cancelled()
+
+    @property
+    def call_limit(self):
+        """The calls this description may send: `TEXT_CALLS` unless its budget has grown."""
+        return TEXT_CALLS if self.limit is None else self.limit
+
+    @property
+    def last_call(self):
+        """The number of this thread's latest request (the failed one, when its unit logs a retry)."""
+        return getattr(self._local, "call", self.calls)
 
     def check_deadline(self):
         if monotonic() >= self.deadline:
@@ -311,17 +524,42 @@ class SectionModels:
                               direct=True)
 
     def _ask(self, system, user, schema, **coverage):
-        try:
-            return self._ask_once(system, user, schema, **coverage)
-        except ModelError as error:
-            if str(error) != "model_unreachable":
-                raise
-        # A transient transport failure should not discard many validated windows.
-        # A second dispatch consumes its own call and repeats every access and source check.
-        self.trace(8, "SECTION_MODEL_RETRY", call=self.calls, reason="model_unreachable", **coverage)
-        return self._ask_once(system, user, schema, **coverage)
+        """One request with its retries: a connection failure is sent once more, and in every phase but
+        discovery (whose unit retries in `absorb_discovery`) so is a stall or an answer past the answer limit
+        (SPEC-072). Each kind is retried once, so one call sends at most 3 requests."""
+        unreachable = stalled = False
+        while True:
+            try:
+                return self._ask_once(system, user, schema, **coverage)
+            except ModelError as error:
+                reason, ended = str(error), getattr(error, "child_end", None)
+                if reason == "model_unreachable" and not unreachable:
+                    unreachable, retry = True, {"reason": "model_unreachable"}
+                elif (not stalled and coverage.get("phase") != "discovery"
+                      and ((reason == "model_timeout" and ended in STALL_ENDS)
+                           # A source-review window that runs away is split by the review, not asked again at its
+                           # size (SPEC-072, part 2); its stall retry stays.
+                           or (reason == "model_answer_truncated" and ended == "answer_limit"
+                               and not coverage.get("source_review")))):
+                    stalled = True
+                    retry = {"reason": reason} if reason == "model_timeout" else {
+                        "reason": reason, "child_end": ended}
+                else:
+                    raise
+            # A transient failure should not discard many validated windows. A second dispatch consumes its
+            # own call and repeats every access and source check. A child ended by the service's own shutdown is
+            # no failure to retry.
+            if self.stopping():
+                raise UnitCancelled()
+            if halted():  # an earlier unit has failed: no retry is sent, so none is logged
+                cancel(self.trace, **coverage)
+            self.trace(8, "SECTION_MODEL_RETRY", call=self.last_call, **retry, **coverage)
 
     def _ask_once(self, system, user, schema, *, direct=False, **coverage):
+        if self.stopping():  # the service is stopping: no request is sent (nor logged)
+            raise UnitCancelled()
+        if halted():  # an earlier unit has failed: this unit sends nothing more
+            cancel(self.trace, **coverage)
         role = (self.roles.authorized_direct_role(self.digest) if direct
                 else self.roles.authorized_text_role(self.digest, kind=self.kind)
                 if self.kind in {"text", "docx", "image", "pptx", "xlsx", "csv", "html", "epub"}
@@ -337,7 +575,7 @@ class SectionModels:
                         "keep the number and the separate text explaining its role in fragment passages "
                         "so the guide can cite them together."
                     )
-        if self.calls >= TEXT_CALLS:
+        if self.calls >= self.call_limit:
             raise ModelError("model_budget")
         self.check_deadline()
         if self.check_source is not None:
@@ -345,25 +583,36 @@ class SectionModels:
         remaining = self.deadline - monotonic()
         if remaining <= 0:
             raise ModelError("model_budget")
-        limit = DISCOVERY_CALL_SECONDS if coverage.get("phase") == "discovery" else CALL_SECONDS
-        self.calls += 1
-        trace = {
-            "call": self.calls, "characters": len(user), **coverage,
-        }
-        self.trace(8, "SECTION_MODEL_REQUEST", **trace)
+        with self.lock:
+            if self.calls >= self.call_limit:
+                raise ModelError("model_budget")
+            if halted():
+                cancel(self.trace, **coverage)
+            self.calls += 1
+            call = self._local.call = self.calls
+            trace = {
+                "call": call, "characters": len(user), **coverage,
+            }
+            # Written while the call number is held, so the lines come in `call` order.
+            self.trace(8, "SECTION_MODEL_REQUEST", **trace)
         dispatched = monotonic()
         try:
-            result = role.ask(system, user, schema, min(limit, remaining))
+            # The call runs with all the time left and is judged by its progress (SPEC-072).
+            result = role.ask(system, user, schema, remaining, progress="direct" if direct else "text")
         except ModelError as error:
             reason = str(error)
             # One line per failed dispatch: how the child ended, never a message, an address or a path.
             ended = {key: getattr(error, key) for key in ("child_end", "transport_error")
                      if getattr(error, key, None) is not None}
-            self.trace(8, "SECTION_MODEL_FAILED", call=self.calls, reason=reason,
+            self.trace(8, "SECTION_MODEL_FAILED", call=call, reason=reason,
                        elapsed_ms=int((monotonic() - dispatched) * 1000), **ended, **coverage)
+            if reason == "model_unreachable" and ended.get("child_end") == "signal_stop" and self.stop_follows():
+                raise UnitCancelled() from None  # the shutdown ended the child: no retry, no failure
             if reason == "model_answer_invalid":
                 raise _rejected("section_map_invalid", "answer_format", 0, "answer", "format") from None
-            if reason == "model_timeout" and remaining <= limit:
+            if reason == "model_timeout" and (getattr(error, "child_end", None) in ("parent_timeout", "deadline")
+                                              or monotonic() >= self.deadline):
+                # The deadline stopped the call; a stall (`first_content_stall`, `silence_stall`) stays a timeout.
                 raise ModelError("model_budget") from None
             raise
         finally:
@@ -377,8 +626,9 @@ class SectionModels:
         """One discovery request. A recovery request passes its window's `number`, the retry `note`
         and the part and attempt tags; only a request without a number starts a new window."""
         if number is None:
-            self.windows += 1
-            number = self.windows
+            with self.lock:
+                self.windows += 1
+                number = self.windows
         hints = _keyword_hints(candidates)
         rows = [{"candidate": start, "text": chunk} for start, chunk in candidates]
         for row, options in zip(rows, hints):
@@ -438,10 +688,11 @@ class SectionModels:
             if len(groups) == 1:
                 return {**self._reduce(groups[0], level, final=True), "enriched_by": self.roles.text}
             reduced = []
-            for group in groups:
+
+            def one(group, keep, level=level):
                 if level > 1 and len(group) == 1:  # Only a trailing singleton can remain at these sizes.
-                    reduced.extend(group)
-                    continue
+                    keep(group)
+                    return
                 first, last = group[0].first, group[-1].last
                 description = self._reduce(group, level, final=False)
                 for key in LIST_FIELDS:
@@ -449,7 +700,10 @@ class SectionModels:
                 line = _json_line({"first": first, "last": last, "description": description})
                 if len(line) > INTERMEDIATE_LIMIT:
                     raise ModelError("section_map_invalid")
-                reduced.append(_Record(first, last, line))
+                keep([_Record(first, last, line)])
+
+            # The groups of one level are independent: up to six at once, kept in order.
+            run_units(self, groups, one, reduced.extend)
             if level > 1 and len(reduced) >= len(records):
                 raise ModelError("section_map_invalid")
             records = reduced

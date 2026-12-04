@@ -418,7 +418,8 @@ def budget(work):
     assert TEXT_CALLS == 128
     # Lower only the dispatch cap in this isolated subprocess. The 2M-character PDF
     # conversion limit otherwise prevents this fixture from generating 128 windows.
-    script = "from memory_os import section_models, cli; section_models.TEXT_CALLS = 1; cli.main()"
+    script = ("from memory_os import door_steps, section_models, cli; section_models.TEXT_CALLS = 1; "
+              "door_steps.BUDGET_TERMS = {route: (0, 0, 0, 0) for route in door_steps.BUDGET_TERMS}; cli.main()")
     source = write_pdf(work / "broad.pdf", [layer("BudgetQuartz")])
     queued = write_pdf(work / "following.pdf", [layer("FollowingQuartz")])
     source_sha = digest(source.read_bytes())
@@ -446,7 +447,8 @@ def budget(work):
     assert DESCRIBE_SECONDS == 1_200
     timed = work / "deadline"
     timed.mkdir()
-    script = "from memory_os import door_steps, cli; door_steps.DESCRIBE_SECONDS = 1; cli.main()"
+    script = ("from memory_os import door_steps, cli; door_steps.DESCRIBE_SECONDS = 1; "
+              "door_steps.BUDGET_TERMS = {route: (0, 0, 0, 0) for route in door_steps.BUDGET_TERMS}; cli.main()")
     with provider(["hold", discover, DESCRIPTION]) as (port, requests):
         env = model_env(port, ("text",))
         http.ENV = {**env, "MEMORY_OS_DOOR_TOKEN": http.TOKEN, "PYTHONDONTWRITEBYTECODE": "1"}

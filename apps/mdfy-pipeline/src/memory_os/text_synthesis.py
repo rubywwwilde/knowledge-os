@@ -1,12 +1,13 @@
 """Reduce grounded native-text fragments into a reader-facing thematic guide."""
 
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass
 
-from .description import PROPERTIES, _value
+from .description import PROPERTIES, _value, decide_doc_type
 from .facts import CHAPTER_FACTS, CHOOSE_PROMPT, CONTENT_KINDS, FACT_BUDGET, entry as fact_entry, offer, owner_of
 from .model_roles import ModelError
-from .section_models import INPUT_LIMIT, _groups, _json_line
+from .section_models import INPUT_LIMIT, _groups, _json_line, cancel, halted, run_units
 from . import text_editorial
 
 OUTCOME_KINDS = ("agreement", "proposal", "goal", "action", "open_question")
@@ -405,6 +406,9 @@ HINTS = {
     "candidate_reused": "Use each chapter candidate in only one chapter.",
     "concept_repeated": "Give each concept label once per chapter: a grounded_concepts label must not repeat a "
                         "label in concepts or another grounded_concepts entry.",
+    "meeting_evidence": "Copy each piece of meeting_record from the row whose ID it gives, character for character, "
+                        "as one continuous part of that row with every word in the form it has there; give a "
+                        "piece only from a row that carries it, or leave the lists empty.",
     "outcome_unreviewed": "Select an agreement, or an action with no named actor, as an outcome only when its "
                           "candidate carries source_quotes; otherwise leave it out of outcomes.",
 }
@@ -435,6 +439,7 @@ def _answered(models, trace, system, user, schema, log_keys, accept, caught, **c
             check, failure = error.rejection[0], error
         else:
             try:
+                accept.attempt = attempt  # for a step that logs the attempt it is judging
                 return accept(answer)
             except caught as error:
                 check = _check_of(error)
@@ -457,6 +462,8 @@ def _editorial(records, models, trace, order, level, options=None):
     evidence = {ref: link for record in records for ref, link in record.evidence.items()}
     offered = {sid: sid for record in records for sid, _ in record.facts}
 
+    dropped = {}  # what the accepted answer dropped: `{(check, field): count}` (SPEC-077)
+
     def accept(answer):
         guide = _Guide(evidence, order, final=True, aliases=offered)
         # The shallow copy isolates the attempts: `text_editorial.restore_choices` writes only the top-level
@@ -464,7 +471,12 @@ def _editorial(records, models, trace, order, level, options=None):
         own_indexes = dict(indexes)
         _default_facts(answer)
         _check_shape(answer, schema)
-        choices = text_editorial.restore_choices(answer, own_indexes, OPTIONAL_FIELDS)
+        choices, drops = text_editorial.resolve_choices(answer, own_indexes, OPTIONAL_FIELDS)
+        dropped.clear()
+        dropped.update(drops)
+        for (check, field), count in drops.items():  # before the guide is validated, or refused for what is left
+            trace(8, "TEXT_EDITORIAL_DROPPED", check=check, field=field, count=count, level=level, first=first,
+                  last=last, attempt=accept.attempt)
         guide.omitted["facts"] += own_indexes.get("omitted_facts", 0)
         result = guide.validate(choices)
         _add_catalog(result, answer)
@@ -478,6 +490,7 @@ def _editorial(records, models, trace, order, level, options=None):
     entries = {sid: item for record in records for sid, item in record.facts}
     _trace_guide(trace, guide, result, evidence, level, first, last, final=True, editorial=1,
                  facts_offered=len(indexes.get("facts", ())), models=models,
+                 **({"count": sum(dropped.values())} if dropped else {}),
                  kinds=(entries, [sid for sid, _ in indexes.get("facts", {}).values()]),
                  **{key + "_candidates": len(indexes[key]) for key in ("chapters", "overview", "outcomes",
                                                                        "reviewed_outcomes", "concept_support")})
@@ -528,7 +541,8 @@ def _kind_counters(kinds, result):
 def _trace_guide(trace, guide, result, evidence, level, first, last, *, final, models=None, kinds=None, **facts):
     counts = getattr(models, "fact_counts", None)
     if counts is not None:
-        counts["dropped"] += guide.omitted["facts"]
+        with getattr(models, "lock", nullcontext()):
+            counts["dropped"] += guide.omitted["facts"]
     outcomes = Counter(item["kind"] for item in result["synthesis"].get("outcomes", []))
     trace(9, "TEXT_SYNTHESIS_VALIDATED", level=level, first=first, last=last, final_round=int(final),
           chapters=len(result["chapters"]), overview=len(result["synthesis"]["overview"]),
@@ -574,6 +588,8 @@ def _reduce_intermediate(group, models, trace, order, level, *, force=False):
 
 def _subdivide(group, models, trace, order, level, reason, *, force=False, **facts):
     middle = len(group) // 2
+    if halted():  # an earlier unit has failed: this unit subdivides nothing
+        cancel(trace, phase="synthesis", level=level, first=group[0].first, last=group[-1].last)
     trace(8, "TEXT_SYNTHESIS_SUBDIVIDED", level=level, first=group[0].first, last=group[-1].last,
           split_after=group[middle - 1].last, reason=reason, **facts)
     lower = _reduce_intermediate(group[:middle], models, trace, order, level, force=force)
@@ -612,8 +628,10 @@ def _check_coverage(records, count):
         raise ModelError("section_map_invalid")
 
 
-def _synthesize_text(fragment_map, models, trace, options=None):
-    """Reduce every fragment in physical order while keeping references to actual source evidence."""
+def _synthesize_text(fragment_map, models, trace, options=None, final=None):
+    """Reduce every fragment in physical order while keeping references to actual source evidence.
+
+    `final`, when given, receives the level and the kind (`editorial` 0 or 1) of the accepted final answer."""
     order = {fragment_id: index for index, fragment_id in enumerate(fragment_map, 1)}
     records = [_fragment_record(order[fragment_id], fragment_id, entry)
                for fragment_id, entry in fragment_map.items()]
@@ -628,10 +646,14 @@ def _synthesize_text(fragment_map, models, trace, options=None):
         if level > 1:
             edited = _editorial(records, models, trace, order, level, options)
             if edited is not None:
+                if final is not None:
+                    final.update(level=level, editorial=1)
                 return {**edited, "enriched_by": models.roles.text, **({} if options is None else {"editorial": 1})}
         groups = list(_groups(records))
         if len(groups) == 1:
             result, _, _ = _reduce(groups[0], models, trace, order, level, final=True, options=options)
+            if final is not None:
+                final.update(level=level, editorial=0)
             return {**result, "enriched_by": models.roles.text, **({} if options is None else {"editorial": 0})}
         if level == 1:
             initial_groups = list(_initial_groups(records))
@@ -639,10 +661,11 @@ def _synthesize_text(fragment_map, models, trace, options=None):
             # still permits useful grouping or compression of individual rows.
             if any(len(group) > 1 for group in initial_groups):
                 groups = initial_groups
-        reduced = [
-            result for group in groups
-            for result in _reduce_intermediate(group, models, trace, order, level)
-        ]
+        reduced = []
+        # The groups of one level are independent: up to six at once (speech one), kept in order.
+        run_units(models, groups,
+                  lambda group, keep: keep(_reduce_intermediate(group, models, trace, order, level)),
+                  reduced.extend)
         # Subdivision can return identical bounded singletons. Repeating a round
         # without reducing the record count or size cannot advance the synthesis.
         if _measure(reduced) >= _measure(records):
@@ -654,13 +677,38 @@ def _synthesize_text(fragment_map, models, trace, options=None):
 
 
 
+def _decide_type(result, trace, decision, rows, final):
+    """Publish the decided `doc_type` and log it (SPEC-071).
+
+    The type answer decides when it was accepted. Otherwise the synthesis answer's own `doc_type` is decided by
+    the same rule with no valid evidence (`basis=synthesis`)."""
+    basis = "type_request" if decision is not None else "synthesis"
+    if decision is None:
+        proposed = result["doc_type"]
+        decided, reason = decide_doc_type(proposed, 0)
+        decision = {"proposed": proposed, "decided": decided, "reason": reason, "meeting_refs": 0,
+                    "meeting_refs_dropped": 0 if rows is None else rows.dropped,
+                    "evidence_gathering": 0, "evidence_people": 0, "evidence_date": 0}
+    result["doc_type"] = decision["decided"]
+    trace(9, "DOC_TYPE_DECIDED", **decision, basis=basis, level=final["level"], editorial=final["editorial"],
+          rows=0 if rows is None else len(rows.rows), rows_cut=0 if rows is None else rows.rows_cut)
+
+
 def synthesize_text(fragment_map, models, trace, *, body=None, spans=None, options=None):
     """Build a guide, then verify its material meaning against eligible native text.
 
     `options` (speech only) adds a kind to Brief statements and caps the final guide; with it
     absent every request is the native one. The result then also says which path produced it.
     """
-    result = _synthesize_text(fragment_map, models, trace, options)
+    decision = rows = None
+    if body is not None:
+        from .text_type import ask_type
+
+        # The type has a request of its own over the source's rows, before the synthesis requests (SPEC-071).
+        decision, rows = ask_type(models, trace, body, spans, speech=options is not None)
+    final = {}
+    result = _synthesize_text(fragment_map, models, trace, options, final)
+    _decide_type(result, trace, decision, rows, final)
     counts = getattr(models, "fact_counts", None)
     if counts is not None:
         counts["chosen"] += sum(len(chapter.get("facts", ())) for chapter in result["chapters"])

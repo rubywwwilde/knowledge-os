@@ -25,7 +25,7 @@ class TextRole:
         self.digest = digest
         return self
 
-    def ask(self, _system, user, schema, _timeout):
+    def ask(self, _system, user, schema, _timeout, **_):
         rows = [json.loads(line) for line in user.splitlines()]
         if "sections" in schema["properties"]:
             text = "".join(entry["text"] for entry in rows)
@@ -324,7 +324,7 @@ def test_source_disappearing_after_discovery_prevents_reduction(tmp_path):
     source, digest = make_source(tmp_path)
 
     class VanishingSource(TextRole):
-        def ask(self, system, user, schema, timeout):
+        def ask(self, system, user, schema, timeout, **_):
             result = super().ask(system, user, schema, timeout)
             source.unlink()
             return result
@@ -344,7 +344,7 @@ def test_failed_reduction_leaves_verified_conversion(tmp_path):
     source, digest = make_source(tmp_path)
 
     class InvalidReduction(TextRole):
-        def ask(self, system, user, schema, timeout):
+        def ask(self, system, user, schema, timeout, **_):
             result = super().ask(system, user, schema, timeout)
             if "sections" not in schema["properties"]:
                 del result["summary"]
@@ -362,6 +362,7 @@ def test_failed_reduction_leaves_verified_conversion(tmp_path):
 
 
 def test_oversized_compact_tuple_preserves_base_note_and_reprocesses(tmp_path, monkeypatch):
+    from memory_os.description import TYPE_SCHEMA
     from memory_os.model_roles import Role
     from memory_os.text_fragments import FRAGMENT_SCHEMA
     from memory_os.text_synthesis import FINAL_SCHEMA
@@ -373,13 +374,15 @@ def test_oversized_compact_tuple_preserves_base_note_and_reprocesses(tmp_path, m
     source, digest = make_source(tmp_path, name="fictional.txt", content=sentence.encode())
     oversized = True
 
-    def ask(role, system, user, schema, timeout):
+    def ask(role, system, user, schema, timeout, **_):
         if schema == FRAGMENT_SCHEMA:
             claim = {
                 "subject": "松" * 150, "relation": "山" * 150, "object": "岩" * 390,
                 "quote": sentence, "attribution": "The charter",
             }
             return discovered("Charter", "Two routes.", sentence, claims=[claim] if oversized else [])
+        if schema == TYPE_SCHEMA:  # the type request (SPEC-071)
+            return {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": "article"}
         if schema == FINAL_SCHEMA:
             return synthesized([json.loads(line) for line in user.splitlines()])
         assert "overview" in schema["properties"] and "concepts" in schema["properties"]

@@ -23,6 +23,7 @@ from .facts import finish_pdf, pdf_records
 from .section_evidence import withheld_roles
 from .section_map import SectionMapError, build_section_map, document_credits
 from .section_render import contents_titles, render_sections, section_prefix
+from . import section_models
 from .section_models import SectionModels
 from .section_windows import SectionSource
 from .text_fragments import build_fragments
@@ -32,7 +33,23 @@ from .visual_evidence import attach_visual_evidence, visual_records
 from .converters import docling_dev, local_document
 
 
-DESCRIBE_SECONDS = 1_200
+DESCRIBE_SECONDS = 1_200  # the floor of a description's time budget, and speech's budget (SPEC-062)
+
+# A description's time budget T and call limit C grow with its number of windows W (SPEC-072, part 4): the
+# floors are `DESCRIBE_SECONDS` and `section_models.TEXT_CALLS`, and a route adds a base and a per-window term.
+# A test that forces `model_budget` or the call limit lowers a floor and sets its route's terms to 0.
+BUDGET_CEILING_SECONDS = 14_400
+BUDGET_TERMS = {  # route: (base seconds, seconds per window, base calls, calls per window)
+    "pdf": (100, 26, 64, 4),
+    "fragments": (250, 230, 64, 8),
+}
+
+
+def description_budget(route, windows):
+    """The time budget in seconds and the call limit of a description of `windows` windows on `route`."""
+    seconds, per_window, calls, calls_per_window = BUDGET_TERMS[route]
+    return (min(BUDGET_CEILING_SECONDS, max(DESCRIBE_SECONDS, seconds + per_window * windows)),
+            max(section_models.TEXT_CALLS, calls + calls_per_window * windows))
 
 
 @dataclass(frozen=True)
@@ -46,6 +63,7 @@ class StepResult:
     provenance: dict | None = None
     source_identity: tuple | None = None
     jobs_not_run: tuple | None = None
+    deadline: float | None = None  # the description's grown deadline (SPEC-072), when its budget grew
 
 
 def _not_run(trace, job, reason, digest, units=1):
@@ -385,7 +403,7 @@ def _is_docling_base(item):
     return isinstance(saved, dict) and saved.get("reader") == docling_dev.READER
 
 
-def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult:
+def describe(item: Row, roles: ModelRoles, trace, deadline: float, cancelled=None) -> StepResult:
     """Reverify the source, ground its map and reduce it before returning one publishable note."""
     if item["kind"] == "media":
         from .speech.guide import describe as describe_speech
@@ -416,7 +434,7 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
             if digest.hexdigest() != item["sha256"]:
                 raise SourceError("source_changed")
             outcome, reason, md, model = describe_speech(
-                item, roles, lambda: check_source_identity(path, identity), trace, deadline)
+                item, roles, lambda: check_source_identity(path, identity), trace, deadline, cancelled)
             return StepResult(outcome, reason, _note(md) if md else None, model=model,
                               source_identity=identity)
         except (SourceError, OSError) as error:
@@ -596,8 +614,22 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
             return StepResult("skipped", "no_eligible_text")
 
         models = SectionModels(roles, digest, trace, deadline, check_source=check_source,
-                               kind=item["kind"])
+                               kind=item["kind"], cancelled=cancelled)
         phase = "discovery"
+        grown = None
+
+        def set_budget(route):
+            """Give the description its budget once its windows are counted, before its first request."""
+            def apply(windows):
+                nonlocal grown
+                seconds, calls = description_budget(route, windows)
+                started = deadline - DESCRIBE_SECONDS
+                models.deadline, models.limit = started + seconds, calls
+                if seconds != DESCRIBE_SECONDS:
+                    grown = started + seconds
+                trace(8, "DESCRIPTION_BUDGET", windows=windows, budget=seconds, limit=calls)
+            return apply
+
         if fragments_route:
             if direct:
                 phase = "direct_summary"
@@ -606,7 +638,8 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
                                                        model=roles.direct_summary_role.name)
                 credits = {}
             else:
-                fragments, credits = build_fragments(body, spans, models, trace, source=fragment_source)
+                fragments, credits = build_fragments(body, spans, models, trace, source=fragment_source,
+                                                   budget=set_budget("fragments"))
                 if item["kind"] == "xlsx":
                     from .sheet_describe import withhold_workbook_quantities
 
@@ -621,7 +654,7 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
             scan = pdf_route == "scan"
             toc, marked_body = build_section_map(
                 body, spans, models.discover, trace, recover=True, models=models, native_evidence=not scan,
-                scan_pages=approved_scans.keys(),
+                scan_pages=approved_scans.keys(), budget=set_budget("pdf"),
             )
             phase = "reduction"
             fields = models.synthesize(toc)
@@ -688,4 +721,5 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float) -> StepResult
     return StepResult("done", "described", note,
                       model=roles.direct_summary_role.name if direct else roles.text,
                       source_identity=source_identity if (
-                          direct or pptx or sheet or local or docling or pdf_route is not None) else None)
+                          direct or pptx or sheet or local or docling or pdf_route is not None) else None,
+                      deadline=grown)

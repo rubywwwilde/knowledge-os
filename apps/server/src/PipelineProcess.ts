@@ -88,7 +88,10 @@ const counters = new Set([
   // The note header that holds everything Enrich knows (SPEC-073): counts of its items and bytes.
   "summary_points", "topics", "dates", "header_bytes", "header_lines", "quoted", "summary_line",
   // Part evidence spans dropped as outside their part (SPEC-076).
-  "part_spans_dropped"
+  "part_spans_dropped",
+  // The decision of the document type (SPEC-071): counts of the pieces of evidence of the meeting claim, never their words,
+  // and the rows of the type request that were not sent.
+  "meeting_refs", "meeting_refs_dropped", "rows_cut", "evidence_gathering", "evidence_people", "evidence_date"
 ])
 const codes = new Set(["address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient",
   // The codes of the five formats (SPEC-022).
@@ -99,7 +102,9 @@ const codes = new Set(["address", "error_class", "kind", "outcome", "reader", "r
   // The models file's start lines (SPEC-064): which job, which provider, where it runs, where its key comes from.
   "job", "provider", "locality", "key_source", "egress", "layer", "same_as",
   // The family of a note header (SPEC-073): compact, speech or pdf.
-  "family"
+  "family",
+  // The document type as proposed by the model and as decided by code (SPEC-071): both are `doc_type` values.
+  "proposed", "decided"
 ])
 const flags = new Set(["final", "more", "recovering", "page_configured", "text_configured", "describe_due", "text_hint", "promoted", "recovered", "voiced", "key_sent", "released"])
 // Keys of the five formats whose values have a form of their own (SPEC-022): each is matched in full.

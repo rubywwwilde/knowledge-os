@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import threading
 from hashlib import sha256
 from pathlib import Path
 
@@ -50,6 +51,43 @@ def native_segments(page):
     return [part.replace("\r\n", "\n").replace("\r", "\n") for part in segments if part]
 
 
+class DiscoveryWindows:
+    """Match each discovery request to its place in the independently read native text, by its content.
+
+    Windows are in flight together (SPEC-072), so a request can arrive before an earlier window's: the rows of a
+    request are found in `native` wherever they lie, and a place is taken once. A request whose rows do not lie
+    in `native`, or whose place was taken, is refused. Safe to call from several threads."""
+
+    def __init__(self, native):
+        self.native = native
+        self.lock = threading.Lock()
+        self.taken = {}  # start offset in `native` -> length
+
+    def match(self, rows):
+        """The start offset of every candidate of the request, keyed by candidate number from 1."""
+        text = "".join(row["text"] for row in rows)
+        with self.lock:
+            at = self.native.find(text)
+            while at >= 0 and at in self.taken:
+                at = self.native.find(text, at + 1)
+            assert at >= 0 and text, "window text not found in the native layer, or already requested"
+            self.taken[at] = len(text)
+        starts, position = {}, at
+        for index, row in enumerate(rows, 1):
+            starts[index] = position
+            position += len(row["text"])
+        return starts
+
+    def complete(self):
+        """True when the windows seen tile the whole native text in order, each character once."""
+        end = 0
+        for at, length in sorted(self.taken.items()):
+            if at != end:
+                return False
+            end = at + length
+        return end == len(self.native)
+
+
 class LiveAudit:
     """Checks the selected fixture, whose visible native layer is independently readable with PDFium."""
 
@@ -76,7 +114,8 @@ class LiveAudit:
                 finally:
                     page.close()
         self.native = "\n\n".join(text for text in self.pages if text)
-        self.cursor = 0
+        self.windows = DiscoveryWindows(self.native)
+        self.lock = threading.Lock()
         self.discovered = []
         self.image_calls = self.discovery_calls = self.synthesis_calls = self.refused = 0
 
@@ -102,7 +141,7 @@ class LiveAudit:
 
     def expect_catalog(self):
         """Reconstruct exact reduction records from actual discovery replies and independent page offsets."""
-        assert self.cursor == len(self.native)
+        assert self.windows.complete()
         body = self.base_body()
         spans = []
         stream_offset = body_offset = 0
@@ -117,6 +156,7 @@ class LiveAudit:
         while f"mdfy-smap-{nonce}-" in body:
             nonce += 1
         cuts = [0]
+        self.discovered.sort(key=lambda found: found[0])  # the windows' answers arrive in any order
         for position, _ in self.discovered[1:]:
             physical = next(at + position - start for start, end, at, _ in spans if start <= position < end)
             cuts.append(physical)
@@ -149,20 +189,19 @@ class LiveAudit:
         records = [json.loads(line) for line in user.splitlines()]
         assert records and self.image_calls == len(self.allowed)
         if "candidate" in records[0]:
-            starts = {}
             for index, row in enumerate(records, 1):
                 assert set(row) in ({"candidate", "text"}, {"candidate", "text", "keyword_options"})
                 assert row["candidate"] == index
                 assert all(isinstance(term, str) and term and not any(c in term for c in "\n\r\t")
                            and term in row["text"] for term in row.get("keyword_options", []))
-                assert self.native.startswith(row["text"], self.cursor)
-                starts[index] = self.cursor
-                self.cursor += len(row["text"])
-            self.discovery_calls += 1
+            starts = self.windows.match(records)  # by content: the windows are in flight together
+            with self.lock:
+                self.discovery_calls += 1
             return starts
         # The two live fixtures fit a single synthesis request. Larger reductions use the fictional AC-2 probe.
         assert records == self.expect_catalog()
-        self.synthesis_calls += 1
+        with self.lock:
+            self.synthesis_calls += 1
         return None
 
     def after(self, completed, starts):
@@ -170,13 +209,16 @@ class LiveAudit:
             envelope = json.loads(completed.stdout)
             if "content" in envelope:
                 answer = json.loads(envelope["content"])
-                self.discovered.extend((starts[s["start"]], s) for s in answer["sections"])
-        self.record()
+                with self.lock:
+                    self.discovered.extend((starts[s["start"]], s) for s in answer["sections"])
+        with self.lock:
+            self.record()
 
 
 def install():
     ordinary_run = subprocess.run
     audit = None
+    creation = threading.Lock()  # requests of windows in flight together reach `observed` from several threads
 
     def observed(argv, *args, **kwargs):
         nonlocal audit
@@ -184,13 +226,15 @@ def install():
             return ordinary_run(argv, *args, **kwargs)
         work = Path(os.environ["MDFY_PROBE_WORK"])
         try:
-            if audit is None:
-                audit = LiveAudit(work)
+            with creation:
+                if audit is None:
+                    audit = LiveAudit(work)
             starts = audit.before(json.loads(kwargs["input"]))
         except Exception:
             if audit:
-                audit.refused += 1
-                audit.record()
+                with audit.lock:
+                    audit.refused += 1
+                    audit.record()
             raise RuntimeError("isolated egress audit refused request") from None
         completed = ordinary_run(argv, *args, **kwargs)
         audit.after(completed, starts)

@@ -234,7 +234,7 @@ def test_page_provider_keeps_rejected_credit_in_count_only(tmp_path, monkeypatch
     answer = {"text": caption + "\nBy 李静", "claims": [],
               "credits": [{"role": "author", "value": "Asha", "quote": caption},
                           {"role": "author", "value": "李静", "quote": "By 李静"}]}
-    monkeypatch.setattr(Role, "ask", lambda *args: answer)
+    monkeypatch.setattr(Role, "ask", lambda *args, **_: answer)
     roles = ModelRoles(page_role=Role("fixture", "http://127.0.0.1", ""))
     with caplog.at_level("INFO"):
         result = read_host_pdf(*source, page_reader=roles.page_reader(source[1]))

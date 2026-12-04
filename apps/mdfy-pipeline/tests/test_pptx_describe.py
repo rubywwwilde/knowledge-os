@@ -10,6 +10,7 @@ import pytest
 import pptx_fixtures as fixture
 from compact_note_reader import read_note
 from memory_os import door_steps, text_source_review, text_synthesis
+from memory_os.description import TYPE_SCHEMA
 from memory_os.model_roles import OPENAI_BASE, ModelError, ModelRoles, Role
 from memory_os.notes import split_note
 from memory_os.pptx_reader import read_host_pptx
@@ -44,7 +45,7 @@ class Transport:
         self.pictures = []
         self.on_dispatch = lambda: None
         self.reason = None
-        monkeypatch.setattr(Role, "ask", lambda _, system, user, schema, timeout: self.ask(user, schema))
+        monkeypatch.setattr(Role, "ask", lambda _, system, user, schema, timeout, **__: self.ask(user, schema))
 
     def ask(self, user, schema):
         if isinstance(user, list):
@@ -54,6 +55,8 @@ class Transport:
         self.on_dispatch()
         if self.reason:
             raise ModelError(self.reason)
+        if schema is TYPE_SCHEMA:  # the type request (SPEC-071)
+            return {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": "other"}
         if schema is FRAGMENT_SCHEMA:
             source = "".join(json.loads(line)["text"] for line in user.splitlines())
             quotes = [quote for quote in (FIRST, HIDDEN, NOTES, "4017") if quote in source]

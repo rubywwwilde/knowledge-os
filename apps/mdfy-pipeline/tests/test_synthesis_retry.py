@@ -113,7 +113,7 @@ def _small(monkeypatch, limit=8000):
 def _dispatcher(monkeypatch):
     """The real speech dispatcher over a role that only returns its system text."""
     seen = []
-    role = SimpleNamespace(ask=lambda system, user, schema, timeout, speech=None: seen.append(system))
+    role = SimpleNamespace(ask=lambda system, user, schema, timeout, speech=None, **_: seen.append(system))
     roles = SimpleNamespace(authorized_speech_role=lambda digest: (role, "recipient"))
     dispatcher = speech_guide._Dispatch(roles, "d" * 64)
 
@@ -184,6 +184,10 @@ REFERENCE = {
 RETRY = ("\nThe previous answer to this same request was rejected (check: {check}). "
          "Answer again in full for the same rows, following the schema and every stated limit.")
 HINTS = {
+    # The type request's check (SPEC-071, Revision 3); its rejection is exercised in `test_doc_type.py`.
+    "meeting_evidence": ("Copy each piece of meeting_record from the row whose ID it gives, character for character, "
+                         "as one continuous part of that row with every word in the form it has there; give a "
+                         "piece only from a row that carries it, or leave the lists empty."),
     "answer_format": "Return one JSON object that follows the response schema, with no text, markup or code "
                      "fence before or after it.",
     "shape": "Give every required field and no other, keep each list within its stated minimum and maximum "
@@ -322,13 +326,10 @@ REJECTIONS = [
     ("chapter_references", "native-final", 1, _rejecting(_unlisted_fragment), {}),
     ("chapter_references", "native-levels", 2, _rejecting(_unlisted_fragment), {}),
     ("chapter_references", "speech-levels", 1, _rejecting(_unlisted_fragment), {}),
-    ("unknown_candidate", "native-editorial", 3, _rejecting(_unknown_candidate), {}),
-    ("unknown_candidate", "speech-levels", 3, _rejecting(_unknown_candidate), {}),
+    # Nothing is left of the editorial answer once its unoffered IDs are dropped (SPEC-077): the guide's minimums refuse.
+    ("missing_guide", "native-editorial", 3, _rejecting(_unknown_candidate), {}),
+    ("missing_guide", "speech-levels", 3, _rejecting(_unknown_candidate), {}),
     ("candidate_reused", "native-editorial", 3, _rejecting(_reused_candidate), {}),
-    ("concept_repeated", "native-editorial", 3, _rejecting(_repeated_concept),
-     {1: _with_concept, 2: _with_concept}),
-    ("outcome_unreviewed", "native-editorial", 3, _rejecting(_unreviewed_outcome),
-     {1: _with_agreement, 2: _with_agreement}),
 ]
 
 
@@ -383,7 +384,10 @@ def test_a_rejected_answer_is_asked_again_with_the_hint_of_its_check(check, name
 
 
 def test_every_check_an_answer_can_reach_and_every_request_type_is_covered():
-    assert {case[0] for case in REJECTIONS} == set(HINTS) - {"missing_guide"}
+    # `unknown_candidate`, `concept_repeated` and `outcome_unreviewed` no longer refuse an editorial answer (SPEC-077);
+    # their hints stay in the table, unsent.
+    assert {case[0] for case in REJECTIONS} == set(HINTS) - {
+        "meeting_evidence", "unknown_candidate", "concept_repeated", "outcome_unreviewed"}
     covered = {(name, number) for _, name, number, _, _ in REJECTIONS}
     assert {("native-levels", 1), ("native-final", 1), ("native-editorial", 3), ("speech-final", 1),
             ("speech-levels", 3)} <= covered  # intermediate, final, editorial, speech final, speech editorial
@@ -413,7 +417,7 @@ def test_an_editorial_rejection_after_an_omitted_fact_counts_nothing(monkeypatch
     baseline_log = Log()
     baseline, _ = _run("native-editorial", monkeypatch, {}, baseline_log)
     assert [check for _, facts in log.of("TEXT_SYNTHESIS_REJECTED") for check in [facts["check"]]] == \
-        ["unknown_candidate"]
+        ["missing_guide"]  # the only overview statement named an unoffered ID: it is dropped, none is left
     validated, = log.of("TEXT_SYNTHESIS_VALIDATED")[-1:]
     assert validated[1]["omitted_facts"] == 0
     assert log.of("TEXT_SYNTHESIS_VALIDATED") == baseline_log.of("TEXT_SYNTHESIS_VALIDATED")
@@ -614,11 +618,11 @@ def test_a_retry_after_the_deadline_is_refused_and_a_late_one_gets_the_time_left
     role = _Role([_bad, _good()])
     models, trace = _real(role, Log(), advance=1150.0, monkeypatch=monkeypatch)
     synthesize_text(_fragments(3), models, trace)
-    assert role.timeouts == [90, 50.0]
+    assert role.timeouts == [1200.0, 50.0]  # all the time left (SPEC-072)
     role = _Role([_bad, _good()])
     models, trace = _real(role, Log(), advance=10.0, monkeypatch=monkeypatch)
     synthesize_text(_fragments(3), models, trace)
-    assert role.timeouts == [90, 90]
+    assert role.timeouts == [1200.0, 1190.0]
 
 
 def test_an_answer_the_transport_cannot_parse_is_logged_and_asked_once_more(monkeypatch):
@@ -629,3 +633,18 @@ def test_an_answer_the_transport_cannot_parse_is_logged_and_asked_once_more(monk
     assert [(i, facts["check"], facts["attempt"]) for i, facts in log.of("TEXT_SYNTHESIS_REJECTED")] == \
         [(8, "answer_format", 1)]
     assert role.systems[1] == expected_retry(role.systems[0], "answer_format")
+
+
+def test_an_editorial_answer_with_nothing_left_after_its_drops_is_refused_twice_and_ends_the_description(monkeypatch):
+    # SPEC-077, AC-2: every chapter names only unoffered IDs, twice: `missing_guide`, then `section_map_invalid`.
+    log = Log()
+    bad = _rejecting(_unknown_candidate)
+    seen = []
+    with pytest.raises(ModelError, match="section_map_invalid"):
+        _run("native-editorial", monkeypatch, {3: bad, 4: bad}, log, seen)
+    assert len([r for r in seen[0].requests if r.coverage.get("editorial")]) == 2  # asked once more, no third time
+    assert [(facts["check"], facts["attempt"]) for _, facts in log.of("TEXT_SYNTHESIS_REJECTED")][-2:] == [
+        ("missing_guide", 1), ("missing_guide", 2)]
+    dropped = log.of("TEXT_EDITORIAL_DROPPED")
+    assert dropped and all(facts["check"] in {"unknown_candidate", "no_candidate_left"} for _, facts in dropped)
+    assert [facts["attempt"] for _, facts in dropped][:1] == [1] and {facts["attempt"] for _, facts in dropped} == {1, 2}

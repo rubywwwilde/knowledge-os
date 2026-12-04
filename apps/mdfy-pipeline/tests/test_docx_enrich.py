@@ -57,7 +57,7 @@ def test_compact_note_keeps_word_body_but_sends_only_native_ranges(tmp_path, mon
     requests = []
     streams = []
 
-    def ask(role, system, user, schema, timeout):
+    def ask(role, system, user, schema, timeout, **_):
         assert role.name == "text-fixture"
         for omitted in ("4172", "[Picture", "Invented chart", "docx_census", "docx_properties", "orchard.docx"):
             assert omitted not in user
@@ -117,7 +117,7 @@ def test_word_refusals_leave_the_converted_note_and_make_no_text_request(tmp_pat
     elif case == "wrong_digest":
         roles = replace(TEXT_ROLE, allowed_digest="0" * 64, allowed_pages=frozenset({1}))
     saved_note = item["note"]
-    monkeypatch.setattr(Role, "ask", lambda *args: pytest.fail("unexpected text-model request"))
+    monkeypatch.setattr(Role, "ask", lambda *args, **_: pytest.fail("unexpected text-model request"))
     result = describe(item, roles)
     assert (result.outcome, result.reason, result.note) == (outcome, reason, None)
     assert item["note"] == saved_note

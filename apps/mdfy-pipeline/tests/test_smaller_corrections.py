@@ -183,7 +183,7 @@ def test_a_pdf_changed_after_its_last_model_call_fails_its_description_and_keeps
         def authorized_text_role(self, _digest):
             return self
 
-        def ask(self, _system, user, schema, _timeout):
+        def ask(self, _system, user, schema, _timeout, **_):
             rows = [json.loads(line) for line in user.splitlines()]
             if "sections" in schema["properties"]:
                 words = "".join(row["text"] for row in rows)

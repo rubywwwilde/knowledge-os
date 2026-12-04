@@ -36,7 +36,7 @@ def converted(tmp_path, monkeypatch, *, scans=(OCR,)):
     roles = replace(TEXT_ROLE, page_role=Role("page-fixture", "http://127.0.0.1", ""))
     transcriptions = iter(scans)
 
-    def ask(role, system, user, schema, timeout):
+    def ask(role, system, user, schema, timeout, **_):
         assert role.name == "page-fixture"
         if user[0]["text"].startswith("Classify the picture"):
             return json.loads(described(VISUAL)[0])
@@ -62,7 +62,7 @@ def test_ocr_only_reaches_the_shared_section_guide(tmp_path, monkeypatch, restri
                         allowed_digest=item["sha256"], allowed_pages=frozenset({1}), allowed_model="text-fixture")
     requests = []
 
-    def ask(role, system, user, schema, timeout):
+    def ask(role, system, user, schema, timeout, **_):
         assert role.name == "text-fixture" and VISUAL not in user and "fixture.png" not in user
         assert withheld not in user
         requests.append(schema)
@@ -102,6 +102,6 @@ def test_image_failures_make_no_text_request(tmp_path, monkeypatch, scenario, re
     if scenario == "changed_image":
         with open(item["source"], "ab") as source:
             source.write(b"changed")
-    monkeypatch.setattr(Role, "ask", lambda *args: pytest.fail("unexpected text request"))
+    monkeypatch.setattr(Role, "ask", lambda *args, **_: pytest.fail("unexpected text request"))
     result = describe(item, TEXT_ROLE)
     assert result.reason == reason and result.note is None

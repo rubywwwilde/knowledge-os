@@ -19,7 +19,7 @@ def models(monkeypatch):
     calls = []
     events = []
 
-    def ask(role, system, user, schema, timeout):
+    def ask(role, system, user, schema, timeout, **_):
         records = [json.loads(line) for line in user.split("\n")]
         calls.append((records, user, timeout))
         if schema == section_models.SECTION_SCHEMA:
@@ -77,7 +77,7 @@ def test_synthesis_dispatches_catalog_limits_and_accepts_their_boundaries(models
         "people": [f"Person {index}" for index in range(60)],
     }
 
-    def ask(role, system, user, schema, timeout):
+    def ask(role, system, user, schema, timeout, **_):
         fields = schema["properties"]
         assert fields["topic"] == {"type": "string", "minLength": 1, "maxLength": 300}
         assert fields["summary"] == {"type": "string", "minLength": 1, "maxLength": 2000}
@@ -99,7 +99,7 @@ def test_synthesis_dispatches_catalog_limits_and_accepts_their_boundaries(models
 ])
 def test_synthesis_rejects_out_of_bounds_provider_answers(models, monkeypatch, field, invalid):
     instance, _, _ = models
-    monkeypatch.setattr(Role, "ask", lambda *args: {**DESCRIPTION, field: invalid})
+    monkeypatch.setattr(Role, "ask", lambda *args, **_: {**DESCRIPTION, field: invalid})
     with pytest.raises(ModelError, match="section_map_invalid"):
         instance.synthesize(_toc(1, "Summary"))
 
@@ -112,8 +112,10 @@ def test_reduction_preserves_exact_coverage_across_multiple_rounds(models, monke
     assert all(len(message) <= 700 for _, message, _ in calls)
     level = [data for name, data in events if name == "SECTION_MODEL_REQUEST"]
     first = [data for data in level if data["level"] == 1]
-    assert [(data["first"], data["last"]) for data in first] == [(i, i) for i in range(1, 20)]
-    assert [row["id"] for records, _, _ in calls[:19] for row in records] == [f"id-{i}" for i in range(1, 20)]
+    # The level's groups are in flight together, so their requests are not in group order.
+    assert sorted((data["first"], data["last"]) for data in first) == [(i, i) for i in range(1, 20)]
+    assert sorted(row["id"] for records, _, _ in calls[:19] for row in records) == sorted(
+        f"id-{i}" for i in range(1, 20))
     assert {data["level"] for data in level} >= {1, 2, 3}
     for records, _, _ in calls[19:]:
         assert len(records) > 1
@@ -172,11 +174,14 @@ def test_rejects_oversize_intermediate_records_and_invalid_answers(models, monke
     instance, calls, _ = models
     monkeypatch.setattr(section_models, "INPUT_LIMIT", 300)
     monkeypatch.setattr(section_models, "INTERMEDIATE_LIMIT", 100)
+    # This test is about the record limit, not concurrency: one group at a time keeps its exact count. With
+    # six in flight the second group's request may or may not be sent before the first group fails.
+    monkeypatch.setattr(SectionModels, "in_flight", property(lambda self: 1))
     with pytest.raises(ModelError, match="section_map_invalid"):
         instance.synthesize(_toc(2, "A" * 130))
     assert len(calls) == 1
 
-    monkeypatch.setattr(Role, "ask", lambda *args: {"sections": [], "unexpected": "value"})
+    monkeypatch.setattr(Role, "ask", lambda *args, **_: {"sections": [], "unexpected": "value"})
     with pytest.raises(ModelError, match="section_map_invalid"):
         instance.discover([(1, "First")])
     with pytest.raises(ModelError, match="section_map_invalid"):
@@ -189,7 +194,7 @@ def test_native_transport_retry_counts_each_dispatch_and_rechecks_the_source(mod
     guards = []
     calls = []
     instance.check_source = lambda: guards.append(True)
-    def ask(role, system, user, schema, timeout):
+    def ask(role, system, user, schema, timeout, **_):
         calls.append(user)
         if len(calls) == 1:
             raise ModelError("model_unreachable")
@@ -204,7 +209,7 @@ def test_native_retry_cannot_exceed_model_budget(models, monkeypatch):
     instance, _, _ = models
     instance.kind = "text"
     monkeypatch.setattr(section_models, "TEXT_CALLS", 1)
-    def unreachable(*args):
+    def unreachable(*args, **kwargs):
         raise ModelError("model_unreachable")
     monkeypatch.setattr(Role, "ask", unreachable)
     with pytest.raises(ModelError, match="model_budget"):

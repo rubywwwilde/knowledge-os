@@ -4,7 +4,7 @@ title: Absorb a rejected discovery answer by one retry and one split, within the
 roadmap: R-04
 status: ready
 created: 2026-11-23
-updated: 2026-11-25
+updated: 2026-12-04
 ---
 
 ## What we build
@@ -258,4 +258,8 @@ Sources: the long native text of `scenarios/semantic_text_fixtures.py` (168,861 
 - 2026-11-25 · Independent Verifier reviewed the PDF claim prose amendment against field validation, quote grounding and discovery recovery. The existing limits apply before normalization, quotes retain their physical UTF-8 ranges, and persistent invalid answers follow the existing retry and split rules. The synthetic regression covers each behavior. Amendment ready.
 - 2026-11-25 · Independent Verifier reviewed the PDF keyword amendment against section boundaries, eligible source slices, the keyword selector, retry and split tags, omission logs and synthetic regression cases. Published replacements must occur verbatim in an individual slice of the same section. The first whole-window answer with no grounded keyword follows the existing refusal path, and malformed lists remain subject to the existing shape checks. Amendment ready.
 
-- 2026-11-25 · Live dev confirmation. The owner-authorized replay of a 287-page PDF passed conversion and description with the configured text model. The fresh conversion removed 89 PDFium hyphen markers, and 220 sections passed discovery and publication. The application showed Ready. Its note digest agreed with SQLite and the host outcome, and the offline PDF reader verified the complete note. Only counts and state are recorded here.
+- 2026-11-25 · Live dev confirmation. A replay of a 287-page PDF passed conversion and description with the configured text model. The fresh conversion removed 89 PDFium hyphen markers, and 220 sections passed discovery and publication. The application showed Ready. Its note digest agreed with SQLite and the host outcome, and the offline PDF reader verified the complete note. Only counts and state are recorded here.
+- 2026-12-03 · In-place pointer (Implementer of [SPEC-072](SPEC-072-a-text-model-call-is-judged-by-its-progress-and-a-large-note-is-described-or-refused-in-time.md); the rejected and truncated rules are unchanged). The split of a window that ends `model_timeout` is superseded by SPEC-072 part 2: such a request is asked once more at the same size with no note, a second timeout ends the description `model_timeout`, and a timeout never leads to `SECTION_WINDOW_SPLIT`.
+
+- 2026-12-03 · Second in-place pointer (Implementer of [SPEC-072](SPEC-072-a-text-model-call-is-judged-by-its-progress-and-a-large-note-is-described-or-refused-in-time.md)). The timeout split above and SPEC-020's 120 s discovery limit are both superseded by SPEC-072 (parts 1 and 2); a discovery unit's bounds are 2 answers and 2 timeouts.
+- 2026-12-04, Architect: wording made general under the repository's rule on what it holds: the replay of 2026-11-25 is described without anyone's setup. Status and design unchanged.

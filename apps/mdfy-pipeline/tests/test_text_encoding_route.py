@@ -18,7 +18,8 @@ from memory_os.converters.text import TextConversionError, convert_text, normali
 from memory_os.model_roles import ModelRoles, Role
 from memory_os.notes import split_note
 from memory_os.reader import read_host_text
-from test_text_route import FRAGMENT_SCHEMA, FINAL_SCHEMA, TEXT_ROLE, decoded_rows, discovered, synthesized
+from test_text_route import (
+    FRAGMENT_SCHEMA, FINAL_SCHEMA, TEXT_ROLE, TYPE_ANSWER, TYPE_SCHEMA, decoded_rows, discovered, synthesized)
 
 NEW = "MEMORY_OS_LEGACY_TEXT_ENCODING"
 OLD = "MEMORY_OS_CSV_LEGACY_ENCODING"
@@ -317,7 +318,9 @@ def described(tmp_path, monkeypatch, data, roles=TEXT_ROLE):
     quote = next(q for line in body.split("\n") for words in [line.split(" ")] for i in range(len(words) - 2)
                  for q in [" ".join(words[i:i + 3])] if body.count(q) == 1)
 
-    def ask(role, system, user, schema, timeout):
+    def ask(role, system, user, schema, timeout, **_):
+        if schema == TYPE_SCHEMA:
+            return TYPE_ANSWER
         if "concepts" in schema["properties"] and "overview" in schema["properties"]:
             return {"chapters": [], "overview": [], "outcomes": [], "concepts": [], "catalog": None}
         if schema == FINAL_SCHEMA:
@@ -355,7 +358,7 @@ def test_a_change_of_setting_between_conversion_and_description_fails_the_descri
     row, first = described(tmp_path, monkeypatch, item.data)
     assert first.outcome == "done"
     calls = []
-    monkeypatch.setattr(Role, "ask", lambda *args: calls.append(args) or pytest.fail("a model request was made"))
+    monkeypatch.setattr(Role, "ask", lambda *args, **_: calls.append(args) or pytest.fail("a model request was made"))
     monkeypatch.setenv(NEW, "none")
     again = door_steps.describe(row, TEXT_ROLE, lambda *args, **kwargs: None, monotonic() + 30)
     assert (again.outcome, again.reason, again.note) == ("failed", "invalid_text_encoding", None)

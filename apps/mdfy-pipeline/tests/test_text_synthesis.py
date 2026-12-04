@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from memory_os import section_models, text_synthesis
+from memory_os.description import TYPE_SCHEMA
 from memory_os.model_roles import ModelError
 from memory_os.section_models import _json_line
 from memory_os.text_synthesis import synthesize_text
@@ -318,6 +319,8 @@ def test_grouped_final_also_reviews_unabridged_native_source(monkeypatch):
 
     class Model(_Model):
         def _ask(self, prompt, user, schema, **trace):
+            if schema is TYPE_SCHEMA:  # the type request (SPEC-071) is no synthesis request
+                return {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": "note"}
             if not trace.get("source_review"):
                 return super()._ask(prompt, user, schema, **trace)
             rows = [json.loads(row) for row in user.splitlines()]

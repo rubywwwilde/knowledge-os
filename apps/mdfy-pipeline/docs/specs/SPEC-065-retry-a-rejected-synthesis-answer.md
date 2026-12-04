@@ -4,14 +4,14 @@ title: Retry a rejected synthesis answer once, with a hint for its check
 roadmap: R-04
 status: ready
 created: 2026-11-30
-updated: 2026-12-01
+updated: 2026-12-04
 ---
 
 ## What we build
 
 A description no longer ends `section_map_invalid` because the model returned one invalid answer to one synthesis request. The rejected request is asked once more, with the same rows and schema and a fixed hint that names the violated rule. A second rejection ends the description as it does today. The task is [T-083](../../tasks/done/T-083-retry-a-rejected-synthesis-answer.md).
 
-**The failure.** On 2026-11-30 the owner had DeepSeek V4.1 Flash measured as the text role, with reasoning switched off, on invented inputs, through the unchanged pipeline at `f0611d8`. Seven of 24 descriptions failed. Each failure was one rejected synthesis answer with no second attempt:
+**The failure.** On 2026-11-30 DeepSeek V4.1 Flash was measured as the text role, with reasoning switched off, on invented inputs, through the unchanged pipeline at `f0611d8`. Seven of 24 descriptions failed. Each failure was one rejected synthesis answer with no second attempt:
 
 - `chapter_references` 3. A chapter listed `fragment_ids` its evidence did not cover, for example `[0-1, 0-2]` with evidence only from `0-1`.
 - `required_evidence` 3. A required evidence reference did not exist.
@@ -268,3 +268,6 @@ Read on 2026-11-30 by one Verifier; corrected by 11 findings (3 blocking).
 ## After the rebase onto the models file (2026-12-01)
 
 The change was moved onto the main that holds T-082 (SPEC-064) and T-081. `_ask_logged` is replaced by `_answered`; the section "The code today" describes the code as read when this specification was written. A later run of AC-6 sets reasoning in the text job's `request` extras of the instance's models file; the requests still go through the loopback recording proxy, declared as a `cloud` provider with `forwards_to`, so that its bodies judge the exact second request. A transport check that has no hint of its own is logged with its own code and gets the hint of `answer_format`; no such check reaches synthesis today. The acceptance criteria are unchanged.
+
+- 2026-12-03 · In-place pointer (Implementer of [SPEC-077](SPEC-077-the-editorial-answer-keeps-what-it-may-and-drops-what-it-may-not.md)). From the final editorial request `unknown_candidate`, `concept_repeated` and `outcome_unreviewed` no longer refuse an answer: the slip is dropped and counted (`TEXT_EDITORIAL_DROPPED`), and `missing_guide` is reachable from an answer when no chapter or overview statement remains. `candidate_reused` still refuses.
+- 2026-12-04, Architect: wording made general under the repository's rule on what it holds: the measurement of 2026-11-30 is stated as what was measured, not as anyone's choice. Status and design unchanged.

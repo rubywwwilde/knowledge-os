@@ -222,7 +222,7 @@ def main():
             (inbox / name).write_bytes(sample[0])
             notes[name], summary[name] = verify(host, name, sample, model)
         audit = json.loads(receipt.read_text())
-        assert all(audit[name] == {"discovery": 1, "synthesis": 1, "review": 1} for name in notes)
+        assert all(audit[name] == {"discovery": 1, "type": 1, "synthesis": 1, "review": 1} for name in notes)
     args.output.mkdir()
     for name, markdown in notes.items():
         path = args.output / (Path(name).stem + ".enriched.md")

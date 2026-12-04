@@ -140,7 +140,7 @@ def test_the_keys_the_code_emits_are_exactly_the_keys_of_the_sample(monkeypatch,
         door._trace(importance, "convert", block, "0" * 32, **IDENTIFIERS, **facts)
 
     fake = Model("brief_typed")
-    monkeypatch.setattr(guide._Dispatch, "ask", lambda self, system, user, schema, timeout:
+    monkeypatch.setattr(guide._Dispatch, "ask", lambda self, system, user, schema, timeout, **_:
                         fake.ask(system, user, schema, timeout))
     with caplog.at_level(logging.INFO, logger=door.logger.name):
         state, reason, _, _, _ = run(monkeypatch, segments, plan, final, duration_ms=DURATION, emit=emit)

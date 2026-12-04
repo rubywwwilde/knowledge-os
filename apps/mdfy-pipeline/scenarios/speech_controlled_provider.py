@@ -37,7 +37,8 @@ Modes:
                               90-second call limit ends the call first
   local-discovery      (SPEC-017 AC-3) no upstream: answers every discovery request locally, the first time a
                        user message is seen with an invalid answer, the second time with a minimal valid one
-                       (one fragment at candidate 1, empty lists); any other request gets 503; `--delay` applies
+                       (one fragment at candidate 1, empty lists); the type request of SPEC-071 gets a local answer with no meeting
+                       claim; any other request gets 503; `--delay` applies
   unknown-row          (SPEC-017 AC-8) forwards, except that a review request holding native row `rN` anywhere but
                        as its first row, for N in `--unknown-row-from N` .. N + `--unknown-row-count` K - 1 (K
                        default 1), is answered locally with an edit that cites a row the request does not hold, which
@@ -69,6 +70,7 @@ from time import sleep
 from urllib.parse import urlsplit
 
 from replay_provider import body_bytes, digest_of, read_recording
+from sse_completion import reply, strip_stream
 from speech_egress_audit import classify
 
 TEXT = "Extra row"
@@ -325,6 +327,11 @@ class Provider:
         if mode == "local-discovery":
             if self.args.delay:
                 sleep(self.args.delay)
+            if set(schema.get("properties", {})) == {"meeting_record", "doc_type"}:
+                # The type request (SPEC-071) is answered locally too: no meeting claim, the type the notes carry.
+                self.log(shape=shape, action="local_type", **marks)
+                return 200, json.dumps({"choices": [{"index": 0, "finish_reason": "stop", "message": {
+                    "role": "assistant", "content": json.dumps({"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": "report"})}}]}).encode()
             if shape != "discovery" or discovery_family(schema) != "fragments":
                 self.log(shape=shape, action="local_503", **marks)
                 return 503, b'{"error":"controlled"}'
@@ -397,7 +404,9 @@ def serve(args):
             pass
 
         def do_POST(self):
-            body = self.rfile.read(int(self.headers["Content-Length"]))
+            # The `stream` key is no part of the digest of a recording or of what is forwarded; a streamed request is
+            # answered with the stream of the JSON answer this provider built (SPEC-072).
+            body, streamed = strip_stream(self.rfile.read(int(self.headers["Content-Length"])))
             try:
                 status, payload = provider.handle(body)
             except Drop:
@@ -407,8 +416,9 @@ def serve(args):
                 provider.log(shape="error", action=type(exc).__name__)
                 status, payload = 502, b'{"error":"controlled provider failure"}'
             try:
+                content_type, payload = reply(streamed, status, payload)
                 self.send_response(status)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)

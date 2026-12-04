@@ -24,7 +24,8 @@ LATE = "Rémi: I will test the wells by Friday. We could lease meters or install
 
 # These are `_ask`-level digests (before the dispatcher appends `_SPEECH_BASE`), not the observer's dispatched form.
 # B -> the review requests of `2e01b19`: the schema, the first-attempt prompt of both passes, and the prompt of
-# the second attempt in each pass after the scripted rejection named by the key of `retry`.
+# the second attempt in each pass after the scripted rejection named by the key of `retry` (no unsupported actor
+# or due: since SPEC-077 such a qualifier is dropped and the window accepted, with no second attempt).
 SHORT = {
     5000: {
         "schema": "06c0d082772b355dd1b45e658ff646eeef028b55d742461a1b2129168405f99e",
@@ -37,12 +38,6 @@ SHORT = {
             "quote_ambiguous": (
                 "77094fce7822462c171f0b4d3d2d1732213d8f09f5278dd961fbd801d5412d48",
                 "f523eed5e211261e3c492df17c935859248069be2a6fc8ea6bc955ea6f8532e1"),
-            "unsupported_actor": (
-                "a1be7e77119b3dae00d991b6d3cb0ba5132818a1660e3270f01b33b774e446e8",
-                "cf00b57306221e3acfad95c24218bc90e176776e2c1037a320f6601f704fa943"),
-            "unsupported_due": (
-                "6cf688aa2604d4fe9e280460bffa47bdf0ab41d153bf74466a885c191a0bfb6d",
-                "b4178b4dacd90d9aae7172cddeca8bba06491ae89721aadf709fc851fe745998"),
             "output_limit": (
                 "59acbf51165552f19b4d7f6a42def2d98dfbd264fd3d304f5e03de73d02b5078",
                 "9bb06be19d2fbb236b98f634bf655d523b9fa8d513e9cc9eae60791f76dadd41"),
@@ -68,12 +63,6 @@ SHORT = {
             "quote_ambiguous": (
                 "6536807cecde20da67ec31d04e8fa2f9cffd185a893f9f38b460c3a70cbbfcd5",
                 "f8d9cf2d80e6a64b68b973dc9ac1bfdef568e2ceb47a4e2a437e15fb15072b04"),
-            "unsupported_actor": (
-                "9676c809e64a132bd33bda4cbfa16f40891e8cf3577b62b3e124b8b0a8b580f1",
-                "0ad67f531e45f6dea2bad37c43cef44d70857beabd102404bb6bbbafc1659f2d"),
-            "unsupported_due": (
-                "e64717d248556a52ad65b4a316f0633d23f643d8f2a6b08305199a4aec1b829f",
-                "797e08ff6e1478f4c39d819d09347e6e06765b87105ea32f7f7d4f2d84798dcf"),
             "output_limit": (
                 "98a2aea07750eb34df6c1b8f8a6ced633160519eef30eb3911c108a013e1cd3e",
                 "e9d76d506bf47791050c5cdd6a25049940e6218b5763d889a23ffe0e5f05167d"),
@@ -119,6 +108,7 @@ RETRY = ("A proposed edit failed validation. Double-check every edit target and 
          "edit without support.")
 ACTOR_HINT = ("The actor value must appear literally in a row you cite for it. Cite the row that holds it, or "
               "leave this field null when no supplied row establishes it.")
+OUTPUT_HINT = " Rewrite the affected prose as short, complete sentences well within the character limit."
 NATIVE_RETRY_WORDS = ["quote mismatch", "occurs", "verbatim clause", "verify every quote",
                       "Use unique complete words", "include the exact label", "cite the clause containing"]
 
@@ -410,20 +400,20 @@ def test_the_selector_instruction_is_native_prompt_with_exactly_two_replacements
     assert all(sentence in collapse(review.PROMPT) for sentence in [CONCEPT_OLD, *NINE_OLD, *KEPT])
 
 
-def test_the_parts_of_the_system_prompt_follow_in_order_and_the_retry_names_the_actor_hint():
+def test_the_parts_of_the_system_prompt_follow_in_order_and_the_retry_names_its_hint():
     options = SpeechBrief.for_transcript(60_001)
     instruction = instruction_of(run(options).requests[0]["system"], options)
-    done = run(options, first_attempt_bad("unsupported_actor"), agreement=True)
+    done = run(options, first_attempt_bad("output_limit"), agreement=True)
     ordinary, retry_ordinary, agreement, retry_agreement = done.requests
     assert ordinary["system"] == instruction + options.review_prompt
-    assert retry_ordinary["system"] == instruction + options.review_prompt + "\n" + RETRY + " " + ACTOR_HINT
+    assert retry_ordinary["system"] == instruction + options.review_prompt + "\n" + RETRY + OUTPUT_HINT
     assert agreement["system"] == instruction + review.AGREEMENT_REVIEW + options.review_prompt
     assert retry_agreement["system"] == (instruction + review.AGREEMENT_REVIEW + options.review_prompt
-                                         + "\n" + RETRY + " " + ACTOR_HINT)
+                                         + "\n" + RETRY + OUTPUT_HINT)
     assert {digest(request["schema"]) for request in done.requests} == {digest(options.review_schema)}
 
 
-@pytest.mark.parametrize("name", BAD)
+@pytest.mark.parametrize("name", [name for name in BAD if not name.startswith("unsupported_")])
 def test_the_second_attempt_has_the_route_retry_and_no_quote_hint(name):
     options = SpeechBrief.for_transcript(60_001)
     done = run(options, first_attempt_bad(name))
@@ -432,16 +422,22 @@ def test_the_second_attempt_has_the_route_retry_and_no_quote_hint(name):
     assert suffix.startswith("\n" + RETRY)
     assert not [word for word in NATIVE_RETRY_WORDS if word in suffix]
     hint = suffix[len("\n" + RETRY):]
-    expected = {
-        "unsupported_actor": " " + ACTOR_HINT,
-        "unsupported_due": " " + ACTOR_HINT.replace("actor", "due"),
-        "output_limit": " Rewrite the affected prose as short, complete sentences well within the character limit.",
-    }.get(name, "")
+    expected = {"output_limit": OUTPUT_HINT}.get(name, "")
     assert hint == expected
     rejected = [event for event_name, event in done.events if event_name == "TEXT_SOURCE_REVIEW_REJECTED"]
     # A copied quote cannot reach the quote checks: the schema refuses it first.
     check = {"quote_not_found": "shape", "quote_ambiguous": "shape"}.get(name, name)
     assert [event["check"] for event in rejected] == [check]
+
+
+def test_a_speech_actor_not_in_the_cited_rows_is_dropped_and_the_window_accepted():
+    """SPEC-077, part 6: the row-selector route follows the same rule as the native one."""
+    options = SpeechBrief.for_transcript(60_001)
+    done = run(options, first_attempt_bad("unsupported_actor"))
+    assert [r["attempt"] for r in done.requests] == [1]  # no second attempt
+    validated = [event for name, event in done.events if name == "TEXT_SOURCE_REVIEW_VALIDATED"]
+    assert validated and validated[0]["omitted_optional_fields"] == 1
+    assert not [event for name, event in done.events if name == "TEXT_SOURCE_REVIEW_REJECTED"]
 
 
 # AC-4, rejections
@@ -543,7 +539,7 @@ def test_the_observer_records_identifiers_and_digests_only_and_binds_the_model(t
     schema = options.review_schema
     # The system prompts as the dispatcher sends them: the `_ask`-level prompt of the real review path, then
     # `_SPEECH_BASE` (the review prompt holds the action rule, so that is the whole suffix).
-    scripted = run(options, first_attempt_bad("unsupported_actor"))
+    scripted = run(options, first_attempt_bad("output_limit"))
     ordinary, retried = (request["system"] + _SPEECH_BASE for request in scripted.requests)
     draft = {"chapters": [{"id": "c1", "fragments": ["f1", "f2"]}], "overview": [], "outcomes": [],
              "local_concepts": {"f2": []}, "catalog": {}}
@@ -584,6 +580,66 @@ def test_the_observer_records_identifiers_and_digests_only_and_binds_the_model(t
     monkeypatch.setenv("MEMORY_OS_TEXT_MODEL", "model-y")
     with pytest.raises(RuntimeError):
         subprocess.run(["python", "model_transport.py"], input=packet(ordinary))
+
+
+def test_the_observer_accepts_the_type_request_and_refuses_a_foreign_row(tmp_path, monkeypatch):
+    import sqlite3
+    import subprocess
+    from memory_os.description import TYPE_SCHEMA
+    from memory_os.speech.guide import _SPEECH_BASE
+    from memory_os.text_type import type_rows, type_system, type_user
+
+    first, second = "Ira: I will mail the sketches.", "Remi: I will test the wells."
+    transcript = first + "\n" + second
+    markdown = ("---\nkind: media\n---\n\n## Transcript\n\n"
+                f"- [0:00:00.000](#speech-s1) {first}\n- [0:00:04.000](#speech-s2) {second}\n\n")
+    item_sha = "b" * 64
+    data = tmp_path / "data"
+    (data / "mdfy-pipeline").mkdir(parents=True)
+    with sqlite3.connect(data / "mdfy-pipeline" / "door.sqlite3") as con:
+        con.execute("CREATE TABLE items (sha256 TEXT, note TEXT, source TEXT)")
+        con.execute("INSERT INTO items VALUES (?, ?, ?)", (item_sha, json.dumps({"markdown": markdown}), "/x/blob"))
+    report = tmp_path / "audit" / "report.json"
+    report.parent.mkdir()
+    for name, value in {"DATA_DIR": str(data), "SPEECH_ACCEPTANCE_AUDIT": str(report),
+                        "MEMORY_OS_ALLOWED_SHA256": item_sha, "MEMORY_OS_ALLOWED_MODEL": "model-x",
+                        "MEMORY_OS_SPEECH_TEXT_MODEL": "model-x", "MEMORY_OS_TEXT_MODEL": "model-x",
+                        "MEMORY_OS_SPEECH_TEXT_ENDPOINT": "https://api.openai.com/v1"}.items():
+        monkeypatch.setenv(name, value)
+    reply = {"content": json.dumps({"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": "other"})}
+    sent = []
+
+    def transport(*args, **kwargs):
+        sent.append(kwargs["input"])
+        return SimpleNamespace(stdout=json.dumps(reply).encode())
+
+    monkeypatch.setattr(subprocess, "run", transport)
+    observer = load_observer()
+    observer.install()
+    spans = [{"start_byte": 0, "end_byte": len(transcript.encode()), "eligible": True}]
+    rows = type_rows(transcript, spans)
+    system = type_system("speech", rows) + _SPEECH_BASE
+
+    def packet(user):
+        return json.dumps({"endpoint": "https://api.openai.com/v1",
+                           "speech": {"endpoint": "https://api.openai.com/v1", "model": "model-x"}, "payload": {
+            "model": "model-x", "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "response_format": {"json_schema": {"schema": TYPE_SCHEMA}}}})
+
+    good = packet(type_user(rows))
+    result = subprocess.run(["python", "model_transport.py"], input=good)
+    assert json.loads(result.stdout) == reply and sent == [good]  # the packet reached the transport
+    saved = json.loads(report.read_text())
+    assert saved["dispatches"][0]["shape"] == "type" and saved["refused"] == 0
+    assert saved["requests"]["type"]["calls"] == 1 and saved["discovery"] == 0
+    assert observer.classify(TYPE_SCHEMA) == "type"
+    for line in ({"id": "L1", "text": first, "fragment": "f1"}, {"id": "L1", "text": "words never said"},
+                 {"id": "r1", "text": first}):
+        before = json.loads(report.read_text())["refused"]
+        with pytest.raises(RuntimeError):
+            subprocess.run(["python", "model_transport.py"], input=packet(json.dumps(line)))
+        assert json.loads(report.read_text())["refused"] == before + 1
+    assert sent == [good]  # a refused request never reaches the transport
 
 
 def digest_of(text):

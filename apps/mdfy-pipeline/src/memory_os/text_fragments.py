@@ -19,7 +19,7 @@ from .section_evidence import (
     validate_evidence,
 )
 from .section_map import MAX_SECTIONS
-from .section_models import _SECTION_FIELDS, _json_line, _records, _string, absorb_discovery
+from .section_models import _SECTION_FIELDS, _json_line, _records, _string, absorb_discovery, call_counter, run_units
 from .section_render import section_prefix
 from .section_windows import Rejection, SectionMapError, SectionSource
 
@@ -427,7 +427,7 @@ def _trace_paragraphs(trace, source):
             trace(8, "SECTION_PARAGRAPH_LINES", phase="discovery", **row)
 
 
-def build_fragments(body: str, spans: list[dict], models, trace=None, *, source=None) -> tuple[dict, dict]:
+def build_fragments(body: str, spans: list[dict], models, trace=None, *, source=None, budget=None) -> tuple[dict, dict]:
     """Return physical fragments and grounded document credits for eligible native text."""
     if source is None:
         source = SectionSource(body, spans, paginated=False)
@@ -510,10 +510,14 @@ def build_fragments(body: str, spans: list[dict], models, trace=None, *, source=
                 trace(8, "SECTION_WINDOW_UNCUT", phase="discovery", **error.uncut)
             raise
         _trace_paragraphs(trace, source)
+        if budget is not None:
+            budget(len(windows))  # the description's budget is set once its windows are counted (SPEC-072)
     else:
         windows = source.windows()
 
-    for number, window in enumerate(windows, 1):
+    def work(item, keep):
+        number, window = item
+
         def rows(unit):
             candidate_ends = (*unit.positions[1:], unit.end)
             return [
@@ -534,10 +538,14 @@ def build_fragments(body: str, spans: list[dict], models, trace=None, *, source=
                                candidates=len(unit.positions), **tags)
 
         prepare(window, {})
-        absorb_discovery(trace, lambda: getattr(models, "calls", 0), number, window, ask=ask,
+        absorb_discovery(trace, calls, number, window, ask=ask,
                          parse=lambda unit, answer, tags: (_parse_window(answer, unit), _parse_facts(answer, unit.end - unit.start)),
                          prepare=prepare,
-                         commit=lambda unit, entries, tags: commit(number, unit, entries, tags))
+                         commit=lambda unit, entries, tags: keep(number, unit, entries, tags))
+
+    calls = call_counter(models)
+    # The windows are independent: up to six at once (speech one), kept in window order.
+    run_units(models, enumerate(windows, 1), work, commit)
 
     previous["end_byte"] = len(source.raw)
     previous.update(source.coverage(previous["start_byte"], len(source.raw)))

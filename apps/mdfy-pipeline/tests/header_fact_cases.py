@@ -11,6 +11,7 @@ from time import monotonic
 import pytest
 
 from memory_os import door_steps
+from memory_os.description import TYPE_SCHEMA
 from memory_os.facts import IDENTITY, LIST_FIELDS, READ_ORDER
 from memory_os.model_roles import ModelRoles, Role
 from memory_os.notes import split_note
@@ -98,16 +99,20 @@ def roles_patch(monkeypatch, script):
     """Answer every request of the description through `script(kind, system, user, schema)`."""
     sent = []
 
-    def ask(role, system, user, schema, timeout):
+    def ask(role, system, user, schema, timeout, **_):
         if schema == FRAGMENT_SCHEMA or schema == SECTION_SCHEMA:
             kind = "discovery"
         elif schema == FINAL_SCHEMA:
             kind = "final"
+        elif schema == TYPE_SCHEMA:
+            kind = "type"
         elif "catalog" in schema["properties"]:
             kind = "review"
         else:
             kind = "synthesis"
         sent.append((kind, system, user))
+        if kind == "type":  # the type request (SPEC-071): the type the fixtures carry, and no meeting claim
+            return {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": CATALOG["doc_type"]}
         return script(kind, user)
 
     monkeypatch.setattr(Role, "ask", ask)

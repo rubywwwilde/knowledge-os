@@ -5,6 +5,7 @@ import json
 from time import monotonic
 
 from header_fact_cases import facts_object
+from memory_os.description import TYPE_SCHEMA
 from memory_os.model_roles import ModelRoles, Role
 from memory_os.notes import split_note
 from memory_os.speech import guide
@@ -74,9 +75,11 @@ class FakeModel:
         self.review = review or (lambda user: EMPTY_REVIEW)
         self.requests = []
 
-    def ask(self, system, user, schema, timeout):
+    def ask(self, system, user, schema, timeout, **_):
         self.requests.append((system, user, schema))
         properties = schema["properties"]
+        if schema == TYPE_SCHEMA:  # the type request (SPEC-071): the type the golden notes carry, no meeting claim
+            return {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": CATALOG["doc_type"]}
         if schema == FRAGMENT_SCHEMA:
             rows = [json.loads(line) for line in user.splitlines()]
             return discovery(self.texts, self.plan, [self.full[row["text"].rstrip("\n")] for row in rows], self.facts)
@@ -97,7 +100,7 @@ def run(monkeypatch, segments, plan, final, review=None, *, duration_ms=3_600_00
     item, wire = make_item(segments, duration_ms)
     fake = FakeModel([head_of(text) for _, _, text in segments], plan, final, review,
                      [text for _, _, text in segments], facts)
-    monkeypatch.setattr(guide._Dispatch, "ask", lambda self, system, user, schema, timeout:
+    monkeypatch.setattr(guide._Dispatch, "ask", lambda self, system, user, schema, timeout, **_:
                         fake.ask(system, user, schema, timeout))
     events = trace if trace is not None else []
     sink = emit or (lambda *args, **facts: events.append((args[1], facts)))
@@ -154,7 +157,7 @@ def script_discovery(patch, script, seen=None, dispatches=None):
         error.child_end, error.transport_error = "exit_ok", "reset"
         return error
 
-    def ask(self, system, user, schema, timeout):
+    def ask(self, system, user, schema, timeout, **_):
         state["all"] += 1
         if dispatches is not None and dispatches.get(state["all"]) == "drop":
             raise dropped()

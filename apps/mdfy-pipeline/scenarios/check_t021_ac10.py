@@ -1,5 +1,9 @@
 """SPEC-017 AC-10: a discovery call that times out is absorbed by one split (T-027). Live half.
 
+SUPERSEDED by SPEC-072 (AC-2): there is no 90 s call limit and a timeout is no longer split; a stalled discovery
+request is asked again at the same size, and a unit's second timeout ends the description. This driver asserts the
+removed behaviour (`SECTION_WINDOW_SPLIT reason=model_timeout`) and reports a false failure if it is run.
+
 Describe-only on the fictional meeting (stored item of the invented meeting) and fresh on a fictional native text of
 at least 2 windows, through the controlled provider forwarding to the real model, which holds the answer to
 discovery request K for 95 s (past the 90 s call limit); then also the first part request after it. Fictional

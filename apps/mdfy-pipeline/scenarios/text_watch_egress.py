@@ -96,7 +96,7 @@ def install():
     accepted_guides = {}
     allowed_model = os.environ["MEMORY_OS_TEXT_MODEL"]
     receipt = Path(os.environ["MDFY_TEXT_WATCH_RECEIPT"])
-    counts = {name: {"discovery": 0, "synthesis": 0, "review": 0} for name in documents}
+    counts = {name: {"discovery": 0, "type": 0, "synthesis": 0, "review": 0} for name in documents}
 
     def dispatch(name, phase, argv, args, kwargs):
         try:
@@ -118,7 +118,15 @@ def install():
         system, user = payload["messages"]
         assert (system["role"], user["role"]) == ("system", "user")
         rows = [json.loads(line) for line in user["content"].splitlines()]
-        if "candidate" in rows[0]:
+        if set(payload["response_format"]["json_schema"]["schema"]["properties"]) == {"meeting_record", "doc_type"}:
+            # The type request (SPEC-071): the document's own non-blank lines, numbered, and nothing else.
+            lines = {key: "".join(line.strip() for line in eligible.splitlines() if line.strip())
+                     for key, (_, _, eligible) in documents.items()}
+            name, = [key for key, joined in lines.items() if "".join(row["text"] for row in rows) == joined]
+            assert all(set(row) == {"id", "text"} and row["id"] == f"L{i}" for i, row in enumerate(rows, 1))
+            result = dispatch(name, "type", argv, args, kwargs)
+            counts[name]["type"] += 1
+        elif "candidate" in rows[0]:
             stream = "".join(row["text"] for row in rows)
             name, = [key for key, (_, _, eligible) in documents.items() if stream == eligible]
             assert all(row["candidate"] == i and set(row) == {"candidate", "text"}

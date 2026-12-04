@@ -174,7 +174,7 @@ def test_old_pdf_hyphens_resume_only_after_the_stored_conversion_is_verified(tmp
     roles, page_calls = PdfRoles(), []
     hold, hooks = describe_hold()
     with monkeypatch.context() as previous:
-        previous.setattr(pdf_text.raw, "FPDFText_IsHyphen", lambda *args: 0)
+        previous.setattr(pdf_text.raw, "FPDFText_IsHyphen", lambda *args, **_: 0)
         with run_pdf(instance, roles, hooks) as old:
             old.submit(str(source), 0, "submit")
             assert hold.entered.wait(3)
@@ -280,7 +280,7 @@ class Model:
     def use(self, name):
         self.final = CASES[name][2]
 
-    def ask(self, system, user, schema, timeout):
+    def ask(self, system, user, schema, timeout, **_):
         self.requests += 1
         fake = FakeModel([head_of(t) for _, _, t in self.segments], self.plan, self.final, None,
                          [t for _, _, t in self.segments])
@@ -290,7 +290,7 @@ class Model:
 @pytest.fixture
 def model(monkeypatch):
     fake = Model("brief_typed")
-    monkeypatch.setattr(guide._Dispatch, "ask", lambda self, system, user, schema, timeout:
+    monkeypatch.setattr(guide._Dispatch, "ask", lambda self, system, user, schema, timeout, **_:
                         fake.ask(system, user, schema, timeout))
     return fake
 

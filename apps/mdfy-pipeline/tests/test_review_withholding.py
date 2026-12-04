@@ -269,12 +269,6 @@ BAD = {
     "unknown_row": edit("chapters", "c1", "replace", row(evidence=[ref("r99")])),
     "quote_not_found": edit("chapters", "c1", "replace", row(evidence=[ref("r1", "words that are absent")])),
     "output_limit": edit("chapters", "c1", "replace", row(summary="a" * 600)),
-    "unsupported_actor": edit("outcomes", "o1", "replace", {
-        "kind": "action", "statement": "S.", "evidence": [ref("r1")], **QUALIFIERS,
-        "actor": {"value": "Zed", "evidence": [ref("r1")]}}),
-    "unsupported_due": edit("outcomes", "o1", "replace", {
-        "kind": "action", "statement": "S.", "evidence": [ref("r1")], **QUALIFIERS,
-        "due": {"value": "by Zed", "evidence": [ref("r1")]}}),
     "invalid_addition": edit("chapters", "x", "add", row()),
     "invalid_identifier": edit("chapters", "c9", "replace", row()),
     "invalid_removal": edit("chapters", "c1", "remove", row()),
@@ -398,17 +392,26 @@ def picked(candidates, **fields):
     return {"title": "T", "summary": "S", "candidates": candidates, "concepts": [], "grounded_concepts": [], **fields}
 
 
-@pytest.mark.parametrize("chapters, outcomes, check", [
-    ([picked(["c9"])], [], "unknown_candidate"),
-    ([picked(["c1", "c1"])], [], "unknown_candidate"),
-    ([picked(["c1"]), picked(["c1"])], [], "candidate_reused"),
-    ([picked(["c1"], concepts=["L"], grounded_concepts=[{"label": "L", "evidence": []}])], [], "concept_repeated"),
-    ([picked(["c1"])], ["o1"], "outcome_unreviewed"),
-])
-def test_each_editorial_refusal_names_its_check(chapters, outcomes, check):
+def test_a_candidate_placed_in_two_chapters_still_refuses_and_names_its_check():
+    chapters = [picked(["c1"]), picked(["c1"])]
     with pytest.raises(ModelError, match="section_map_invalid") as caught:
-        restore_choices({"chapters": chapters, "synthesis": {"overview": [], "outcomes": outcomes}}, INDEXES, ())
-    assert caught.value.check == check == _check_of(caught.value)
+        restore_choices({"chapters": chapters, "synthesis": {"overview": [], "outcomes": []}}, INDEXES, ())
+    assert caught.value.check == "candidate_reused" == _check_of(caught.value)
+
+
+@pytest.mark.parametrize("chapters, outcomes, dropped", [
+    ([picked(["c9"])], [], {("unknown_candidate", "chapters"): 1, ("no_candidate_left", "chapters"): 1}),
+    ([picked(["c1", "c1"])], [], {("repeated_candidate", "chapters"): 1}),
+    ([picked(["c1"], concepts=["L"], grounded_concepts=[{"label": "L", "evidence": []}])], [],
+     {("concept_repeated", "concepts"): 1}),
+    ([picked(["c1"])], ["o1"], {("outcome_unreviewed", "outcomes"): 1}),
+])
+def test_each_other_editorial_slip_is_dropped_and_counted(chapters, outcomes, dropped):
+    from memory_os.text_editorial import resolve_choices
+
+    _, drops = resolve_choices({"chapters": chapters, "synthesis": {"overview": [], "outcomes": outcomes}},
+                               {**INDEXES, "outcomes": {"o1": {"kind": "agreement"}}}, ())
+    assert dict(drops) == dropped
 
 
 def test_every_form_of_the_new_events_uses_only_keys_of_the_shared_sample():
@@ -516,3 +519,61 @@ def test_a_missing_quote_keeps_todays_hint_and_a_valid_run_sends_one_byte_identi
     valid = Scripted()
     run(Text(1), result_of([chapter("One", [Text(1).link(1)])], [("Brief", [Text(1).link(1)])]), valid)
     assert len(valid.requests) == 1
+
+
+# --- SPEC-077, part 6: an unsupported actor or due is dropped and the window accepted -------------------------
+
+def drop_case(*changes, count=3):
+    text = Text(count)
+    result = result_of([chapter("One", [text.link(1)])], [("Brief", [text.link(1)])],
+                       [outcome("Do it", [text.link(1)])])
+    answer = {**EMPTY}
+    for group, item in changes:
+        answer[group] = [*answer[group], item]
+    model = Scripted(answer=answer)
+    output, events = run(text, result, model)
+    return text, output, events, model
+
+
+def replace_outcome(**qualifiers):
+    text = Text(3)
+    return ("outcomes", {"id": "o1", "edit": "replace", "row": {
+        "kind": "action", "statement": "S.", "evidence": [ref("r1")], **QUALIFIERS,
+        **{key: {"value": value, "evidence": [ref("r1")]} for key, value in qualifiers.items()}}})
+
+
+@pytest.mark.parametrize("qualifiers, dropped", [
+    ({"actor": "Zed"}, 1), ({"due": "by Zed"}, 1), ({"actor": "Zed", "due": "by Zed"}, 2)])
+def test_an_unsupported_actor_or_due_is_dropped_counted_and_the_window_is_accepted(qualifiers, dropped):
+    _, output, events, model = drop_case(replace_outcome(**qualifiers))
+    assert not isinstance(output, ModelError) and len(model.requests) == 1  # no second request, no subdivision
+    validated, = named(events, "TEXT_SOURCE_REVIEW_VALIDATED")
+    assert validated["omitted_optional_fields"] == dropped
+    assert not named(events, "TEXT_SOURCE_REVIEW_REJECTED") and not named(events, "TEXT_SOURCE_REVIEW_SUBDIVIDED")
+    item, = output["synthesis"]["outcomes"]
+    assert "actor" not in item and "due" not in item and item["statement"] == "S."
+
+
+def test_both_dropped_beside_another_valid_item_applies_the_rest():
+    other = ("chapters", {"id": "c1", "edit": "replace", "row": {
+        "title": "Reviewed", "summary": "S.", "evidence": [ref("r1")], "concepts": []}})
+    _, output, events, model = drop_case(replace_outcome(actor="Zed", due="by Zed"), other)
+    assert len(model.requests) == 1 and output["chapters"][0]["title"] == "Reviewed"
+    assert named(events, "TEXT_SOURCE_REVIEW_VALIDATED")[0]["omitted_optional_fields"] == 2
+
+
+def test_an_unsupported_actor_beside_an_unknown_row_is_still_refused_for_the_unknown_row():
+    bad = ("chapters", {"id": "c1", "edit": "replace", "row": {
+        "title": "T", "summary": "S.", "evidence": [ref("r99")], "concepts": []}})
+    _, _, events, model = drop_case(replace_outcome(actor="Zed"), bad)
+    checks = {f["check"] for f in named(events, "TEXT_SOURCE_REVIEW_REJECTED") if "attempt" in f}
+    assert "unknown_row" in checks and not checks & {"unsupported_actor", "unsupported_due"}
+    assert len(model.requests) > 1  # asked again, as today
+
+
+def test_supported_actors_and_dues_give_todays_guide_and_log():
+    _, output, events, model = drop_case(replace_outcome(actor="tide gauge", due="recorded at the pier"))
+    validated, = named(events, "TEXT_SOURCE_REVIEW_VALIDATED")
+    assert "omitted_optional_fields" not in validated and len(model.requests) == 1
+    item, = output["synthesis"]["outcomes"]
+    assert item["actor"]["value"] == "tide gauge" and item["due"]["value"] == "recorded at the pier"

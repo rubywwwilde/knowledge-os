@@ -220,6 +220,11 @@ def synthesis_response(records, summary, chapters, overview, outcomes=()):
     }
 
 
+def single_type(request):
+    """The answer to the type request (SPEC-071): the type the controlled notes carry, and no meeting claim."""
+    return {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": "report"}
+
+
 def single_synthesis(request):
     records = rows(request)
     row, = records
@@ -345,6 +350,8 @@ def controlled_watch(work):
         schema = request["response_format"]["json_schema"]["schema"]["properties"]
         raw_user = request["messages"][-1]["content"]
         assert "MetadataOnlyQuartz" not in raw_user
+        if set(schema) == {"meeting_record", "doc_type"}:
+            return single_type(request)
         if "concepts" in schema and "overview" in schema:
             assert all(r["text"] in eligible for r in records[:-1])
             reviews.append(records)
@@ -418,7 +425,7 @@ def controlled_watch(work):
                 assert "".join(received) == eligible
                 assert candidate_counts == expected_candidate_counts, candidate_counts
                 assert "LateCopper" in received[-1]
-                assert all(requests.get(timeout=2)[0] == "/text" for _ in range(len(received) + 1 + len(reviews)))
+                assert all(requests.get(timeout=2)[0] == "/text" for _ in range(len(received) + 2 + len(reviews)))
                 assert_empty(requests)
                 assert raw == host.content(digest) and len(host.versions(digest)) == 1
                 header, marked = split(item["note"])
@@ -483,8 +490,8 @@ def failures(work):
         # SPEC-017 retries a rejected discovery answer once for a single candidate.
         (b"Fictional invalid model case.", "section_map_invalid", ["invalid", "invalid"]),
         (b"Fictional invalid fragment response.", "section_map_invalid", [{"fragments": []}, {"fragments": []}]),
-        (b"Fictional invalid required evidence.", "section_map_invalid", [single_discovery, bad_synthesis_link]),
-        (b"Fictional invalid chapter reference.", "section_map_invalid", [single_discovery, bad_chapter_link]),
+        (b"Fictional invalid required evidence.", "section_map_invalid", [single_discovery, single_type, bad_synthesis_link]),
+        (b"Fictional invalid chapter reference.", "section_map_invalid", [single_discovery, single_type, bad_chapter_link]),
     ]
     for index, (raw, reason, plan) in enumerate(fixtures):
         case = work / str(index)
@@ -506,7 +513,8 @@ def failures(work):
         http.ENV = {**env, "MEMORY_OS_DOOR_TOKEN": http.TOKEN}
         http.CLI = (
             sys.executable, "-B", "-c",
-            "from memory_os import door_steps, cli; door_steps.DESCRIBE_SECONDS = 1; cli.main()", "serve",
+            "from memory_os import door_steps, cli; door_steps.DESCRIBE_SECONDS = 1; "
+            "door_steps.BUDGET_TERMS = {route: (0, 0, 0, 0) for route in door_steps.BUDGET_TERMS}; cli.main()", "serve",
         )
         with http.service(budget / "instance", budget, "deadline", controlled=False) as server:
             submit(server, path, digest)
@@ -520,17 +528,18 @@ def failures(work):
     oversized.mkdir()
     raw = b"---\n# " + b"x" * (16 * 1024 * 1024 - 300) + b"\n---\nFictional packaging test."
     path, digest = source(oversized, "size", raw)
-    with provider([single_discovery, single_synthesis, reviewed]) as (port, requests), service(
+    with provider([single_discovery, single_type, single_synthesis, reviewed]) as (port, requests), service(
         oversized, "packaging", model_env(port, ("text",))
     ) as server:
         submit(server, path, digest)
         result = final(server, digest)
         base(result, raw)
         assert result["stages"]["describe"]["reason"] == "section_map_limit", result["stages"]["describe"]
-        assert all(requests.get(timeout=2)[0] == "/text" for _ in range(3))
+        assert all(requests.get(timeout=2)[0] == "/text" for _ in range(4))
         assert_empty(requests)
     path, digest = source(work, "recover", b"Fictional recovery Alpha.")
-    with provider(["hold", single_discovery, single_synthesis, reviewed, single_discovery, single_synthesis, reviewed]) as (port, requests):
+    with provider(["hold", single_discovery, single_type, single_synthesis, reviewed,
+                     single_discovery, single_type, single_synthesis, reviewed]) as (port, requests):
         env = model_env(port, ("text",))
         with service(work, "interrupted", env) as server:
             submit(server, path, digest)
@@ -556,7 +565,7 @@ def failures(work):
             server.again(digest)
             changed = final(server, digest, missing["epoch"])
             assert changed["reason"] == "source_changed"
-            for _ in range(6):
+            for _ in range(8):
                 assert requests.get(timeout=2)[0] == "/text"
             assert_empty(requests)
     print("AC-5 failed description retains base; interrupted description recovered; same-digest restart, missing and changed source", flush=True)
