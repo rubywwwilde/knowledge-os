@@ -70,6 +70,15 @@ interface Setup extends Partial<GraphRunDeps> {
   readonly noMain?: boolean
 }
 
+// The scenario goes to the stub in a file: one argument of a process may hold at most 128 KiB on Linux, and the recorded
+// lines of a whole run are larger.
+let scenarioFiles = 0
+const scenarioArgument = (scenario: Scenario): string => {
+  const file = join(directory, `scenario-${++scenarioFiles}.json`)
+  writeFileSync(file, JSON.stringify(scenario))
+  return `@${file}`
+}
+
 const open = async (setup: Setup = {}) => {
   const asked: Array<{ data: string; mcp: string; operationId: string }> = []
   const applied: Array<Parameters<NonNullable<GraphLaunch["apply"]>>[0]> = []
@@ -80,11 +89,11 @@ const open = async (setup: Setup = {}) => {
     command: (run) => {
       asked.push(run)
       const scenario = typeof setup.scenario === "function" ? setup.scenario(asked.length) : setup.scenario ?? {}
-      return ["node", stub, JSON.stringify(scenario)]
+      return ["node", stub, scenarioArgument(scenario)]
     },
     apply: (run) => {
       applied.push(run)
-      return ["node", stub, JSON.stringify(typeof setup.scenario === "function" ? setup.scenario(applied.length) : setup.scenario ?? {})]
+      return ["node", stub, scenarioArgument(typeof setup.scenario === "function" ? setup.scenario(applied.length) : setup.scenario ?? {})]
     },
     limitMs: setup.limitMs ?? 60_000,
     graceMs: setup.graceMs ?? 500,
