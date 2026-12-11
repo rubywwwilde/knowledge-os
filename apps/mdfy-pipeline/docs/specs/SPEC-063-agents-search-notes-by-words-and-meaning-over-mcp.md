@@ -4,7 +4,7 @@ title: An agent finds notes by words and by meaning over the app's MCP, each hit
 roadmap: R-07
 status: ready
 created: 2026-11-30
-updated: 2026-11-30
+updated: 2026-12-08
 ---
 
 Task: [T-081](../../tasks/done/T-081-search-notes-by-words-and-meaning-over-mcp.md). Decisions: [DEC-063](../decisions/DEC-063-search-is-a-python-module-that-indexes-note-units-by-content.md) (the module's place, the units, the index, the hand-off, the fusion) and [DEC-065](../decisions/DEC-065-search-reranks-the-first-twenty-passages-and-drops-bare-value-cards.md) (after the first live acceptance: the embed and rerank jobs through OpenRouter, the local embedding provider kept, bare-value cards, the order of ties, the filling's batches). Builds on [SPEC-030](SPEC-030-a-pipeline-view-for-other-server-code.md) and [SPEC-031](SPEC-031-a-status-screen-sees-every-item-queue-and-log.md) (`PipelineView`) and on [SPEC-061](SPEC-061-agents-read-processing-and-the-note-over-mcp.md) and [DEC-061](../decisions/DEC-061-mcp-reads-notes-by-content-in-byte-pages-without-the-feed.md) (T-079: `processing` and `read_note` on `/mcp`; their words, error shapes and log conventions are kept here). The search tool registers beside their tools in `Mcp.ts`.
@@ -477,6 +477,208 @@ Has to keep working: the pipeline under the server, with search enabled, disable
 - The choice of the customer's local models for both jobs (the Qwen3 weights are open) and measurement on the customer's machine.
 - Wiring search to the models configuration (`models.toml`, `embed_job`, `rerank_job`, `resolve_key`; SPEC-064, on `main`): a follow-up. This slice reads the interim variables, and reads them in SPEC-064's forms, so the follow-up changes only their source ("Jobs").
 
+## Amendment 2026-12-08 · Search waits longer for its models (product decision 366)
+
+**Why.** On a deployed instance a Russian question about a note that holds a Spanish PDF could be found
+only by meaning. The query's embedding through OpenRouter did not answer within 6.5 s, even with a
+hedge at 2.5 s, so the search answered with words only, and the PDF was missing. The same query 90 s
+later embedded in 1.8 s and put the PDF first. The owner said (marked translation): "We should
+raise the timeouts, because 6.5 seconds seems too little." Where this section differs from
+"Jobs", "Performance", AC-13, AC-17, AC-19 or the open questions, it holds.
+
+The code was read in this module's working copy (`apps/`) and compared with the test stand's copy.
+Every file named below is byte for byte the same in both, so the line numbers hold for both.
+
+### The new figures of the child
+
+`Timing` in `apps/search/src/kos_search/jobs.py` (lines 33–40):
+
+| Call | Hedge (`*_hedge`) | Deadline for the whole call (`*_deadline`) |
+|---|---|---|
+| A query's embedding | 5.0 s (was 2.5) | 15.0 s (was 6.5) |
+| A query's rerank | 5.0 s (was 3.0) | 10.0 s (was 5.5) |
+| A filling batch, a probe | none, as now | 30.0 s, as now |
+
+Nothing else of "Jobs" changes:
+- The deadline still runs from the first byte sent to the last byte read. It also counts the wait
+  for a free request slot, since the call's end is set when it starts (`_run`, line 538).
+- A query's hedge is still never a retry, and it still goes to the next provider.
+- **The words-only fallback stays.** An embedding past its deadline answers without vectors
+  (`engines.vectors: "timed_out"`): words and exact terms answer, and the reranker runs over their
+  fused order. A rerank past its deadline keeps the fused order (`engines.reranker: "timed_out"`).
+- **Three deadlines in a row.** Three query calls of one job in a row that pass their deadline still
+  make the job `unavailable` (`timeout`), with the 30 s cool-down (`jobs.py`, lines 391–394). The
+  count stays 3, a deliberate choice:
+  - a call that now answers between 6.5 and 15 s no longer counts, so the rule fires less often;
+  - when the provider stalls, the rule now ends a run of stalled queries after at most 3 × 15 s of
+    waits for the embed job (3 × 10 s for rerank), not 3 × 6.5 s;
+  - a count of 2 would take meaning search away after two spikes, which the measured tail shows
+    are single.
+
+  Neither the cool-down (30 s), nor the backoff of probes (1 s to 60 s), nor the probe and batch
+  deadlines change.
+
+**The child's longest answer.** A query calls the embedding, then fuses, then calls the rerank, one
+after the other (`rank.py`, lines 169 and 276). With both jobs ready, its `QUERY_ANSWERED.elapsed_ms`
+is at most 15.0 + 10.0 s plus the local work. "Performance" allowed 1.0 s for that work (13.0 s
+against 6.5 + 5.5 s). So the child's longest answer is 26.0 s. A query whose embedder stalls answers
+with words only in about 15 s, or in about 25 s when its rerank stalls too.
+
+### Every outer limit on the search path, made to nest
+
+Each limit that waits on the child must be longer than the child's 26.0 s. The server's limit must
+end before the limits of the web app and the console, so that a child that hangs past its own bound
+is reported as the search state ("Search is down (unreachable)"), not as silence.
+
+| # | Limit | File and line | Today | New | Why |
+|---|---|---|---|---|---|
+| 1 | The child's HTTP handler `timeout` | `apps/search/src/kos_search/server.py`, line 251 | 30 s | 30 s, unchanged | A socket timeout for idle reads (`BaseHTTPRequestHandler.timeout`). It bounds each read and write of the connection, not the handler's work, so a 26 s query is not cut. |
+| 2 | The server's call of `POST /v1/search` | `apps/server/src/Search.ts`, lines 1003–1006 (`call(…, 60_000)`) | 60 s | **40 s** | 26.0 s plus 14 s of margin, and below 3 and 4. Past it, the tool and the route answer `search: {state: "down", reason: "unreachable"}`, as now. |
+| 3 | The web app's `answerLimit` | `apps/web/src/search.ts`, line 125 | 30 s | **45 s** | Above 2 by 5 s, for the server's own work after the child (holders and the answer's shape) and the request itself. With 30 s, a 26 s child answer left 4 s. |
+| 4 | The console's `callTimeoutMs` | `apps/server/src/SearchCommand.ts`, line 306 | 30 s | **45 s** | The same reason. It bounds each MCP request of the console (`initialize`, `tools/call`, `get_object`) and the one deadline for the names (line 493). `closeTimeoutMs` (5 s, line 307) does not change. |
+| 5 | The server's MCP handling of `search` | `apps/server/src/McpSearch.ts` (line 286), `Mcp.ts` | none | none | The tool sets no limit of its own: limit 2 bounds it. |
+| 6 | The server's HTTP route `/notes/search` | `apps/server/src/SearchRoutes.ts` | none | none | It calls the same search function, so limit 2 bounds it. No request timeout of the Node server is set in the code. |
+| 7 | An agent's MCP client | outside the app | the client's own | at least 45 s | `docs/mcp-schema.md` says the tool may take up to 45 s, so that a client is set to wait that long. |
+| 8 | Three query deadlines in a row | `apps/search/src/kos_search/jobs.py`, lines 391–394 | 3 | 3, unchanged | Not a limit on a call: see above. |
+
+The other server limits (the child's start window, 30 s; holders and notes, 120 s by default in
+`Search.ts` line 527; the backoffs) are not on a query's path and do not change.
+
+**Risk, measured by AC-17.** The p95 target (10.0 s) was set with hedges at 2.5 and 3.0 s. A first
+request that stalls now waits 5 s before its hedge, so the tail grows. The lab measured the
+embedding's p95 at 20.1 s without a hedge and 5.95 s with one at 2.5 s. With the hedge at 5 s,
+AC-17's p95 may pass 10.0 s.
+- AC-17 keeps the median (4.0 s) and p95 (10.0 s) targets, and the limit of 3 answers in 50 that
+  lack a job's part.
+- A miss of the p95 alone, with the other targets met, is reported with the hedges sent,
+  `embed_ms`, `rerank_ms` and the upstreams. It goes to the owner as the price of the later hedge,
+  not as a defect of the build. The owner set these figures and may change them.
+
+### The figures elsewhere, and their new values
+
+| Where | Today | Reads |
+|---|---|---|
+| This spec, "Calls" (line 80) | deadlines 6.5 s and 5.5 s | 15.0 s and 10.0 s |
+| This spec, "Hedging" (line 82) | hedges after 2.5 s and 3.0 s | after 5.0 s and 5.0 s |
+| This spec, "Performance" (line 294) | "no answer above 13.0 s (the two deadlines, 6.5 and 5.5 s, plus the local work)" | "no answer above 26.0 s (the two deadlines, 15.0 and 10.0 s, plus the local work)" |
+| This spec, AC-13 (d) (line 396) | "each query answers within 7.5 s", hedge "about 2.5 s" after the first request | within 16.0 s; hedge about 5.0 s after |
+| This spec, AC-17 (line 428) | maximum at most 13.0 s | maximum at most 26.0 s |
+| This spec, AC-19 (d) (line 448) | `timed_out` "within 7.5 s each", hedge "about 3.0 s" after | within 12.0 s each; hedge about 5.0 s after |
+| This spec, the open question on the hedges' delays | 2.5 s and 3.0 s; 6.5 s and 5.5 s | 5.0 s and 5.0 s; 15.0 s and 10.0 s, set by product decision 366 and checked by AC-17 |
+| SPEC-066, exit 4 (line 153) | "30 s passed" | "45 s passed" |
+| SPEC-066, the web window's failures (line 169) | "no answer in 30 s" | "no answer in 45 s" |
+| SPEC-068, its AC (line 110) | AC-17's maximum 13.0 s | 26.0 s |
+| SPEC-068, "Must not change" (line 133) | deadlines and hedges | That spec's own build scope; this amendment changes them. |
+| SPEC-067 | no figure | unchanged |
+| `apps/search/docs/child-interface.md` (line 32) | hedges "embedding after 2.5 s, rerank after 3.0 s" | after 5.0 s and 5.0 s, adding "deadlines 15.0 s and 10.0 s" |
+| `apps/search/AGENTS.md` (line 19) | "embedding 2.5 s, rerank 3.0 s; deadlines 6.5 s and 5.5 s" | "embedding 5.0 s, rerank 5.0 s; deadlines 15.0 s and 10.0 s" |
+| `docs/mcp-schema.md` (the search tool's part) | no figure | one sentence: "An answer may take up to 45 s when a model is slow; past its models' deadlines search answers by words." |
+
+The specs other than this one are aligned by their writer. Until then, this section holds for their
+figures.
+
+### Changes to the acceptance criteria
+
+- **AC-13**, the module's tests, with a stub provider and the default `Timing` (not the tests'
+  short `FAST`):
+  - `Timing()` holds `embed_hedge` 5.0, `embed_deadline` 15.0, `rerank_hedge` 5.0,
+    `rerank_deadline` 10.0, and `batch_deadline` and `probe_deadline` 30.0.
+  - **An embedding that answers at 9 s.** The stub answers the first request after 9 s and the
+    hedge never. The answer says `engines.vectors: "used"`, with `embed_ms` between 9,000 and
+    9,500. A hedge (`PROVIDER_CALL attempt=2`) is sent 5.0 to 5.3 s after the first request. Under
+    the old figures this query was `timed_out`.
+  - **Both requests stall.** The answer comes 15.0 to 16.0 s after the call, with
+    `engines.vectors: "timed_out"`, the words' units, and the job's state unchanged. The third such
+    query in a row makes the job `unavailable` with `timeout`.
+  - **A rerank that stalls.** The answer comes 10.0 to 11.0 s after the rerank call started, with
+    `engines.reranker: "timed_out"` and the fused order.
+  - Case (d)'s figures are those of the table above.
+- **AC-19 (d)**: the figures of the table above.
+- **AC-17**: the maximum is 26.0 s. A p95 miss is handled as "Risk" says, and the report adds the
+  count of query embeddings that answered between 6.5 and 15.0 s, from `PROVIDER_CALL`.
+- **A new AC-20 · The outer limits nest.** Tested with a child stub, on loopback, with invented data:
+  - The stub answers `POST /v1/search` after 27 s. The MCP tool `search`, the route
+    `/notes/search`, the web app's `ask` (with its default limit) and the console each return that
+    answer: no timeout, and no `unreachable`.
+  - The stub never answers. The tool and the route answer `search.state` `down` with
+    `unreachable` 40 to 41 s after the call, logging `MCP_SEARCH_UNAVAILABLE`. The web app gets
+    that answer and shows "Search is down (unreachable)", not "The server didn't answer". The
+    console exits 1 with its state words, not 4.
+  - The unit tests check the constants: `answerLimit` is 45,000 and `callTimeoutMs` 45,000, and
+    `Search.ts` passes 40,000 for `/v1/search`.
+- **The live check**, on a cloud stand with invented notes, after the build:
+  - AC-17's 50 queries are run again.
+  - A question whose answer only meaning can find (another language than the note's) is asked 10
+    times. Each answer has `engines.vectors: "used"`, unless its embedding passed 15.0 s. Every
+    `timed_out` is listed with its `embed_ms` and upstream.
+  - The owner's own question on a deployed instance is the product session's check, recorded there
+    with counts only.
+
+### Scope of this amendment
+
+- **May change:**
+  - `apps/search/src/kos_search/jobs.py`: the four `Timing` defaults only;
+  - `apps/search/tests/`: the default-timing cases of AC-13;
+  - `apps/search/docs/child-interface.md` and `apps/search/AGENTS.md`: the figures of the table;
+  - `apps/server/src/Search.ts`: the `/v1/search` limit only;
+  - `apps/server/src/SearchCommand.ts`: `callTimeoutMs` only;
+  - `apps/web/src/search.ts`: `answerLimit` only;
+  - their tests, for AC-20;
+  - `docs/mcp-schema.md`: the one sentence of the table.
+- **Must not change:**
+  - the rule of three deadlines in a row, the cool-down, the backoff, and the probe and batch
+    deadlines;
+  - the hedge's routing, the engines, fusion and ranking;
+  - the answer's shapes and states, the log's keys, and the child's handler `timeout`;
+  - the passages as they are shown: whether the web app hides anchors, entity codes and picture
+    links is not decided (product decision 366).
+- **Size:** about 6 changed constants, 3 lines of documents, and about 150 test lines.
+
+Status: `ready` after one Verifier reading (below).
+
+### Verifier reading of the amendment for product decision 366, 2026-12-08
+
+Read against the other copy's code. No model or server was run.
+
+**Confirmed.**
+
+- **The line numbers hold:**
+  - `jobs.py`: `Timing` 33–40, the rule of three deadlines 391–394, `_run`'s `end` 538;
+  - `rank.py` 169 and 276; `server.py` 251;
+  - `Search.ts`: the `/v1/search` call 1003–1006 with `60_000`, and `call`'s 120 s default 527;
+  - `SearchCommand.ts` 306, 307 and 493; `web/src/search.ts` 125; `McpSearch.ts` 286;
+  - this spec's lines 80, 82, 294, 396, 428 and 448; SPEC-066 153 and 169; SPEC-068 110 and 133;
+  - `child-interface.md` 32, and `apps/search/AGENTS.md` 19 (the figures are at the end of that row).
+- **The limits nest on every path.**
+  - The child answers in at most 26.0 s. The embedding and the rerank run one after the other, and
+    each deadline counts the wait for a slot.
+  - The handler's `timeout = 30` is a socket timeout, so it does not bound the work.
+  - The server's `fetch` gets `AbortSignal.timeout(40_000)`. On failure, the tool (`McpSearch.ts`)
+    and the route (`SearchRoutes.ts`) both answer `down` / `unreachable` through the same
+    `search.query`.
+  - The web app's 45 s and the console's 45 s per request come after that.
+  - `Mcp.ts` and `SearchRoutes.ts` set no limit of their own.
+- **No other timeout was missed.**
+  - `main.ts` builds the server with `createServer` and no options. Node's defaults do not bound a
+    response: `requestTimeout` (300 s) and `headersTimeout` (60 s) bound receiving the request, and
+    `server.timeout` is 0.
+  - Node's `fetch` (undici) waits 300 s for headers and body.
+  - Vite's dev proxy sets no `proxyTimeout`.
+- **The ACs can be checked.** The AC-13 cases, AC-19 (d), AC-17's report and AC-20's stub cases are
+  checkable with the figures given, and the console's exit 1 for a module that is not ready is
+  `SearchCommand.ts` line 512.
+- **SPEC-066 and SPEC-068.**
+  - Treating SPEC-068's "Must not change" as that build's own scope is right.
+  - Letting this section hold until their writer aligns the figures is right.
+
+**Non-blocking.**
+
+1. SPEC-066 line 123 also says the console "waits at most 30 s for the answer". Add it to "The
+   figures elsewhere" as 45 s.
+2. Row 6 could add that Node's own `requestTimeout` and `headersTimeout` bound only receiving the
+   request, so they do not cut a 40 s answer.
+
+
 ## Open questions
 
 - [non-blocking] Loading the readers by path ties `apps/search` to the repository layout; a shared readers distribution (backlog T-044) would replace the loader. Is this acceptable for the first slice? (DEC-063 says yes.)
@@ -511,3 +713,5 @@ Has to keep working: the pipeline under the server, with search enabled, disable
 - Corrected 2026-11-30 by the Orchestrator after the third live acceptance: AC-13 (a)'s first case still expected `not_configured` for `SEARCH_EMBEDDING_MODEL` beside `{"refused":"model_not_configured"}`, against "Jobs", which makes the override stand for `env_embed` there. The case now expects `used` with the local model loaded, as "Jobs" and SPEC-064's `embed_job` say.
 - Amended 2026-12-01 by the Orchestrator: [SPEC-067](SPEC-067-search-takes-its-models-from-the-models-file.md) retires the interim variables of "Jobs" (`SEARCH_EMBED_JOB`, `SEARCH_RERANK_JOB`, `SEARCH_KEY_FILE`, `SEARCH_KEY_NAME`). The child now takes both jobs and the cloud key from the instance's models file, through `model_config.py`'s `embed_job`, `rerank_job` and `resolve_key`. The per-job states and their table here stay. SPEC-067 adds the reason `model_config_unloadable`, drops the case of a job described by a variable, and maps this specification's variable cases of AC-13 and AC-19 to its own criteria. `JOBS_CONFIGURED`'s fields are SPEC-067's.
 - Amended 2026-12-01 by the Orchestrator: [SPEC-068](SPEC-068-a-smaller-limit-gives-the-top-of-the-larger-answer.md) replaces "Ranking" steps 5 and 6 with its steps 5 to 10. The 20 reranked candidates are taken from the capped fused order of every reached note before the cut to `limit`, and the notes are chosen after reranking. So the glossary's **fused order** (line 28), the reranker paragraph (line 209), "Reranking changes neither which notes nor which units the answer holds" (now true only at `limit` 20 or more), `not_needed` (now fewer than 2 candidates), the `QUERY_ANSWERED` row of the Log table (line 282: `reranked` counts returned units carrying `relevance`; new fields `rerank_documents`, `rerank_digest` and `rerank_score_digest`) and AC-19's first two bullets read as SPEC-068's "What this replaces in SPEC-063" says.
+- Amended 2026-12-08 by the Architect after product decision 366 ("Amendment 2026-12-08 · Search waits longer for its models"): a query's embedding hedges at 5.0 s with a 15.0 s deadline, and a rerank hedges at 5.0 s with a 10.0 s deadline, so the child's longest answer is 26.0 s. The outer limits nest: the server's call of the child goes from 60 s to 40 s, and the web app's `answerLimit` and the console's `callTimeoutMs` go from 30 s to 45 s. The child's handler `timeout` and the rule of three deadlines in a row are kept. AC-13, AC-17 and AC-19 are changed and AC-20 is added. `draft` until a Verifier reads it.
+- Read 2026-12-08 by a Verifier, for the amendment of product decision 366: the limits nest on the MCP tool, the route, the web app and the console (child 26.0 s, server 40 s, web and console 45 s); no Node, undici or proxy default cuts them; the line numbers and AC-13, AC-17, AC-19 and AC-20 hold; set `ready` with 2 non-blocking notes (SPEC-066 line 123's 30 s; Node's request timeouts in row 6).

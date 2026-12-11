@@ -18,7 +18,7 @@ import sys
 
 import numpy as np
 
-import check_speech_guide as guide
+import log_story as guide
 import speech_fixtures_v2 as fixtures
 import speech_note_reader as reader
 

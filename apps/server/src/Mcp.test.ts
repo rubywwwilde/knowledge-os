@@ -2,14 +2,17 @@
 // client such as Claude Code does: JSON-RPC over HTTP POST with a session
 // header. A browser syncs through the same history.
 import { NodeServices } from "@effect/platform-node"
-import { assert, describe, it } from "@effect/vitest"
+import { assert, describe, it, vi } from "@effect/vitest"
 import { owner } from "@knowledge-os/lake/Caller"
 import * as LakeStore from "@knowledge-os/lake/LakeStore"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
-import { type Context, Effect, FileSystem, Layer, Predicate, Schema, type Scope } from "effect"
+import { Clock, Context, Effect, Exit, FileSystem, Layer, Predicate, Schema, Scope } from "effect"
+import { MaterializeError, SqliteError, UnknownError } from "@livestore/common"
+import { StoreInternalsSymbol } from "@livestore/livestore"
 import { HttpRouter, HttpServer } from "effect/http"
 import { lstat } from "node:fs/promises"
 import { BlobStore } from "./BlobStore.ts"
+import { idleGraph } from "./GraphInboxFake.ts"
 import * as Look from "./Look.ts"
 import { instructions, McpRoutes } from "./Mcp.ts"
 import { PipelineView } from "./PipelineView.ts"
@@ -141,7 +144,7 @@ const connect = Effect.fnUntraced(function*(
         // Node's services last: HttpServer.layerServices has a file system that finds no file, and
         // read_file reads the blobs through the file system.
         McpRoutes.pipe(Layer.provide([
-          Layer.succeedContext(context), store, idlePipeline, Layer.succeed(Search, idleSearch), HttpServer.layerServices, NodeServices.layer
+          Layer.succeedContext(context), store, idlePipeline, Layer.succeed(Search, idleSearch), idleGraph, HttpServer.layerServices, NodeServices.layer
         ])),
         { disableLogger: true }
       )
@@ -238,12 +241,19 @@ const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Sc
 // Which tools only read, which only add, and which change nothing more when
 // repeated. The rest overwrite or remove.
 const readTools = ["get_object", "list_objects", "list_types", "get_properties", "read_file", "processing", "read_note", "search"]
+// `answer` (SPEC-091) reads too, but each call writes anew and spends, and the passages may go to a cloud model.
+const answerTool = "answer"
 const addingTools = ["create_object", "create_type", "create_property", "add_property", "add_value", "restore"]
 const repeatableTools = [
   ...readTools, "add_property", "rename", "set_type", "remove_value", "set_text", "trash", "restore"
 ]
+// The inbox's tools (McpInbox.ts, tested in McpInbox.test.ts): readers, decisions that change the inbox only, and the apply.
+const inboxReadTools = ["inbox_list", "inbox_show", "registry_show", "types_preview", "graph_run_status"]
+const inboxDecisionTools = ["inbox_accept", "inbox_merge", "inbox_defer", "inbox_reject", "inbox_reopen"]
+const applyTool = "types_apply"
 const allTools = [
-  ...readTools, ...addingTools, "rename", "set_type", "replace_value", "remove_value", "set_text", "trash"
+  ...readTools, answerTool, ...addingTools, "rename", "set_type", "replace_value", "remove_value", "set_text", "trash",
+  ...inboxReadTools, ...inboxDecisionTools, applyTool
 ]
 
 describe("MCP endpoint", () => {
@@ -266,10 +276,10 @@ describe("MCP endpoint", () => {
       assert.deepStrictEqual(tools.map((tool) => tool.name).sort(), [...allTools].sort())
       for (const tool of tools) {
         assert.isFalse(tool.inputSchema.additionalProperties, tool.name)
-        assert.isFalse(tool.annotations.openWorldHint, tool.name)
-        assert.strictEqual(tool.annotations.readOnlyHint, readTools.includes(tool.name), tool.name)
-        assert.strictEqual(tool.annotations.destructiveHint, ![...readTools, ...addingTools].includes(tool.name), tool.name)
-        assert.strictEqual(tool.annotations.idempotentHint, repeatableTools.includes(tool.name), tool.name)
+        assert.strictEqual(tool.annotations.openWorldHint, tool.name === answerTool || tool.name === applyTool, tool.name)
+        assert.strictEqual(tool.annotations.readOnlyHint, [...readTools, answerTool, ...inboxReadTools].includes(tool.name), tool.name)
+        assert.strictEqual(tool.annotations.destructiveHint, ![...readTools, answerTool, ...addingTools, ...inboxReadTools, ...inboxDecisionTools].includes(tool.name), tool.name)
+        assert.strictEqual(tool.annotations.idempotentHint, [...repeatableTools, ...inboxReadTools].includes(tool.name), tool.name)
       }
     })), 60_000)
 
@@ -552,6 +562,16 @@ describe("MCP endpoint", () => {
       assert.isTrue(gone.content[0].text.gone)
       assert.deepStrictEqual(gone.content[1], { type: "text", text: words })
 
+      // A file in the trash gives no bytes until it is restored, and get_object still shows it, marked trashed (SPEC-094).
+      yield* copy.run(ObjectOperations.trash({ id: book.id }))
+      const inTrash = yield* mcp.refused("read_file", { id: book.id })
+      assert.include(inTrash, "in the trash")
+      assert.include(inTrash, "restore")
+      assert.isTrue((yield* mcp.call(ObjectDetails)("get_object", { id: book.id })).object.trashed)
+      assert.match(inTrash, /Operation [0-9a-f-]{36}\./)
+      yield* copy.run(ObjectOperations.restore({ id: book.id }))
+      assert.deepInclude((yield* read(book.id)).content[1], { type: "resource" })
+
       // What isn't a file, an unknown ID, a file too large to give and an unknown field.
       assert.include(yield* mcp.refused("read_file", { id: solaris.id }), "isn't a file")
       assert.include(yield* mcp.refused("read_file", { id: "no-such-id" }), "no-such-id")
@@ -582,4 +602,172 @@ describe("MCP endpoint", () => {
       const response = yield* mcp.post({ id: 99, method: "tools/list", params: {} }, { host: "evil.example:8100" })
       assert.strictEqual(response.status, 403)
     })), 60_000)
+})
+
+// SPEC-100: a Lake read or commit that SQLite fails is a server fault. The client gets the
+// framework's generic text, as before, and the server's stderr one LAKE_STORE_ERROR line with the
+// tool, the operation and SQLite's message, and never the SQL, its bound values or any name.
+describe("MCP endpoint on a failing store", () => {
+  const generic = "Tool execution failed due to an internal server error."
+  const secretSql = "SELECT secret_column FROM objects WHERE id IN (SELECT value FROM json_each($ids))"
+  const secretName = "Invented Secret Person"
+  const sqliteError = (code: number, message: string) =>
+    new SqliteError({ query: { sql: secretSql, bindValues: { ids: JSON.stringify([secretName]) } }, code, cause: new Error(message) })
+
+  // The context with one service replaced, found by its key: the Lake service is internal to its package.
+  const replacing = <S>(context: Context.Context<Lake | LakeStore.LakeStore>, key: string, change: (service: S) => S) =>
+    Context.makeUnsafe(new Map([...context.mapUnsafe].map(([k, service]) => [k, k === key ? change(service as S) : service]))) as
+      Context.Context<Lake | LakeStore.LakeStore>
+
+  // The LAKE_STORE_ERROR lines `effect` writes to stderr.
+  const storeErrorLines = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function*() {
+      const written: Array<string> = []
+      const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+        written.push(String(chunk))
+        return true
+      })
+      const result = yield* effect.pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())))
+      const lines = written.join("").split("\n").filter((line) => line.includes("LAKE_STORE_ERROR"))
+      return { result, lines, all: written.join("") }
+    })
+
+  it.live("logs a read that SQLite failed and answers with the generic text", () =>
+    live(Effect.gen(function*() {
+      const { copy } = yield* server
+      const healthy = yield* connect(copy.context)
+      const dune = yield* healthy.call(ObjectView)("create_object", { name: "Dune" })
+      const failing = replacing<LakeStore.LakeStore["Service"]>(copy.context, LakeStore.LakeStore.key, (store) => ({
+        ...store,
+        run: () => {
+          throw sqliteError(7, "out of memory")
+        }
+      }))
+      const mcp = yield* connect(failing)
+      const { all, lines, result } = yield* storeErrorLines(mcp.refused("get_object", { id: dune.id }))
+      assert.strictEqual(result, generic)
+      assert.lengthOf(lines, 1)
+      const line = JSON.parse(lines[0]!)
+      assert.deepInclude(line, {
+        function: "lake",
+        block: "LAKE_STORE_ERROR",
+        importance: 10,
+        via: "mcp",
+        tool: "get_object",
+        operation: "Reads.valuesOf",
+        error_class: "SqliteError",
+        sqlite_code: "7",
+        sqlite_message: "out of memory"
+      })
+      assert.isNumber(line.rss_mib)
+      for (const secret of ["secret_column", "json_each", secretName, dune.id, "Dune"]) assert.notInclude(lines[0]!, secret)
+      // Nothing about it on stderr beyond that line.
+      assert.notInclude(all, secretName)
+
+      // A refusal is no store error.
+      const refusedLines = yield* storeErrorLines(healthy.refused("rename", { id: "no-such-object", name: "Dune" }))
+      assert.lengthOf(refusedLines.lines, 0)
+    })), 60_000)
+
+  it.live("logs a commit whose materializer SQLite failed, from why the store stopped", () =>
+    live(Effect.gen(function*() {
+      const { copy } = yield* server
+      const healthy = yield* connect(copy.context)
+      const dune = yield* healthy.call(ObjectView)("create_object", { name: "Dune" })
+      const { property } = yield* healthy.call(CreatedProperty)("create_property", { id: dune.id, name: "Author", valueKind: "objects" })
+      const author = yield* healthy.call(ObjectView)("create_object", { name: secretName })
+      // As LiveStore stops a store whose materializer failed: the commit returns, the head stays,
+      // and the store stops with the SQLite error inside.
+      const stopped = new UnknownError({
+        cause: new MaterializeError({ cause: sqliteError(19, `UNIQUE constraint failed: objects.id ${secretName}`) })
+      })
+      const withStore = replacing<LakeStore.LakeStore["Service"]>(copy.context, LakeStore.LakeStore.key, (store) => ({
+        ...store,
+        stopped: Effect.succeed(stopped as never)
+      }))
+      const failing = replacing<Lake["Service"]>(withStore, "knowledge-os/lake/Lake", (lake) => ({
+        ...lake,
+        commit: () => Effect.die({ _tag: "CommitNotApplied", message: "The commit did not advance the local head." })
+      }))
+      const mcp = yield* connect(failing)
+      const { lines, result } = yield* storeErrorLines(
+        mcp.refused("add_value", { id: dune.id, propertyId: property.propertyId, value: { objectId: author.id } })
+      )
+      assert.strictEqual(result, generic)
+      assert.lengthOf(lines, 1)
+      assert.deepInclude(JSON.parse(lines[0]!), {
+        tool: "add_value",
+        operation: "Values.add",
+        error_class: "UnknownError",
+        sqlite_code: "19",
+        // SQLite's own message names a column and a value here, so the line has the standard one.
+        sqlite_message: "constraint failed"
+      })
+      for (const secret of ["objects.id", secretName, "secret_column"]) assert.notInclude(lines[0]!, secret)
+    })), 60_000)
+
+  // SQLite on the server's real store failing to prepare its writes with SQLITE_NOMEM, as a full
+  // heap makes it: in this session's database, where the session's materializers write, or in the
+  // leader's (its state and event log), which share this process's wa-sqlite module. Reads still
+  // work, so the failure is a commit's.
+  const failingWrites = (context: Context.Context<Lake | LakeStore.LakeStore>, where: "session" | "leader") => {
+    type Module = {
+      _sqlite3_prepare_v3: (...args: Array<number>) => number
+      readonly HEAPU8: Uint8Array
+    }
+    const store = context.mapUnsafe.get("knowledge-os/lake/Store") as {
+      readonly [StoreInternalsSymbol]: { readonly sqliteDbWrapper: unknown }
+    }
+    const db = (store[StoreInternalsSymbol].sqliteDbWrapper as {
+      readonly db: { readonly metadata: { readonly dbPointer: number; readonly vfs: { readonly _module: Module } } }
+    }).db
+    const module = db.metadata.vfs._module
+    const prepare = module._sqlite3_prepare_v3
+    let failing = false
+    module._sqlite3_prepare_v3 = (...args: Array<number>) => {
+      const [pointer, sql] = args as [number, number]
+      const start = new TextDecoder().decode(module.HEAPU8.subarray(sql, sql + 8)).trimStart().toUpperCase()
+      const write = module.HEAPU8[sql] !== 0 && !start.startsWith("SELECT") && !start.startsWith("WITH") && !start.startsWith("PRAGMA")
+      if (failing && write && (pointer === db.metadata.dbPointer) === (where === "session")) return 7
+      return prepare(...args)
+    }
+    return {
+      start: Effect.sync(() => { failing = true }),
+      restore: Effect.sync(() => { module._sqlite3_prepare_v3 = prepare })
+    }
+  }
+
+  for (const where of ["session", "leader"] as const) {
+    it.live(`logs a commit that SQLite failed in the ${where}'s materializer on the real store, and answers at once`, () =>
+      live(Effect.gen(function*() {
+        // LiveStore 0.5 never finishes closing a store whose leader failed: its drain gives up
+        // after 30 s and the close still waits. So the server's copy is closed in the background.
+        const serverScope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Effect.forkDetach(Scope.close(serverScope, Exit.void)))
+        const { copy } = yield* Scope.provide(server, serverScope)
+        const mcp = yield* connect(copy.context)
+        const dune = yield* mcp.call(ObjectView)("create_object", { name: "Dune" })
+        const sqlite = failingWrites(copy.context, where)
+        yield* Effect.addFinalizer(() => sqlite.restore)
+        yield* sqlite.start
+        const started = yield* Clock.currentTimeMillis
+        const { lines, result } = yield* storeErrorLines(mcp.refused("rename", { id: dune.id, name: secretName }))
+        const took = (yield* Clock.currentTimeMillis) - started
+        yield* sqlite.restore
+        assert.strictEqual(result, generic)
+        // Within the five seconds the server waits for the store's reason, not the commit's ten.
+        assert.isBelow(took, 5_000)
+        assert.lengthOf(lines, 1)
+        const line = JSON.parse(lines[0]!)
+        assert.deepInclude(line, {
+          block: "LAKE_STORE_ERROR",
+          via: "mcp",
+          tool: "rename",
+          operation: "Objects.rename",
+          sqlite_code: "7",
+          sqlite_message: "out of memory"
+        })
+        for (const secret of [secretName, dune.id, "Dune"]) assert.notInclude(lines[0]!, secret)
+      })), 60_000)
+  }
 })

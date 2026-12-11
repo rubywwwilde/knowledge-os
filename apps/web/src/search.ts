@@ -122,7 +122,7 @@ export type Outcome =
   // No answer in time, or none at all.
   | { readonly kind: "silent" }
 
-export const answerLimit = 30_000
+export const answerLimit = 45_000
 
 const ErrorBody = Schema.Struct({ message: Schema.String, operationId: Schema.optionalKey(Schema.String) })
 const readError = Schema.decodeUnknownOption(ErrorBody)
@@ -313,3 +313,133 @@ export const announcementOf = (query: string, answer: Answer): string => {
 }
 
 export const twoDecimals = (value: number): string => value.toFixed(2)
+
+// ---- The written answer (SPEC-091, DEC-367) ----------------------------------------------------
+
+// A query that ends with a question mark asks for its answer by itself; any other waits for the button.
+export const endsWithQuestion = (query: string): boolean => /[?？؟]$/u.test(trimQuery(query))
+
+const WrittenPassage = Schema.Struct({
+  n: Schema.Int,
+  cited: Schema.Boolean,
+  contentId: Schema.String,
+  note: Schema.Struct({ contentId: Schema.String, epoch: Count }),
+  range: Schema.Struct({ offset: Count, bytes: Count }),
+  fileIds: Schema.Array(Schema.String)
+})
+
+export const WrittenAnswer = Schema.Struct({
+  operationId: Schema.String,
+  searchOperationId: Schema.String,
+  searchReused: Schema.Boolean,
+  answer: Schema.Struct({
+    // A state this page has no words for shows nothing, as the table says for the states that need no words.
+    state: Schema.String,
+    reason: Schema.optionalKey(Schema.String),
+    statements: Schema.Array(Schema.Struct({ text: Schema.String, cites: Schema.Array(Count) })),
+    missing: Schema.NullOr(Schema.String),
+    removed: Count,
+    passages: Schema.Array(WrittenPassage)
+  })
+})
+export type Written = typeof WrittenAnswer["Type"]
+export type WrittenPassageType = typeof WrittenPassage["Type"]
+
+export const readWritten = Schema.decodeUnknownOption(WrittenAnswer)
+
+export const writtenLimit = 75_000
+
+export type WrittenOutcome =
+  | { readonly kind: "written"; readonly written: Written }
+  | { readonly kind: "failed"; readonly operationId: string | undefined }
+  | { readonly kind: "silent" }
+
+// Asks `POST /notes/answer`, naming the search the page shows so the module reuses its passages.
+export const askAnswer = async (
+  query: string,
+  searchOperationId: string,
+  cancel: AbortSignal,
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(input, init),
+  limit: number = writtenLimit
+): Promise<WrittenOutcome> => {
+  try {
+    const response = await fetcher("/notes/answer", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...requestOf(query), searchOperationId }),
+      signal: AbortSignal.any([cancel, AbortSignal.timeout(limit)])
+    })
+    const operationId = response.headers.get("x-operation-id") ?? undefined
+    let body: unknown
+    try {
+      body = await response.json()
+    } catch {
+      return { kind: "failed", operationId }
+    }
+    if (response.status === 200) {
+      const written = readWritten(body)
+      return Option.isSome(written) ? { kind: "written", written: written.value } : { kind: "failed", operationId }
+    }
+    return { kind: "failed", operationId }
+  } catch {
+    return { kind: "silent" }
+  }
+}
+
+const StatusBody = Schema.Struct({ state: Schema.String })
+const readStatus = Schema.decodeUnknownOption(StatusBody)
+
+// Whether an answer can be asked here (`GET /notes/answer`): the block and the button show only for "configured".
+export const askStatus = async (
+  cancel: AbortSignal,
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(input, init)
+): Promise<string> => {
+  try {
+    const response = await fetcher("/notes/answer", { method: "GET", signal: AbortSignal.any([cancel, AbortSignal.timeout(10_000)]) })
+    if (response.status !== 200) return "unknown"
+    const status = readStatus(await response.json())
+    return Option.isSome(status) ? status.value.state : "unknown"
+  } catch {
+    return "unknown"
+  }
+}
+
+// The answers this tab has had, kept by question as the search answers are, so Back shows one with no request.
+const hadWritten = new Map<string, Written>()
+export const rememberWritten = (query: string, written: Written): void => {
+  if (written.answer.state === "timed_out" || written.answer.state === "unavailable" || written.answer.state === "failed") return
+  hadWritten.delete(query)
+  hadWritten.set(query, written)
+  while (hadWritten.size > keptAnswers) hadWritten.delete(hadWritten.keys().next().value!)
+}
+export const recallWritten = (query: string): Written | undefined => hadWritten.get(query)
+
+export const writingWords = "Writing an answer from the passages below"
+export const noAnswerWords = "No answer this time"
+export const notFoundWords = "The passages found do not answer this question"
+export const rejectedWords = "The answer could not be checked against the passages"
+export const refusedWords = (reason: string | undefined): string =>
+  reason === "daily_cap_reached"
+    ? "Today's limit on written answers is used up."
+    : "Written answers are not allowed for this material on this instance."
+export const removedWords = (removed: number): string =>
+  `${counted(removed, "statement", "statements")} removed: not supported by the passages`
+export const sourcesWords = (passages: number): string =>
+  `Written by a model from ${counted(passages, "passage", "passages")}; check the sources.`
+
+// What a state of the answer says in the block, or undefined when it says nothing (and the Try again button, when it shows).
+export const stateWordsOf = (written: Written): string | undefined => {
+  const { state, reason, missing } = written.answer
+  if (state === "not_found") return missing ?? notFoundWords
+  if (state === "rejected") return rejectedWords
+  if (state === "refused") return refusedWords(reason)
+  if (state === "timed_out" || state === "unavailable" || state === "failed") return noAnswerWords
+  return undefined
+}
+export const retryable = (written: Written): boolean => ["timed_out", "unavailable", "failed"].includes(written.answer.state)
+export const showsBlock = (written: Written): boolean =>
+  !["no_passages", "search_not_ready", "not_configured"].includes(written.answer.state)
+
+// The id a passage of the results has in the page, from what the answer says of a passage, so a `[n]` finds it.
+export const passageKey = (noteContentId: string, offset: number): string => `${noteContentId}@${offset}`
+export const passageDomId = (key: string): string => `kos-passage-${key}`

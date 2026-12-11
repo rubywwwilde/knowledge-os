@@ -7,7 +7,7 @@ accepted it or refused it and with which reason. Counts, digests and reasons onl
     python scenarios/check_host_validator.py --accepted NOTE... --refused NOTE... [--mutants-dir DIR]
 
 `--accepted` notes must be accepted; `--refused` notes must be refused with `invalid_speech_timeline` or
-`invalid_note_header`. `--mutants-dir` takes the folder written by `check_speech_guide.py ac4 --mutants-dir`
+`invalid_note_header`. `--mutants-dir` takes a folder of mutated notes (the earlier writer, `check_speech_guide.py`, was removed by SPEC-099)
 (its manifest.json says per file whether the host should accept it: a note over a cap is accepted, DEC-010).
 A note's stage state is taken from its own header: an `enriched_by` means a finished description by that
 model, none means a skipped description. Fictional notes only. Run it only when the acceptance asks:

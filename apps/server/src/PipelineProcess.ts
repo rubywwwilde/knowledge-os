@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { Schema } from "effect"
-import { checkOutputLimit, decodeModelConfigCheck } from "./ModelConfigCheck.ts"
+import { checkOutputLimit, decodeModelConfigCheck, type ExtractGraphJob, type ModelsCheck } from "./ModelConfigCheck.ts"
 import { stepEnvironment, type Step, type StepExtras } from "./PipelineEnvironment.ts"
 
 const ps = promisify(execFile)
@@ -39,12 +39,16 @@ export function pipelineTrace(fn: string, block: string, fields: TraceFields, im
 // Python and uv share stderr. Accept only the service's trace envelope and known
 // fields, and reconstruct the event instead of writing subprocess output verbatim.
 const reservedKeys = new Set(["timestamp", "importance", "function", "block", "source", "child_timestamp"])
-const childEvent = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}) \[IMP:(\d{1,2})\]\[([a-z_]{1,32})\]\[([A-Z_]{1,32})\] (.+?) *$/
+const childEvent = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}) \[IMP:(\d{1,2})\]\[([a-z_]{1,32})\]\[([A-Z_]{1,32}|DOCLING_COMPARISON_TEXT_NORMALIZED)\] (.+?) *$/
 const operation = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/
-const identifiers = new Set(["operation", "operation_id", "worker_operation", "queued_operation", "reader_operation", "item_id", "unit", "submission_id"])
-const digests = new Set(["config_sha256", "request_sha256", "sha256", "verified", "note_sha256", "base_note_sha256", "body_sha256", "unmarked_body_sha256", "model_sha256"])
+const identifiers = new Set(["operation", "operation_id", "worker_operation", "queued_operation", "reader_operation", "item_id", "unit", "submission_id", "conversion_unit"])
+const digests = new Set(["config_sha256", "request_sha256", "sha256", "verified", "note_sha256", "base_note_sha256", "body_sha256", "unmarked_body_sha256", "model_sha256", "metadata_sha256", "markdown_sha256", "pixel_sha256", "transport_sha256",
+  // The Harness describe route (SPEC-081): the candidate, the conversion and the class contract, by digest.
+  "candidate_sha256", "class_contract_sha256", "conversion_sha256", "new_candidate_sha256", "old_candidate_sha256", "source_sha256",
+  // The long-source input and the attempt's archive (SPEC-081, part A).
+  "view_sha256", "overlay_sha256"])
 const counters = new Set([
-  "call", "window", "candidates", "sections", "total_sections", "source_characters", "stream_start", "stream_end",
+  "call", "window", "candidates", "sections", "total_sections", "source_characters", "stream_start", "stream_end", "assets", "chunks",
   "claims", "credits", "dropped_claims", "dropped_credits", "grounded_credits", "grounded_claims",
   "split_after", "limit", "fragments", "total_fragments", "chapters", "overview", "outcomes", "signals", "mentions", "concepts",
   "time_cues", "passages", "available_evidence", "cited_evidence", "omitted_evidence", "omitted_concepts",
@@ -56,7 +60,7 @@ const counters = new Set([
   "after_event", "baseline", "bytes", "bytes_read", "characters", "count", "due", "duration_ms", "epoch", "raw_bytes", "frontmatter_unclosed", "total",
   "event", "extracted_characters", "head", "layer_characters", "ms", "next_event", "not_final", "page",
   "core", "cores", "context_start_ms", "context_end_ms", "elapsed_ms", "end_ms", "end_us", "gap_ms", "pcm_buffer_bytes", "max_asr_input_bytes",
-  "recognition_calls", "seam_rereads", "rows", "samples", "segments", "silent_cores", "start_ms", "start_us", "stream", "streams",
+  "recognition_calls", "seam_rereads", "seam_cuts", "cut_split", "cut_kept_whole", "rows", "samples", "segments", "silent_cores", "start_ms", "start_us", "stream", "streams",
   "suppressed", "tail_ms", "transcript_bytes", "vad_suppressed",
   "reached_segments", "shown", "max_shown_row", "longest_shown_ms", "typed_brief", "brief_kind_unmatched",
   "duplicate_rows_dropped", "guide_version", "from_epoch", "facts", "omitted_facts", "facts_offered", "facts_discovered", "facts_chosen", "facts_dropped", "facts_trimmed",
@@ -65,6 +69,11 @@ const counters = new Set([
   "chosen_requirement", "chosen_quantity", "chosen_event", "chosen_target", "identity_rows", "identity_conflict",
   "identity_dropped", "lines", "line_cuts", "line_candidates", "cap", "longest_line", "part", "passage", "start_byte", "end_byte", "unreviewed_passages", "unreviewed_bytes", "withheld_chapters",
   "withheld_overview", "withheld_outcomes", "withheld_fields", "clipped_ends", "dropped_after_end", "alignments_dropped",
+  // SPEC-010 amendments 2 and 3: the reply rule's counts, the cut's lost and repeated figures, the view ordering's counts.
+  "degenerate_dropped", "dropped_before_start", "clipped_starts", "dropped_chars", "suppressed_ms", "repeated_ms",
+  "self_overlap_trimmed", "self_overlap_ms", "subms_dropped", "subms_chars",
+  // SPEC-010 amendment 4: the floor step's counts.
+  "floor_trimmed", "floor_ms", "floor_handed", "floor_dropped", "floor_chars",
   "pages", "port", "visible_characters", "hidden_characters", "raster_count", "vector_count",
   "raster_ppm", "vector_ppm", "width", "height", "bytes_count", "input_length", "text", "mixed", "scan", "blank", "unread", "model_read", "visual_unread", "queued", "schema_version", "from_version", "to_version", "items", "version", "size_bytes", "status", "wait_seconds",
   // The counters of the five formats (SPEC-022).
@@ -81,6 +90,7 @@ const counters = new Set([
   "reading_ranges", "readings", "records_sampled", "relations", "reused", "score", "sep_line", "sheet", "sheets",
   "slide", "slides", "smartart", "steps", "streamed_parts", "strings", "tables", "text_boxes", "titled",
   "tracked_deletions", "tracked_insertions", "uncompressed_bytes", "units", "values", "warnings", "xml_bytes",
+  "cues", "raster_bytes", "slots", "staged_bytes", "worker_starts", "workers_at_once",
   // The weighing of two older text encodings (SPEC-023); a reading that does not decode has `-`.
   "words_1251", "odd_1251", "words_1252", "odd_1252",
   // The models file's start lines (SPEC-064).
@@ -91,9 +101,49 @@ const counters = new Set([
   "part_spans_dropped",
   // The decision of the document type (SPEC-071): counts of the pieces of evidence of the meeting claim, never their words,
   // and the rows of the type request that were not sent.
-  "meeting_refs", "meeting_refs_dropped", "rows_cut", "evidence_gathering", "evidence_people", "evidence_date"
+  "meeting_refs", "meeting_refs_dropped", "rows_cut", "evidence_gathering", "evidence_people", "evidence_date",
+  // The Harness note format 2 (SPEC-097 part 11): counts only.
+  "note_format", "types", "gists", "ranges", "mentions_typed", "note_bytes", "incomplete",
+  // The Harness describe route (SPEC-081): counts only, never a value or a quote.
+  "claim_fields", "conflict", "findings", "harness_attempt", "reading_windows", "silent", "source_bytes", "support",
+  "refs_e", "refs_l", "refs_r", "refs_quote", "refs_other", "generation_attempts", "value_chars", "value_bytes",
+  "proposal_bytes",
+  // Long sources and the attempt's measurements (SPEC-081, part A): counts only.
+  "request", "max_tokens", "input_tokens", "output_tokens", "cached_tokens", "total_input_tokens", "request_bytes",
+  "largest_request_bytes", "requests_lead", "requests_child", "requests_compaction", "requests_refused_permanent",
+  "requests_refused_transient", "read_result_bytes", "read_result_largest", "reads_capped", "results_spilled",
+  "tool_errors", "fanout_subagent", "fanout_subagent_fork", "fanout_workflow_agents", "workflow_result_bytes",
+  "compactions_done", "compactions_failed", "prunes", "retries", "failed_attempts",
+  // Every block the Harness route writes reaches the host (SPEC-081 amendment 3, part 6): the progress counters, the
+  // attempt's turn and step, the structured windows' bytes, the proposal's shape and the reviewer's refs.
+  "tool_calls", "tool_results", "delegations", "turn", "step", "view_bytes", "keys", "refs_outside_anchors",
+  "window_start", "window_end", "window_bytes",
+  // The repairs of amendment 4 (SPEC-081): what a repair kept of the previous proposal, who decided each refusal, how a
+  // review was decided and the located quotes. Counts only.
+  "accepted", "silenced", "refused_window", "refused_no_support", "refused_final", "refused_review", "excerpts", "previous_accepted",
+  "kept", "item_refused", "class_changed", "unexplained", "refused_changed", "refused_deleted", "refused_unchanged",
+  "quote_chars",
+  // The reviewer's re-asks, the fragments of a long text source and the summary check of amendment 5 (SPEC-081): counts only;
+  // `proposed` is also a document type's code (SPEC-071), so a line may carry either form of it.
+  "try", "tries", "added", "required_starts", "heading_starts", "headings_skipped", "sent", "proposed",
+  // The drops, batches and re-checks of amendment 6 (SPEC-081): counts only.
+  "cited", "batches", "overturned", "confirmed", "rechecked", "windows_emptied", "earlier_dropped", "repair_deleted",
+  // The section map placed before the Harness describes (SPEC-093): counts only, never a title.
+  "hint_headings", "hint_kept", "hint_dropped", "hint_added", "titled_model", "titles_copied", "section", "titled_line",
+  "titled_lead", "median_chars", "largest_chars", "section_starts", "table_cell_items", "starts_dropped",
+  // The passes route of the Harness (SPEC-095): counts only, never a value or a quote.
+  "dropped", "quotes", "quotes_found", "quotes_normalized", "quotes_repeated", "evidence_not_quote", "doc_type_defaulted",
+  "seconds_left", "passes", "uncertain",
+  // The description's spend cap (SPEC-095 amendment of 2026-12-09): whether a permanent budget refusal ended the pass.
+  "budget_permanent", "map_refused",
+  // The guard on a large body, the process's peak memory and the language remark (SPEC-095 part I): counts only.
+  "parse_skipped", "peak_rss_mib", "language_remark"
 ])
-const codes = new Set(["address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient",
+const codes = new Set(["harness_phase", "changed", "address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient", "hint", "map",
+  // The guard's reason and the two languages of the check (SPEC-095 part I): codes only.
+  "parse_skip", "source_language", "description_language",
+  // The format switch's reason (SPEC-097 part 1): a code.
+  "format_reason",
   // The codes of the five formats (SPEC-022).
   "decision", "delimiter", "description", "fallback", "form", "format", "limit_kind", "main_type", "memory_guard",
   "transcription", "type",
@@ -104,9 +154,17 @@ const codes = new Set(["address", "error_class", "kind", "outcome", "reader", "r
   // The family of a note header (SPEC-073): compact, speech or pdf.
   "family",
   // The document type as proposed by the model and as decided by code (SPEC-071): both are `doc_type` values.
-  "proposed", "decided"
+  "proposed", "decided",
+  // The Harness describe route (SPEC-081): classes and enum words.
+  "new_class", "old_class", "proposed_class", "verdict", "rejected_value", "review_call", "side", "found", "final_status",
+  // Who decided a refusal (SPEC-081 amendment 4): format, review, window, no_support, final or runtime.
+  "decided_by",
+  // How a reviewer's quote was matched in the final call (SPEC-081 amendment 5): equal, contained or -.
+  "matched",
+  // What a re-check made of a refusal (SPEC-081 amendment 6): none, confirmed, overturned or failed.
+  "recheck"
 ])
-const flags = new Set(["final", "more", "recovering", "page_configured", "text_configured", "describe_due", "text_hint", "promoted", "recovered", "voiced", "key_sent", "released"])
+const flags = new Set(["permanent", "long_source", "output_capped", "lead_output_capped", "final", "more", "recovering", "page_configured", "text_configured", "describe_due", "text_hint", "promoted", "recovered", "voiced", "key_sent", "released"])
 // Keys of the five formats whose values have a form of their own (SPEC-022): each is matched in full.
 const keyForms: Readonly<Record<string, RegExp>> = {
   declared_matches: /^(?:0|1|none)$/,
@@ -116,10 +174,61 @@ const keyForms: Readonly<Record<string, RegExp>> = {
   state: /^(?:visible|hidden|veryHidden|other)$/,
   // The models file's refusals (SPEC-064): where in the file, and which environment variable.
   config_path: /^[a-z?][a-z0-9_.?[\]]{0,99}$/,
-  variable: /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+  variable: /^[A-Za-z_][A-Za-z0-9_]{0,63}$/,
+  // The Harness describe route (SPEC-081): a claim field ID, a reason code, the classes a reviewer listed, the
+  // namespace of a note, and byte ranges (counts and positions, never text).
+  field: /^(?:[A-Za-z0-9_.-]{1,40}|-)$/,
+  harness_reason: /^[a-z0-9_.-]{1,72}$/,
+  // The Docling default route (SPEC-090): the code Docling's own attempt ended with, which can be longer than a `code`.
+  docling_reason: /^[a-z0-9_.-]{1,72}$/,
+  first_reason: /^[a-z0-9_.-]{1,72}$/,
+  second_reason: /^[a-z0-9_.-]{1,72}$/,
+  third_reason: /^[a-z0-9_.-]{1,72}$/,
+  // Which of a digit, a month name or a person a long summary names (SPEC-081 amendment 5).
+  kinds: /^(?:(?:digit|month|person)(?:,(?:digit|month|person)){0,2}|-)$/,
+  listed_classes: /^(?:[a-z_]{1,30}(?:,[a-z_]{1,30}){0,6})?$/,
+  namespace: /^mdfy-v3-\d{1,6}-$/,
+  refs: /^(?:f\d{1,5}:\d{1,12}-\d{1,12}(?:,f\d{1,5}:\d{1,12}-\d{1,12}){0,63})?$/,
+  first_range: /^(?:\d{1,12}-\d{1,12}|-)$/,
+  // Long sources and the attempt's measurements (SPEC-081, part A): money as a decimal, tallies of `name:count`, the
+  // bytes of each block file, and the attempt's session.
+  settled_usd: /^(?:\d{1,3}\.\d{1,9}|-)$/,
+  ceiling_left_usd: /^(?:\d{1,3}\.\d{1,9}|-)$/,
+  cap_left_usd: /^(?:\d{1,3}\.\d{1,9}|-)$/,
+  inflight_usd: /^(?:\d{1,3}\.\d{1,9}|-)$/,
+  reserved_usd: /^(?:\d{1,3}\.\d{1,9}|-)$/,
+  cached_share: /^(?:\d{1,3}\.\d{1,9}|-)$/,
+  cost_usd: /^(?:\d{1,3}\.\d{1,9}|-)$/,
+  charged_upper_usd: /^(?:\d{1,3}\.\d{1,9}|-)$/,
+  files: /^(?:[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}(?:,[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}){0,63}|\d{1,12}|-)$/,
+  // Window numbers, field IDs and the steps of a quote's normalisation (SPEC-081 amendment 4).
+  conflict_windows: /^(?:\d{1,9}(?:,\d{1,9}){0,255}|-)$/,
+  silenced_windows: /^(?:\d{1,9}(?:,\d{1,9}){0,255}|-)$/,
+  unexplained_fields: /^(?:[A-Za-z0-9_.-]{1,40}(?:,[A-Za-z0-9_.-]{1,40}){0,127}|-)$/,
+  // The unit a drop removed (SPEC-081 amendment 6) and the money an attempt may spend.
+  item: /^(?:[A-Za-z0-9_.-]{1,40}|-)$/,
+  attempt_limit_usd: /^(?:\d{1,3}\.\d{1,9}|-)$/,
+  normalized_by: /^(?:(?:entities|quotes|dashes|ellipsis|emphasis|space)(?:,(?:entities|quotes|dashes|ellipsis|emphasis|space)){0,5}|-)$/,
+  tool_calls_lead: /^(?:[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}(?:,[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}){0,63}|-)$/,
+  tool_calls_child: /^(?:[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}(?:,[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}){0,63}|-)$/,
+  read_calls: /^(?:[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}(?:,[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}){0,63}|-)$/,
+  block_bytes: /^\d{1,9}(?:,\d{1,9}){0,255}$/,
+  session_id: /^(?:main-)?(?:session-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,
+  // The progress lines of the Harness route (SPEC-081 amendment 3, part 6): a child, its parent, a tool call, a
+  // structured window's block, the starts of its edges, the keys a proposal carried and how a spill was detected.
+  child_id: /^(?:main-)?(?:session-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,
+  parent_session_id: /^(?:main-)?(?:session-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,
+  call_id: /^(?:call(?:_[A-Za-z0-9]{1,64}|-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})|None|-)$/,
+  block_id: /^(?:[A-Za-z0-9_.-]{1,40}|-)$/,
+  window_edges: /^\d{1,9}(?:,\d{1,9}){0,255}$/,
+  levels: /^\d{1,9}(?:,\d{1,9}){0,255}$/,
+  recognized: /^(?:[a-z_]{1,30}(?:,[a-z_]{1,30}){0,15})?$/,
+  spill_detected_by: /^(?:[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}(?:,[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}){0,63}|-)$/,
+  // A status is a count (an HTTP status, a number of statuses) or the word of a session's or a tool's outcome.
+  status: /^(?:completed|failed|cancelled|error|interrupted|unknown|malformed)$/
 }
-const nullableCounters = new Set(["duration_ms", "previous_epoch", "words_1251", "odd_1251", "words_1252", "odd_1252"])
-const versions = new Set(["binding", "ffprobe_version", "ffmpeg_version"])
+const nullableCounters = new Set(["turn", "step", "status", "max_tokens", "input_tokens", "output_tokens", "cached_tokens", "total_input_tokens", "request_bytes", "duration_ms", "proposal_bytes", "previous_epoch", "words_1251", "odd_1251", "words_1252", "odd_1252"])
+const versions = new Set(["binding", "docling", "ffprobe_version", "ffmpeg_version"])
 const mediaFacts: Readonly<Record<string, ReadonlySet<string>>> = {
   container: new Set(["ogg", "wav", "mp3", "mov", "aac", "flac", "matroska"]),
   media_kind: new Set(["audio", "video"]),
@@ -154,6 +263,8 @@ function pipelineFields(configuredModels: ReadonlySet<string>): FieldClassifier 
     } else if (key === "stage" && /^speech_description_(?:authorization|base|discovery|synthesis|packaging|final_identity)$/.test(value)) {
       return value
     } else if (Object.hasOwn(keyForms, key) && keyForms[key]!.test(value)) {
+      return value
+    } else if (key === "route" && value === "docling-comparison") {
       return value
     } else if (codes.has(key) && /^(?:[A-Za-z][A-Za-z0-9_]{0,29}|-)$/.test(value)) {
       return value
@@ -222,7 +333,8 @@ export function pipelineStderr(token: string, write: typeof pipelineTrace = pipe
     if (held === 0) return
     write("PipelineProcess", "RELAY_DROPPED", {
       ...(relay.operationId === undefined ? {} : { operation_id: relay.operationId }),
-      dropped_lines: held, block: lastBlock
+      // `block` would give way to the record's own block name (RELAY_DROPPED), so the dropped block keeps its own key.
+      dropped_lines: held, dropped_block: lastBlock
     }, 9)
     held = 0
     lastReport = now()
@@ -316,6 +428,7 @@ export interface ReadyPipeline {
   readonly launcherPid: number
   readonly models: typeof ModelRoles.Type
   readonly startedAt?: string | undefined
+  readonly capabilities?: unknown
 }
 
 const moduleDir = fileURLToPath(new URL("../../mdfy-pipeline/", import.meta.url))
@@ -367,10 +480,12 @@ export interface BaseLaunch {
   readonly cwd: string
   /** The environment sync, before every start (uv: `uv sync --locked`). */
   readonly sync: readonly [string, ...Array<string>]
-  /** The service itself (uv: `uv run --locked --no-sync memory-os serve --instance …`). */
+  /** The service itself (uv: `uv run --locked --no-sync --no-env-file memory-os serve --instance …`). */
   readonly serve: (instance: string) => readonly [string, ...Array<string>]
-  /** The store's migration, between the sync and the service (uv: `uv run --locked --no-sync memory-os migrate --instance …`). */
+  /** The store's migration, between the sync and the service (uv: `uv run --locked --no-sync --no-env-file memory-os migrate --instance …`). */
   readonly migrate: (instance: string) => readonly [string, ...Array<string>]
+  /** Optional read-only child handshake before preparing its derived state. */
+  readonly capabilities?: readonly [string, ...Array<string>]
   readonly syncLimitMs: number
   /** The migration's own limit; it reads every stored note once, so it must not count against `startupMs`. */
   readonly migrateLimitMs: number
@@ -382,7 +497,7 @@ export interface BaseLaunch {
 
 /**
  * The pipeline's launch: the base and the models file's check, which the pipeline's start cannot go without (uv: `uv run
- * --locked --no-sync memory-os config check --json --defer-env-keys`) and its own limit. The type keeps both required.
+ * --locked --no-sync --no-env-file memory-os config check --json --defer-env-keys`) and its own limit. The type keeps both required.
  */
 export interface Launch extends BaseLaunch {
   readonly check: readonly [string, ...Array<string>]
@@ -398,11 +513,13 @@ export type ChildLaunch = BaseLaunch & { readonly check?: undefined; readonly ch
 export const defaultLaunch: Launch = {
   cwd: moduleDir,
   // The sync first, then the store's migration, each with a limit of its own, so that neither is cut by the service's
-  // 30-second window; then the service without a second sync.
+  // 30-second window; then the service without a second sync. No `uv run` reads an env file (`--no-env-file`), and the
+  // run steps get no `UV_*` (DEC-082): the child gets what `stepEnvironment` gives it, plus what uv itself adds
+  // (`UV`, `VIRTUAL_ENV`, `UV_RUN_RECURSION_DEPTH`); uv still reads its own config files.
   sync: ["uv", "sync", "--locked"],
-  serve: (instance) => ["uv", "run", "--locked", "--no-sync", "memory-os", "serve", "--instance", instance],
-  migrate: (instance) => ["uv", "run", "--locked", "--no-sync", "memory-os", "migrate", "--instance", instance],
-  check: ["uv", "run", "--locked", "--no-sync", "memory-os", "config", "check", "--json", "--defer-env-keys"],
+  serve: (instance) => ["uv", "run", "--locked", "--no-sync", "--no-env-file", "memory-os", "serve", "--instance", instance],
+  migrate: (instance) => ["uv", "run", "--locked", "--no-sync", "--no-env-file", "memory-os", "migrate", "--instance", instance],
+  check: ["uv", "run", "--locked", "--no-sync", "--no-env-file", "memory-os", "config", "check", "--json", "--defer-env-keys"],
   syncLimitMs: 10 * 60_000,
   checkLimitMs: 60_000,
   migrateLimitMs: 10 * 60_000,
@@ -431,11 +548,17 @@ export interface ChildKind {
   readonly directory: string
   readonly contract: string
   readonly tokenVariable: string
+  /**
+   * The variable that tells `serve` to end when its stdin closes (set to "1"). The host keeps a pipe on that stdin and
+   * never writes to it, so the child ends with the host, however the host died.
+   */
+  readonly exitWithHostVariable?: string
   /** Reads the child's status answer; throws when it is not the contract's. `trace` is what the log says of it. */
   readonly status: (body: unknown) => {
     readonly startedAt?: string | undefined
     readonly models: typeof ModelRoles.Type
     readonly trace: TraceFields
+    readonly capabilities?: unknown
   }
   /** The fields a relayed line may carry; the pipeline's own when absent. */
   readonly classify?: FieldClassifier
@@ -460,6 +583,7 @@ export const pipelineChild: ChildKind = {
   directory: "mdfy-pipeline",
   contract,
   tokenVariable: "MEMORY_OS_DOOR_TOKEN",
+  exitWithHostVariable: "MEMORY_OS_EXIT_WITH_HOST",
   status: (body) => {
     const status = statusBody(body)
     return {
@@ -518,7 +642,20 @@ export function startPipelineProcess(options: StartLaunch & {
   readonly dataDir: string
   readonly blobDir: string
   /** The models file's check has been read at a start: whether a page or text job is configured (the queue's document limit). */
-  readonly configured?: (modelsConfigured: boolean) => void
+  readonly configured?: (
+    modelsConfigured: boolean,
+    /** The `extract_graph` row of the same check, and the model names it listed (SPEC-069 amendment 32): what the graph button rests on. */
+    graph?: {
+      readonly row: ExtractGraphJob | undefined
+      readonly models: ReadonlySet<string>
+      /** The whole check decoded for the Models page, and the time it was read (SPEC-092). */
+      readonly page: ModelsCheck
+      readonly at: Date
+    }
+  ) => void
+  /** The check failed, or a start was refused after it (a key variable missing): the Models page says `check_failed` (SPEC-092). */
+  readonly checkFailed?: (reason: "invalid_model_config" | "model_config_check_failed", at: Date) => void
+  readonly migration?: (instance: string, capabilities: string | undefined) => Promise<readonly [string, ...Array<string>]>
   readonly ready: (ready: ReadyPipeline) => void
   /** The worker is gone: it exited after it was ready, or it failed to start. A restart follows. */
   readonly exited: (reason: string) => void
@@ -586,8 +723,9 @@ export function startPipelineProcess(options: StartLaunch & {
 
   // One named environment per step, from the child's kind; the names it holds, never a value, go to the log.
   const environment = (step: Step, extras: StepExtras = {}) => {
-    const { env, names } = kind.environment(step, options.env ?? process.env, extras)
-    trace("STEP_ENVIRONMENT", { step, names: `[${names.join(",")}]` })
+    const given = kind.environment(step, options.env ?? process.env, extras)
+    const env = step === "serve" && kind.exitWithHostVariable !== undefined ? { ...given.env, [kind.exitWithHostVariable]: "1" } : given.env
+    trace("STEP_ENVIRONMENT", { step, names: `[${Object.keys(env).sort().join(",")}]` })
     return env
   }
 
@@ -608,9 +746,9 @@ export function startPipelineProcess(options: StartLaunch & {
   const runStep = async (step: {
     readonly command: readonly [string, ...Array<string>]
     readonly limitMs: number
-    readonly name: "ENVIRONMENT_SYNC" | "CONFIG_CHECK" | "MIGRATE"
+    readonly name: "ENVIRONMENT_SYNC" | "CONFIG_CHECK" | "CAPABILITIES" | "MIGRATE"
     /** The event of a step that ended cleanly. */
-    readonly done: "ENVIRONMENT_SYNCED" | "CONFIG_CHECKED" | "MIGRATED"
+    readonly done: "ENVIRONMENT_SYNCED" | "CONFIG_CHECKED" | "CAPABILITIES_READ" | "MIGRATED"
     readonly env: Record<string, string>
     /** Read the step's stdout (at most `checkOutputLimit` bytes; more fails the step) and return it. */
     readonly capture?: boolean
@@ -746,30 +884,45 @@ export function startPipelineProcess(options: StartLaunch & {
         if (checking.failed !== undefined) {
           reason = checking.failed
           exitedWith = checking.exit
+          options.checkFailed?.(reason === "invalid_model_config" ? "invalid_model_config" : "model_config_check_failed", new Date())
           throw new Error(reason)
         }
         const checked = decodeModelConfigCheck(checking.stdout)
         if (checked === undefined) {
           reason = "model_config_check_failed"
+          options.checkFailed?.(reason === "invalid_model_config" ? "invalid_model_config" : "model_config_check_failed", new Date())
           trace("CONFIG_CHECK_INVALID", { reason }, 10)
           throw new Error(reason)
         }
         models = checked.models
-        options.configured?.(checked.modelsConfigured)
+        options.configured?.(checked.modelsConfigured, {
+          row: checked.extractGraph, models: checked.models, page: checked.page, at: new Date()
+        })
         envNames = checked.envNames
         // A key the file refers to by name must be in this server's environment before `serve` is spawned (names only).
         const hostEnvironment = options.env ?? process.env
         const missing = checked.envNames.find((name) => (hostEnvironment[name] ?? "") === "")
         if (missing !== undefined) {
           reason = "invalid_model_config"
+          options.checkFailed?.(reason === "invalid_model_config" ? "invalid_model_config" : "model_config_check_failed", new Date())
           trace("MODEL_CONFIG_REFUSED", { reason: "key_missing", variable: missing }, 10)
           throw new Error(reason)
         }
       }
       // The store's migration, outside the service's window. A failure or timeout is this start's failure, with the
       // exit of the migrate process.
+      let capabilities: string | undefined
+      if (options.migration !== undefined && launch.capabilities !== undefined) {
+        const probe = await runStep({
+          command: launch.capabilities, limitMs: 10_000, name: "CAPABILITIES", done: "CAPABILITIES_READ",
+          env: environment("migrate"), capture: true, failed: "capabilities_unavailable", timedOut: "capabilities_unavailable"
+        })
+        if (probe.failed === undefined) capabilities = probe.stdout
+      }
+      stop.signal.throwIfAborted()
       const migration = await runStep({
-        command: launch.migrate(instance), limitMs: launch.migrateLimitMs, name: "MIGRATE", done: "MIGRATED", env: environment("migrate"),
+        command: options.migration === undefined ? launch.migrate(instance) : await options.migration(instance, capabilities),
+        limitMs: launch.migrateLimitMs, name: "MIGRATE", done: "MIGRATED", env: environment("migrate"),
         failed: "migration_failed", timedOut: "migration_timeout", byStatus: { 3: "instance_in_use" }, relay: true
       })
       if (migration.failed !== undefined) {
@@ -784,8 +937,9 @@ export function startPipelineProcess(options: StartLaunch & {
       const child: ChildProcess = spawn(command, args, {
         cwd: launch.cwd,
         detached: true,
+        // The pipe on stdin is never written to and never closed while this process lives: its end is the child's cue to stop.
         env: environment("serve", { configPath, doorToken: token, envNames }),
-        stdio: ["ignore", "pipe", "pipe"]
+        stdio: ["pipe", "pipe", "pipe"]
       })
       group = child.pid
       if (group !== undefined) live.add(group)
@@ -839,7 +993,8 @@ export function startPipelineProcess(options: StartLaunch & {
         if (!response.ok) throw new Error("status_unavailable")
         const status = kind.status(await response.json())
         trace("WORKER_STATUS", { launcher_pid: group, worker_pid: workerPid, status: response.status, ...status.trace })
-        return { origin: record.url, token, pid: record.pid, launcherPid: group, models: status.models, startedAt: status.startedAt }
+        return { origin: record.url, token, pid: record.pid, launcherPid: group, models: status.models,
+          startedAt: status.startedAt, capabilities: status.capabilities }
       }
       const bounded = new Promise<string>((resolve) => {
         const cancel = () => resolve(stop.signal.aborted ? "stopped" : "startup_timeout")

@@ -5,7 +5,7 @@
 It stands in for a text model where a conversion must stay slow and no model behaviour is judged: the
 module's text description then ends after one call with `model_refused`, and the version's outcome is
 still `ok=true` with `describe_state=failed`. Point the text role at it:
-`MEMORY_OS_TEXT_MODEL=stub-model` and `MEMORY_OS_TEXT_ENDPOINT=http://127.0.0.1:PORT/v1` (a loopback `http`
+`MEMORY_OS_PAGE_MODEL=stub-model` and `MEMORY_OS_PAGE_ENDPOINT=http://127.0.0.1:PORT/v1` (a loopback `http`
 endpoint takes no key).
 
 The first line of standard output is `{"ready": true, "base_url": ..., "port": ...}`. Each request adds

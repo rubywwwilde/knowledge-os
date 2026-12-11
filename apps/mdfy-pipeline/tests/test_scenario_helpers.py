@@ -3,7 +3,6 @@
 No test or driver gives a started service the developer's key or model settings (SPEC-021, AC-15)."""
 
 import ast
-import hashlib
 import json
 import signal
 import subprocess
@@ -13,19 +12,13 @@ from time import monotonic
 
 import pytest
 
-from memory_os.door import Door
-from memory_os.model_roles import ModelRoles
 from service_env import clean_environment
 
 MODULE = Path(__file__).resolve().parents[1]
 STARTS = ("memory_os.cli", "memory-os", '"pnpm", "start"', "main.ts")
 # These start no service and no host: they run a provider stand-in, a reference copy of the code or the
 # host's unit tests, and pass the environment through on purpose.
-EXEMPT = {"check_speech_failure.py", "check_speech_series.py", "check_t021_selftest.py", "check_t021_criteria.py",
-          "check_host_validator.py", "check_t023_host.py", "test_line_cuts.py", "test_header_facts.py",
-          "t026_text_v1_host.py", "t026_saved_notes_host.py",
-          # A real-provider run on a saved instance: it names the variables it passes (`passthrough`).
-          "t026_saved_notes.py"}
+EXEMPT = {"check_host_validator.py", "t026_text_v1_host.py", "t026_saved_notes_host.py"}
 
 
 def test_clean_environment_drops_the_key_and_every_module_setting_and_adds_only_what_is_named(monkeypatch):
@@ -132,31 +125,6 @@ def test_the_stub_answers_503_after_its_delay_and_logs_without_content(tmp_path)
     assert "document text" not in log.read_text()
 
 
-def test_a_text_description_through_the_stub_ends_after_one_call_with_model_refused(tmp_path):
-    instance = tmp_path / "instance"
-    instance.mkdir()
-    source = tmp_path / "note.txt"
-    source.write_text("A fictional note about tide gauges.\n")
-    digest = hashlib.sha256(source.read_bytes()).hexdigest()
-    log = tmp_path / "stub.log"
-    process = subprocess.Popen([sys.executable, "-B", str(STUB), "--delay", "0.2", "--log", str(log)],
-                               stdout=subprocess.PIPE, text=True, env=clean_environment())
-    try:
-        base = json.loads(process.stdout.readline())["base_url"]
-        roles = ModelRoles.from_env({"MEMORY_OS_TEXT_MODEL": "stub-model", "MEMORY_OS_TEXT_ENDPOINT": base})
-        service = Door(instance, roles=roles)
-        service.start()
-        try:
-            service.submit(str(source), 0, "submit", format="text", expected_sha256=digest)
-            reply = service.get(digest, 20, "final")
-        finally:
-            service.close()
-    finally:
-        process.send_signal(signal.SIGTERM)
-        process.wait(timeout=5)
-    assert reply["final"] and reply["stages"]["convert"]["state"] == "done"
-    assert reply["stages"]["describe"]["state"] == "failed" and reply["stages"]["describe"]["reason"] == "model_refused"
-    assert [json.loads(line)["event"] for line in log.read_text().splitlines()] == ["request", "answered"]
 
 
 def test_read_host_pdf_builds_its_page_reader_from_the_models_file(tmp_path):

@@ -41,7 +41,9 @@ def plain_note(kind: str, body: str, **header) -> bytes:
 def stub_models(directory: Path, stub_url: str, key_path, key_name: str, *, embed: bool = True, rerank: bool = True,
                 embed_model: str = "qwen/qwen3-embedding-8b", rerank_model: str = "qwen/qwen3-reranker-8b",
                 embed_request: dict | None = None, rerank_request: dict | None = None, name: str = "models.toml",
-                layer: str = "synthetic", provider: str = "openrouter", rule: bool = True) -> dict:
+                layer: str = "synthetic", provider: str = "openrouter", rule: bool = True,
+                rule_layer: str | None = None, answer: bool = False, answer_model: str = "deepseek/deepseek-v4.1-flash",
+                answer_request: dict | None = None, answer_caps: dict | None = None, answer_rule: bool = True) -> dict:
     """Write an invented `models.toml` (mode 600) whose jobs run on a loopback stub declared as a forwarding proxy of an
     invented HTTPS provider, with the key by reference to `key_path`; returns the environment that names it."""
     def value(item) -> str:
@@ -54,10 +56,11 @@ def stub_models(directory: Path, stub_url: str, key_path, key_name: str, *, embe
     def table(request: dict | None) -> str:
         return "".join(f"{key} = {value(inner)}\n" for key, inner in (request or {}).items())
 
+    protocols = '["chat-completions", "embeddings", "rerank"]' if answer else '["embeddings", "rerank"]'
     lines = ["version = 1", "[instance]", f'layer = "{layer}"',
-             "[providers.upstream]", 'protocol = ["embeddings", "rerank"]', 'locality = "cloud"',
+             "[providers.upstream]", f"protocol = {protocols}", 'locality = "cloud"',
              'base_url = "https://upstream.invalid/api/v1"',
-             f"[providers.{provider}]", 'protocol = ["embeddings", "rerank"]', 'locality = "cloud"',
+             f"[providers.{provider}]", f"protocol = {protocols}", 'locality = "cloud"',
              f"base_url = {json.dumps(stub_url)}", 'forwards_to = "upstream"',
              f"key = {{ file = {json.dumps(str(key_path))}, var = {json.dumps(key_name)} }}"]
     for role, wanted, model, request in (("embed", embed, embed_model, embed_request), ("rerank", rerank, rerank_model, rerank_request)):
@@ -65,10 +68,21 @@ def stub_models(directory: Path, stub_url: str, key_path, key_name: str, *, embe
             lines += [f"[jobs.{role}]", f'use = [{json.dumps(provider + ":" + model)}]']
             if request:
                 lines += [f"[jobs.{role}.request]", table(request).rstrip("\n")]
+    if answer:
+        lines += ["[jobs.answer]", f'use = [{json.dumps(provider + ":" + answer_model)}]']
+        lines += [f"{key} = {value(inner)}" for key, inner in (answer_caps or {}).items()]
+        if answer_request:
+            lines += ["[jobs.answer.request]", table(answer_request).rstrip("\n")]
+        if answer_rule:
+            lines += ["[[egress]]", 'to = "upstream"', f'layers = ["{rule_layer or layer}"]',
+                      'material = ["text", "transcripts", "queries"]', f'models = [{json.dumps(answer_model)}]', 'sources = "all"']
+            if (rule_layer or layer) == "owner":
+                lines += ['recorded = "an invented note"']
     if rule:
-        lines += ["[[egress]]", 'to = "upstream"', f'layers = ["{layer}"]', 'material = ["text", "transcripts", "queries"]',
+        rule_layer = rule_layer or layer
+        lines += ["[[egress]]", 'to = "upstream"', f'layers = ["{rule_layer}"]', 'material = ["text", "transcripts", "queries"]',
                   'sources = "all"']
-        if layer == "owner":      # the owner layer needs the rule to name its models and say where the consent is recorded
+        if rule_layer == "owner":      # the owner layer needs the rule to name its models and say where the consent is recorded
             lines += [f'models = [{json.dumps(embed_model)}, {json.dumps(rerank_model)}]', 'recorded = "an invented note"']
     path = directory / name
     path.write_text("\n".join(lines) + "\n")

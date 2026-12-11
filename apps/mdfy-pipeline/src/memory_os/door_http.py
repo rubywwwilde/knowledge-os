@@ -85,6 +85,13 @@ def _wait(value: object) -> int:
     return value
 
 
+def _include_fragment_metadata(fields: dict) -> bool:
+    value = fields.get("include_fragment_metadata", "0")
+    if value not in ("0", "1"):
+        raise DoorError(400, "usage")
+    return value == "1"
+
+
 def _path(value: object) -> str:
     if not isinstance(value, str) or not value or "\x00" in value:
         raise DoorError(400, "usage")
@@ -333,10 +340,11 @@ class DoorHandler(BaseHTTPRequestHandler):
                                operation, self._disconnected, format=hint,
                                expected_sha256=body.get("expected_sha256"), submission_id=submission_id)
         if route == "read":
-            fields = self._query(query, {"wait_seconds", "submission_id"})
+            fields = self._query(query, {"wait_seconds", "submission_id", "include_fragment_metadata"})
             ref = validate_ref(arguments[0])
             wait = _wait(_decimal(fields.get("wait_seconds", "0"), "invalid_wait"))
-            return door.get(ref, wait, operation, self._disconnected, submission_id=fields.get("submission_id"))
+            return door.get(ref, wait, operation, self._disconnected, submission_id=fields.get("submission_id"),
+                            include_fragment_metadata=_include_fragment_metadata(fields))
         if route == "again":
             self._query(query, set())
             body = self._body({"wait_seconds", "step"}, required=False)
@@ -344,9 +352,10 @@ class DoorHandler(BaseHTTPRequestHandler):
             return door.again(ref, _wait(body.get("wait_seconds", 0)), operation, self._disconnected,
                               step=body.get("step", "full"))
         if route == "items":
-            fields = self._query(query, {"after", "limit"})
+            fields = self._query(query, {"after", "limit", "include_fragment_metadata"})
             return door.items(_decimal(fields.get("after", "0"), "invalid_cursor"),
-                              _decimal(fields.get("limit", "200"), "invalid_limit"), operation)
+                              _decimal(fields.get("limit", "200"), "invalid_limit"), operation,
+                              include_fragment_metadata=_include_fragment_metadata(fields))
         if route == "lookup":
             self._query(query, set())
             body = self._body({"sha256"}, required=True)
@@ -363,10 +372,11 @@ class DoorHandler(BaseHTTPRequestHandler):
             return door.log(validate_ref(arguments[0]), _decimal(fields.get("after_event", "0"), "invalid_cursor"),
                             _decimal(fields.get("limit", "200"), "invalid_limit"), operation)
         if route == "changes":
-            fields = self._query(query, {"after_event", "limit", "item"})
+            fields = self._query(query, {"after_event", "limit", "item", "include_fragment_metadata"})
             cursor = _decimal(fields.get("after_event", "0"), "invalid_cursor")
             limit = _decimal(fields.get("limit", "200"), "invalid_limit")
-            return door.changes(cursor, limit, fields.get("item"), operation)
+            return door.changes(cursor, limit, fields.get("item"), operation,
+                                include_fragment_metadata=_include_fragment_metadata(fields))
         self._query(query, set())
         return door.status(operation)
 

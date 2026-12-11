@@ -1,0 +1,211 @@
+instance = "spec097"
+
+[[questions]]
+id = "S97-01"
+type = "log_deep"
+text = "Who has to sign off on the wooden-pallet purchase deal by early December, and how long is the vendor's price good for?"
+anchor = "hold the quoted price until that date and no longer"
+sources = ["northern-hub-log-2026.md"]
+
+[[questions]]
+id = "S97-02"
+type = "log_deep"
+text = "Why was the customs paperwork for winter shipments being redone, and who owed it?"
+anchor = "old checklist missed the new declaration form"
+sources = ["northern-hub-log-2026.md"]
+
+[[questions]]
+id = "S97-03"
+type = "log_deep"
+text = "Who runs the contractor crew checking the north hall's storage racks, and what must be reported the same day?"
+anchor = "report any loose beams the same day"
+sources = ["northern-hub-log-2026.md"]
+
+[[questions]]
+id = "S97-04"
+type = "log_deep"
+text = "For which products is the northern-region demand prediction unreliable?"
+anchor = "fewer than twenty orders a month"
+sources = ["northern-hub-log-2026.md"]
+
+[[questions]]
+id = "S97-05"
+type = "log_deep"
+text = "What did the freight company say about timing for clearing the January containers?"
+anchor = "broker slot is booked three weeks ahead"
+sources = ["northern-hub-log-2026.md"]
+
+[[questions]]
+id = "S97-06"
+type = "log_deep"
+text = "Кто принимает стеллажи в северном зале и о чём сообщит в день приёмки?"
+anchor = "сообщит о слабых креплениях"
+sources = ["zametki-sever-2026.md"]
+
+[[questions]]
+id = "S97-07"
+type = "log_deep"
+text = "Что пообещала бухгалтер склада помимо документа по взаиморасчётам с поставщиками?"
+anchor = "исправит расхождения по двум накладным"
+sources = ["zametki-sever-2026.md"]
+
+[[questions]]
+id = "S97-08"
+type = "log_deep"
+text = "С какой компанией Даурен должен оформить договор на поставку поддонов в конце года?"
+anchor = "должен подписать договор на поставку паллет"
+sources = ["zametki-sever-2026.md"]
+
+[[questions]]
+id = "S97-09"
+type = "log_deep"
+text = "Чего не умеет первая версия модуля учёта от подрядчика-разработчика?"
+anchor = "пока не умеет работать со сроками годности"
+sources = ["zametki-sever-2026.md"]
+
+[[questions]]
+id = "S97-10"
+type = "log_deep"
+text = "What did the pallet supplier say on the phone about prices for the rest of 2026?"
+anchor = "цена до конца года не меняется"
+sources = ["zametki-sever-2026.md"]
+
+[[questions]]
+id = "S97-11"
+type = "chat"
+text = "At what retention figure did Dauren say he would walk away from the Almaty AI-agents startup?"
+anchor = "ниже 60%, в Qadam AI не вхожу"
+sources = ["persona/chats__claude-qadam-dd.md"]
+
+[[questions]]
+id = "S97-12"
+type = "chat"
+text = "Когда и где Даурен встречается с CEO, чтобы пройтись по списку проверок?"
+anchor = "10-го увижусь с Санжаром в Алматы"
+sources = ["persona/chats__claude-qadam-dd.md"]
+
+[[questions]]
+id = "S97-13"
+type = "chat"
+text = "Сколько Даурен готов платить помощнику на курс и сколько часов в неделю это покрывает?"
+anchor = "$1500 в месяц за 20 часов в неделю"
+sources = ["persona/chats__gpt-assistant-hiring.md"]
+
+[[questions]]
+id = "S97-14"
+type = "chat"
+text = "How does Dauren hand out work to his course helper without calls?"
+anchor = "Задачи ставлю видео в Loom"
+sources = ["persona/chats__gpt-assistant-hiring.md"]
+
+[[questions]]
+id = "S97-15"
+type = "chat"
+text = "Which grill restaurant on the Asian side of Istanbul did his contact recommend?"
+anchor = "кебабную «У Мустафы» в Кадыкёе"
+sources = ["persona/chats__gpt-istanbul.md"]
+
+[[questions]]
+id = "S97-16"
+type = "chat"
+text = "How long may a theory segment run in his teaching style?"
+anchor = "Лекционные блоки — не длиннее 20 минут"
+sources = ["persona/chats__gpt-teaching-format.md"]
+
+[[questions]]
+id = "S97-17"
+type = "chat"
+text = "Что и когда переезжает со старого MacBook Air на другую машину и после чего именно?"
+anchor = "в декабре, после установки ИБП, переношу бота дайджеста"
+sources = ["persona/chats__grok-homelab.md"]
+
+[[questions]]
+id = "S97-18"
+type = "chat"
+text = "Почему и на какую дату сдвинули третье занятие потока?"
+anchor = "Переносим третье занятие на 27 ноября"
+sources = ["persona/telegram__aliya.md"]
+
+[[questions]]
+id = "S97-19"
+type = "chat"
+text = "Where exactly will the battery backup for the home laptop go?"
+anchor = "Под стол, рядом с роутером"
+sources = ["persona/telegram__ilyas.md"]
+
+[[questions]]
+id = "S97-20"
+type = "chat"
+text = "Какую плохую новость сообщил Марат про юриста и к какому сроку будет драфт условий?"
+anchor = "драфт term sheet будет только к 25 ноября"
+sources = ["persona/telegram__marat.md"]
+
+[[questions]]
+id = "S97-21"
+type = "chat"
+text = "Какую плохую новость сообщила Лейла 28 сентября про платёжный стартап?"
+anchor = "лицензию платёжного агента нам задерживают"
+sources = ["persona/telegram__leila.md"]
+
+[[questions]]
+id = "S97-22"
+type = "other"
+text = "What share of the company is reserved for staff equity in the startup's round outline?"
+anchor = "Опционный пул для сотрудников — 10%"
+sources = ["persona/docs__qadam-term-sheet-outline.md"]
+
+[[questions]]
+id = "S97-23"
+type = "other"
+text = "Почему Даурен отказался от сделки с дубайским платёжным стартапом?"
+anchor = "Без лицензии платёжного агента денег не даю"
+sources = ["persona/notes__nomad-pay-memo.md"]
+
+[[questions]]
+id = "S97-24"
+type = "other"
+text = "Какой урок о порядке проверки он записал себе на будущее для финтеха?"
+anchor = "В финтехе лицензию смотрю первой"
+sources = ["persona/notes__nomad-pay-memo.md"]
+
+[[questions]]
+id = "S97-25"
+type = "other"
+text = "Какую оценку лояльности студенты поставили третьему потоку в итоговой анкете?"
+anchor = "NPS по итоговой анкете — 9,1"
+sources = ["persona/notes__potok-3-retro.md"]
+
+[[questions]]
+id = "S97-26"
+type = "other"
+text = "What is his stance on price breaks for the fourth cohort, even for friends?"
+anchor = "Скидок не делаю, даже знакомым"
+sources = ["persona/notes__potok-4-plan.md"]
+
+[[questions]]
+id = "S97-27"
+type = "other"
+text = "К какой дате надо согласовать тему лекции гостя из Стамбула?"
+anchor = "согласовать до 20 ноября"
+sources = ["persona/notes__potok-4-plan.md"]
+
+[[questions]]
+id = "S97-28"
+type = "other"
+text = "What is the biggest risk he sees in the retail AI-agents company's revenue?"
+anchor = "Около 40% выручки Qadam AI даёт один клиент"
+sources = ["persona/notes__qadam-memo.md"]
+
+[[questions]]
+id = "S97-29"
+type = "other"
+text = "Почему срок окупаемости привлечения клиентов в 7 месяцев может оказаться слишком оптимистичным?"
+anchor = "крупные продажи закрывает сам Санжар"
+sources = ["persona/notes__sozvon-sanzhar-2026-11-03.md"]
+
+[[questions]]
+id = "S97-30"
+type = "other"
+text = "How were the secrets moved when his personal agent went to the old Intel laptop?"
+anchor = "ключи — через менеджер паролей, не через чат"
+sources = ["persona/notes__homelab-journal.md"]

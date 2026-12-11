@@ -9,17 +9,14 @@ from uuid import uuid7
 
 import pytest
 
-from earlier_notes import as_version_3
 from memory_os import door
 from memory_os.door import Door, DoorError, DoorHooks
+from memory_os.door_steps import StepResult
 from memory_os.door_store import DoorStore
-from memory_os.model_roles import ModelRoles, Role
+from memory_os.model_roles import ModelRoles
 from memory_os.notes import split_note
-from memory_os.speech import guide
-from memory_os.speech.guide_wire import read_note
 from memory_os.speech.timeline import build_base
-from speech_golden_cases import CASES, DURATION
-from speech_guide_harness import ROLE, FakeModel, head_of, roles
+from test_harness_amendment11 import owner_models, roles_from, with_media
 from test_door_http import call, running as serving
 from test_reader import SENTENCE, pdf
 
@@ -147,94 +144,6 @@ def test_interrupted_unit_resumes_in_same_epoch_and_keeps_committed_result(tmp_p
         assert [event["change"] for event in tail] == ["started_again", "step_started", "failed", "step_finished"]
 
 
-@pytest.mark.parametrize("case", [
-    "resume", "changed_source", "replaced_between_reads", "altered_base", "altered_spans", "wrong_epoch",
-    "model_refused",
-])
-def test_old_pdf_hyphens_resume_only_after_the_stored_conversion_is_verified(tmp_path, monkeypatch, case):
-    from memory_os.converters import pdf_text
-    from test_door_models import TextRole, describe_hold, running as run_pdf
-    from test_pdf_routes import IMAGE, fixture_pdf, text
-
-    class PdfRoles(TextRole):
-        page = "fictional.page"
-
-        def page_reader(self, digest):
-            def read(number, png, mode):
-                page_calls.append((number, mode))
-                return {"text": "The diagram shows a bench.", "credits": [],
-                        "claims": [{"subject": "diagram", "relation": "shows", "object": "a bench",
-                                    "attribution": "illustration", "quote": "shows a bench"}]}
-            return read
-
-    instance = tmp_path / "instance"
-    instance.mkdir()
-    data = fixture_pdf([text(b"work-) Tj 0 -16 Td (shop", y=250) + b" " + IMAGE])
-    source, digest = make_source(tmp_path, content=data)
-    roles, page_calls = PdfRoles(), []
-    hold, hooks = describe_hold()
-    with monkeypatch.context() as previous:
-        previous.setattr(pdf_text.raw, "FPDFText_IsHyphen", lambda *args, **_: 0)
-        with run_pdf(instance, roles, hooks) as old:
-            old.submit(str(source), 0, "submit")
-            assert hold.entered.wait(3)
-            pending = old.get(digest, 0, "pending")
-            base = pending["note"]
-            assert "work\x02shop" in base["markdown"] and not pending["final"]
-            assert page_calls == [(1, "mixed")] and roles.inputs == []
-            row = old.store.item(digest)
-            provenance = json.loads(row["provenance"])
-            if case == "altered_base":
-                # Recompute the hashes too: only a reconstruction of the actual base can expose this edit.
-                base = door.door_steps._note(base["markdown"].replace("kind: pdf", "extra: field\nkind: pdf"))
-                provenance["note_sha256"] = base["sha256"]
-                old.store.db.execute("UPDATE items SET note=?, note_sha256=? WHERE sha256=?",
-                                     (json.dumps(base), base["sha256"], digest))
-            elif case == "altered_spans":
-                provenance["spans"][0]["eligible"] = False
-            elif case == "wrong_epoch":
-                provenance["epoch"] += 1
-            old.store.db.execute("UPDATE items SET provenance=? WHERE sha256=?", (json.dumps(provenance), digest))
-            old.store.db.commit()
-    if case == "changed_source":
-        source.write_bytes(pdf("A different file."))
-    elif case == "replaced_between_reads":
-        read_legacy = door.door_steps.read_eligible_text
-
-        def replace_then_read(*args, **options):
-            replacement = source.with_suffix(".new")
-            replacement.write_bytes(data)
-            replacement.replace(source)
-            return read_legacy(*args, **options)
-
-        monkeypatch.setattr(door.door_steps, "read_eligible_text", replace_then_read)
-    elif case == "model_refused":
-        roles.refusal = "model_refused"
-    with run_pdf(instance, roles) as resumed:
-        final = resumed.get(digest, 5, "complete")
-        assert final["final"] and final["epoch"] == pending["epoch"]
-        assert page_calls == [(1, "mixed")]
-        events = resumed.changes(0, 200, digest, "feed")["items"]
-        assert [e["change"] for e in events].count("converted") == 1
-        writes = [e["note_sha256"] for e in events if e["change"] == "note_written"]
-        if case == "resume":
-            assert final["reason"] == "described" and roles.inputs == [(digest, "work-shop")]
-            assert "work-shop" in final["note"]["markdown"] and "\x02" not in final["note"]["markdown"]
-            assert "The diagram shows a bench." in final["note"]["markdown"]
-            section, = final["note"]["header"]["section_toc"].values()
-            evidence = section["claims"][0]["evidence"]
-            assert evidence["source"] == "page_model" and evidence["quote"] == "shows a bench"
-            current_body = split_note(base["markdown"])[1].replace("work\x02shop", "work-shop").encode()
-            assert current_body[evidence["start_byte"]:evidence["end_byte"]].decode() == evidence["quote"]
-            assert writes == [base["sha256"], final["note"]["sha256"]]
-        else:
-            expected = {"changed_source": "source_changed", "replaced_between_reads": "source_changed",
-                        "model_refused": "model_refused"}.get(case, "section_map_invalid")
-            assert final["reason"] == expected and final["note"] == base and len(writes) == 1
-            assert roles.inputs == ([(digest, "work-shop")] if case == "model_refused" else [])
-            assert roles.reductions == []
-
-
 def test_parent_alias_is_accepted_but_named_link_and_aliased_instance_are_refused(tmp_path):
     instance = tmp_path / "instance"
     instance.mkdir()
@@ -261,8 +170,11 @@ def test_parent_alias_is_accepted_but_named_link_and_aliased_instance_are_refuse
 
 
 # --- describe a stored recording again (SPEC-011): `again` with `step: "describe"` ---
+# The description itself is the Harness passes' (SPEC-099); here `door_steps.describe` is a stub, and what is checked is the
+# door's own logic: the order of refusals, the queue, the epochs and the events.
 
-META = {"media_kind": "audio", "container": "ogg", "audio_stream": 1, "duration_ms": DURATION}
+META = {"media_kind": "audio", "container": "ogg", "audio_stream": 1, "duration_ms": 400_000}
+SEGMENTS = [(n * 60_000, n * 60_000 + 4_000, f"Fiction line {n} about the harbor. Quiet tide words.") for n in range(6)]
 OTHER = "f" * 64
 
 
@@ -270,32 +182,31 @@ def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-class Model:
-    """The fake provider: a swappable controlled answer, and every request kept."""
+def sha_bytes(data):
+    return hashlib.sha256(data).hexdigest()
 
-    def __init__(self, name):
-        self.segments, self.plan, self.final = CASES[name]
-        self.requests = 0
 
-    def use(self, name):
-        self.final = CASES[name][2]
+class Describe:
+    """The stub of `door_steps.describe`: every call kept, the description skipped."""
 
-    def ask(self, system, user, schema, timeout, **_):
-        self.requests += 1
-        fake = FakeModel([head_of(t) for _, _, t in self.segments], self.plan, self.final, None,
-                         [t for _, _, t in self.segments])
-        return fake.ask(system, user, schema, timeout)
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, item, roles, trace, deadline, cancelled=None, instance=None, **_):
+        self.calls += 1
+        return StepResult("skipped", "model_not_configured")
 
 
 @pytest.fixture
 def model(monkeypatch):
-    fake = Model("brief_typed")
-    monkeypatch.setattr(guide._Dispatch, "ask", lambda self, system, user, schema, timeout, **_:
-                        fake.ask(system, user, schema, timeout))
+    """The Harness profile of the owner layer is set; `door_steps.describe` is the stub."""
+    fake = Describe()
+    monkeypatch.setattr(door.door_steps, "describe", fake)
+    monkeypatch.setenv("MEMORY_OS_DSH_PROFILE", "owner")
     return fake
 
 
-def seed(tmp_path, *, describe_due=True, provenance=True, converted=True, name="brief_typed"):
+def seed(tmp_path, *, describe_due=True, provenance=True, converted=True):
     """A media item as the conversion leaves it: base note, provenance, description waiting."""
     tmp_path.mkdir(exist_ok=True)
     instance = tmp_path / "instance"
@@ -303,7 +214,7 @@ def seed(tmp_path, *, describe_due=True, provenance=True, converted=True, name="
     source = tmp_path / "blob"
     source.write_bytes(b"fictional media bytes")
     digest = sha_bytes(source.read_bytes())
-    wire = build_base(digest, source.stat().st_size, META, CASES[name][0])
+    wire = build_base(digest, source.stat().st_size, META, SEGMENTS)
     header, _ = split_note(wire)
     store = DoorStore(instance)
     _, item_id, _, _ = store.receive(str(source), digest, "media")
@@ -324,13 +235,22 @@ def seed(tmp_path, *, describe_due=True, provenance=True, converted=True, name="
     return instance, digest, wire
 
 
-def sha_bytes(data):
-    return hashlib.sha256(data).hexdigest()
+def authorized(tmp_path):
+    """Roles of the owner layer whose rules name `text` and `transcripts`: a description may run."""
+    (tmp_path / "models-ok").mkdir(exist_ok=True)
+    return roles_from(tmp_path / "models-ok", owner_models(rules=with_media("owner")))
+
+
+def text_only(tmp_path):
+    """Roles of the owner layer whose rules name `text` only: a recording is not approved."""
+    (tmp_path / "models-text").mkdir(exist_ok=True)
+    return roles_from(tmp_path / "models-text", owner_models())
 
 
 @contextmanager
 def describing(instance, digest, hooks=None, **overrides):
-    service = Door(instance, hooks, roles=overrides.pop("configured", None) or roles(digest, **overrides))
+    roles = overrides.pop("configured", None)
+    service = Door(instance, hooks, roles=roles if roles is not None else authorized(instance.parent))
     service.start()
     try:
         yield service
@@ -352,55 +272,6 @@ def settle(service, digest):
     return reply
 
 
-def test_describe_only_replaces_the_guide_without_recognition_and_in_the_listed_events(tmp_path, model, caplog):
-    instance, digest, base = seed(tmp_path)
-    with describing(instance, digest) as service, caplog.at_level(logging.INFO, logger=door.logger.name):
-        first = settle(service, digest)
-        kept = first["note"]
-        assert first["stages"]["describe"]["state"] == "done" and kept["header"]["speech_guide_version"] == 5
-        before = feed(service)
-        model.use("brief_untyped")
-        reply = service.again(digest, 30, "again", step="describe")
-        assert reply["again"] == {"from": first["epoch"], "outcome": "restarted", "step": "describe",
-                                  "event": reply["epoch"]}
-        assert reply["epoch"] > first["epoch"] and reply["final"] is True
-        assert reply["stages"]["convert"]["state"] == "done" and "route" not in reply["stages"]["convert"]
-        assert reply["stages"]["describe"]["state"] == "done"
-        opening = feed(service, before[-1]["seq"])
-        assert [(e["change"], e.get("step"), e.get("route"), e.get("outcome")) for e in opening] == [
-            ("started_again", "describe", None, None), ("step_started", "convert", None, None),
-            ("converted", None, None, None), ("note_written", None, None, None),
-            ("step_finished", "convert", "reused", "done"),
-            ("step_started", "describe", None, None), ("described", "describe", None, None),
-            ("note_written", "describe", None, None), ("step_finished", "describe", None, "done")]
-        assert opening[3]["note_sha256"] == kept["sha256"] and opening[0]["seq"] == reply["epoch"]
-        assert opening[1]["unit"] == opening[4]["unit"] != opening[5]["unit"]
-        assert all(e["epoch"] == reply["epoch"] for e in opening[1:])
-        # The new guide replaced the kept one; the transcript did not change.
-        assert reply["note"]["markdown"] != kept["markdown"]
-        old, new = split_note(kept["markdown"])[0], reply["note"]["header"]
-        assert (old["transcript_sha256"], old["timeline_sha256"]) == (new["transcript_sha256"], new["timeline_sha256"])
-    text = [record.getMessage() for record in caplog.records]
-    reused = [line for line in text if "[SPEECH_BASE_REUSED]" in line]
-    assert len(reused) == 1 and f"from_epoch={first['epoch']}" in reused[0] and f"epoch={reply['epoch']}" in reused[0]
-    assert f"unit={opening[1]['unit']}" in reused[0] and f"note_sha256={sha(base)}" in reused[0]
-    assert any("[again][QUEUED]" in line and "step=describe" in line for line in text)
-    assert not any("SPEECH_CORE_READY" in line or "SPEECH_RECOGNITION" in line for line in text)
-
-
-def test_a_failed_description_keeps_the_earlier_note_byte_for_byte_with_the_reason(tmp_path, model):
-    instance, digest, _ = seed(tmp_path)
-    with describing(instance, digest) as service:
-        first = settle(service, digest)
-        model.final = lambda rows: {}  # an invalid answer: the description fails
-        reply = service.again(digest, 30, "again", step="describe")
-        assert reply["final"] is True and reply["note"] == first["note"]
-        assert reply["stages"]["describe"]["state"] == "failed"
-        assert reply["stages"]["describe"]["reason"] == "section_map_invalid"
-        assert reply["stages"]["describe"]["model"] == first["note"]["header"]["enriched_by"]
-        assert reply["stages"]["convert"]["state"] == "done"
-
-
 class HoldSecond(Hold):
     """Let the first unit start, hold the second (the describe unit of the new epoch)."""
 
@@ -414,45 +285,6 @@ class HoldSecond(Hold):
             super().__call__(stopping)
 
 
-def test_a_skip_after_the_epoch_opened_keeps_the_earlier_note_and_its_model(tmp_path, model):
-    instance, digest, _ = seed(tmp_path)
-    hold = HoldSecond()
-    with describing(instance, digest, DoorHooks(post_start=hold)) as service:
-        first = settle(service, digest)
-        assert service.again(digest, 0, "again", step="describe")["again"]["step"] == "describe"
-        assert hold.entered.wait(5)
-        reply = service.get(digest, 0, "view")
-        assert reply["final"] is False and reply["epoch"] > first["epoch"]
-        # While the epoch runs: the new epoch, convert done, describe waiting, the earlier note.
-        assert reply["stages"]["convert"]["state"] == "done" and reply["stages"]["describe"]["state"] == "waiting"
-        assert reply["note"] == first["note"] and "model" not in reply["stages"]["describe"]
-        service.roles = ModelRoles()  # the role goes off before the unit runs
-        hold.released.set()
-        done = settle(service, digest)
-        assert done["stages"]["describe"] == {**done["stages"]["describe"], "state": "skipped",
-                                              "reason": "model_not_configured",
-                                              "model": first["note"]["header"]["enriched_by"]}
-        assert done["note"] == first["note"]
-
-
-def test_a_base_digest_that_no_longer_matches_fails_the_description_and_keeps_the_note(tmp_path, model):
-    instance, digest, base = seed(tmp_path)
-    store = DoorStore(instance)
-    row = store.item(digest)
-    wrong = json.loads(row["provenance"]) | {"note_sha256": OTHER}
-    store.db.execute("UPDATE items SET provenance=?", (json.dumps(wrong),))
-    store.db.commit()
-    store.close()
-    with describing(instance, digest) as service:
-        # The first (ordinary) description already fails on the same check.
-        failed = settle(service, digest)
-        assert failed["stages"]["describe"]["reason"] == "media_timeline_invalid"
-        assert failed["note"]["markdown"] == base
-        reply = service.again(digest, 30, "again", step="describe")
-        assert reply["stages"]["describe"]["reason"] == "media_timeline_invalid"
-        assert reply["note"]["markdown"] == base and reply["stages"]["describe"].get("model") is None
-
-
 # --- refusals: nothing queued, no new epoch ----------------------------------------------------------
 
 def refused(service, digest, status, code, **kwargs):
@@ -463,23 +295,45 @@ def refused(service, digest, status, code, **kwargs):
     assert service.store.head() == head and not service.queue and not service.restarts
 
 
-@pytest.mark.parametrize(("overrides", "code"), [
-    ({"configured": ModelRoles()}, "model_not_configured"),
-    ({"MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256": OTHER}, "speech_text_not_authorized"),
-    ({"MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256": OTHER + ",INVALID"}, "speech_authorization_invalid"),
-    ({"MEMORY_OS_SPEECH_TEXT_ENDPOINT": "http://127.0.0.1:8167/other"}, "speech_recipient_mismatch"),
-])
-def test_a_description_that_would_not_run_is_refused_with_its_reason(tmp_path, model, overrides, code):
+JSON = {"Content_Type": "application/json"}
+
+
+def test_the_http_route_accepts_the_step_and_refuses_other_values_and_keys(tmp_path):
+    instance = tmp_path / "http"
+    instance.mkdir()
+    source, digest = make_source(tmp_path)
+    with serving(instance) as (port, _):
+        status, _ = call(port, "POST", "/v1/notes", body=json.dumps({"path": str(source), "wait_seconds": 10}), **JSON)
+        assert status == 200
+        for body in ({"step": "other"}, {"step": 7}, {"step": None}, {"steps": "describe"}, {"step": ["describe"]}):
+            assert call(port, "POST", f"/v1/notes/{digest}/again", body=json.dumps(body), **JSON)[0] == 400
+        status, result = call(port, "POST", f"/v1/notes/{digest}/again", body=json.dumps({"step": "describe"}), **JSON)
+        assert (status, result["errors"][0]["code"]) == (422, "step_not_supported")
+        status, result = call(port, "POST", f"/v1/notes/{digest}/again", body=json.dumps({"step": "full"}), **JSON)
+        assert status == 200 and result["again"]["step"] == "full"
+
+
+# --- the kept door logic, with the description stubbed (SPEC-099) ----------------------------------------
+
+@pytest.mark.parametrize("kind", ["not_configured", "not_approved"])
+def test_a_description_that_would_not_run_is_refused_with_its_reason(tmp_path, model, kind):
+    """The route is not the Harness's (no models file) -> model_not_configured; the Harness's route with no rule for
+    `transcripts` -> speech_text_not_authorized (SPEC-099, AC-3). Nothing is queued and no description starts."""
     instance, digest, _ = seed(tmp_path)
     with describing(instance, digest) as service:
         settle(service, digest)
-        service.roles = running_roles(digest, overrides)
-        refused(service, digest, 409, code)
+        calls = model.calls
+        service.roles = ModelRoles() if kind == "not_configured" else text_only(tmp_path)
+        refused(service, digest, 409, "model_not_configured" if kind == "not_configured" else "speech_text_not_authorized")
+        assert model.calls == calls
 
 
-def running_roles(digest, overrides):
-    overrides = dict(overrides)
-    return overrides.pop("configured", None) or roles(digest, **overrides)
+def test_an_approved_recording_is_not_refused(tmp_path, model):
+    instance, digest, _ = seed(tmp_path)
+    with describing(instance, digest) as service:
+        settle(service, digest)
+        assert service.again(digest, 0, "again", step="describe")["again"]["step"] == "describe"
+        settle(service, digest)
 
 
 def test_a_request_while_the_epoch_is_not_final_is_refused(tmp_path, model):
@@ -500,7 +354,8 @@ def test_a_missing_or_failed_base_is_refused(tmp_path, model, kwargs):
         refused(service, digest, 409, "base_unavailable")
 
 
-def test_a_pdf_and_a_text_item_answer_that_the_step_is_not_supported(tmp_path, model):
+def test_a_pdf_and_a_text_item_answer_that_the_step_is_not_supported(tmp_path, model, monkeypatch):
+    monkeypatch.delenv("MEMORY_OS_DSH_PROFILE")   # with a profile the conversion of a PDF takes the comparison route
     pdf_source, pdf_digest = make_source(tmp_path)
     text = tmp_path / "note.txt"
     text.write_bytes(b"A fictional line of text.\n")
@@ -526,26 +381,6 @@ def test_an_unknown_step_is_a_usage_error_at_the_door(tmp_path, model):
         settle(service, digest)
         refused(service, digest, 400, "usage", step="other")
 
-
-JSON = {"Content_Type": "application/json"}
-
-
-def test_the_http_route_accepts_the_step_and_refuses_other_values_and_keys(tmp_path):
-    instance = tmp_path / "http"
-    instance.mkdir()
-    source, digest = make_source(tmp_path)
-    with serving(instance) as (port, _):
-        status, _ = call(port, "POST", "/v1/notes", body=json.dumps({"path": str(source), "wait_seconds": 10}), **JSON)
-        assert status == 200
-        for body in ({"step": "other"}, {"step": 7}, {"step": None}, {"steps": "describe"}, {"step": ["describe"]}):
-            assert call(port, "POST", f"/v1/notes/{digest}/again", body=json.dumps(body), **JSON)[0] == 400
-        status, result = call(port, "POST", f"/v1/notes/{digest}/again", body=json.dumps({"step": "describe"}), **JSON)
-        assert (status, result["errors"][0]["code"]) == (422, "step_not_supported")
-        status, result = call(port, "POST", f"/v1/notes/{digest}/again", body=json.dumps({"step": "full"}), **JSON)
-        assert status == 200 and result["again"]["step"] == "full"
-
-
-# --- joining ----------------------------------------------------------------------------------------
 
 def test_a_describe_request_joins_a_pending_full_restart(tmp_path, model):
     instance, digest, _ = seed(tmp_path)
@@ -584,104 +419,6 @@ def test_a_refusal_logs_its_reason_and_queues_nothing(tmp_path, model, caplog):
     lines = [record.getMessage() for record in caplog.records if "[again]" in record.getMessage()]
     assert len(lines) == 1 and "[REFUSED]" in lines[0] and "step=describe" in lines[0]
     assert "reason=model_not_configured" in lines[0] and not any("QUEUED" in line for line in lines)
-
-
-def test_an_interrupted_describe_unit_recovers_from_the_same_kept_note(tmp_path, model):
-    instance, digest, _ = seed(tmp_path)
-    hold = HoldSecond()
-    with describing(instance, digest, DoorHooks(post_start=hold)) as service:
-        first = settle(service, digest)
-        service.again(digest, 0, "again", step="describe")
-        assert hold.entered.wait(5)
-    # The service stopped inside the new epoch's description unit; a fresh one resumes it.
-    model.use("brief_untyped")
-    with describing(instance, digest) as service:
-        reply = settle(service, digest)
-        assert reply["epoch"] > first["epoch"] and reply["stages"]["describe"]["state"] == "done"
-        assert reply["note"]["markdown"] != first["note"]["markdown"]
-        assert [e["change"] for e in feed(service)].count("started_again") == 1
-
-
-# --- the kept note, the dropped restart, the order of refusals ----------------------------------------
-
-def put_note(service, markdown):
-    """Make `markdown` the current note, as an earlier description would have left it."""
-    note = {"markdown": markdown, "header": split_note(markdown)[0], "sha256": sha(markdown)}
-    service.store.db.execute(
-        "UPDATE items SET note = ?, note_sha256 = ?, note_bytes = ?",
-        (json.dumps(note, ensure_ascii=False), note["sha256"], len(markdown.encode())))
-    service.store.db.commit()
-
-
-def as_version_1(markdown):
-    """The same guide written the way version 1 did: visible segment links, no Brief kinds."""
-    note = read_note(markdown)
-    lines = markdown.replace("speech_guide_version: 3", "speech_guide_version: 1").split("\n")
-    for row in note.rows:
-        marker = f"<!--mdfy-speech-{row.row_id}-->"
-        links = " ".join(f"[§{o}](#speech-s{o})" for o in row.reached)
-        for n, line in enumerate(lines):
-            if line.endswith(marker):
-                line = line.replace(f" {row.links} {marker}", f" {links} {marker}")
-                lines[n] = line.replace(f"- **{row.kind}** ", "- ", 1) if row.row_id[0] == "b" else line
-            if row.row_id[0] == "b" and row.kind and line.startswith(f'["guide","{row.row_id}","{row.kind}"'):
-                lines[n] = line.replace(f'"{row.kind}"', "null", 1)
-    return "\n".join(lines)
-
-
-@pytest.mark.parametrize("version", [1, 2])
-def test_a_kept_note_of_either_version_is_rebuilt_to_its_base_and_described_again(tmp_path, model, version):
-    instance, digest, base = seed(tmp_path)
-    with describing(instance, digest) as service:
-        first = settle(service, digest)
-        kept = first["note"]["markdown"]
-        if version == 1:
-            kept = as_version_1(as_version_3(kept))
-            assert read_note(kept).version == 1
-            put_note(service, kept)
-        else:
-            # A guide without fact rows is the same bytes under version 2, which stays a readable note.
-            kept = as_version_3(kept).replace("speech_guide_version: 3", "speech_guide_version: 2")
-            assert read_note(kept).version == 2
-            put_note(service, kept)
-        model.use("brief_untyped")
-        before = feed(service)[-1]["seq"]
-        reply = service.again(digest, 30, "again", step="describe")
-        assert reply["stages"]["describe"]["state"] == "done" and reply["note"]["markdown"] != kept
-        assert reply["note"]["header"]["speech_guide_version"] == 5
-        assert [e for e in feed(service, before) if e["change"] == "note_written"][0]["note_sha256"] == sha(kept)
-
-
-def test_a_failed_describe_only_restart_keeps_a_version_2_note_byte_for_byte(tmp_path, model):
-    instance, digest, base = seed(tmp_path)
-    with describing(instance, digest) as service:
-        kept = as_version_3(settle(service, digest)["note"]["markdown"]).replace(
-            "speech_guide_version: 3", "speech_guide_version: 2")
-        put_note(service, kept)
-        model.final = lambda rows: {}  # an invalid final answer: the description fails
-        reply = service.again(digest, 30, "again", step="describe")
-        assert reply["stages"]["describe"]["state"] == "failed"
-        assert reply["stages"]["describe"]["reason"] == "section_map_invalid"
-        assert reply["note"]["markdown"] == kept and "speech_guide_version: 2" in kept
-
-
-@pytest.mark.parametrize("version", [1, 2])
-def test_a_kept_note_whose_rebuilt_base_does_not_match_its_provenance_fails_closed(tmp_path, model, version):
-    instance, digest, base = seed(tmp_path)
-    with describing(instance, digest) as service:
-        first = settle(service, digest)
-        kept = as_version_3(first["note"]["markdown"])
-        kept = as_version_1(kept) if version == 1 else kept.replace("speech_guide_version: 3", "speech_guide_version: 2")
-        put_note(service, kept)
-        row = service.store.item(digest)
-        wrong = json.loads(row["provenance"]) | {"note_sha256": OTHER}
-        service.store.db.execute("UPDATE items SET provenance = ?", (json.dumps(wrong),))
-        service.store.db.commit()
-        requests = model.requests
-        reply = service.again(digest, 30, "again", step="describe")
-        assert reply["stages"]["describe"]["state"] == "failed"
-        assert reply["stages"]["describe"]["reason"] == "media_timeline_invalid"
-        assert reply["note"]["markdown"] == kept and model.requests == requests  # nothing was dispatched
 
 
 def test_a_describe_only_restart_that_finds_no_base_when_taken_is_dropped_not_made_full(tmp_path, model, caplog):
@@ -736,9 +473,12 @@ def test_the_order_of_refusals_is_media_then_not_final_then_base_then_authorizat
         settle(service, digest)
         service.roles = ModelRoles()
         refused(service, digest, 409, "model_not_configured")
+        service.roles = text_only(tmp_path)
+        refused(service, digest, 409, "speech_text_not_authorized")
 
 
-def test_a_non_media_item_is_refused_even_while_a_restart_is_pending(tmp_path, model):
+def test_a_non_media_item_is_refused_even_while_a_restart_is_pending(tmp_path, model, monkeypatch):
+    monkeypatch.delenv("MEMORY_OS_DSH_PROFILE")
     source, digest = make_source(tmp_path)
     instance = tmp_path / "instance"
     instance.mkdir()
@@ -757,7 +497,9 @@ def test_a_non_media_item_is_refused_even_while_a_restart_is_pending(tmp_path, m
         settle(service, digest)
 
 
-def test_a_full_request_during_a_describe_only_epoch_runs_after_its_description(tmp_path, model):
+def test_a_full_request_during_a_describe_only_epoch_runs_after_its_description(tmp_path, model, monkeypatch):
+    # The full restart converts again: the fictional bytes are not a recording, so that conversion is a stub that finds no speech.
+    monkeypatch.setattr(door.door_steps, "_speech_convert", lambda *a, **k: StepResult("failed", "no_speech", route="whisper"))
     instance, digest, _ = seed(tmp_path)
     hold = HoldSecond()
     with describing(instance, digest, DoorHooks(post_start=hold)) as service:
@@ -766,17 +508,17 @@ def test_a_full_request_during_a_describe_only_epoch_runs_after_its_description(
         assert hold.entered.wait(5)
         full = service.again(digest, 0, "full")
         assert full["again"]["step"] == "full" and full["final"] is False
-        model.use("brief_untyped")
         hold.released.set()
         settle(service, digest)
         wait = 0
         while len([e for e in feed(service) if e["change"] == "started_again"]) < 2 and wait < 100:
             service.get(digest, 1, "poll")
             wait += 1
-        changes = [(e["change"], e.get("step")) for e in feed(service) if e["change"] in {"started_again", "described"}]
-        # The description of the describe-only epoch finished, then the full restart began.
-        assert changes[-3:] == [("started_again", "describe"), ("described", "describe"), ("started_again", None)] \
-            or changes[-2:] == [("described", "describe"), ("started_again", None)]
+        changes = [(e["change"], e.get("step")) for e in feed(service) if e["change"] in {"started_again", "step_finished"}]
+        # The description of the describe-only epoch finished (skipped by the stub), then the full restart began.
+        assert ("started_again", "describe") in changes and changes[-1] != ("started_again", None) or \
+            [c for c in changes if c[0] == "started_again"] == [("started_again", "describe"), ("started_again", None)]
+        assert model.calls >= 1
         assert first["epoch"] < service.get(digest, 0, "view")["epoch"]
 
 
@@ -796,56 +538,3 @@ def test_a_request_not_yet_taken_does_not_survive_a_service_restart(tmp_path, mo
         reply = settle(service, digest)
         assert reply["epoch"] == first["epoch"] and reply["note"] == first["note"]
         assert service.store.head() == head and not service.restarts
-
-
-def budget_clock(monkeypatch, describe, *, check):
-    """Make the worker's `check`-th clock reading after `describe` returns land past the description budget."""
-    import threading
-
-    real_clock = door.monotonic
-    state = {"calls": 0, "armed": False}
-
-    def armed(*args):
-        result = describe(*args)
-        state["armed"] = True
-        return result
-
-    def clock():
-        if state["armed"] and threading.current_thread().name == "door-worker":
-            state["calls"] += 1
-            if state["calls"] == check:
-                return real_clock() + door.door_steps.DESCRIBE_SECONDS + 1
-        return real_clock()
-
-    monkeypatch.setattr(door.door_steps, "describe", armed)
-    monkeypatch.setattr(door, "monotonic", clock)
-
-
-def test_a_model_budget_failure_after_the_model_answered_names_no_model_for_media_in_an_ordinary_epoch(
-        tmp_path, model, monkeypatch):
-    instance, digest, base = seed(tmp_path)
-    # The fourth reading is the budget check that follows the commit-time checks of a media unit.
-    budget_clock(monkeypatch, door.door_steps.describe, check=4)
-    with describing(instance, digest) as service:
-        reply = settle(service, digest)
-    assert (reply["stages"]["describe"]["state"], reply["stages"]["describe"]["reason"]) == ("failed", "model_budget")
-    assert "model" not in reply["stages"]["describe"]  # the base is the note returned
-    assert reply["note"]["markdown"] == base
-
-
-def test_a_model_budget_failure_after_the_model_answered_still_names_its_model_for_a_pdf(tmp_path, monkeypatch):
-    source, digest = make_source(tmp_path)
-    instance = tmp_path / "instance"
-    instance.mkdir()
-
-    def answered(item, *_):
-        return door.door_steps.StepResult("done", "described", {"markdown": "---\n---\n\nx", "header": {},
-                                                               "sha256": "0" * 64}, model="text-fixture")
-
-    budget_clock(monkeypatch, answered, check=2)  # after the duration reading, the budget check
-    configured = ModelRoles(text_role=Role("text-fixture", "http://127.0.0.1:1", ""))
-    with describing(instance, digest, configured=configured) as service:
-        service.submit(str(source), 30, "pdf")
-        reply = settle(service, digest)
-    assert (reply["stages"]["describe"]["state"], reply["stages"]["describe"]["reason"]) == ("failed", "model_budget")
-    assert reply["stages"]["describe"]["model"] == "text-fixture"

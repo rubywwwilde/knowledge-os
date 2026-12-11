@@ -1,11 +1,17 @@
+import { lazy } from "solid-js"
 import { Navigate, Route, Router, type RouteSectionProps } from "@solidjs/router"
 import { Layout } from "./Layout.tsx"
 import { LibraryPage, PropertiesTab, TypesTab } from "./library.tsx"
 import { ObjectPage } from "./objectPage.tsx"
 import { LakePage, NotFoundPage, TypeObjectsTab, TypePage, TypeSettingsTab } from "./pages.tsx"
-import { LIBRARY_PATH, LIBRARY_TYPES_PATH, OBJECT_TABS, SEARCH_PATH } from "./paths.ts"
+import { InboxPage } from "./inboxPage.tsx"
+import { ModelsPage } from "./modelsPage.tsx"
+import { GRAPH_VIEW_PATH, INBOX_PATH, LIBRARY_PATH, LIBRARY_TYPES_PATH, MODELS_PATH, OBJECT_TABS, SEARCH_PATH } from "./paths.ts"
 import { SearchPage } from "./searchPage.tsx"
 import { createTheme, ThemeProvider } from "./theme.ts"
+
+// Sigma, graphology and ForceAtlas2 load with the Graph page, not with every page.
+const GraphPage = lazy(() => import("./graphView/graphPage.tsx").then((module) => ({ default: module.GraphPage })))
 
 // Replaces the address in the history, so Back skips the redirect.
 function ToLibraryTypes() {
@@ -26,6 +32,9 @@ export function App() {
     <Router root={Root}>
       <Route path="/" component={LakePage} />
       <Route path={SEARCH_PATH} component={SearchPage} />
+      <Route path={MODELS_PATH} component={ModelsPage} />
+      <Route path={GRAPH_VIEW_PATH} component={GraphPage} />
+      <Route path={INBOX_PATH} component={InboxPage} />
       <Route path={LIBRARY_PATH} component={LibraryPage}>
         <Route path="/" component={ToLibraryTypes} />
         <Route path="/types" component={TypesTab} />

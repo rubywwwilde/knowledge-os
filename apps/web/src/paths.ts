@@ -80,3 +80,21 @@ export const passageInSearch = (search: string): PassageAddress | undefined => {
   if (!Number.isSafeInteger(atNumber) || !Number.isSafeInteger(bytesNumber)) return undefined
   return { content, note, at: atNumber, bytes: bytesNumber }
 }
+
+// The read-only Models page: which model does each stage, where it runs and what may leave the machine
+// (src/modelsPage.tsx). The server's answer is at `/configuration/models`, not a page of the app.
+export const MODELS_PATH = "/models"
+export const isModelsPath = (pathname: string): boolean => /^\/models\/?$/.test(pathname)
+
+// The read-only Graph page: the Lake's objects and their links on Sigma (src/graphView/). A path
+// under `/graph` would collide with the proxy prefix of the dev server, so the page is `/links`.
+// `?focus=<object id>` starts from one object.
+export const GRAPH_VIEW_PATH = "/links"
+export const graphViewPath = (focus?: string): string =>
+  focus === undefined ? GRAPH_VIEW_PATH : `${GRAPH_VIEW_PATH}?focus=${encodeURIComponent(focus)}`
+export const isGraphViewPath = (pathname: string): boolean => /^\/links\/?$/.test(pathname)
+
+// The Inbox page: the types and link types the graph proposed, for the person to accept, merge, reject or leave for later, and the
+// release's Apply (src/inboxPage.tsx, SPEC-101). The server's answers are at `/graph/inbox`, not pages of the app.
+export const INBOX_PATH = "/inbox"
+export const isInboxPath = (pathname: string): boolean => /^\/inbox\/?$/.test(pathname)

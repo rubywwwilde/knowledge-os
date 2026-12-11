@@ -5,7 +5,7 @@
 //
 // Names are camel case, the view's own; the service's snake-case fields are mapped once, inside the layer.
 import { Context, Effect, Schema } from "effect"
-import { Feed, Snapshot } from "./PipelineResult.ts"
+import { Feed, FragmentMetadata, FragmentMetadataDigest, SearchFeed, Sequence, Snapshot, Uuid } from "./PipelineResult.ts"
 
 export const ContentId = Schema.String.check(Schema.isPattern(/^sha256:[0-9a-f]{64}$/))
 
@@ -104,6 +104,9 @@ export const NoteRead = Schema.Union([
     final: Schema.Boolean,
     sha256: Schema.String,
     markdown: Schema.String,
+    publisherId: Schema.optionalKey(Uuid),
+    publicationSeq: Schema.optionalKey(Sequence),
+    fragmentMetadata: Schema.optionalKey(FragmentMetadata),
     describe: StageView
   })
 ])
@@ -130,6 +133,8 @@ export const ServiceRow = Schema.Struct({
   attempts: Schema.Struct({ convert: Schema.Int, describe: Schema.Int }),
   lost: Schema.Int,
   note: Schema.NullOr(Schema.Struct({ sha256: Schema.String, bytes: Schema.Int })),
+  publicationSeq: Schema.optionalKey(Sequence),
+  fragmentMetadataSha256: Schema.optionalKey(FragmentMetadataDigest),
   previousNote: Schema.NullOr(Schema.Struct({ epoch: Schema.Int, sha256: Schema.String })),
   // The digest's last take-in refusal, when no later take-in received it (SPEC-031).
   refusal: Schema.NullOr(Schema.Struct({ reason: Schema.String, hint: Schema.optionalKey(Schema.String) }))
@@ -138,6 +143,7 @@ export type ServiceRow = typeof ServiceRow.Type
 
 export const ItemsPage = Schema.Struct({
   availability: Availability,
+  publisherId: Schema.optionalKey(Uuid),
   rows: Schema.Array(ServiceRow),
   queued: Schema.Array(ServiceRow),
   // Rows of the page that did not fit the contract: reported, never failing the page.
@@ -261,13 +267,15 @@ export class NoteUnavailable extends Schema.TaggedError<NoteUnavailable>()("Pipe
 export class PipelineView extends Context.Service<PipelineView, {
   readonly availability: Effect.Effect<Availability>
   readonly states: (versions: ReadonlyArray<VersionRef>) => Effect.Effect<StatesAnswer, InvalidRequest>
-  readonly note: (contentId: string) => Effect.Effect<NoteRead, NoteUnavailable>
+  readonly note: (contentId: string, includeFragmentMetadata?: boolean) => Effect.Effect<NoteRead, NoteUnavailable>
   // SPEC-031: what a status screen reads, and the two things it may ask the pipeline to do.
   readonly health: Effect.Effect<Health>
-  readonly items: (page: { readonly after?: number; readonly limit?: number }) => Effect.Effect<ItemsPage, PipelineReadError | InvalidRequest>
+  readonly items: (page: { readonly after?: number; readonly limit?: number; readonly includeFragmentMetadata?: boolean }) => Effect.Effect<ItemsPage, PipelineReadError | InvalidRequest>
   readonly queue: (limit?: number) => Effect.Effect<QueueView, PipelineReadError | InvalidRequest>
   readonly log: (contentId: string, page?: { readonly after?: number; readonly limit?: number }) => Effect.Effect<ItemLog, PipelineReadError | InvalidRequest>
   readonly changes: (after: number, limit?: number) => Effect.Effect<typeof Feed.Type, PipelineReadError | InvalidRequest>
+  readonly searchChanges?: (after: number, limit: number) => Effect.Effect<typeof SearchFeed.Type, PipelineReadError | InvalidRequest>
+  readonly searchPublisher?: Effect.Effect<string | null, PipelineReadError>
   readonly reprocess: (contentId: string, step: "full" | "describe") => Effect.Effect<ReprocessAccepted, ReprocessRefused | InvalidRequest>
   readonly recover: (fileId: string) => Effect.Effect<{ readonly handOff: HandOff }, InvalidRequest>
 }>()("knowledge-os/server/PipelineView") {}

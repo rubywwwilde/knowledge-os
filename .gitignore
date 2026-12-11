@@ -19,3 +19,8 @@ thread/
 
 # Personal Claude Code settings
 .claude/settings.local.json
+
+# Python bytecode and virtual environments
+__pycache__/
+*.pyc
+.venv/

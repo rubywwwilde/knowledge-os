@@ -4,7 +4,8 @@
 //   each version stands, as `{ "pipeline": <availability>, "versions": [<processing>, …] }` in the
 //   asked order. A pipeline that is down is an answer, never a 5xx.
 // - `GET /notes/<content ID>`, such as `/notes/sha256:9f86…`: the note of that content, whatever file
-//   it belongs to, with the state it belongs to.
+//   it belongs to, with the state it belongs to. A content whose every holding file is in the trash gives
+//   `404` instead (SPEC-094).
 //
 // Both read only the pipeline view (PipelineView.ts) and write nothing: not to the Lake, not to the
 // data directory. The one thing the route remembers, in memory, is per version (the file and the
@@ -16,9 +17,11 @@
 //
 // Only the owner's devices reach these, as with the pages, sync and MCP (LocalOnly.ts); a note is as
 // readable from them as the file's bytes are from `/content`.
+import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import { Clock, Effect, Layer, Schema, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { randomUUID } from "node:crypto"
+import { contentInTrash, fileTrashed } from "./FileTrash.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 import { type Availability, ContentId, NoteUnavailable, PipelineView } from "./PipelineView.ts"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
@@ -88,6 +91,8 @@ const availabilityKey = (availability: Availability) =>
 // The route without the pipeline view, so tests and main.ts can provide it.
 export const ProcessingRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
   const view = yield* PipelineView
+  // The Lake's copy is read for `GET /notes` only: whether the content is in the trash (FileTrash.ts).
+  const store = yield* LakeStore
   // The clock the route is built with, so a test can set the time the 60-second rule sees.
   const clock = yield* Clock.Clock
   const answered = memory()
@@ -250,6 +255,13 @@ export const ProcessingRoutes = HttpRouter.use(Effect.fnUntraced(function*(route
     const { contentId } = yield* HttpRouter.params
     if (contentId === undefined || !isContentId(contentId)) return yield* invalidContentId
     const digest = digestOf(contentId)
+    if (contentInTrash(store, contentId)) {
+      // No note is read from the pipeline for a content whose every holding file is in the trash.
+      yield* trace("NOTE_ABSENT", { operation_id: operationId, digest, reason: fileTrashed, status: 404 }, 9)
+      return reply(operationId, {
+        message: "The file this note was made from is in the trash. Restore the file to read its note."
+      }, 404)
+    }
     const read = yield* view.note(contentId).pipe(Effect.result)
     if (read._tag === "Failure") {
       const error: NoteUnavailable = read.failure

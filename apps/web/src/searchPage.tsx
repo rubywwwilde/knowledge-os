@@ -5,7 +5,7 @@
 // (src/paths.ts, `passagePath`; the Note panel marks it).
 import { A, useLocation, useNavigate } from "@solidjs/router"
 import { Search } from "lucide-solid"
-import { createEffect, createSignal, For, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
+import { createEffect, createMemo, createSignal, For, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 import { nameOf, objectById } from "./objects.ts"
 import { objectPath, passagePath, searchPath } from "./paths.ts"
 import {
@@ -13,7 +13,22 @@ import {
   ask,
   type Hit,
   announcementOf,
+  askAnswer,
+  askStatus,
   emptyQuestion,
+  endsWithQuestion,
+  noAnswerWords,
+  passageDomId,
+  passageKey,
+  recallWritten,
+  rememberWritten,
+  removedWords,
+  retryable,
+  showsBlock,
+  sourcesWords,
+  stateWordsOf,
+  writingWords,
+  type Written,
   incompleteLine,
   isTooLong,
   lineOf,
@@ -26,6 +41,12 @@ import {
   twoDecimals,
   type Unit
 } from "./search.ts"
+
+type Written_ =
+  | { readonly kind: "none" }
+  | { readonly kind: "waiting" }
+  | { readonly kind: "done"; readonly written: Written }
+  | { readonly kind: "problem"; readonly operationId?: string | undefined }
 
 type Shown =
   | { readonly kind: "idle" }
@@ -41,14 +62,58 @@ export function SearchPage(): JSX.Element {
   // Said in the live region when a search is submitted with no question in it.
   const [empty, setEmpty] = createSignal(false)
   const [shown, setShown] = createSignal<Shown>({ kind: "idle" })
+  const wants = createMemo(() => new URLSearchParams(location.search).get("answer") === "1")
+  // Whether this server can write an answer: unknown until `GET /notes/answer` says.
+  const [status, setStatus] = createSignal("unknown")
+  const [written, setWritten] = createSignal<Written_>({ kind: "none" })
+  // The passage a `[n]` took the reader to, marked in the results.
+  const [marked, setMarked] = createSignal<string | undefined>(undefined)
+  let writing: AbortController | undefined
+  let writtenFor = ""
   let field: HTMLInputElement | undefined
   let running: AbortController | undefined
   // Set by a search the person makes (Enter, the button): it asks the server, whatever this tab
   // remembers. Back, Forward and a first arrival read the memory.
   let asking = false
 
-  onMount(() => field?.focus())
-  onCleanup(() => running?.abort())
+  onMount(() => {
+    field?.focus()
+    const probe = new AbortController()
+    onCleanup(() => probe.abort())
+    void askStatus(probe.signal).then(setStatus)
+  })
+  onCleanup(() => {
+    running?.abort()
+    writing?.abort()
+  })
+
+  // Writes the answer for the search the page shows, when the question asks for it (a trailing `?`) or the person pressed the
+  // button (`answer=1`). The results are already on the page: nothing here waits for them or holds them back.
+  const writeAnswer = async (force: boolean) => {
+    const now = shown()
+    if (now.kind !== "answer" || now.answer.search.state !== "ready" || status() !== "configured") return
+    if (!force && !(endsWithQuestion(now.query) || wants())) return
+    const key = `${now.query}\n${now.answer.operationId}`
+    if (!force && writtenFor === key) return
+    writing?.abort()
+    writtenFor = key
+    const kept = force ? undefined : recallWritten(now.query)
+    if (kept !== undefined) {
+      setWritten({ kind: "done", written: kept })
+      return
+    }
+    const mine = new AbortController()
+    writing = mine
+    setWritten({ kind: "waiting" })
+    const outcome = await askAnswer(now.query, now.answer.operationId, mine.signal)
+    if (mine.signal.aborted) return
+    writing = undefined
+    if (outcome.kind === "written") {
+      rememberWritten(now.query, outcome.written)
+      setWritten({ kind: "done", written: outcome.written })
+    } else setWritten({ kind: "problem", operationId: outcome.kind === "failed" ? outcome.operationId : undefined })
+  }
+  createEffect(on([status, wants], () => void writeAnswer(false), { defer: true }))
 
   // A new search aborts the one still running; `fresh` asks the server even when this tab has the
   // answer.
@@ -56,6 +121,10 @@ export function SearchPage(): JSX.Element {
     setEmpty(false)
     running?.abort()
     running = undefined
+    writing?.abort()
+    writtenFor = ""
+    setWritten({ kind: "none" })
+    setMarked(undefined)
     if (question === "") {
       setShown({ kind: "idle" })
       return
@@ -67,6 +136,7 @@ export function SearchPage(): JSX.Element {
     const kept = fresh ? undefined : recall(question)
     if (kept !== undefined) {
       setShown({ kind: "answer", query: question, answer: kept })
+      void writeAnswer(false)
       return
     }
     const mine = new AbortController()
@@ -78,6 +148,7 @@ export function SearchPage(): JSX.Element {
     if (outcome.kind === "answer") {
       remember(question, outcome.answer)
       setShown({ kind: "answer", query: question, answer: outcome.answer })
+      void writeAnswer(false)
     } else if (outcome.kind === "refused") {
       setShown({ kind: "problem", message: outcome.message, again: true })
     } else if (outcome.kind === "failed") {
@@ -156,27 +227,140 @@ export function SearchPage(): JSX.Element {
           )}
         </Match>
         <Match when={shown().kind === "answer" && (shown() as Extract<Shown, { kind: "answer" }>)}>
-          {(done) => <Results answer={done().answer} />}
+          {(done) => (
+            <>
+              <Show when={status() === "configured" && done().answer.search.state === "ready"}>
+                <AnswerBlock
+                  written={written()}
+                  asked={endsWithQuestion(done().query) || wants()}
+                  onPress={() => navigate(`${searchPath(done().query)}&answer=1`)}
+                  onRetry={() => void writeAnswer(true)}
+                  onCite={setMarked}
+                />
+              </Show>
+              <Results answer={done().answer} marked={marked()} />
+            </>
+          )}
         </Match>
       </Switch>
     </>
   )
 }
 
-function Results(props: { readonly answer: Answer }): JSX.Element {
+// The answer section above the results (SPEC-091): the statements, each followed by its `[n]`, plain text only. A `[n]` takes
+// the reader to its passage in the results below and marks it; a passage the results do not show opens its note instead.
+function AnswerBlock(props: {
+  readonly written: Written_
+  readonly asked: boolean
+  readonly onPress: () => void
+  readonly onRetry: () => void
+  readonly onCite: (key: string | undefined) => void
+}): JSX.Element {
+  const retry = () => (
+    <button type="button" class="kos-ask-button" onClick={props.onRetry}>Try again</button>
+  )
+  return (
+    <section class="kos-answer" aria-live="polite" aria-labelledby="kos-answer-title">
+      <h2 id="kos-answer-title" class="kos-answer-title">Answer</h2>
+      <Switch>
+        <Match when={props.written.kind === "none" && !props.asked}>
+          <button type="button" class="kos-ask-button" onClick={props.onPress}>Write an answer</button>
+        </Match>
+        <Match when={props.written.kind === "waiting"}>
+          <p class="kos-hint">{writingWords}</p>
+        </Match>
+        <Match when={props.written.kind === "problem"}>
+          <p class="kos-hint">{noAnswerWords}</p>
+          <Show when={(props.written as Extract<Written_, { kind: "problem" }>).operationId}>
+            {(id) => <p class="kos-hint">Operation {id()}</p>}
+          </Show>
+          {retry()}
+        </Match>
+        <Match when={props.written.kind === "done" && (props.written as Extract<Written_, { kind: "done" }>).written}>
+          {(written) => <WrittenText written={written()} retry={retry} onCite={props.onCite} />}
+        </Match>
+      </Switch>
+    </section>
+  )
+}
+
+function WrittenText(props: {
+  readonly written: Written
+  readonly retry: () => JSX.Element
+  readonly onCite: (key: string | undefined) => void
+}): JSX.Element {
+  const passageOf = (n: number) => props.written.answer.passages.find((each) => each.n === n)
+  const cite = (n: number): JSX.Element => {
+    const found = passageOf(n)
+    const fileId = found?.fileIds[0]
+    if (found === undefined || fileId === undefined) return <span class="kos-answer-cite">[{n}]</span>
+    const key = passageKey(found.note.contentId, found.range.offset)
+    const click = (event: MouseEvent) => {
+      const target = document.getElementById(passageDomId(key))
+      if (target === null) return
+      event.preventDefault()
+      props.onCite(key)
+      const calm = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
+      target.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" })
+      target.focus({ preventScroll: true })
+    }
+    return (
+      <A
+        class="kos-answer-cite"
+        href={passagePath(fileId, {
+          content: found.contentId,
+          note: found.note.contentId,
+          at: found.range.offset,
+          bytes: found.range.bytes
+        })}
+        onClick={click}
+      >
+        [{n}]
+      </A>
+    )
+  }
+  const words = () => stateWordsOf(props.written)
+  return (
+    <Show when={showsBlock(props.written)} fallback={null}>
+      <Show when={props.written.answer.statements.length > 0}>
+        <ul class="kos-answer-statements">
+          <For each={props.written.answer.statements}>
+            {(statement) => (
+              <li>
+                {statement.text}{" "}
+                <For each={statement.cites}>{(n) => <>{cite(n)}{" "}</>}</For>
+              </li>
+            )}
+          </For>
+        </ul>
+        <Show when={props.written.answer.missing}>{(missing) => <p class="kos-hint">{missing()}</p>}</Show>
+      </Show>
+      <Show when={props.written.answer.statements.length === 0 && words()}>{(line) => <p class="kos-hint">{line()}</p>}</Show>
+      <Show when={props.written.answer.removed > 0}>
+        <p class="kos-hint">{removedWords(props.written.answer.removed)}</p>
+      </Show>
+      <Show when={props.written.answer.statements.length > 0}>
+        <p class="kos-hint">{sourcesWords(props.written.answer.passages.length)}</p>
+      </Show>
+      <Show when={retryable(props.written)}>{props.retry()}</Show>
+    </Show>
+  )
+}
+
+function Results(props: { readonly answer: Answer; readonly marked: string | undefined }): JSX.Element {
   const incomplete = () => incompleteLine(props.answer.index)
   const ready = () => props.answer.search.state === "ready"
   return (
     <div class="kos-search-results">
       <Show when={ready() && incomplete()}>{(words) => <p class="kos-hint">{words()}</p>}</Show>
-      <For each={props.answer.notes}>{(hit) => <NoteGroup hit={hit} />}</For>
+      <For each={props.answer.notes}>{(hit) => <NoteGroup hit={hit} marked={props.marked} />}</For>
     </div>
   )
 }
 
 const titleOf = (hit: Hit): string | undefined => hit.topic ?? undefined
 
-function NoteGroup(props: { readonly hit: Hit }): JSX.Element {
+function NoteGroup(props: { readonly hit: Hit; readonly marked: string | undefined }): JSX.Element {
   // The first file's name in this browser's Lake; the Lake may not have the file yet.
   const fileId = () => props.hit.fileIds[0]
   const file = () => {
@@ -206,13 +390,14 @@ function NoteGroup(props: { readonly hit: Hit }): JSX.Element {
       </h2>
       <p class="kos-hint kos-search-meta">{details()}</p>
       <ol class="kos-search-units">
-        <For each={props.hit.units}>{(unit) => <Passage hit={props.hit} unit={unit} />}</For>
+        <For each={props.hit.units}>{(unit) => <Passage hit={props.hit} unit={unit} marked={props.marked} />}</For>
       </ol>
     </section>
   )
 }
 
-function Passage(props: { readonly hit: Hit; readonly unit: Unit }): JSX.Element {
+function Passage(props: { readonly hit: Hit; readonly unit: Unit; readonly marked: string | undefined }): JSX.Element {
+  const key = () => passageKey(props.hit.note.contentId, props.unit.range.offset)
   const id = () => props.hit.fileIds[0]
   const facts = () => {
     const parts = [`#${props.unit.rank}`]
@@ -224,7 +409,12 @@ function Passage(props: { readonly hit: Hit; readonly unit: Unit }): JSX.Element
     return parts.join(" · ")
   }
   return (
-    <li class="kos-search-unit">
+    <li
+      class="kos-search-unit"
+      classList={{ "kos-search-unit-marked": props.marked === key() }}
+      id={passageDomId(key())}
+      tabindex="-1"
+    >
       <p class="kos-search-facts">{facts()}</p>
       <Show
         when={id()}

@@ -268,9 +268,108 @@ def join_aligned(left, right, center, edge):
     raise MediaFailure("media_recognition_failed", "windows", "seam_conflict")
 
 
+ORDER_COUNTS = ("self_overlap_trimmed", "self_overlap_ms", "subms_dropped", "subms_chars")
+
+
+def moved(segment, start):
+    """The segment with its start moved later. Its text stays whole. It keeps its word times only when every word lies at
+    or after the new start; otherwise it becomes word-less."""
+    words = getattr(segment, "words", None)
+    if words is None:
+        return start, segment[1], segment[2]
+    return AlignedSegment(start, segment[1], segment[2],
+                          words if all(time >= start for time, _ in words) else ())
+
+
+def order_view(segments, counts):
+    """Put one view's segments in order before anything reads them (SPEC-010 amendment 3, extension).
+
+    Sort by start, stably; move the start of a segment that starts before the running end to that end; drop a segment
+    that is empty after millisecond rounding; the running end never moves back. Text is never rewritten and no start
+    moves earlier. `counts` gets `self_overlap_trimmed`, `self_overlap_ms`, `subms_dropped`, `subms_chars`, and
+    `alignments_dropped` for a moved segment that lost its word times."""
+    ordered, end = [], None
+    for segment in sorted(segments, key=lambda s: s[0]):
+        if end is not None and segment[0] < end:
+            counts["self_overlap_trimmed"] += 1
+            counts["self_overlap_ms"] += ms(min(end, segment[1])) - ms(segment[0])
+            before = getattr(segment, "words", ())
+            segment = moved(segment, end)
+            if before and not segment.words:
+                counts["alignments_dropped"] += 1
+        if ms(segment[0]) >= ms(segment[1]):
+            counts["subms_dropped"] += 1
+            counts["subms_chars"] += len(" ".join(segment[2].split()))
+            continue
+        ordered.append(segment)
+        end = segment[1] if end is None else max(end, segment[1])
+    return ordered
+
+
+def check_resolution(owned, following, seam):
+    """A seam resolution checks its own output (SPEC-010 amendment 3, extension): the owned segments, in the order
+    given (each caller passes the list in the order it publishes it, amendment 4, R-2), are ordered, nonoverlapping and
+    nonempty after rounding, and so are the following segments that start at or after the seam, which also start at or
+    after the last owned end."""
+    end = None
+    for segment in owned:
+        if (end is not None and segment[0] < end) or ms(segment[0]) >= ms(segment[1]):
+            raise MediaFailure("media_recognition_failed", "windows", "seam_conflict")
+        end = segment[1]
+    for segment in sorted((s for s in following if s[0] >= seam), key=lambda s: (s[0], s[1])):
+        if (end is not None and segment[0] < end) or ms(segment[0]) >= ms(segment[1]):
+            raise MediaFailure("media_recognition_failed", "windows", "seam_conflict")
+        end = segment[1]
+
+
+FLOOR_COUNTS = ("floor_trimmed", "floor_ms", "floor_handed", "floor_dropped", "floor_chars")
+
+
+def above_floor(segments, floor, core_end, counts, *, final=False):
+    """Step F of SPEC-010 amendment 4: a core never publishes before the previous core's end. `segments` are the core's
+    owned segments, sorted and nonoverlapping. Returns `(kept, handed)`.
+
+    With E starting at `floor`: a segment starting at or after E is kept as it is; one starting before E has its start
+    moved to E (text whole, word times kept only when every word is at or after E, else `alignments_dropped`); one empty
+    in milliseconds after the move lies wholly before the floor and is dropped (`floor_dropped`, `floor_chars`); one
+    whose moved start is at or after `core_end` belongs to the next core and is handed over (`floor_handed`); in the final
+    core (`final`) there is no next core, and such a segment is only dropped and counted (`floor_dropped`). Each moved
+    segment that is kept or handed counts in `floor_trimmed`, and `floor_ms` adds `ms(min(E, end)) - ms(start)`, when
+    the move is at least a millisecond (`ms(E) > ms(start)`)."""
+    kept, handed, end = [], [], floor
+    for segment in segments:
+        if segment[0] >= end:
+            kept.append(segment)
+            end = max(end, segment[1])
+            continue
+        shifted = moved(segment, end)
+        if ms(end) >= ms(segment[1]):
+            counts["floor_dropped"] += 1
+            counts["floor_chars"] += len(" ".join(segment[2].split()))
+            continue
+        if final and shifted[0] >= core_end:
+            counts["floor_dropped"] += 1
+            counts["floor_chars"] += len(" ".join(segment[2].split()))
+            continue
+        if ms(end) > ms(segment[0]):
+            counts["floor_trimmed"] += 1
+            counts["floor_ms"] += ms(min(end, segment[1])) - ms(segment[0])
+        if getattr(segment, "words", ()) and not shifted.words:
+            counts["alignments_dropped"] += 1
+        if shifted[0] >= core_end:
+            counts["floor_handed"] += 1
+            handed.append(shifted)
+        else:
+            kept.append(shifted)
+        end = max(end, segment[1])
+    return kept, handed
+
+
 def partition_join(left, right, segments):
-    owned = [s for s in segments if left.start <= s[0] < left.end]
-    right.segments = [s for s in segments if s[0] >= left.end]
+    owned = sorted((s for s in segments if left.start <= s[0] < left.end), key=lambda s: (s[0], s[1]))
+    following = [s for s in segments if s[0] >= left.end]
+    check_resolution(owned, following, left.end)
+    right.segments = following
     return owned, 1
 
 
@@ -401,5 +500,121 @@ def reconcile_segments(left, right):
                 raise MediaFailure("media_recognition_failed", "windows", "seam_conflict")
             owned.append(segment)
             following.remove(segment)
+    check_resolution(sorted(owned), following, seam)
     right.segments = sorted(following)
     return sorted(owned), suppressed
+
+
+@dataclass(frozen=True)
+class Cut:
+    """What `cut_seam` did: the left core's owned segments and the counts the log reports."""
+    owned: list
+    suppressed: int
+    split: int
+    whole: int
+    suppressed_ms: int = 0
+    repeated_ms: int = 0
+
+
+def merged(spans):
+    """The union of intervals as disjoint, ordered intervals."""
+    result = []
+    for a, b in sorted(spans):
+        if result and a <= result[-1][1]:
+            result[-1] = (result[-1][0], max(result[-1][1], b))
+        else:
+            result.append((a, b))
+    return result
+
+
+def measure(spans):
+    return sum((b - a for a, b in merged(spans)), Fraction(0))
+
+
+def cut_seam(left, right):
+    """Cut a seam by word times when neither the two views nor the seam re-read reconcile it (SPEC-010, amendments 1 and 2).
+
+    The left view gives the words before the cut point and the right view the words from it. A segment without
+    word times is kept whole or dropped, never split. Recognized text is never rewritten: a part is a whole
+    segment or a run of its own words. Like `reconcile`, it replaces `right.segments` and returns what the left
+    core owns, with the counts the log reports."""
+    seam = left.end
+    context = Fraction(CONTEXT, RATE)
+    sides = [(0, left.bounds, s) for s in left.segments if left.start <= s[0] < seam]
+    sides += [(1, right.bounds, s) for s in right.segments if s[1] > seam]
+    bare = sorted((n for n, (_, _, s) in enumerate(sides) if not getattr(s, "words", ())),
+                  key=lambda n: (-context_score(sides[n][2], sides[n][1]), sides[n][0], sides[n][2][0]))
+    dropped = 0
+    lost, covered = [], []       # intervals dropped or cut away, and intervals a published segment reads
+    # Step 2. A word-less candidate that overlaps one already kept is dropped when at most the context width of it is
+    # uncovered by the kept ones, and kept as well when more is. Exact times, no rounding.
+    kept = []
+    for n in bare:
+        a, b = sides[n][2][0], sides[n][2][1]
+        touching = [m for m in kept if overlaps(sides[n][2], sides[m][2])]
+        if touching and (b - a) - measure(
+                [(max(a, sides[m][2][0]), min(b, sides[m][2][1])) for m in touching]) <= context:
+            dropped += 1
+            lost.append((a, b))
+        else:
+            kept.append(n)
+    # Step 2b. The kept readings do not overlap: a start before the running end moves to it, the text stays whole, and
+    # a segment empty after the move is dropped, its interval lying inside the earlier ones.
+    shown, placed, end, repeated = {}, [], None, Fraction(0)
+    for n in sorted(kept, key=lambda n: (sides[n][2][0], sides[n][0])):
+        segment = sides[n][2]
+        shown[n] = segment
+        if end is not None and segment[0] < end:
+            if ms(end) >= ms(segment[1]):
+                dropped += 1
+                lost.append((segment[0], segment[1]))
+                continue
+            repeated += end - segment[0]
+            shown[n] = moved(segment, end)
+        placed.append(n)
+        covered.append((segment[0], segment[1]))
+        end = segment[1] if end is None else max(end, segment[1])
+    kept = set(placed)
+    # Step 3. The cut points, from the moved intervals: the left view stops where a kept right segment without
+    # words starts before the seam, and the right view starts where a kept left one ends after it.
+    point = min([seam] + [shown[n][0] for n in kept if sides[n][0] and shown[n][0] < seam])
+    back = max([seam] + [shown[n][1] for n in kept if not sides[n][0] and shown[n][1] > seam])
+    whole = sum(1 for n in kept if shown[n][0] < seam < shown[n][1])
+    split = 0
+    owned, following = [], []
+    for n, (side, _, segment) in enumerate(sides):
+        words = getattr(segment, "words", ())
+        if not words:
+            if n in kept:
+                (owned if shown[n][0] < seam else following).append(shown[n])
+            continue
+        if side == 0:
+            if segment[1] <= point:
+                owned.append(segment)
+                covered.append((segment[0], segment[1]))
+                continue
+            before = sum(time < point for time, _ in words) if segment[0] < point else 0
+            part = split_aligned(segment, before, point, before=True) if before else None
+        else:
+            if segment[0] >= back:
+                following.append(segment)
+                covered.append((segment[0], segment[1]))
+                continue
+            after = sum(time < back for time, _ in words)
+            part = (split_aligned(segment, after, words[after][0], before=False)
+                    if segment[1] > back and after < len(words) else None)
+        if part is None:
+            dropped += 1
+            lost.append((segment[0], segment[1]))
+        else:
+            split += 1
+            (owned if side == 0 else following).append(part)
+            covered.append((part[0], part[1]))
+            lost.append((part[1], segment[1]) if side == 0 else (segment[0], part[0]))
+    right.segments = sorted(following, key=lambda s: (s[0], s[1]))
+    # What no published segment reads: the union of what was dropped or cut away, minus what published ones cover.
+    # A whole or moved segment covers its original interval, a part its own. An upper estimate: pauses count.
+    lost = merged(lost)
+    gone = measure(lost) - sum((max(Fraction(0), min(b, d) - max(a, c)) for a, b in lost for c, d in merged(covered)),
+                               Fraction(0))
+    return Cut(sorted(owned, key=lambda s: (s[0], s[1])), dropped, split, whole, ms(gone), ms(repeated))

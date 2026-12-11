@@ -246,12 +246,23 @@ class CsvNative(NamedTuple):
     size: int
 
 
-def read_native(data: bytes, event) -> CsvNative:
-    ctx = Ctx("csv", COUNTERS)
+class Admission(NamedTuple):
+    decoded: Decoded
+    dialect: Dialect
+    columns: list[int]
+    max_width: int
+    record_count: int
+    rows: int
+    ragged_rows: int
+    irregular: int
+    size: int
+
+
+def admit(data: bytes, event) -> Admission:
+    """Validate the entire input and compute its source census before display normalization."""
     decoded = decode(data, event)
     event(9, "CSV_DECODED", encoding=decoded.encoding, bytes=len(data), characters=len(decoded.text),
           controls_removed=decoded.controls, basis=decoded.basis)
-    ctx.counts["controls_removed"] = decoded.controls
     text = decoded.text
     dialect = choose_dialect(text)
     event(9, "CSV_DIALECT_CHOSEN", delimiter=dialect.label, sep_line=int(dialect.sep_line),
@@ -284,12 +295,25 @@ def read_native(data: bytes, event) -> CsvNative:
     if rows == 0:
         raise CsvError("empty_source")
     mode = max(widths, key=lambda w: (widths[w], w))
-    ctx.counts["ragged_rows"] = sum(count for width, count in widths.items() if width != mode)
-    ctx.counts["quote_irregular"] = irregular_records
-    ctx.counts["rows"] = rows
+    return Admission(decoded, dialect, sorted(columns), max(widths), tally[0], rows,
+                     rows - widths[mode], irregular_records, len(data))
 
-    accumulator = Accumulator(ctx, 1, sorted(columns))
-    for ordinal, fields, _ in records(text, dialect.delimiter, dialect.start):
+
+def data_rows(admission):
+    for ordinal, fields, _ in records(admission.decoded.text, admission.dialect.delimiter, admission.dialect.start):
+        if any(field.strip(" \t\r\n") for field in fields):
+            yield ordinal, fields
+
+
+def place_rows(admission, rows, event) -> CsvNative:
+    """Lay out addressed fields, whether the source parser or a verified adapter supplied them."""
+    ctx = Ctx("csv", COUNTERS)
+    ctx.counts.update(controls_removed=admission.decoded.controls, ragged_rows=admission.ragged_rows,
+                      quote_irregular=admission.irregular, rows=admission.rows)
+    columns = admission.columns
+
+    accumulator = Accumulator(ctx, 1, columns)
+    for ordinal, fields in rows:
         cells = []
         for index, field in enumerate(fields, 1):
             if not field.strip(" \t\r\n"):
@@ -300,21 +324,26 @@ def read_native(data: bytes, event) -> CsvNative:
                 ctx.counts["texts_cut"] += 1
             cls, key, label = classify(label_text)
             cells.append(Cell(index, label_text, cls, key, label, None))
-        if cells:
-            accumulator.add_row(ordinal, cells)
+        accumulator.add_row(ordinal, cells)
     content = accumulator.finish()
     ctx.counts["columns"] = len(columns)
     items = list(content.items)
     if items and items[0][0] == "S":
         items = items[1:]
     items.append(("O", 1))
-    event(9, "CSV_PARSED", records=tally[0], rows=rows, columns=len(columns), cells=ctx.counts["cells"],
-          ragged_rows=ctx.counts["ragged_rows"], quote_irregular=irregular_records, form=content.form)
+    event(9, "CSV_PARSED", records=admission.record_count, rows=admission.rows, columns=len(columns),
+          cells=ctx.counts["cells"], ragged_rows=admission.ragged_rows, quote_irregular=admission.irregular,
+          form=content.form)
     placed = Placement(ctx, items, 0).run()
     ctx.counts["rows_omitted"] = placed.rows_omitted
     event(9, "CSV_KEPT_BUDGET", budget=placed.budget, native_bytes=placed.native_bytes,
           kept_units=placed.kept_units, omitted_units=placed.omitted_units)
-    return CsvNative(ctx, decoded, dialect, placed, len(data))
+    return CsvNative(ctx, admission.decoded, admission.dialect, placed, admission.size)
+
+
+def read_native(data: bytes, event) -> CsvNative:
+    admission = admit(data, event)
+    return place_rows(admission, data_rows(admission), event)
 
 
 class Rendered(NamedTuple):
@@ -338,10 +367,10 @@ def render(native: CsvNative) -> Rendered:
     return Rendered(body, spans, summary, prefix, eligible, native.placed)
 
 
-def render_note(native: CsvNative, rendered: Rendered, sha256: str) -> str:
+def render_note(native: CsvNative, rendered: Rendered, sha256: str, *, reader: str = READER) -> str:
     dialect = native.dialect
     pairs = [("kind", "csv"), ("media_type", MEDIA_TYPE), ("sha256", sha256), ("size_bytes", native.size),
-             ("converter", READER), ("source_encoding", native.decoded.encoding),
+             ("converter", reader), ("source_encoding", native.decoded.encoding),
              ("csv_dialect", {"delimiter": dialect.label, "sep_line": dialect.sep_line}),
              ("csv_census", rendered.summary)]
     return header_yaml(pairs) + rendered.body

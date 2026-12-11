@@ -29,7 +29,7 @@ FIELDS = ("statement", "title", "description", "keywords", "attribution", "actor
           "force", "target", "value", "amount", "date", "author", "period", "party", "role")
 QUALIFIERS = FIELDS[4:11]
 # Guide version 3 adds fact rows (`k`) to Contents. This reader applies version 2's rules to every row of such a
-# note (structure, kinds, timecodes); the fact-field and literal-value rules belong to `guide_wire.py` and the host.
+# note (structure, kinds, timecodes); the fact-field and literal-value rules belonged to `guide_wire.py` (removed by SPEC-099) and belong to the host.
 FACT_KINDS = ("identity", "event", "quantity", "requirement", "target")
 FACT_FIELDS = ("title", *FIELDS[11:])
 IDENTITY_FIELDS = ("title", "author", "date", "period", "party")
@@ -204,6 +204,18 @@ def read_header(header):
         need(isinstance(header.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", header[key]),
              "invalid_note_header", key)
     need(header.get("media_kind") in ("audio", "video"), "invalid_note_header", "media_kind")
+    if "speech_seam_cuts" in header:
+        # SPEC-010 amendment 1: the seams the transcript was cut at, as row-label clocks in time order.
+        cuts = header["speech_seam_cuts"]
+        need(isinstance(cuts, list) and 1 <= len(cuts) <= 4095, "invalid_note_header", "seam cuts list")
+        previous = 1
+        for label in cuts:
+            found = isinstance(label, str) and re.fullmatch(r"(0|[1-9][0-9]*):([0-5][0-9]):([0-5][0-9])\.([0-9]{3})", label)
+            need(found, "invalid_note_header", "seam cut label")
+            value = ((int(found[1]) * 60 + int(found[2])) * 60 + int(found[3])) * 1000 + int(found[4])
+            need(stamp_ms(value) == label and previous <= value <= header["duration_ms"],
+                 "invalid_note_header", "seam cut value")
+            previous = value
     if "speech_guide_version" in header:
         version = header["speech_guide_version"]
         need(integer(version) and version in (1, 2, 3, 5), "invalid_note_header", "guide version value")

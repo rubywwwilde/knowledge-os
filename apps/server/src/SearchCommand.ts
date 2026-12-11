@@ -299,11 +299,11 @@ export interface Io {
   readonly out: (text: string) => void
   readonly err: (text: string) => void
   readonly signal?: AbortSignal | undefined
-  /** How long each request waits for its answer; 30 s unless a test says less. */
+  /** How long each request waits for its answer; 45 s unless a test says less. */
   readonly timeoutMs?: number | undefined
 }
 
-const callTimeoutMs = 30_000
+const callTimeoutMs = 45_000
 const closeTimeoutMs = 5_000
 const protocolVersion = "2025-06-18"
 

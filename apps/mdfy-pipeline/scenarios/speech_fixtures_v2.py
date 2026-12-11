@@ -4,7 +4,7 @@ Makes three recordings beside the 61-minute meeting of `speech_fixtures.py`, wit
 synthesis and ffmpeg: a two-voice interview, a one-voice voice message and a long reading of the
 native `LONG` case. Writes `oracle-v2.json`: for each recording the timing truth of every scripted
 passage on the playback clock, and the semantic expectations a Verifier checks against the note
-(see `check_speech_guide.py`). No real voice, person or fact: everything here is invented.
+(its checker `check_speech_guide.py` was removed by SPEC-099). No real voice, person or fact: everything here is invented.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor

@@ -1,0 +1,403 @@
+"""The claim batch of a run, built by code from the stored draft (SPEC-069, step 13; SPEC-070's `kos-graph.claims/1`).
+
+The module decides which objects are new and which are known and creates none: only SPEC-070's entry calls `create_object`.
+The batch declares the objects (new ones and those whose Lake ID is still empty, with a stable `ref`; known ones that gain
+aliases by `lake_id`) and the claims, one table row each: a link item, a value item, a date item, the `mentioned_in` of each
+written object, the recorded meeting with its `records`, `date` and `participant_of`, and each unsure pair.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import datetime as dt
+
+from kos_graph import dates as dates_mod
+from kos_graph.extraction import normalize, quotes, reference as reference_mod
+from kos_graph.extraction.draft import C_NOTE, M_REC, OWNER_LABEL, ikey
+from kos_graph.extraction.registry_view import RESERVED_LINK_TYPES
+
+FORMAT = "kos-graph.claims/1"
+WRITTEN = ("enriched", "new", "unsure", "recorded_meeting", "retyped")       # SPEC-074 Amendment 6: `retyped` as `enriched`
+MAX_NAME = 1000
+
+
+@dataclass
+class NoteFacts:
+    file: str
+    content_id: str
+    note_epoch: int
+    note_content_id: str
+    references: object          # reference.References
+    seeds: object               # note.Seeds
+    records_meeting: bool
+    meeting_object_id: str | None = None   # our object ID of the recorded meeting (known or new), when the note records one
+    file_name: str | None = None           # the file's name as the app shows it, when the run read one (SPEC-069 amendment 35)
+
+
+@dataclass
+class Built:
+    batch: dict
+    stats: dict = field(default_factory=dict)
+    alias_adds: list = field(default_factory=list)   # (object_id, [forms], hint) of known objects with a Lake ID: recorded after the hand-off
+    pair_claims: dict = field(default_factory=dict)  # claim index -> (our object ID of the new object, of the candidate)
+    aliases_added: int = 0
+    link_claims: dict = field(default_factory=dict)  # link item key -> claim index (a fill covers a link class by what was recorded)
+
+
+def _reference_day(references) -> dt.date | None:
+    doc = references.document_date
+    meeting = references.meeting_date
+    chosen, _ = dates_mod.choose_reference(dt.date.fromisoformat(doc) if doc else None,
+                                           dt.date.fromisoformat(meeting) if meeting else None, references.modified_at)
+    return chosen
+
+
+def _day_of(as_written: str, ref) -> bool:
+    """Whether SPEC-070's grammar resolves the date as written to a single day against the reference date."""
+    try:
+        span = dates_mod.resolve(reference_mod.strip_trailing(as_written), ref)
+    except dates_mod.DateError:
+        return False
+    return span.lo == span.hi
+
+
+def _resolvable(as_written: str, ref) -> bool:
+    try:
+        dates_mod.resolve(as_written, ref)
+    except dates_mod.DateError:
+        return False
+    return True
+
+
+def meeting_name(seeds, content_id: str) -> str:
+    if seeds.title and seeds.title.value.strip():
+        return seeds.title.value.strip()[:MAX_NAME]
+    if seeds.date and seeds.date.value.strip():
+        return f"Meeting {seeds.date.value.strip()}"[:MAX_NAME]
+    return f"Meeting {content_id.split(':', 1)[-1][:12]}"
+
+
+def content_name(facts: NoteFacts) -> str:
+    """The name of the content's object (SPEC-069 amendment 35): the file's name as the app shows it, else the note's title, else the
+    content ID."""
+    title = facts.seeds.title.value if facts.seeds is not None and getattr(facts.seeds, "title", None) else None
+    for name in (facts.file_name, title):
+        if isinstance(name, str) and name.strip():
+            return name.strip()[:MAX_NAME]
+    return facts.content_id
+
+
+def _sub(known) -> dict:
+    return {"lake_id": known.lake_id} if known.lake_id else {"ref": known.ref}
+
+
+def _clean(forms) -> list:
+    return [f for f in dict.fromkeys(forms) if isinstance(f, str) and 1 <= len(f.strip()) <= MAX_NAME]
+
+
+def _claim(origin, subject, relation, *, obj=None, value=None, time=None, passage=None, rule=None) -> dict:
+    claim = {"origin": origin, "subject": subject, "relation": relation}
+    if obj is not None:
+        claim["object"] = obj
+    if value is not None:
+        claim["value"] = value
+    if time:
+        claim["time"] = time
+    unit, byte_range, quote = passage if passage else (None, None, None)
+    claim["unit"] = unit
+    if byte_range is not None:
+        claim["byte_range"] = [byte_range[0], byte_range[1]]
+    claim["quote"] = quote
+    if rule:
+        claim["rule"] = rule
+    return claim
+
+
+def _item_passage(item) -> tuple:
+    return (item.get("unit"), item.get("byte_range"), item.get("quote_at_range") or item["quote"])
+
+
+def _row_passage(row) -> tuple | None:
+    if row is None or row.passage is None:
+        return None
+    return (row.passage.unit, row.passage.byte_range, row.passage.quote)
+
+
+def _ref(item: dict, name: str):
+    """What an item's `from`, `to`, `about` names: the stored ID a staged run resolved it to (`<name>_key`), else as given."""
+    return item.get(name + "_key", item[name])
+
+
+def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, header: bool = True) -> Built:
+    """`header=False` (a fill or backfill batch, SPEC-074) leaves out what a full run alone says of a recorded meeting: `records`,
+    its date and `participant_of`."""
+    items = [i for i in draft["items"] if not i.get("dropped")]       # an item dropped by the schema check or the backfill is no claim
+    by_id = {ikey(item): item for item in items}
+    labels = draft["given"]["labels"]
+    stats = {"objects": 0, "claims": 0, "by_model": 0, "by_code": 0, "dates_kept": 0, "parties_unresolved": 0,
+             "links_dropped": 0, "links_self": 0}
+    has_meeting = facts.records_meeting
+    meeting = index.get(facts.meeting_object_id) if (has_meeting and facts.meeting_object_id) else None
+    content_row = index.content(facts.content_id)
+    content_sub = ({"lake_id": content_row["lake_id"]} if content_row and content_row["lake_id"]
+                   else {"ref": f"content:{facts.content_id}"})
+
+    # ---- who each token stands for
+    def sub_of_object(object_id):
+        known = index.get(object_id)
+        return _sub(known) if known else None
+
+    def kept(item):
+        """A repeat stands for its kept item (amendment 29)."""
+        return by_id.get(item["repeat_of"]) if item is not None and item.get("decision") == "repeat" else item
+
+    def endpoint(token):
+        if token == M_REC:
+            return _sub(meeting) if meeting else None
+        if token == C_NOTE:
+            return content_sub
+        if token in labels:
+            return sub_of_object(labels[token])
+        item = kept(by_id.get(token))
+        if item and item["kind"] == "object" and item.get("decision") in WRITTEN:
+            if item["decision"] == "recorded_meeting":
+                return _sub(meeting) if meeting else None
+            return sub_of_object(item["object_id"])
+        return None
+
+    claims: list = []
+    link_claims: dict = {}
+    ref_day = _reference_day(facts.references)
+
+    def add(claim):
+        claims.append(claim)
+        stats["claims"] += 1
+        stats["by_model" if claim["origin"] == "model" else "by_code"] += 1
+
+    # ---- dates about links and values
+    about: dict[str, list] = {}
+    for item in items:
+        if item["kind"] == "date":
+            about.setdefault(_ref(item, "about"), []).append(item)
+    used_dates: set = set()
+
+    def time_for(item_id, texts):
+        mentions = about.get(item_id, [])          # amendment 39: `texts` are `quotes.check_texts` of the item (its plain view for a marks quote)
+        usable = [d for d in mentions if d.get("quote_found") and any(d["as_written"] in t for t in texts)
+                  and _resolvable(d["as_written"], ref_day)]      # a date the grammar cannot read stays in the draft
+        kinds = [d["date_kind"] for d in usable]
+        valid = (kinds.count("starts") <= 1 and kinds.count("ends") <= 1 and len(usable) <= 2
+                 and not ("holds_at" in kinds and len(usable) > 1))
+        if not valid or not usable:
+            return None
+        for d in usable:
+            used_dates.add(ikey(d))
+        return [{"as_written": d["as_written"], "kind": d["date_kind"]} for d in usable]
+
+    # ---- link and value items
+    for item in items:
+        if item["kind"] == "link":
+            if (not item.get("quote_found") or item["type"] in RESERVED_LINK_TYPES or item["type"] == "same_as"
+                    or item.get("reserved") or item.get("range", "ok") != "ok"):
+                continue
+            a, b = endpoint(_ref(item, "from")), endpoint(_ref(item, "to"))
+            if a is None or b is None:
+                stats["links_dropped"] += 1
+                continue
+            if a == b:                    # amendment 29: both ends resolve to one object (a repeat's link): no claim, kept in the draft
+                stats["links_self"] += 1
+                continue
+            add(_claim("model", a, item["type"], obj=b, time=time_for(ikey(item), quotes.check_texts(item)), passage=_item_passage(item)))
+            link_claims[ikey(item)] = len(claims) - 1
+        elif item["kind"] == "value":
+            if not item.get("quote_found"):
+                continue
+            subject = endpoint(_ref(item, "about"))
+            if subject is None:
+                stats["links_dropped"] += 1
+                continue
+            cls = item["class"]
+            if cls == "due_date" and (not any(item["value"] in t for t in quotes.check_texts(item)) or not _day_of(item["value"], ref_day)):
+                stats["dates_kept"] += 1          # kept in the draft only: SPEC-070 would refuse it
+                continue
+            if item.get("member"):
+                kwargs = {"obj": {"member": item["member"]}}
+            elif cls == "due_date":
+                kwargs = {"value": {"date": item["value"]}}
+            else:
+                kwargs = {"value": {"text": item["value"]}}
+            add(_claim("model", subject, cls, time=time_for(ikey(item), quotes.check_texts(item)), passage=_item_passage(item), **kwargs))
+
+    # ---- date items about a meeting
+    for item in items:
+        if item["kind"] != "date" or ikey(item) in used_dates or not item.get("quote_found"):
+            continue
+        target = kept(by_id.get(_ref(item, "about")))
+        is_meeting = _ref(item, "about") == M_REC or (target is not None and target["kind"] == "object"
+                                                and target.get("decision") in WRITTEN and target["type"] == "meeting")
+        if is_meeting and item["date_kind"] == "holds_at" and any(item["as_written"] in t for t in quotes.check_texts(item)) \
+                and _resolvable(item["as_written"], ref_day) and _day_of(item["as_written"], ref_day):
+            subject = endpoint(_ref(item, "about"))
+            if subject is not None:
+                add(_claim("model", subject, "date", value={"date": item["as_written"]}, passage=_item_passage(item)))
+                used_dates.add(ikey(item))
+    stats["dates_kept"] += sum(1 for i in items if i["kind"] == "date" and ikey(i) not in used_dates)
+
+    # ---- the content and the recorded meeting
+    declarations = []
+    for known in index.without_lake_id():
+        declarations.append({"ref": known.ref, "type": known.type_key, "name": known.name[:MAX_NAME],
+                             "aliases": _clean(known.aliases)})
+    content_type = "meeting_recording" if has_meeting else "content"
+    # a fill or a backfill (`header=False`) names a content it would make by its ID, so the next full run gives it its file's name
+    source_name = content_name(facts) if header else facts.content_id
+    id_alias = [facts.content_id] if source_name != facts.content_id else []      # the content ID stays findable as an alias
+    if not (content_row and content_row["lake_id"]):
+        declarations.append({"ref": f"content:{facts.content_id}", "type": content_type, "name": source_name, "aliases": id_alias})
+    elif header and id_alias:
+        # a content named by its ID before amendment 35 takes the name on its note's next full run; a name it has otherwise stays
+        declarations.append({"lake_id": content_row["lake_id"], "name": source_name, "rename_from": facts.content_id,
+                             "aliases": id_alias})
+    mention_target = _sub(meeting) if meeting else content_sub
+    meeting_object = meeting.object_id if meeting else None
+    written = [i for i in items if i["kind"] == "object" and i.get("decision") in WRITTEN and i.get("quote_found")]
+    seen_subjects = set()
+    for item in written:
+        if item["decision"] == "recorded_meeting" or not view.mentioned_in_applies(item["type"]):
+            continue
+        subject = endpoint(ikey(item))
+        if subject is None or subject == mention_target or item["object_id"] == meeting_object:
+            continue
+        marker = tuple(sorted(subject.items()))
+        if marker in seen_subjects:
+            continue
+        seen_subjects.add(marker)
+        add(_claim("code", subject, "mentioned_in", obj=mention_target, passage=_item_passage(item), rule="mentioned_in"))
+
+    if header and has_meeting and meeting is not None:
+        add(_claim("code", content_sub, "records", obj=_sub(meeting), rule="records_from_doc_type"))
+        date_row = facts.seeds.date
+        resolved = facts.references.meeting_date
+        value = reference_mod.strip_trailing(date_row.value) if date_row else ""
+        passage = _row_passage(date_row)
+        if resolved and value and passage and value in passage[2]:
+            add(_claim("code", _sub(meeting), "date", value={"date": value}, passage=passage, rule="identity_date"))
+        done_people = set()
+        for party in facts.seeds.parties:
+            person = _party_person(party.value, written, index)
+            if person is None:
+                stats["parties_unresolved"] += 1
+                continue
+            if person.object_id in done_people:
+                continue
+            done_people.add(person.object_id)
+            add(_claim("code", _sub(person), "participant_of", obj=_sub(meeting), passage=_row_passage(party),
+                       rule="identity_party"))
+
+    # ---- unsure pairs
+    pair_claims = {}
+    for item in items:
+        if item["kind"] == "object" and item.get("decision") in ("unsure", "enriched", "retyped") and item.get("pairs"):
+            new = index.get(item["object_id"])
+            for target_id in item.get("pairs", []):
+                target = index.get(target_id)
+                if new and target:
+                    add(_claim("code", _sub(new), "possibly_same_as", obj=_sub(target), rule="match_unsure"))
+                    pair_claims[len(claims) - 1] = (new.object_id, target.object_id)
+
+    # ---- SPEC-074 Amendment 6: a retyped item declares the new type and claims its membership; an item enriched on an object a run of
+    # the same file retyped (a row not undone) claims the same membership, so the next run of the note makes the same assertion again
+    retypes: dict = {}
+    claimed_members: set = set()
+    same_file = _retyped_by_file(index, facts)
+    for item in items:
+        if item["kind"] != "object" or not item.get("quote_found", True):
+            continue
+        known = index.get(item["object_id"]) if item.get("decision") in ("retyped", "enriched") and item.get("object_id") else None
+        if known is None or not known.lake_id:
+            continue
+        if item["decision"] == "retyped":
+            retypes.setdefault(known.lake_id, (item["type"], item.get("retyped_from") or known.type_key))
+            member = item["type"]
+        elif item.get("retype_held") is None and known.lake_id in same_file:
+            member = same_file[known.lake_id]
+        else:
+            continue
+        if (known.lake_id, member) in claimed_members:
+            continue
+        claimed_members.add((known.lake_id, member))
+        add(_claim("model", {"lake_id": known.lake_id}, member, passage=_item_passage(item)))
+
+    # ---- known objects that gain aliases
+    alias_adds, lake_aliases = [], {}
+    for item in items:
+        if item["kind"] != "object" or item.get("decision") not in ("enriched", "retyped"):
+            continue
+        known = index.get(item["object_id"])
+        if known is None:
+            continue
+        planned = item.get("alias_forms", [item["name"], *item["aliases"]])
+        hint = item.get("layer") == "second_look"
+
+        def fresh(forms):
+            # a form is new to the object when no other form of the same list already has its key
+            unique, keys = [], set()
+            for form in _clean(f for f in forms):
+                k = normalize.normalise(form)
+                if k and k not in keys:
+                    keys.add(k)
+                    unique.append(form)
+            return unique
+        # the Lake declares a form no row of the object holds (the entry compares exact strings, so a backed form in another spelling
+        # never becomes a second Lake value); the index adds a form unless the object has a strong row of its key (revision 4)
+        unique = fresh(f for f in planned if not index.has_form(known.object_id, f))
+        to_index = fresh(f for f in planned if not (index.has_form(known.object_id, f) if hint
+                                                       else index.has_strong_form(known.object_id, f)))
+        if known.lake_id:
+            if unique:
+                lake_aliases.setdefault(known.lake_id, []).extend(unique)
+            if to_index:
+                alias_adds.append((known.object_id, to_index, hint))
+    for lake_id, forms in lake_aliases.items():
+        declaration = {"lake_id": lake_id, "aliases": _clean(forms)}
+        if lake_id in retypes:
+            declaration.update(type=retypes[lake_id][0], retype_from=retypes[lake_id][1])
+        declarations.append(declaration)
+    for lake_id, (new, old) in retypes.items():
+        if lake_id not in lake_aliases:
+            declarations.append({"lake_id": lake_id, "type": new, "retype_from": old, "aliases": []})
+
+    stats["objects"] = sum(1 for d in declarations if "ref" in d)
+    batch = {"format": FORMAT,
+             "source": {"file": facts.file, "content_id": facts.content_id, "note_epoch": facts.note_epoch,
+                        "note_content_id": facts.note_content_id, "reference": facts.references.as_batch(), "complete": complete},
+             "objects": declarations, "claims": claims}
+    return Built(batch, stats, alias_adds, pair_claims, sum(len(f) for f in lake_aliases.values()), link_claims)
+
+
+def _retyped_by_file(index, facts) -> dict:
+    """`{lake_id: to_type}` of the objects a run of this file retyped, by a ledger row not undone (SPEC-074 Amendment 6, item 6)."""
+    store = getattr(index, "store", None)
+    if store is None or not store.one("SELECT name FROM sqlite_master WHERE type='table' AND name='asrt_retypes'"):
+        return {}
+    out = {}
+    for r in store.q("SELECT r.lake_id, r.to_type, r.undone_at FROM asrt_retypes r WHERE r.content_id=? OR r.content_id IN "
+                     "(SELECT content_id FROM asrt_batches WHERE file=?) ORDER BY r.retype_id", (facts.content_id, facts.file)):
+        if r["undone_at"]:
+            out.pop(r["lake_id"], None)
+        else:
+            out[r["lake_id"]] = r["to_type"]
+    return out
+
+
+def _party_person(value: str, written: list, index):
+    n, latin = normalize.keys_of(value)
+    for item in written:
+        if item["type"] != "person" or item["decision"] == "recorded_meeting":
+            continue
+        in_, il = normalize.keys_of(item["name"])
+        if in_ and (in_ == n or il == latin):
+            return index.get(item["object_id"])
+    hits = index.strong_hits("person", value)        # revision 4: a party named only through a hint form is unresolved
+    return index.get(hits[0]) if len(hits) == 1 else None

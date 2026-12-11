@@ -51,6 +51,26 @@ def host_vocabulary_collector():
     )
 
 
+INVENTED_ENDPOINT = "unix:///invented/docker.sock"
+
+
+@pytest.fixture(autouse=True)
+def sandbox_verified(monkeypatch):
+    """SPEC-081 amendment 11, part 4: the container check answers `verified` with an invented endpoint, so no test of the
+    Harness depends on Docker. A test of the check itself sets `harness_worker.SANDBOX_ENDPOINT` to None."""
+    from memory_os import harness_worker
+    monkeypatch.setattr(harness_worker, "SANDBOX_ENDPOINT", INVENTED_ENDPOINT)
+    monkeypatch.setattr(harness_worker, "PILOT_DAY", None)
+
+
+@pytest.fixture
+def no_section_map(monkeypatch):
+    """The recorded replays of SPEC-081 (amendments 7 and 9) pin what the code gave before the section map: a source with
+    Markdown headings keeps today's starts and windows in them. SPEC-093's own tests do not use this."""
+    from memory_os import harness_sections
+    monkeypatch.setattr(harness_sections, "headings_map", lambda units, source: None)
+
+
 @pytest.fixture(scope="session")
 def pictures(tmp_path_factory):
     root = tmp_path_factory.mktemp("pictures")

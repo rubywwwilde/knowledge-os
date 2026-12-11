@@ -2,7 +2,7 @@
 // (`liveTypes`, `lineage`). The operations use them for their checks before commit, and the
 // queries (queries/) for what the web app and MCP show, so the rules are in one place.
 import type { LiveStoreSchema, Store as LiveStore } from "@livestore/livestore"
-import { Schema } from "effect"
+import { Schema, Struct } from "effect"
 import { fromKey, type Timestamp } from "./Hlc.ts"
 import * as MediaType from "./MediaType.ts"
 import { byKey, byOrder, compare } from "./Order.ts"
@@ -122,26 +122,53 @@ const linkedInPlace0Query = `SELECT e0."objectId" AS "objectId", e0."order" AS "
   WHERE e1."objectId" = $objectId AND e1.place = 1`
 const LinkedRows = Schema.Array(Schema.Struct({ objectId: Schema.String, order: Schema.String, relationId: Schema.String }))
 
-// SQLite, as LiveStore builds it for the browser and for Node, binds at most 32,766 values in one
-// statement (its default `SQLITE_MAX_VARIABLE_NUMBER`; check it again when LiveStore is upgraded),
-// and a read of the rows `IN` a list binds one value for each item of the list. A type can have
-// more objects than that, as `#file` has once a folder of some tens of thousands of files is
-// watched. So no read here names a list in a
-// statement itself: it asks through `inParts`, which asks for the list a part at a time and gives
-// every row found, in no order. A value named twice is asked for once.
-const MOST_VALUES = 30_000
+// The reads of the rows whose column is in a list (SPEC-100 F1). Each binds the list as one JSON
+// text and has one SQL text, whatever the list's length:
+//
+//   SELECT … FROM <table> WHERE "<column>" IN (SELECT value FROM json_each($ids))
+//
+// A list written into the statement, one `?` for each item as LiveStore's query builder writes
+// `where(column, "IN", list)`, made a new SQL text for every length of list. Each new text is a new
+// prepare and a new entry in LiveStore's cache of 200 statements, and the SQLite build LiveStore
+// runs on leaks every prepare's SQL text in its heap, which is capped at 2 GiB. So a Lake whose
+// object gathered some ten thousand links ran out of memory, and every write after that failed.
+// With one text for each shape below, the few shapes stay prepared in that cache and are reused,
+// so the memory no longer grows with the lists. One JSON text is also one bound value, so a list
+// of any length is read in one statement: SQLite's limit of 32,766 bound values doesn't apply.
+// A value named twice is asked for once, and the rows come in no order. Every list read follows
+// this rule; a new one adds its shape here. The values are IDs, which json_each gives as texts.
+const inList = (table: string, column: string, columns = "*") =>
+  `SELECT ${columns} FROM ${table} WHERE "${column}" IN (SELECT value FROM json_each($ids))`
 
-const inParts = <Value, Row>(
-  values: Iterable<Value>,
-  ask: (part: ReadonlyArray<Value>) => ReadonlyArray<Row>
-): Array<Row> => {
-  const distinct = [...new Set(values)]
-  const rows: Array<Row> = []
-  for (let from = 0; from < distinct.length; from += MOST_VALUES) {
-    for (const row of ask(distinct.slice(from, from + MOST_VALUES))) rows.push(row)
-  }
-  return rows
-}
+const ObjectRows = Schema.Array(objects.rowSchema)
+const ObjectTypeRows = Schema.Array(objectTypes.rowSchema)
+const TextRows = Schema.Array(texts.rowSchema)
+const RelationEndRows = Schema.Array(relationEnds.rowSchema)
+const TypeRows = Schema.Array(objects.rowSchema.mapFields(Struct.pick(["id", "name", "supertypeId", "trashed", "createdAt"])))
+const NamedRows = Schema.Array(objects.rowSchema.mapFields(Struct.pick(["id", "name", "trashed", "createdAt"])))
+
+// The shapes: each table and column a list is read by, and the columns it selects.
+export const listShapes = {
+  objectsById: { query: inList("objects", "id"), schema: ObjectRows },
+  objectTypesByObject: { query: inList("object_types", "objectId"), schema: ObjectTypeRows },
+  objectTypesByType: { query: inList("object_types", "typeId"), schema: ObjectTypeRows },
+  textsById: { query: inList("texts", "id"), schema: TextRows },
+  relationEndsByRelation: { query: inList("relation_ends", "relationId"), schema: RelationEndRows },
+  typesById: { query: inList("objects", "id", `id, name, "supertypeId", trashed, "createdAt"`), schema: TypeRows },
+  namesById: { query: inList("objects", "id", `id, name, trashed, "createdAt"`), schema: NamedRows }
+} as const
+
+// The last key, and the keys that count as missing, among the values of a relation class on one
+// object: the ends in `place` of the relations of the class whose object in the other place is
+// `otherObjectId`, trash included, as `siblings` gives them. Each is one lookup in the index
+// `relation_ends_by_value_order` (Schema.ts), so a new link reads them in the same time however
+// many values the object has (SPEC-100 F2). The keys compared are those `isStoredKey` accepts,
+// which are ASCII, so SQLite's `max` gives the key `lastValidKey` would.
+const sideOf = `"otherObjectId" = $otherObjectId AND place = $place AND "relationClassId" = $relationClassId`
+export const lastStoredKeyQuery = `SELECT max("order") AS "order" FROM relation_ends WHERE ${sideOf} AND "orderValid" = 1`
+export const missingKeysQuery = `SELECT "relationId" FROM relation_ends WHERE ${sideOf} AND "orderValid" = 0`
+const LastKeyRows = Schema.Array(Schema.Struct({ order: Schema.NullOr(Schema.String) }))
+const RelationIdRows = Schema.Array(Schema.Struct({ relationId: Schema.String }))
 
 // An object with a name, as a list of names shows it.
 export interface Named {
@@ -155,15 +182,22 @@ export interface TypeRow extends Named {
 }
 
 export const makeRead = (store: Store) => {
+  // The rows of one shape whose column is in `values`. An empty list asks nothing.
+  const rowsIn = <A>(shape: { readonly query: string; readonly schema: Schema.Codec<ReadonlyArray<A>, unknown> }, values: Iterable<string>): ReadonlyArray<A> => {
+    const distinct = [...new Set(values)]
+    if (distinct.length === 0) return []
+    return store.query({ query: shape.query, bindValues: { ids: JSON.stringify(distinct) }, schema: shape.schema })
+  }
+
   const withTypes = (rows: ReadonlyArray<ObjectRow>): Array<LakeObject> => {
     if (rows.length === 0) return []
     const typeRows = new Map<string, Array<ObjectTypeRow>>()
     const ids = rows.map((object) => object.id)
-    for (const row of inParts(ids, (part) => store.query(objectTypes.where("objectId", "IN", part)))) {
+    for (const row of rowsIn(listShapes.objectTypesByObject, ids)) {
       typeRows.set(row.objectId, [...(typeRows.get(row.objectId) ?? []), row])
     }
     const textOf = new Map(
-      inParts(ids, (part) => store.query(texts.where("id", "IN", part))).map((row) => [row.id, row.text])
+      rowsIn(listShapes.textsById, ids).map((row) => [row.id, row.text])
     )
     return rows.map((row) => ({ ...row, typeIds: liveTypes(typeRows.get(row.id) ?? []), text: textOf.get(row.id) ?? null }))
   }
@@ -184,7 +218,7 @@ export const makeRead = (store: Store) => {
 
   const findAll = (ids: Iterable<string>): Map<string, LakeObject> =>
     new Map(
-      withTypes(inParts(ids, (part) => store.query(objects.where("id", "IN", part)))).map((object) => [object.id, object])
+      withTypes(rowsIn(listShapes.objectsById, ids)).map((object) => [object.id, object])
     )
 
   // The IDs of the objects in place 0 linked to `objectId` (see `linkedInPlace0Query`), in order.
@@ -309,9 +343,9 @@ export const makeRead = (store: Store) => {
   // Every folder, in the trash or not, in no order.
   const folders = (): Array<LakeObject> =>
     withTypes(
-      inParts(
-        store.query(objectTypes.select("objectId").where({ typeId: SystemTypeId.folder, removed: false })),
-        (part) => store.query(objects.where("id", "IN", part))
+      rowsIn(
+        listShapes.objectsById,
+        store.query(objectTypes.select("objectId").where({ typeId: SystemTypeId.folder, removed: false }))
       )
     )
 
@@ -326,7 +360,7 @@ export const makeRead = (store: Store) => {
   const placeOf = (propertyId: string) => store.query(places.where({ propertyId }).first())
 
   const endsOf = (relationIds: ReadonlyArray<string>) =>
-    inParts(relationIds, (part) => store.query(relationEnds.where("relationId", "IN", part)))
+    rowsIn(listShapes.relationEndsByRelation, relationIds)
 
   // The relations among `relationIds` that show as values, each with its
   // relation class. A relation in the trash, or of a relation class in the
@@ -497,16 +531,26 @@ export const makeRead = (store: Store) => {
     }).sort(byOrder)
   }
 
+  // The last valid key on that side of a new link, or null when there is none (see
+  // `lastStoredKeyQuery`).
+  const lastStoredKey = (relationClassId: string, place: 0 | 1, otherObjectId: string): string | null =>
+    store.query({ query: lastStoredKeyQuery, bindValues: { relationClassId, place, otherObjectId }, schema: LastKeyRows })[0]
+      ?.order ?? null
+
+  // The relations on that side whose key counts as missing, in the order they show in: by
+  // relation ID, as `byOrder` puts them (see `missingKeysQuery`). Usually none.
+  const missingKeys = (relationClassId: string, place: 0 | 1, otherObjectId: string): Array<string> =>
+    store.query({ query: missingKeysQuery, bindValues: { relationClassId, place, otherObjectId }, schema: RelationIdRows })
+      .map((row) => row.relationId)
+      .sort(compare)
+
   // The types people made: every type under `#thing` that isn't built in (see `isThingType` and
   // `isTextType`), trash left out, in creation order. Only types have a direct supertype, so they
   // are the objects in that map.
   const thingTypes = (): Array<TypeRow> => {
     const ids = [...directSupertypes().keys()]
       .filter((id) => !isSystemObject(id) && (isThingType(id) || isTextType(id)))
-    return inParts(
-      ids,
-      (part) => store.query(objects.select("id", "name", "supertypeId", "trashed", "createdAt").where("id", "IN", part))
-    )
+    return rowsIn(listShapes.typesById, ids)
       .filter((type) => !type.trashed)
       .sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id))
       .map((type) => ({ id: type.id, name: type.name, supertypeId: type.supertypeId }))
@@ -517,10 +561,7 @@ export const makeRead = (store: Store) => {
   // them all.
   const propertyNames = (): Array<Named> => {
     const ids = store.query(objectTypes.select("objectId").where({ typeId: SystemTypeId.property, removed: false }))
-    return inParts(
-      ids,
-      (part) => store.query(objects.select("id", "name", "trashed", "createdAt").where("id", "IN", part))
-    )
+    return rowsIn(listShapes.namesById, ids)
       .filter((property) => !property.trashed && !isSystemObject(property.id))
       .sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id))
       .map((property) => ({ id: property.id, name: property.name }))
@@ -543,8 +584,8 @@ export const makeRead = (store: Store) => {
       below.add(next)
       pending.push(...(subtypes.get(next) ?? []))
     }
-    const ids = inParts(below, (part) => store.query(objectTypes.where("typeId", "IN", part))).map((row) => row.objectId)
-    return withTypes(inParts(ids, (part) => store.query(objects.where("id", "IN", part))))
+    const ids = rowsIn(listShapes.objectTypesByType, below).map((row) => row.objectId)
+    return withTypes(rowsIn(listShapes.objectsById, ids))
       .filter((object) => object.typeIds.some((id) => below.has(id)))
   }
 
@@ -598,6 +639,8 @@ export const makeRead = (store: Store) => {
     thingTypes,
     propertyNames,
     siblings,
+    lastStoredKey,
+    missingKeys,
     elementsOf,
     elementThatIsNoText
   }

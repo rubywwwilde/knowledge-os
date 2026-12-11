@@ -2,7 +2,7 @@
 // sync and MCP. An installed copy works this way (docs/deployment.md): WEB_DIR names the
 // build, which `pnpm build` writes to apps/web/dist. In development WEB_DIR stays unset,
 // and Vite serves the pages and passes the server's own paths on to it: `/sync`, `/mcp`,
-// `/content`, `/folders`, `/files`, `/processing` and `/notes` (apps/web/vite.config.ts).
+// `/content`, `/folders`, `/files`, `/processing`, `/notes` and `/graph` (apps/web/vite.config.ts).
 //
 // Every path that the server's other routes don't take is looked up in the build. A missing path
 // without a file extension, such as `/types/…`, is a page of the app: a request that accepts

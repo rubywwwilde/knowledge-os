@@ -1,0 +1,15 @@
+[project]
+name = "kos-graph"
+version = "0.1.0"
+description = "Graph module of Knowledge OS: assertions with valid time and source, and the projection of current links and values into a test Lake."
+requires-python = ">=3.14,<3.15"
+dependencies = []
+
+[project.scripts]
+kos-graph = "kos_graph.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.uv]
+package = false

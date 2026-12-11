@@ -34,7 +34,7 @@ def config():
     yield module
 
 
-def openrouter(tmp_path, embed_request="", rerank_request="", layer="synthetic"):
+def openrouter(tmp_path, embed_request="", rerank_request="", layer="synthetic", rule_layer=None):
     secret = tmp_path / "or.env"
     secret.write_text("INVENTED_KEY=invented-value\n")
     secret.chmod(0o600)
@@ -43,7 +43,7 @@ def openrouter(tmp_path, embed_request="", rerank_request="", layer="synthetic")
             f'base_url = "https://openrouter.ai/api/v1"\nkey = {{ file = "{secret}", var = "INVENTED_KEY" }}\n'
             '[jobs.embed]\nuse = ["openrouter:qwen/qwen3-embedding-8b"]\n' + embed_request +
             '[jobs.rerank]\nuse = ["openrouter:qwen/qwen3-reranker-8b"]\n' + rerank_request +
-            (RULE if layer == "synthetic" else OWNER_RULE))
+            (RULE if (rule_layer or layer) == "synthetic" else OWNER_RULE))
 
 
 def environ(tmp_path, text, name="models.toml", **more):
@@ -72,7 +72,12 @@ CASES = [
       {"order": ["PrimeIntellect", "Fireworks"], "allow_fallbacks": True})),
     ("a local rerank job", lambda t: HEAD + LOCAL_EMBED + LOCAL_RERANK, None,
      ("run", "local", "embedder_local", "sentence-transformers", None, "/invented/e", None, None), ("failed", "job_not_run")),
-    ("an owner-layer file", lambda t: openrouter(t, layer="owner"), None,
+    # the owner's declared consent (SPEC-064, third amendment of 2026-12-02): an owner-layer file whose search rule names
+    # `owner`, both models and `recorded` gets both cloud jobs; one whose rule names only `synthetic` keeps the refusal
+    ("an owner-layer file with the owner's consent", lambda t: openrouter(t, layer="owner"), None,
+     ("run", "cloud", "openrouter", "embeddings", "qwen/qwen3-embedding-8b", None, None, None),
+     ("run", "cloud", "openrouter", "rerank", "qwen/qwen3-reranker-8b", None, None, None)),
+    ("an owner-layer file with a synthetic-only rule", lambda t: openrouter(t, layer="owner", rule_layer="synthetic"), None,
      ("failed", "job_layer_not_allowed"), ("failed", "job_layer_not_allowed")),
     ("a file without embed", lambda t: HEAD + LOCAL_RERANK.replace("reranker_local", "r2"), None,
      ("not_configured", "model_not_configured"), ("failed", "job_not_run")),
@@ -85,7 +90,7 @@ CASES = [
      ("run", "local", "embedder_local", "sentence-transformers", None, "/invented/override", None, None), ("not_configured", "model_not_configured")),
     ("the override beside the openrouter jobs", lambda t: openrouter(t), "/invented/override",
      ("failed", "override_provider_mismatch"), ("failed", "override_provider_mismatch")),
-    ("the override beside an owner-layer refusal", lambda t: openrouter(t, layer="owner"), "/invented/override",
+    ("the override beside an owner-layer refusal", lambda t: openrouter(t, layer="owner", rule_layer="synthetic"), "/invented/override",
      ("failed", "job_layer_not_allowed"), ("failed", "job_layer_not_allowed")),
     ("the override beside an invalid file", lambda t: "version = \n", "/invented/override",
      ("failed", "config_unparsable"), ("failed", "config_unparsable")),

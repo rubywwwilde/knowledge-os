@@ -4,10 +4,11 @@ import { parseDocument } from "yaml"
 import { SpeechHeaderFields, validateSpeechBody } from "./PipelineSpeech.ts"
 
 export const Digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))
+export const FragmentMetadataDigest = Schema.String.check(Schema.isPattern(/^sha256:[0-9a-f]{64}$/))
 export const Uuid = Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/))
 export const Operation = Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/))
 const Counter = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
-const Sequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
+export const Sequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
 const IsDigest = Schema.is(Digest)
 /** A kind the service registered: the format converters add kinds (image, docx, ...), so it is a name, not a closed set. */
 export const KindName = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,31}$/))
@@ -36,15 +37,29 @@ const stage = {
   model: Schema.optionalKey(modelName)
 }
 
+export const FragmentMetadata = Schema.Struct({ version: Schema.Int, sha256: FragmentMetadataDigest, json: Schema.String })
+export type FragmentMetadata = typeof FragmentMetadata.Type
+
+export const PublisherStatus = Schema.Struct({
+  publisher_id: Schema.optionalKey(Uuid),
+  capabilities: Schema.optionalKey(Schema.Struct({
+    ordered_publication: Schema.optionalKey(Schema.Boolean),
+    fragment_metadata_versions: Schema.optionalKey(Schema.Array(Schema.Int))
+  }))
+})
+
 const note = Schema.Struct({
   markdown: Schema.String,
-  sha256: Digest
+  sha256: Digest,
+  fragment_metadata: Schema.optionalKey(FragmentMetadata)
 })
 
 export const Snapshot = Schema.Struct({
   sha256: Digest,
   item_id: Schema.NullOr(Uuid),
   epoch: Counter,
+  publisher_id: Schema.optionalKey(Uuid),
+  publication_seq: Schema.optionalKey(Sequence),
   kind: Schema.NullOr(KindName),
   source: Schema.optionalKey(Schema.NullOr(Schema.String)),
   final: Schema.Boolean,
@@ -101,6 +116,14 @@ export const Feed = Schema.Struct({
 })
 type Feed = typeof Feed.Type
 
+export const SearchFeed = Schema.Struct({
+  ...Feed.fields,
+  items: Schema.Array(Schema.Union([event, Schema.Struct({
+    seq: Sequence, item_id: Uuid, change: Schema.Literal("fragment_metadata_written"),
+    epoch: Counter, note_sha256: Digest, fragment_metadata_sha256: FragmentMetadataDigest
+  })]))
+})
+
 const header = Schema.Union([
   Schema.Struct({kind: Schema.Literal("pdf"), sha256: Digest}),
   ...formatKinds.map((kind) => Schema.Struct({kind: Schema.Literal(kind), sha256: Digest})),
@@ -134,13 +157,16 @@ const serviceReasons = new Set([
   "path_not_absolute", "not_found", "unreadable", "not_a_file", "symlink", "inside_instance",
   "changed_during_read", "changed_since_submitted", "item_not_found", "submission_not_found", "stopping", "unexpected",
   "source_changed", "source_missing", "source_unreadable", "source_limit", "unsupported_format",
+  "comparison_result_invalid",
   "empty_source", "invalid_text_encoding", "markdown_limit", "source_frontmatter_unclosed", "page_limit", "character_limit", "no_text", "malformed_pdf", "encrypted_pdf",
   "unexpected_error", "visual_unread", "model_unreachable", "model_timeout", "model_refused",
-  "model_answer_invalid", "model_answer_truncated", "model_response_limit", "model_budget", "model_not_configured",
+  "model_answer_invalid", "model_answer_truncated", "model_response_limit", "model_budget", "description_cap", "model_not_configured",
   "page_not_authorized", "source_not_authorized", "no_eligible_text", "section_map_invalid", "section_map_limit", "section_map_unavailable",
   "media_not_configured", "media_dependency_unavailable", "media_probe_failed", "unsupported_media", "media_timeline_invalid",
   "media_decode_failed", "media_recognition_failed", "media_timeout", "media_limit", "no_audio_stream", "no_speech",
   "speech_text_not_authorized", "speech_authorization_invalid", "speech_recipient_mismatch", "speech_redirect_refused",
+  // The classes under which a file Docling does not take ends without a note (SPEC-081 amendment 10, part 7).
+  "docling_held", "docling_failed", "docling_timeout", "docling_unavailable",
   // Returned by the module, and named here so that they keep their names in the host's outcome (SPEC-021).
   "invalid_model_config", "invalid_language", "step_not_supported", "epoch_not_final", "base_unavailable",
   "attempts_exhausted", "model_request_invalid",
@@ -167,10 +193,11 @@ const serviceReasons = new Set([
   "request_param_reserved", "request_param_unknown", "request_param_invalid", "egress_rule_invalid",
   "local_provider_not_loopback", "proxy_without_forwards_to", "forwards_to_invalid", "key_on_local_provider",
   "customer_layer_cloud", "job_provider_unknown", "job_protocol_mismatch", "job_must_be_local",
-  "fallback_crosses_locality", "fallback_not_built", "same_as_invalid", "direct_summary_needs_text_job",
+  "fallback_crosses_locality", "fallback_not_built", "same_as_invalid",
   "job_without_egress", "legacy_variable_with_file", "override_invalid", "override_provider_unknown", "key_missing",
-  "key_file_unsafe", "egress_not_allowed", "legacy_pair_mismatch", "off",
-  "config_file_too_large", "config_file_missing", "job_layer_not_allowed", "search_rule_invalid", "override_provider_mismatch"
+  "key_file_unsafe", "egress_not_allowed", "off",
+  "config_file_too_large", "config_file_missing", "job_layer_not_allowed", "search_rule_invalid", "override_provider_mismatch",
+  "answer_cap_invalid", "job_retired"
 ])
 
 export function serviceReason(reason: string | undefined): string {
@@ -226,7 +253,7 @@ export function checkedSnapshot(snapshot: Snapshot, digest: string, itemId?: str
         if (snapshot.state === "waiting" && describe.reason === "not_described" && describe.model === undefined) return snapshot
         break
       case "done":
-        if (snapshot.state === "done" && describe.reason === "described" && describe.model !== undefined) return snapshot
+        if (snapshot.state === "done" && (describe.reason === "described" || describe.reason === "described_capped" || describe.reason === "described_language_remark") && describe.model !== undefined) return snapshot
         break
       case "skipped":
         if (snapshot.state === "done" && descriptionSkipped(describe.reason) &&
@@ -295,8 +322,21 @@ export function verifyNote(
     if (doc.errors.length || doc.warnings.length) {
       throw new Error()
     }
-    parsed = Schema.decodeUnknownSync(header)(doc.toJS({maxAliasCount: 0}))
-  } catch {
+    const fields: unknown = doc.toJS({maxAliasCount: 0})
+    if (fields !== null && typeof fields === "object" && "enrich_format_version" in fields && (fields.enrich_format_version === 1 || fields.enrich_format_version === 2)) {
+      if (!("kind" in fields) || fields.kind !== kind || !("sha256" in fields) || typeof fields.sha256 !== "string" ||
+          !(description.state === "done" || describeOnly && (description.state === "failed" || description.state === "skipped"))) {
+        throw PipelineFailure.withReason("invalid_note_header")
+      }
+      if (fields.sha256 !== digest && fields.sha256 !== `sha256:${digest}`) {
+        throw PipelineFailure.withReason("source_digest_mismatch")
+      }
+      const body = markdown.slice(frontMatter[0].length)
+      return {markdown, markdownSha256: sha256, bodySha256: createHash("sha256").update(body).digest("hex")}
+    }
+    parsed = Schema.decodeUnknownSync(header)(fields)
+  } catch (error) {
+    if (error instanceof PipelineFailure) throw error
     throw PipelineFailure.withReason("invalid_note_header")
   }
   if (parsed.kind !== kind || (parsed.kind === "text" && parsed.enriched_by !== description.model)) {
@@ -446,7 +486,7 @@ export class ItemHistory {
       case "description_skipped":
       case "description_failed":
         if (current.transition || current.step !== "describe" ||
-            (entry.change === "described" ? entry.reason !== "described"
+            (entry.change === "described" ? entry.reason !== "described" && entry.reason !== "described_capped" && entry.reason !== "described_language_remark"
               : entry.change === "description_skipped" ? !descriptionSkipped(entry.reason)
               : descriptionSkipped(entry.reason))) {
           throw PipelineFailure.withReason("invalid_feed")
@@ -514,6 +554,8 @@ export const ItemRow = Schema.Struct({
   sha256: Digest,
   kind: Schema.NullOr(KindName),
   epoch: Counter,
+  publication_seq: Schema.optionalKey(Sequence),
+  fragment_metadata_sha256: Schema.optionalKey(FragmentMetadataDigest),
   received_at: Schema.NullOr(Schema.String),
   final: Schema.Boolean,
   state: Schema.Literals(["waiting", "done", "failed"]),
@@ -532,6 +574,7 @@ export const ItemRow = Schema.Struct({
 export type ItemRow = typeof ItemRow.Type
 
 export const ItemsReply = Schema.Struct({
+  publisher_id: Schema.optionalKey(Uuid),
   // Each row is decoded on its own by the view, so one unexpected row does not fail the page.
   rows: Schema.Array(Schema.Unknown),
   queued: Schema.Array(Schema.Unknown),

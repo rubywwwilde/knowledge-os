@@ -7,14 +7,18 @@ by its headings.
 
 from __future__ import annotations
 
+from hashlib import sha256
+import json
 import re
 import string
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
+from datetime import date
 
 import yaml
 
-from kos_search import readers
+from kos_search import readers, semantic
+from kos_search.semantic import SourceContentMismatch
 from kos_search.textproc import normalize_term
 
 LIMIT = 2000
@@ -70,6 +74,7 @@ class Unit:
     text: str = ""
     lead_in: str = ""         # repeated header lines of a later row block: indexed, never a byte range
     ordinal: int = 0
+    semantic: str | None = None   # versioned source metadata, serialized in the index
 
 
 @dataclass
@@ -98,6 +103,10 @@ class Cut:
     units: list[Unit]
     cards: list[Card]
     attempted: str = ""   # the reader tried first; differs from `reader` when it refused the note
+    metadata_sha256: str | None = None
+    metadata_reason: str | None = None
+    dropped_units: int = 0   # SPEC-097 S0-6: fragments that yielded no unit, and the cards of those fragments
+    moved_cards: int = 0
 
 
 # -- lines and pieces ---------------------------------------------------------------------------------------------
@@ -224,7 +233,7 @@ def parse_header(raw: bytes) -> tuple[dict | None, int]:
         return None, 0
     try:
         header = yaml.safe_load(raw[4:end].decode("utf-8"))
-    except (yaml.YAMLError, UnicodeDecodeError):
+    except (yaml.YAMLError, UnicodeError, ValueError, RecursionError):
         return None, 0
     if not isinstance(header, dict):
         return None, 0
@@ -280,14 +289,19 @@ COMPACT_VERSIONS = (3, 4, 6)   # the versions the compact reader knows
 EARLIER_VERSIONS = (1, 2)   # earlier notes that carry the marker without the compact wire (PDF, office): their own path, as before
 
 
-def cut_note(raw: bytes) -> Cut:
-    """Cut a note. Never raises for a note a reader refuses: such a note is cut by its headings and the refusal is named."""
+def cut_note(raw: bytes, *, content_id: str | None = None, note_content_id: str | None = None,
+             fragment_metadata=None) -> Cut:
+    """Cut a note, or fall back with the reader refusal. Conflicting trusted identities raise."""
     header, body_start = parse_header(raw)
     meta = meta_of(header)
     refusal: str | None = None
     reader = "fallback"
     try:
-        if header is None:
+        if _versioned_harness(raw, header):
+            reader = semantic.READER
+            meta = _semantic_meta(header)
+            return cut_semantic(raw, content_id, note_content_id, fragment_metadata)
+        elif header is None:
             refusal = "invalid_header"
         elif meta.kind == "media" and "speech_timeline_version" in header:
             reader = "speech"
@@ -309,12 +323,408 @@ def cut_note(raw: bytes) -> Cut:
         elif meta.kind in ("pptx", "xlsx", "csv"):
             cut = cut_office(raw, body_start, meta)
             return Cut("office", None, meta, *cut)
+    except SourceContentMismatch:
+        raise
     except Refused as error:
         refusal = error.reason
     except Exception as error:   # a reader's own refusal or an unforeseen shape: the note is still cut by its headings
         refusal = re.sub(r"[^a-z0-9_]", "_", str(getattr(error, "reason", None) or type(error).__name__).lower())[:40]
     units, cards = cut_headings(raw, body_start, meta)
-    return Cut("fallback", refusal, meta, units, cards, attempted=reader)
+    return Cut("fallback", refusal, meta, units, cards, attempted=reader,
+               metadata_reason="metadata_reader_refused" if fragment_metadata is not None else None)
+
+
+def _versioned_harness(raw: bytes, header: dict | None) -> bool:
+    if header is not None:
+        return "enrich_format_version" in header
+    return (raw.startswith(b"---\n") and b"enrich_format_version" in raw[:256 * 1024]
+            and readers.load("harness").has_version(raw))
+
+
+def _semantic_meta(header: dict | None) -> Meta:
+    header = header or {}
+    fields = {name: header[name] for name in ("kind", "doc_type", "summary") if semantic.text_value(header.get(name))}
+    if semantic.text_value(header.get("title")):
+        fields["topic"] = header["title"]
+    return meta_of(fields)
+
+
+def _source_header(source: bytes) -> dict:
+    prefix = source[:256 * 1024].removeprefix(b"\xef\xbb\xbf")
+    authored, _ = parse_header(prefix.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
+    return authored or {}
+
+
+def _source_date_context(value: object, title: str | None) -> str:
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        try:
+            value = date.fromisoformat(value)
+        except ValueError:
+            return ""
+    if type(value) is not date:
+        return ""
+    label = "Дата источника" if title and re.search(r"[А-Яа-яЁё]", title) else "Source date"
+    return f"{label}: {value.isoformat()}"
+
+
+def _compact_addresses(unit: Unit, locations: list[dict]) -> None:
+    kinds = {location["kind"] for location in locations}
+    if kinds == {"page"}:
+        numbers = sorted({location["number"] for location in locations})
+        if numbers[-1] - numbers[0] + 1 == len(numbers):
+            unit.page_first, unit.page_last = numbers[0], numbers[-1]
+    elif kinds == {"slide"}:
+        numbers = {location["number"] for location in locations}
+        if len(numbers) == 1:
+            unit.slide = next(iter(numbers))
+    elif kinds == {"sheet"}:
+        sheets = {(location["number"], location["name"]) for location in locations}
+        if len(sheets) == 1:
+            unit.sheet, unit.sheet_name = next(iter(sheets))
+            cells = {(location.get("fromCell"), location.get("toCell")) for location in locations}
+            if len(cells) == 1:
+                first, last = next(iter(cells))
+                if first is not None:
+                    left, top = semantic.cell_address(first)
+                    right, bottom = semantic.cell_address(last)
+                    unit.columns, unit.row_first, unit.row_last = f"{left}-{right}", top, bottom
+    elif kinds == {"time"}:
+        times = sorted((location["startMs"], location["endMs"]) for location in locations)
+        covered = times[0][0]
+        for start, stop in times:
+            if start > covered:
+                return
+            covered = max(covered, stop)
+        unit.start_ms, unit.end_ms = times[0][0], covered
+
+
+BORROWED_TOPICS = 2      # SPEC-097 S0-2: topic titles and keywords a unit's context may borrow
+BORROWED_KEYWORDS = 3
+
+
+@dataclass(frozen=True)
+class SectionRow:
+    index: int            # the fragment the row is anchored at
+    level: int
+    shown: str | None     # its title as a path shows it; None for a `title_from: none` title
+    ident: str = ""       # SPEC-097 S2: the row's ID, its gist and its keywords (format 2 only)
+    gist: str | None = None
+    keywords: tuple = ()
+
+
+def section_rows(header: dict, anchors: list[str]) -> list[SectionRow] | None:
+    """SPEC-097 S0-1: the header's level-1 and level-2 `sections` rows in header order; None when there are none."""
+    rows = header.get("sections")
+    if not isinstance(rows, list):
+        return None
+    position = {anchor: index for index, anchor in enumerate(anchors)}
+    found = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("anchor") not in position or type(row.get("level")) is not int \
+                or row["level"] not in (1, 2):
+            continue
+        title = row.get("title")
+        gist = row.get("gist")
+        found.append(SectionRow(position[row["anchor"]], row["level"],
+                                title if semantic.text_value(title) and row.get("title_from") != "none" else None,
+                                str(row.get("id") or ""), gist if semantic.text_value(gist) else None,
+                                tuple(semantic.string_list(row.get("keywords")))))
+    return found or None
+
+
+def section_stacks(rows: list[SectionRow], count: int) -> list[list[SectionRow]]:
+    """Per fragment, the rows of the enclosing level-1 and level-2 sections, outermost first."""
+    starts: dict[int, list[SectionRow]] = {}
+    for row in rows:
+        starts.setdefault(row.index, []).append(row)
+    stacks, stack = [], []
+    for index in range(count):
+        for row in starts.get(index, ()):
+            while stack and stack[-1].level >= row.level:
+                stack.pop()
+            stack.append(row)
+        stacks.append(list(stack))
+    return stacks
+
+
+def heading_lines_only(source: bytes, start: int, stop: int, found: list[semantic.Heading], starts: list[int]) -> bool:
+    """SPEC-097 S0-3: every non-blank line of the fragment lies inside the line map of a literal heading."""
+    position = start
+    for match in semantic.BYTE_LINE_END.finditer(source, start, stop):
+        line, position = source[position:match.start()], match.end()
+        if line.strip() and not _in_heading(found, starts, match.start() - len(line)):
+            return False
+    tail = source[position:stop]
+    return not tail.strip() or _in_heading(found, starts, position + len(tail) - len(tail.lstrip()))
+
+
+def _in_heading(found: list[semantic.Heading], starts: list[int], byte: int) -> bool:
+    at = bisect_right(starts, byte) - 1
+    return at >= 0 and byte < found[at].end
+
+
+def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None, envelope) -> Cut:
+    reader = readers.load("harness")
+    verified = reader.read_note(raw)
+    header, source, fragments = verified["header"], verified["source"], verified["fragments"]
+    v2 = verified.get("version") == 2                    # SPEC-097 part 8, S2: cards and contexts by the quotes' ranges
+    original = semantic.content_digest(header.get("sha256"))
+    if original is None:
+        raise Refused("harness_original_digest")
+    if content_id is not None and original != semantic.content_digest(content_id):
+        raise SourceContentMismatch("source_content_mismatch")
+    note_id = note_content_id or "sha256:" + sha256(raw).hexdigest()
+    source_digest = header["source_sha256"]
+    optional, metadata_digest, metadata_reason = semantic.metadata_for(
+        envelope, content_id=original, note_content_id=note_id, source_sha256=source_digest,
+        source=source, fragments=fragments)
+    meta = _semantic_meta(header)
+    authored = _source_header(source)
+    source_title = authored.get("title")
+    rerank_title = meta.topic or (source_title if semantic.text_value(source_title) else None)
+    date_context = _source_date_context(authored.get("date"), rerank_title)
+    entries = {fragment["id"]: [] for fragment in fragments}
+    term_fields = {"person": "people", "organization": "organizations", "place": "places"}
+    terms = set()
+    linked = []
+    for kind, entry, anchors in semantic.linked_entries(header, source, set(entries)):
+        linked.append((kind, entry))
+        for anchor in anchors:
+            entries[anchor].append((kind, entry))
+        if kind == "mentions" and entry["type"].casefold() in term_fields:
+            term = (term_fields[entry["type"].casefold()], normalize_term(entry["name"]))
+            if term[1] and term not in terms:
+                meta.terms.append(term)
+                terms.add(term)
+
+    found = semantic.headings(source)
+    heading_starts = [heading.start for heading in found]
+    count = len(fragments)
+    rows = section_rows(header, [fragment["id"] for fragment in fragments])
+    stacks = section_stacks(rows, count) if rows else None
+    row_places = []   # (where a row starts, its fragment), sorted
+    body_start = semantic.front_matter_end(source)
+    for row in rows or ():
+        begin, end = fragments[row.index]["source_start_byte"], fragments[row.index]["source_end_byte"]
+        begin = max(begin, body_start) if begin < body_start <= end else begin   # a row starts at its first content byte,
+        begin += len(source[begin:end]) - len(source[begin:end].lstrip())          # after front matter and blank lines
+        row_places.append((min(begin, end - 1), row.index))
+    row_places.sort()
+    governing, by_section = [], []
+    for number, fragment in enumerate(fragments):
+        start, stop = fragment["source_start_byte"], fragment["source_end_byte"]
+        payload = source[start:stop]
+        first = min(start + len(payload) - len(payload.lstrip()), stop - 1)
+        at = bisect_right(heading_starts, first) - 1
+        governing.append(at)
+        # S0-1: the header's path where it knows the governing literal heading G (a level-1 or level-2 row is anchored at a
+        # fragment no later than this one and starts at or after G), or where there is no G; otherwise the literal path. A
+        # row starts at its fragment's first content byte, after front matter and blank lines.
+        low = bisect_left(row_places, (heading_starts[at], -1)) if at >= 0 else 0
+        by_section.append(bool(rows) and (at < 0 or any(
+            place >= heading_starts[at] and index <= number for place, index in row_places[low:])))
+
+    def enclosing_gist(index: int) -> tuple:
+        """S2-3: the gist and keywords of the innermost enclosing section that has a gist (format 2), else (None, ())."""
+        for row in reversed(stacks[index] if stacks else ()):
+            if row.gist:
+                return row.gist, row.keywords
+        return None, ()
+
+    def heading_part(index: int) -> list[str]:
+        if by_section[index]:
+            return [row.shown for row in stacks[index] if row.shown]
+        at = governing[index]
+        return [found[k].title for k in found[at].chain] if at >= 0 else []
+
+    # S0-3 and S0-4: from the last fragment back, a heading-only fragment yields no unit when a later fragment keeps one and
+    # that next kept unit's heading part holds its titles. The last fragment always keeps its unit.
+    kept = [True] * count
+    next_kept = None
+    for index in range(count - 1, -1, -1):
+        start, stop = fragments[index]["source_start_byte"], fragments[index]["source_end_byte"]
+        if next_kept is not None and heading_lines_only(source, start, stop, found, heading_starts):
+            inside = [k for k, heading in enumerate(found) if start <= heading.start < stop]
+            if by_section[next_kept]:
+                anchored = [row for row in rows if row.index == index]
+                kept[index] = not (len(inside) == 1 and len(anchored) == 1 and anchored[0].shown
+                                   and anchored[0] in stacks[next_kept])
+            else:
+                chain = found[governing[next_kept]].chain if governing[next_kept] >= 0 else ()
+                kept[index] = not all(k in chain for k in inside)
+        if kept[index]:
+            next_kept = index
+    target_of = [index if kept[index] else next(j for j in range(index + 1, count) if kept[j]) for index in range(count)]
+
+    units, cards = [], []
+    first_units: dict[int, str] = {}   # the first unit of each kept fragment
+    fragment_units: dict[int, list] = {}   # S2-1: (unit start byte, unit) of each kept fragment, in order
+    placed: set[tuple[str, int]] = set()   # (entry id, target fragment): one card per entry on one unit (S0-5)
+    pending: list[tuple[Card, int]] = []   # cards whose target fragment's first unit is known after the loop
+    moved = 0
+    for index, fragment in enumerate(fragments):
+        anchor = fragment["id"]
+        start, stop = fragment["source_start_byte"], fragment["source_end_byte"]
+        note_start, note_stop = fragment["note_start_byte"], fragment["note_end_byte"]
+        payload = source[start:stop]
+        at = governing[index]
+        metadata = {"headingPath": [found[k].title for k in found[at].chain] if at >= 0 else [], "topicIds": [],
+                    "mentionIds": [], "keywords": [], "locations": [], **optional.get(anchor, {})}
+        topic_titles = []
+        for kind, entry in entries[anchor]:
+            if kind == "topics":
+                metadata["topicIds"].append(entry["id"])
+                metadata["keywords"].extend(semantic.string_list(entry.get("keywords")))
+                if semantic.text_value(entry.get("title")):
+                    topic_titles.append(entry["title"])
+            elif kind == "mentions":
+                metadata["mentionIds"].append(entry["id"])
+        metadata["keywords"] = list(dict.fromkeys(metadata["keywords"]))
+        parent = {"noteRange": semantic.projected_range(note_start, note_stop),
+                  "sourceRange": semantic.projected_range(start, stop),
+                  "sourceSha256": source_digest, "metadata": metadata}
+        heading_path = heading_part(index) if by_section[index] else metadata["headingPath"]
+        if v2:       # S2-3: no borrowed topic keyword; the section's gist and keywords, and the topics of a unit's own ranges, come below
+            gist, section_keywords = enclosing_gist(index)
+            context = joined(meta.topic, *heading_path, metadata.get("title"), gist, *section_keywords[:BORROWED_KEYWORDS])
+        else:
+            context = joined(meta.topic, *heading_path, metadata.get("title"),
+                             *list(dict.fromkeys(topic_titles))[:BORROWED_TOPICS], *metadata["keywords"][:BORROWED_KEYWORDS])
+        rerank_context = (joined(rerank_title, metadata.get("title"), *topic_titles[:1]) if topic_titles
+                          else joined(rerank_title, *heading_path, metadata.get("title"),
+                                      *metadata["keywords"][:BORROWED_KEYWORDS]))
+        if date_context:
+            rerank_context = "\n".join(part for part in (rerank_context, date_context) if part)
+        fragment_text = payload.decode()
+        pieces = list(semantic.split_fragment(fragment_text, LIMIT)) if kept[index] else []
+        consumed = 0
+        unit_ids = ids_for(anchor, len(pieces))
+        for unit_id, (first, last, lead_in) in zip(unit_ids, pieces):
+            piece = fragment_text[first:last]
+            width = len(piece.encode())
+            unit_start, unit_stop = start + consumed, start + consumed + width
+            locations = semantic.clipped_locations(metadata["locations"], unit_start, unit_stop)
+            result = {"sourceRange": semantic.projected_range(unit_start, unit_stop),
+                      "locations": locations, "fragment": parent}
+            if rerank_context != context:
+                result["rerankContext"] = rerank_context
+            unit = Unit(unit_id, "fragment", note_start + consumed, note_start + consumed + width,
+                        anchor=anchor, source_start=unit_start, source_end=unit_stop,
+                        context=context, text=piece, lead_in=lead_in,
+                        semantic=json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            _compact_addresses(unit, locations)
+            units.append(unit)
+            fragment_units.setdefault(index, []).append((unit_start, unit))
+            consumed += width
+        if pieces:
+            first_units[index] = unit_ids[0]
+        target = target_of[index]
+        for kind, entry in (() if v2 else entries[anchor]):
+            if kind == "topics" and semantic.text_value(entry.get("title")):
+                description = entry.get("description")
+                text = joined(entry["title"], description if semantic.text_value(description) else None,
+                              ", ".join(semantic.string_list(entry.get("keywords"))))
+                card = Card("", "contents", text, None)
+            elif kind in ("summary_points", "outcomes") and semantic.text_value(entry.get("statement")):
+                card = Card("", "brief" if kind == "summary_points" else "outcome", entry["statement"], None)
+            else:
+                continue
+            if not kept[index]:
+                moved += 1
+            if (entry["id"], target) in placed:
+                continue   # S0-5: one card per entry on one unit
+            placed.add((entry["id"], target))
+            card.card_id = f"{entry['id']}.{fragments[target]['id']}"
+            cards.append(card)
+            pending.append((card, target))
+    for card, target in pending:
+        card.unit_id = first_units[target]
+    if v2:
+        moved += quote_cards(header, source, fragments, linked, units, cards, kept, target_of, first_units, fragment_units)
+    units, cards = finish(units, cards, meta)
+    return Cut(semantic.READER, None, meta, units, cards,
+               metadata_sha256=metadata_digest, metadata_reason=metadata_reason,
+               dropped_units=kept.count(False), moved_cards=moved)
+
+
+def quote_cards(header: dict, source: bytes, fragments: list, linked: list, units: list[Unit], cards: list[Card],
+                kept: list[bool], target_of: list[int], first_units: dict, fragment_units: dict) -> int:
+    """SPEC-097 S2-1 to S2-3, format 2: a card of each point, topic and outcome on every distinct unit that holds the start of
+    one of its `at` ranges (a range that starts in a fragment with no unit counts for the next kept unit, S0-5), the section cards
+    of the sections that have a gist, and the titles of at most two topics with a range in a unit added to its context.
+    Returns the count of ranges that started in a fragment with no unit."""
+    starts = [fragment["source_start_byte"] for fragment in fragments]
+    moved = 0
+    landed_moved = False     # the last range started in a dropped fragment; counted only when its card is new
+
+    def unit_of(position: int, count: bool = True) -> str | None:
+        nonlocal landed_moved
+        landed_moved = False
+        index = bisect_right(starts, position) - 1
+        if index < 0:
+            return None
+        if not kept[index]:
+            landed_moved = count
+            return first_units.get(target_of[index])
+        places = fragment_units.get(index)
+        if not places:
+            return None
+        chosen = places[0][1]
+        for begin, unit in places:
+            if begin <= position:
+                chosen = unit
+        return chosen.unit_id
+
+    titles: dict[str, list[str]] = {}
+    seen: set[str] = set()
+    for kind, entry in linked:
+        if kind not in ("summary_points", "topics", "outcomes"):
+            continue
+        ranges = entry.get("at")
+        if not isinstance(ranges, list):
+            continue
+        if kind == "topics" and semantic.text_value(entry.get("title")):
+            description = entry.get("description")
+            text = joined(entry["title"], description if semantic.text_value(description) else None,
+                          ", ".join(semantic.string_list(entry.get("keywords"))))
+            kind_type = "contents"
+        elif kind in ("summary_points", "outcomes") and semantic.text_value(entry.get("statement")):
+            text, kind_type = entry["statement"], "brief" if kind == "summary_points" else "outcome"
+        else:
+            continue
+        for pair in ranges:
+            if not (isinstance(pair, list) and len(pair) == 2 and type(pair[0]) is int):
+                continue
+            unit_id = unit_of(pair[0])
+            if unit_id is None:
+                continue
+            if kind == "topics":
+                row = titles.setdefault(unit_id, [])
+                if entry["title"] not in row:
+                    row.append(entry["title"])
+            card_id = f"{entry['id']}.{unit_id}"
+            if card_id in seen:
+                continue
+            seen.add(card_id)
+            moved += 1 if landed_moved else 0
+            cards.append(Card(card_id, kind_type, text, unit_id))
+    by_id = {unit.unit_id: unit for unit in units}
+    for unit_id, row in titles.items():
+        unit = by_id[unit_id]
+        unit.context = joined(unit.context, *row[:BORROWED_TOPICS])
+    for row in header.get("sections") or ():
+        if not isinstance(row, dict) or not semantic.text_value(row.get("gist")) or not semantic.text_value(row.get("title")):
+            continue
+        anchor = next((i for i, fragment in enumerate(fragments) if fragment["id"] == row.get("anchor")), None)
+        if anchor is None:
+            continue
+        unit_id = first_units.get(next((j for j in range(anchor, len(fragments)) if kept[j]), -1))
+        if unit_id is None:
+            continue
+        text = joined(row["title"] if row.get("title_from") != "none" else None, row["gist"],
+                      ", ".join(semantic.string_list(row.get("keywords"))))
+        cards.append(Card(f"section-{row.get('id', anchor + 1)}", "section", text, unit_id))
+    return moved
 
 
 def note_card_text(meta: Meta) -> str:

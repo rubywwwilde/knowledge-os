@@ -1,5 +1,6 @@
 import { For, type JSX, Show } from "solid-js"
 import type { NoteCitation, NoteContentsRow, NoteSourceLine } from "./noteContents.ts"
+import { domRange } from "./notePassage.ts"
 
 type Mark = { readonly kind: "contents"; readonly row: NoteContentsRow } |
   { readonly kind: "source"; readonly line: NoteSourceLine; readonly positions: ReadonlySet<number> }
@@ -112,5 +113,36 @@ export function NoteContents(props: {
         }}
       </For>
     </pre>
+  )
+}
+
+// The sections and topics of a Harness note, listed above its text (SPEC-097 part 10). A click scrolls the text to the fragment the
+// row stands for; `root` is the drawn note.
+export function NoteNavigation(props: {
+  readonly rows: ReadonlyArray<NoteContentsRow>
+  readonly root: () => HTMLElement | undefined
+}): JSX.Element {
+  const follow = (row: NoteContentsRow) => {
+    const root = props.root()
+    const range = root === undefined ? undefined : domRange(root, row.start, row.start + 1)
+    if (root === undefined || range === undefined) return
+    const box = range.getBoundingClientRect()
+    root.scrollTop += box.top - root.getBoundingClientRect().top - 24
+    root.focus({ preventScroll: true })
+  }
+  return (
+    <nav class="kos-file-note" aria-label="Note sections and topics">
+      <ul>
+        <For each={props.rows}>
+          {(row) => (
+            <li style={{ "padding-left": `${(row.navigation?.level ?? 1) - 1}rem` }} data-kind={row.navigation?.kind}>
+              <button type="button" class="cursor-pointer underline underline-offset-2" onClick={() => follow(row)}>
+                {row.text.replace(/^ *- /, "")}
+              </button>
+            </li>
+          )}
+        </For>
+      </ul>
+    </nav>
   )
 }

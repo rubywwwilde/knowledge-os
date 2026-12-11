@@ -293,16 +293,29 @@ def test_row_9_a_text_that_does_not_encode_back_is_refused(monkeypatch):
 
 
 def test_the_decision_on_fifty_mebibytes_is_bounded():
-    from time import monotonic
-    import resource
+    """Measured in a child process: the peak of the test process is a high-water mark of everything that ran before
+    (SPEC-099 fix round, M4: the run that failed here had been pushed to 2 GiB by an earlier test, which is fixed at its
+    source; the child stays because the measurement is of this decision alone)."""
+    import subprocess
+    import sys
+    from pathlib import Path
 
-    data = ("Это обычный русский текст для замера времени, строка номер раз. " * 1000).encode("cp1251")
-    data = data * (50 * 1024 * 1024 // len(data))
-    start = monotonic()
-    decoded = read(data)
-    assert decoded.encoding == "windows-1251" and decoded.basis == "letters"
-    assert monotonic() - start < 60
-    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss < 1.5 * 1024**3
+    script = (
+        "import resource, sys\n"
+        "from time import monotonic\n"
+        "from memory_os.converters import text_decoding\n"
+        "data = ('Это обычный русский текст для замера времени, строка номер раз. ' * 1000).encode('cp1251')\n"
+        "data = data * (50 * 1024 * 1024 // len(data))\n"
+        "start = monotonic()\n"
+        "decoded = text_decoding.decode_text(data, {})\n"
+        "assert decoded.encoding == 'windows-1251' and decoded.basis == 'letters'\n"
+        "assert monotonic() - start < 60\n"
+        "print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == 'darwin' else 1024))\n")
+    src = Path(__file__).resolve().parents[1] / "src"
+    done = subprocess.run([sys.executable, "-I", "-B", "-c", f"import sys; sys.path.insert(0, {str(src)!r})\n" + script],
+                          capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-1500:]
+    assert int(done.stdout.split()[-1]) < 1.5 * 1024**3
 
 
 # -- the optimized weighing equals the rule as the specification words it ------------------------------------

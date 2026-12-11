@@ -22,12 +22,6 @@ class SectionMapError(ValueError):
         self.reason = reason
 
 
-class Rejection(SectionMapError):
-    """A discovery answer failed a check: the codes say which check, record, field and rule."""
-
-    def __init__(self, check: str, record: int, field: str, rule: str):
-        super().__init__("section_map_invalid")
-        self.check, self.record, self.field, self.rule = check, record, field, rule
 
 
 _BLOCKS = MarkdownIt("commonmark", {"inline_definitions": True}).enable("table")
@@ -148,11 +142,6 @@ def _thin(cuts, begin, limit, cap, gap):
         previous = found
 
 
-def split_window(window: Window, after: int) -> tuple[Window, Window]:
-    """Cut a window after its first `after` candidates; every character falls in exactly one part."""
-    cut = window.positions[after]
-    return (Window(window.start, cut, window.positions[:after]),
-            Window(cut, window.end, window.positions[after:]))
 
 
 class SectionSource:

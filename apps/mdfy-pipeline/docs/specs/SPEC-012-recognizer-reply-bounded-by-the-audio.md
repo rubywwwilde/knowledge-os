@@ -4,7 +4,7 @@ title: Bound recognized speech by the audio actually sent, not by the model chun
 roadmap: R-03
 status: ready
 created: 2026-11-23
-updated: 2026-11-23
+updated: 2026-12-09
 ---
 
 ## What we build
@@ -18,7 +18,7 @@ Local recognition of a watched recording no longer fails because one returned ti
 The rule applies to every request to the recognizer, including seam rereads. Times are integer centiseconds from the start of the PCM sent. The audio end is the PCM's sample count ÷ 16,000 s, compared exactly as a fraction and never rounded to centiseconds. Steps run in this order, as the code runs them today:
 
 1. **Reply shape.** A reply that is not a list, or that holds more than 10,000 segments, is refused.
-2. **Every segment.** A segment that is not `[int, int, str, list]`, or that fails `0 <= start < end`, is refused. This includes a segment that step 3 would drop, as today. There is no upper bound on the times.
+2. **Every segment.** A segment that is not `[int, int, str, list]`, or that fails `0 <= start < end`, is refused. This includes a segment that step 3 would drop, as today. There is no upper bound on the times. *[Changed by SPEC-010 Amendment 3, 2026-12-09: only the shape is refused here; an empty, inverted or negative interval is dropped or clipped and counted, by its steps 2a–2c. Its extension also counts in `alignments_dropped` the segments that lose their word times when a view is put in order.]*
 3. **Drop.** A segment whose start is at or after the audio end is dropped without further checks, and counts in `dropped_after_end`.
 4. **Clip.** A kept segment whose end lies past the audio end gets the audio end, and counts in `clipped_ends`.
 5. **Kept segments only.** Control characters in the text are refused (`native_text`). More than 10,000 word items, a word item that is not `[int, str]`, or a word time below 0 is refused (`native_alignment`). There is no upper bound on word times.

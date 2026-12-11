@@ -121,7 +121,10 @@ def test_a_file_that_does_not_allow_the_jobs_fails_both_with_its_reason_and_call
         loose = tmp_path / "loose.toml"
         loose.write_text(HEAD)
         loose.chmod(0o664)
-        cases = ((stub_models(tmp_path, stub.url, path, KEY_NAME, layer="owner", name="owner.toml"), "job_layer_not_allowed", "refused"),
+        # an owner-layer file whose search rule names only the synthetic layer: no declared consent (SPEC-064, third
+        # amendment of 2026-12-02), so both jobs stay refused
+        cases = ((stub_models(tmp_path, stub.url, path, KEY_NAME, layer="owner", rule_layer="synthetic", name="owner.toml"),
+                  "job_layer_not_allowed", "refused"),
                  (stub_models(tmp_path, stub.url, path, KEY_NAME, rule=False, name="norule.toml"), "job_without_egress", "refused"),
                  ({"KOS_MODELS_CONFIG": str(bad)}, "config_unparsable", "refused"),
                  ({"KOS_MODELS_CONFIG": str(loose)}, "config_file_unsafe", "refused"))

@@ -11,7 +11,7 @@ from ..not_run import note_not_run
 from ..notes import enrich_note
 from ..section_evidence import document_credits
 from ..visual_evidence import validate_visual_answer
-from ..visual_input import (PictureInfo, PictureRefusal, VisualReading, VisualRefusal, inspect_picture,
+from ..visual_input import (PictureInfo, PictureRefusal, VisualRefusal, inspect_picture,
                             normalize_picture, open_visual_session, read_visual)
 from ..visual_render import callout_rows, render_block
 from ..visual_structure import Merge, check_structure, merge_legend, validate_structure_shape

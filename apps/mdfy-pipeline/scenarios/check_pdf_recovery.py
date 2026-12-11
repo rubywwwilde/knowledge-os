@@ -16,7 +16,6 @@ from time import monotonic, sleep
 import check_http_service as http
 from check_host_pipeline import MODEL_VARIABLES, Host, until
 Host.allow = MODEL_VARIABLES  # this driver sets model variables in its own environment on purpose
-from check_mixed_pdf_host import wait_result
 
 NATIVE = "NativeOriginalSentinel: fictional observatory report."
 HIDDEN = "InvisibleGlyphSentinel"
@@ -25,6 +24,22 @@ DESCRIPTION = {"doc_type": "report", "topic": "Fictional calibration", "summary"
                "tags": ["calibration"], "people": [], "organizations": [], "places": []}
 IMAGE = b"q 90 0 0 65 40 30 cm /Image Do Q"
 
+
+
+def wait_result(host, digest):
+    deadline = monotonic() + 2115
+    while monotonic() < deadline:
+        receipt = host.root.parent / "outbound.json"
+        if receipt.is_file() and json.loads(receipt.read_text()).get("refused"):
+            raise RuntimeError("outbound content differs from the approved fixture")
+        for event in host.events():
+            result = event.get("result")
+            if result and result["digest"] == digest:
+                if not result["ok"]:
+                    raise RuntimeError("observer failed: " + result["reason"])
+                return result
+        sleep(0.25)
+    raise RuntimeError("observer deadline")
 
 def visual_answer(text):
     return {"text": text, "credits": [], "claims": []}

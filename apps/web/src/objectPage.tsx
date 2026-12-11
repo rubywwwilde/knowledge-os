@@ -22,7 +22,7 @@ import { typeById } from "./schema.ts"
 import { dispatch } from "./screen/CommandBus.ts"
 import { screenElement } from "./screen/element.ts"
 import { keys } from "./screen/keys.ts"
-import { passageInSearch } from "./paths.ts"
+import { graphViewPath, passageInSearch } from "./paths.ts"
 import { refusalOf } from "./screen/tab.ts"
 import { familyOf } from "./typeMarks.tsx"
 import { isRecordedType, isTextType, treeRows } from "./typeTree.ts"
@@ -81,6 +81,7 @@ function ObjectView(props: { readonly id: string }): JSX.Element {
           <InlineTextError field={name} />
         </div>
         <TypeChoice id={props.id} />
+        <A class="ml-auto self-center text-muted underline underline-offset-4" href={graphViewPath(props.id)}>Open in graph</A>
       </header>
       <Show when={text}>
         <div class="kos-text-field">

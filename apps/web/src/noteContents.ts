@@ -25,6 +25,9 @@ export interface NoteContentsRow {
   readonly end: number
   readonly text: string
   readonly references: ReadonlyArray<{ readonly literal: string; readonly citations: ReadonlyArray<NoteCitation> }>
+  // A row of a Harness note (SPEC-097 part 10): it replaces no text. `start` and `end` are the fragment's opening in the
+  // Markdown; the panel lists the row above the note and a click scrolls the text there.
+  readonly navigation?: { readonly kind: "section" | "topic"; readonly level: number }
 }
 
 interface Span {
@@ -639,11 +642,211 @@ function sourceCitations(
   return citations
 }
 
+// --- The Harness notes (SPEC-097 part 10) --------------------------------------------------------------------------------
+// A Harness note is a YAML header and the source in fragments, in format 1 after a generated Contents and in format 2 with a
+// block mark on each fragment. The web has no YAML reader, so it reads only what the writer wrote: the scalar keys it needs, the
+// `sections` rows (flow form in format 1, block form in format 2) and the `topics` rows. Any other shape shows no rows.
+
+type Scalar = string | number
+type Entry = { readonly id: string; readonly values: Map<string, Scalar | ReadonlyArray<Scalar>> }
+
+const harnessVersion = /^enrich_format_version: ([12])$/m
+const harnessDigest = /^source_sha256: sha256:([a-f0-9]{64})$/m
+const harnessSize = /^source_bytes: ([0-9]{1,15})$/m
+
+function yamlScalar(text: string): Scalar | undefined {
+  if (/^-?[0-9]{1,15}$/.test(text)) return Number(text)
+  if (text.startsWith('"')) {
+    try {
+      const value: unknown = JSON.parse(text)
+      return typeof value === "string" ? value : undefined
+    } catch {
+      return undefined
+    }
+  }
+  if (text.startsWith("'")) return text.endsWith("'") && text.length > 1 ? text.slice(1, -1).replaceAll("''", "'") : undefined
+  return /^[^\s'"\[\]{}#&*!|>%@`,-]/u.test(text) || /^-[^\s]/u.test(text) ? text : undefined
+}
+
+// The rows of the block list under `key:` (`- id: x` then `  name: value`, a value that is a JSON list, or a nested `  - item` list).
+function blockRows(lines: ReadonlyArray<string>, key: string): Array<Entry> | undefined {
+  const at = lines.indexOf(`${key}:`)
+  if (at < 0) return []
+  const rows: Array<Entry> = []
+  let row: Entry | undefined
+  let open: string | undefined
+  for (const line of lines.slice(at + 1)) {
+    if (line === "" || !(line.startsWith("- ") || line.startsWith("  "))) break
+    if (line.startsWith("  - ") && open !== undefined) {
+      const item = yamlScalar(line.slice(4))
+      const held = row?.values.get(open)
+      if (item === undefined || !Array.isArray(held)) return undefined
+      held.push(item)
+      continue
+    }
+    const first = line.startsWith("- ")
+    const match = /^([a-z_]+):(?: (.*))?$/u.exec(line.slice(2))
+    if (!match) return undefined
+    const [, name = "", value] = match
+    if (first) {
+      const id = name === "id" ? yamlScalar(value ?? "") : undefined
+      if (typeof id !== "string") return undefined
+      row = { id, values: new Map() }
+      rows.push(row)
+      open = undefined
+      continue
+    }
+    if (!row) return undefined
+    if (value === undefined || value === "") {
+      row.values.set(name, [])
+      open = name
+    } else if (value.startsWith("[")) {
+      try {
+        const list: unknown = JSON.parse(value)
+        // A list of lists (`at`) is not read.
+        row.values.set(name, Array.isArray(list) && list.every((item) => typeof item === "string" || typeof item === "number")
+          ? list
+          : [])
+      } catch {
+        return undefined
+      }
+      open = undefined
+    } else {
+      const scalar = yamlScalar(value)
+      if (scalar === undefined) return undefined
+      row.values.set(name, scalar)
+      open = undefined
+    }
+  }
+  return rows
+}
+
+// Format 1 writes `sections` as one JSON line.
+function flowSections(lines: ReadonlyArray<string>): Array<Entry> | undefined {
+  const line = lines.find((item) => item.startsWith("sections: ["))
+  if (line === undefined) return undefined
+  try {
+    const list: unknown = JSON.parse(line.slice("sections: ".length))
+    if (!Array.isArray(list)) return undefined
+    const rows: Array<Entry> = []
+    for (const item of list) {
+      if (!record(item) || typeof item["id"] !== "string") return undefined
+      const values = new Map<string, Scalar>()
+      for (const name of ["level", "title", "anchor"]) {
+        const value = item[name]
+        if (typeof value !== "string" && typeof value !== "number") return undefined
+        values.set(name, value)
+      }
+      rows.push({ id: item["id"], values })
+    }
+    return rows
+  } catch {
+    return undefined
+  }
+}
+
+const maxDepth = 6
+
+async function harnessRows(markdown: string, limit: number): Promise<ReadonlyArray<NoteContentsRow> | undefined> {
+  const headerEnd = markdown.indexOf("\n---\n\n")
+  if (!markdown.startsWith("---\n") || headerEnd < 0) return undefined
+  const header = markdown.slice(0, headerEnd)
+  const version = harnessVersion.exec(header)?.[1]
+  if (version === undefined) return undefined
+  // From here the note is a Harness note: any failed check shows no rows.
+  const digest = harnessDigest.exec(header)?.[1]
+  const size = Number(harnessSize.exec(header)?.[1])
+  if (digest === undefined || !Number.isSafeInteger(size) || headerEnd >= limit) return []
+  const bodyAt = headerEnd + "\n---\n\n".length
+  const second = version === "2"
+  const lead = second
+    ? /^<!--(mdfy-v3-(?:0|[1-9][0-9]*)-)open-f1-->/.exec(markdown.slice(bodyAt, bodyAt + 80))
+    : /^<!--(mdfy-v3-(?:0|[1-9][0-9]*)-)guide-->\n/.exec(markdown.slice(bodyAt, bodyAt + 80))
+  if (!lead) return []
+  const prefix = lead[1]!
+  let cursor = bodyAt
+  if (!second) {
+    const close = `<!--${prefix}guide-end-->\n`
+    const end = markdown.indexOf(close, bodyAt)
+    if (end < 0) return []
+    cursor = end + close.length
+  }
+  const fragments: Array<Fragment> = []
+  const openings: Array<number> = []
+  let offset = 0
+  while (cursor < markdown.length) {
+    const number = fragments.length + 1
+    const anchor = `${prefix}f${number}`
+    const open = `<!--${prefix}open-f${number}--><a id="${anchor}"></a>\n${second ? `^${anchor}\n\n` : ""}`
+    const close = `<!--${prefix}close-f${number}-->\n`
+    if (!markdown.startsWith(open, cursor)) return []
+    const at = cursor + open.length
+    const end = markdown.indexOf(close, at)
+    if (end < 0) return []
+    let text = markdown.slice(at, end)
+    const last = end + close.length === markdown.length
+    let bytes = encoder.encode(text)
+    if (last && offset + bytes.length === size + 1) {
+      if (!text.endsWith("\n") || text.endsWith("\n\n")) return []
+      text = text.slice(0, -1)
+      bytes = encoder.encode(text)
+    }
+    if (!text || text.includes(prefix) || !text.isWellFormed()) return []
+    fragments.push({ at, textEnd: at + text.length, bytes, start: offset, end: offset + bytes.length })
+    openings.push(cursor)
+    offset += bytes.length
+    cursor = end + close.length
+  }
+  if (!fragments.length || offset !== size || !await verifiedBody(fragments, digest)) return []
+  const lines = header.split("\n")
+  const sections = second ? blockRows(lines, "sections") : flowSections(lines)
+  const topics = blockRows(lines, "topics")
+  if (!sections || !topics) return []
+  const place = (anchor: unknown): number | undefined => {
+    if (typeof anchor !== "string" || !anchor.startsWith(`${prefix}f`)) return undefined
+    const number = Number(anchor.slice(prefix.length + 1))
+    return Number.isSafeInteger(number) && number >= 1 && number <= fragments.length && anchor === `${prefix}f${number}`
+      ? openings[number - 1]
+      : undefined
+  }
+  const rows: Array<NoteContentsRow> = []
+  for (const row of sections) {
+    const level = row.values.get("level")
+    const title = row.values.get("title")
+    const where = place(row.values.get("anchor"))
+    if (typeof level !== "number" || level < 1 || level > maxDepth || typeof title !== "string" || where === undefined) return []
+    if (where < limit) {
+      rows.push({
+        start: where, end: where, text: `${"  ".repeat(level - 1)}- ${title}`, references: [],
+        navigation: { kind: "section", level }
+      })
+    }
+  }
+  for (const row of topics) {
+    const title = row.values.get("title")
+    const anchors = row.values.get("anchors")
+    const where = Array.isArray(anchors) ? place(anchors[0]) : undefined
+    if (typeof title !== "string" || where === undefined) return []
+    if (where < limit) {
+      rows.push({ start: where, end: where, text: `- ${title}`, references: [], navigation: { kind: "topic", level: 1 } })
+    }
+  }
+  return rows
+}
+
 /** Resolve canonical guide rows and whole destinations in the displayed prefix. */
 export async function noteContents(markdown: string, limit: number): Promise<ReadonlyArray<NoteContentsRow>> {
   const kind = compactXlsx.test(markdown) ? "xlsx" : compactCsv.test(markdown) ? "csv" : undefined
   const directText = compactText.test(markdown)
   const compact = directText || Boolean(kind) || compactPptx.test(markdown)
+  if (!compact) {
+    try {
+      const found = await harnessRows(markdown, limit)
+      if (found !== undefined) return found
+    } catch {
+      return []
+    }
+  }
   if (!compact && !blockPptx.test(markdown)) return []
   try {
     const headerEnd = markdown.indexOf("\n---\n\n")

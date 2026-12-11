@@ -2,7 +2,7 @@
 # Every line also carries operation_id, sha256 and reader. Values are never field text or paths.
 [IMP:7][read_host_csv][STARTED] mode=
 [IMP:9][read_host_csv][VALIDATED]
-[IMP:8][read_host_csv][ROLES_READY] page= text=
+[IMP:8][read_host_csv][ROLES_READY] page=
 [IMP:8][read_host_csv][SOURCE_OPENED] size_bytes=
 [IMP:8][read_host_csv][SOURCE_READ] bytes_read=
 [IMP:9][read_host_csv][IDENTITY_VERIFIED]

@@ -17,7 +17,9 @@
   "scripts": {
     "check": "tsc --noEmit",
     "test": "vitest run",
-    "perf": "node perf/commits.ts"
+    "perf": "node perf/commits.ts",
+    "perf:hub": "node perf/hub.ts",
+    "perf:assertion": "node perf/assertion.ts"
   },
   "dependencies": {
     "@effect/opentelemetry": "catalog:",

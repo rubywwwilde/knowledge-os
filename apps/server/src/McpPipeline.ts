@@ -19,6 +19,7 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { Cause, Clock, Context, Effect, Layer, Schema, Semaphore } from "effect"
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
 import { randomUUID } from "node:crypto"
+import { contentInTrash, fileInTrash, fileTrashed, holdersByContent } from "./FileTrash.ts"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
 import { Availability, PipelineView, type VersionRef, type VersionView } from "./PipelineView.ts"
 import { memory, staleAfter } from "./ProcessingRoutes.ts"
@@ -60,11 +61,14 @@ const reads = Context.make(Tool.Strict, true).pipe(
 
 type Refusal = "unknown_file" | "not_a_file" | "no_version"
 
-// What a file ID is worth: the file's current version, or why it names none.
+// What a file ID is worth: the file's current version, or why it names none. A file in the trash is tested after the two
+// refusals that say the ID is no file, and before `no_version`: it names no version to serve, so `trashed` says so
+// (SPEC-094), with the file's current content when it has one.
 const versionOfFile = (store: LakeStore["Service"], id: string) => {
   if (store.run(Queries.object, id) === undefined) return { refused: "unknown_file" as const }
   const facts = store.run(Queries.file, id)
   if (facts === undefined) return { refused: "not_a_file" as const }
+  if (fileInTrash(store, id)) return { trashed: true as const, contentId: facts.version?.contentId ?? null }
   if (facts.version === null) return { refused: "no_version" as const }
   return { contentId: facts.version.contentId }
 }
@@ -118,6 +122,10 @@ const ProcessingAnswer = Schema.Struct({
   versions: Schema.Array(VersionAnswer),
   notHeld: Schema.Array(Schema.String).annotate({
     description: "The content IDs asked for that no file's current version has. Their notes can still be read with read_note."
+  }),
+  inTrash: Schema.Array(Schema.String).annotate({
+    description: "The IDs asked for that are left out because of the trash: a file ID of a file in the trash, or a content ID " +
+      "whose every holding file is in the trash. Nothing is said of them; restore the file to see them."
   })
 })
 
@@ -134,8 +142,10 @@ const ContentIdParameter = Schema.String.check(Schema.isPattern(/^sha256:[0-9a-f
 const ProcessingTool = Tool.make("processing", {
   description: "Say where the pipeline stands with files or contents: whether each version's Markdown note is " +
     "being made, is ready or can't be made, and why. Pass fileIds (the files' current versions) and/or contentIds " +
-    "(every file whose current version has that content), at least one and at most 200 IDs in all, and at most " +
+    "(every file whose current version has that content, those outside the trash), at least one and at most 200 IDs in all, and at most " +
     "200 versions once the content IDs are resolved. " +
+    "A file in the trash is left out, and so is a content whose every holding file is in the trash: the IDs of both " +
+    "are listed in inTrash, and restore brings them back. " +
     "A file ID that names no file, or a file with no version yet, refuses the whole call. " +
     "Each version says its state, whether it is final (changes only when the content is processed again), the note's " +
     "content ID, size and epoch when the pipeline holds a note, and the pipeline's stages. A pipeline that is not " +
@@ -151,7 +161,7 @@ const ProcessingTool = Tool.make("processing", {
     contentIds: Schema.optionalKey(
       Schema.Array(ContentIdParameter).check(Schema.isMaxLength(maxVersions)).annotate({
         description: "Content IDs: each asks for every file whose current version has that content, " +
-          "ordered by file ID, files in the trash included."
+          "ordered by file ID, the files outside the trash."
       })
     )
   }).check(Schema.makeFilter((input) => {
@@ -219,26 +229,29 @@ export const PipelineToolHandlers = PipelineTools.toLayer(Effect.gen(function*()
     const contentIds = input.contentIds ?? []
     const asked: Array<VersionRef> = []
     const notHeld: Array<string> = []
+    // The IDs left out because of the trash: file IDs first, then content IDs, each as asked.
+    const trashedFiles: Array<string> = []
+    const trashedContents: Array<string> = []
     for (const [index, id] of fileIds.entries()) {
       const found = versionOfFile(store, id)
       if ("refused" in found) return yield* refuse(operationId, found.refused, id, index)
-      asked.push({ fileId: id, contentId: found.contentId })
+      if ("trashed" in found) trashedFiles.push(id)
+      else asked.push({ fileId: id, contentId: found.contentId })
     }
     if (contentIds.length > 0) {
-      // The files' current contents, grouped once for all the content IDs asked.
-      const heldBy = new Map<string, Array<string>>()
-      for (const file of store.run(Queries.allFiles)) {
-        if (file.version === null) continue
-        const held = heldBy.get(file.version.contentId)
-        if (held === undefined) heldBy.set(file.version.contentId, [file.id])
-        else held.push(file.id)
-      }
+      // The files' current contents, grouped once for all the content IDs asked (FileTrash.ts keeps the map per change of the Lake).
+      const heldBy = holdersByContent(store)
       for (const contentId of contentIds) {
-        const holders = [...(heldBy.get(contentId) ?? [])].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)
-        if (holders.length === 0) notHeld.push(contentId)
-        for (const fileId of holders) asked.push({ fileId, contentId })
+        const holders = heldBy.get(contentId)
+        const open = holders?.open ?? []
+        if (open.length === 0) {
+          if (holders !== undefined && holders.trashed.length > 0) trashedContents.push(contentId)
+          else notHeld.push(contentId)
+        }
+        for (const file of open) asked.push({ fileId: file.id, contentId })
       }
     }
+    const inTrash = [...trashedFiles, ...trashedContents]
     if (asked.length > maxVersions) {
       yield* trace("MCP_PROCESSING_REFUSED", { operation_id: operationId, reason: "too_many_versions", versions: asked.length }, 9)
       return yield* new ProcessingRefused({
@@ -315,11 +328,12 @@ export const PipelineToolHandlers = PipelineTools.toLayer(Effect.gen(function*()
       content_ids: contentIds.length,
       versions: answers.length,
       not_held: notHeld.length,
+      in_trash: inTrash.length,
       pipeline: availability.state,
       ...counts,
       elapsed_ms: finished - started
     }, 9)
-    return { operationId, pipeline: availability, versions: answers, notHeld }
+    return { operationId, pipeline: availability, versions: answers, notHeld, inTrash }
   })
 
   return PipelineTools.of({
@@ -363,7 +377,8 @@ const ReadNoteParameters = Schema.Struct({
 ))
 
 const readNoteDescription = "Read the Markdown note the pipeline made of a file's current version (fileId), or of a " +
-  "content (contentId), in pages. The note is outside the Lake. The answer is a JSON item, then the page as text. " +
+  "content (contentId), in pages. A file in the trash gives no note, and neither does a content whose every holding file is " +
+  "in the trash: the JSON says found false, reason file_trashed, until the file is restored. The note is outside the Lake. The answer is a JSON item, then the page as text. " +
   "The JSON says found, the note's content ID, size and epoch, its state (ready is enriched, ready_base is final " +
   "without enrichment, enriching is the base note with enrichment to come), final, the enrichment stage, and the page: " +
   "its offset, its size and next, the offset of the next page or null at the end. Pages are counted in bytes of " +
@@ -371,7 +386,8 @@ const readNoteDescription = "Read the Markdown note the pipeline made of a file'
   "until it is null, passing the first page's note content ID as noteContentId: if the note changed meanwhile " +
   "(the content was processed again, or the file has a new version) the call is refused, and you start again from " +
   "offset 0. A note with final false may still change. Without a note the JSON says found false and why " +
-  "(processing tells where the pipeline stands). It changes nothing."
+  "(processing tells where the pipeline stands). In a note whose header says enrich_format_version 2, an item's at lists " +
+  "the byte ranges of its quotes in the source, and its anchors name the fragments that hold them. It changes nothing."
 
 const refused = (message: string) => new McpSchema.CallToolResult({ isError: true, content: [{ type: "text", text: message }] })
 
@@ -394,7 +410,8 @@ export const ReadNoteTool = Layer.effectDiscard(Effect.gen(function*() {
 
     // The version asked for: a file's current one, or the content as given.
     let fileId: string | null = null
-    let contentId: string
+    let contentId: string | null
+    let inTrash = false
     if (input.fileId !== undefined) {
       const found = versionOfFile(store, input.fileId)
       if ("refused" in found) {
@@ -403,16 +420,27 @@ export const ReadNoteTool = Layer.effectDiscard(Effect.gen(function*() {
       }
       fileId = input.fileId
       contentId = found.contentId
+      inTrash = "trashed" in found
     } else if (input.contentId !== undefined) {
       contentId = input.contentId
+      inTrash = contentInTrash(store, contentId)
     } else {
       // The schema refuses a call with neither.
       return yield* Effect.die("read_note was called with neither fileId nor contentId")
     }
-    const digest = digestOf(contentId)
-    known.digest = digest
+    const digest = contentId === null ? undefined : digestOf(contentId)
+    if (digest !== undefined) known.digest = digest
     if (fileId !== null) known.file_id = fileId
     const who = { operation_id: operationId, digest, file_id: fileId ?? undefined }
+    if (inTrash || contentId === null) {
+      // A file in the trash gives no note, and none is read from the pipeline for it; only its availability is asked.
+      const pipeline = yield* view.availability
+      yield* trace("MCP_NOTE_ABSENT", { ...who, reason: fileTrashed, pipeline: pipeline.state }, 9)
+      return new McpSchema.CallToolResult({
+        isError: false,
+        content: [textOf({ operationId, pipeline, fileId, contentId, found: false, reason: fileTrashed })]
+      })
+    }
 
     // The pipeline's note is held while the page is cut: up to 16 MiB, kept for nothing longer.
     return yield* reading.withPermit(Effect.gen(function*() {

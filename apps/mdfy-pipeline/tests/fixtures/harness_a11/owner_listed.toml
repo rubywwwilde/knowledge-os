@@ -1,0 +1,25 @@
+# invented data only; the key is a reference to an unset test variable
+version = 1
+[instance]
+layer = "owner"
+[providers.openrouter]
+protocol = "chat-completions"
+locality = "cloud"
+base_url = "https://openrouter.ai/api/v1"
+key = { env = "STUB_KEY" }
+[[egress]]
+to = "openrouter"
+layers = ["owner"]
+material = ["text"]
+sources = "listed"
+models = ["deepseek/deepseek-v4.1-flash"]
+recorded = "invented consent for tests only"
+listed = [{ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }]
+[jobs.harness_generate]
+use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+[jobs.harness_generate.request]
+provider = { order = ["Wafer", "DeepInfra"], allow_fallbacks = true }
+[jobs.harness_review]
+use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+[jobs.harness_review.request]
+provider = { order = ["Wafer", "DeepInfra"], allow_fallbacks = true }

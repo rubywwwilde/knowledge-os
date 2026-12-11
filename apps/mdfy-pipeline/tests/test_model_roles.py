@@ -8,7 +8,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from memory_os import model_roles
-from memory_os.description import validate_description
 from memory_os.model_roles import ModelError, ModelRoles, Role
 
 
@@ -30,7 +29,7 @@ def test_scope_is_checked_before_any_model_dispatch(monkeypatch):
     env = {"MEMORY_OS_RESTRICT_MODEL_ACCESS": "1", "MEMORY_OS_ALLOWED_MODEL": "fixture",
            "MEMORY_OS_ALLOWED_SHA256": "1"*64, "MEMORY_OS_ALLOWED_PAGES": "2,4",
            "OPENAI_API_KEY": "dummy"}
-    for role in ("TEXT", "PAGE"):
+    for role in ("PAGE",):
         env[f"MEMORY_OS_{role}_MODEL"] = "fixture"
         env[f"MEMORY_OS_{role}_ENDPOINT"] = "https://api.openai.com/v1"
     roles = ModelRoles.from_env(env)
@@ -38,21 +37,11 @@ def test_scope_is_checked_before_any_model_dispatch(monkeypatch):
     assert roles.page_reader("1"*64)(2, b"x", "mixed") == {"text": "visible", "claims": [], "credits": []}
     with pytest.raises(ModelError, match="page_not_authorized"):
         roles.page_reader("1"*64)(3, b"x", "mixed")
-    with pytest.raises(ModelError, match="source_not_authorized"):
-        roles.describe("2"*64, "native")
     env["MEMORY_OS_PAGE_MODEL"] = "other"
     with pytest.raises(ModelError, match="invalid_model_config"):
         ModelRoles.from_env(env)
 
 
-def test_description_validation():
-    header = dict(doc_type="article", topic="A topic", summary="An excerpt.", tags=["a", "a"],
-                  people=[], organizations=[], places=[])
-    assert validate_description(header)["tags"] == ["a"]
-    for changes in ({"tags": []}, {"summary": 17}, {"people": ["a"*121]}, {"topic": "a\u0000b"},
-                    {"sha256": "fake"}, {"places": [None]}, {"doc_type": "invented"}):
-        with pytest.raises(ValueError):
-            validate_description(header | changes)
 
 
 @pytest.mark.parametrize("content", ['{"sections":[],"sections":[]}', '{"value":NaN}'])

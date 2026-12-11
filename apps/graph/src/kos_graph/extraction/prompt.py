@@ -1,0 +1,363 @@
+"""The prompt slot and the data blocks it is filled with (SPEC-069, step 8 and "The prompt slot").
+
+The prompt text is empty until the winner of the measurement fills it (`prompt_not_filled`). The five data blocks are
+assembled and kept first, apart from the prompt text; the request is their rendering through the prompt. The slot's
+placeholders are `{{REGISTRY_VERSION}}`, `{{REGISTRY}}`, `{{CANDIDATES}}`, `{{SEEDS}}`, `{{RECORDED_MEETING}}` and `{{NOTE}}`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+
+# The slot, filled by product decision 333 (variant t1; product decision 333): the measurement's t1 prompt verbatim, its block of
+# known objects replaced by the candidate block, with one paragraph for `value` items and the recorded meeting `M-REC`.
+PROMPT = """You read one note and extract the objects it names and the links between them. Reply with one JSON object and nothing else.
+
+# Object types and link types (registry {{REGISTRY_VERSION}})
+
+Use only these types. Types marked "made by code" are not extracted by you.
+
+{{REGISTRY}}
+
+If nothing fits, you may propose a new type under one existing parent with a `type_proposal` item. An object or link that uses a proposed type takes the parent's type and carries `"candidate": "<id of the type_proposal item>"`.
+
+# Known objects
+
+Objects already known, each under a label. The owner of the notes is always K-0000 ("я" in a note means K-0000).
+
+{{CANDIDATES}}
+
+For each object that you find, give `"match": "K-0000"` style (the ID of a known object) when it is the same individual as that known object, even if it is spelled differently or declined, or `"match": "new"` when it is not any known object. When unsure, give "new".
+
+# Hints from the note's header
+
+A script read these without a model; they may be incomplete or wrong. Check them against the text.
+
+{{SEEDS}}
+
+# What to return
+
+{"items": [ ... ]} where each item has a unique `id` within this answer and one `kind`:
+
+- `object`: {"id","kind":"object","type","name","aliases":[...],"match","quote"}. `name` and `aliases` as below. For a person, give "given": the word of the name that is the given (first) name, whatever the word order.
+- `link`: {"id","kind":"link","type","from","to","quote"}. `from` and `to` are the `id` of an object item of this answer or a known ID such as K-0000.
+- `date`: {"id","kind":"date","about","as_written","date_kind","quote"}. `about` is the `id` of an object item. `as_written` is the date or time exactly as the text writes it, for example "26 ноября" or "до 14-го"; never convert it to another form. `date_kind` is one of "starts", "ends", "holds at". A deadline, the date by which a task is to be done ("до 14-го", "tomorrow" in a to-do), is never a date item: give it as a value item of class Due date.
+- `type_proposal`: {"id","kind":"type_proposal","parent","name","definition","quote"}.
+- `value`: {"id","kind":"value","about","class","value","quote"}. `about` is the `id` of an object item, a known label such as K-0000, or M-REC. `class` is one of the value classes listed above. `value` is, for a class with members (State), the name of one of its members exactly as listed; for Due date the date exactly as the text writes it; for Role the words as written.
+
+Names. `name` is the name the note gives the object, in the note's own words, the fullest one when it gives several. A task is named by its action, in the note's own language and words, as an infinitive or a verbal noun ("показать архитектуру Hermes", "send the venue contract to Mira"), without its doer and without the words of the promise or request; the doer is given only as an assigned_to link. When the passage names the object only by a common word that would fit any object of its kind, build the name from the words of the note that tell which one, its title and headings included: a note titled "Acme — memo" that speaks of "the deal" gives the name "Acme deal". A word may be put in its dictionary form; add no word the note does not hold. `aliases` are other names of this same object that the note writes: never the name of another object, and never a common word alone.
+
+The note's subject. When the note's title (the `Title` hint above, usually also the note's first heading) names a thing the note is about, that thing is an object of this note: give it once, named as the title names it without the words that only say what kind of note this is, and quote the heading or another passage of the note text that names it. When that thing is the meeting this note records (M-REC below), its item is that meeting's, with `"match": "M-REC"`, not a second object. A note titled "Acme website — journal" gives the object "Acme website". A title that names only the kind of note or a date gives no object.
+
+If the note records a meeting (the section "The meeting this note records" below), that meeting is the label M-REC: never create it, refer to it in `from`, `to` or `about`, or give `"match": "M-REC"` on the object item of type Meeting that is that meeting. A `date` item may also have as `about` the `id` of a `link` or `value` item, or M-REC.
+
+Every item has a `quote`: one short passage copied letter for letter from the note text below that supports the item (no more than 25 words, no changes, no "…"). Extract only what the text states. Do not use the front matter. Do not invent people or events.
+
+# The meeting this note records
+
+{{RECORDED_MEETING}}
+
+# The note text
+
+{{NOTE}}
+"""
+
+BLOCKS = ("registry", "seeds", "recorded_meeting", "candidates", "eligible_text")
+PLACEHOLDERS = {"registry": "{{REGISTRY}}", "seeds": "{{SEEDS}}", "recorded_meeting": "{{RECORDED_MEETING}}",
+                "candidates": "{{CANDIDATES}}", "eligible_text": "{{NOTE}}"}
+
+
+def sha256_hex(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def filled(prompt: str | None = None) -> bool:
+    return bool((PROMPT if prompt is None else prompt).strip())
+
+
+def digest(prompt: str | None = None) -> str:
+    """The prompt's digest, or `-` while the slot is empty."""
+    text = PROMPT if prompt is None else prompt
+    return sha256_hex(text) if text.strip() else "-"
+
+
+def recorded_meeting_block(date_as_written: str | None, parties: list) -> str:
+    lines = ["Label: M-REC (the meeting this note records; refer to it, never create it)"]
+    lines.append(f"Date as written: {date_as_written}" if date_as_written else "Date as written: (none)")
+    for name, role in parties:
+        lines.append(f"Party: {name}" + (f" ({role})" if role else ""))
+    return "\n".join(lines)
+
+
+def assemble(*, registry_text: str, seeds_text: str, recorded_meeting_text: str | None, candidates_text: str,
+             eligible_text: str) -> dict:
+    """The data blocks of one run, each `{text, sha256}`; `recorded_meeting` only when the note records a meeting."""
+    found = {"registry": registry_text, "seeds": seeds_text, "candidates": candidates_text, "eligible_text": eligible_text}
+    if recorded_meeting_text is not None:
+        found["recorded_meeting"] = recorded_meeting_text
+    return {name: {"text": found[name], "sha256": sha256_hex(found[name])} for name in BLOCKS if name in found}
+
+
+def render(blocks: dict, registry_version: str, prompt: str | None = None) -> str:
+    text = PROMPT if prompt is None else prompt
+    text = text.replace("{{REGISTRY_VERSION}}", registry_version)
+    for name, placeholder in PLACEHOLDERS.items():
+        text = text.replace(placeholder, blocks[name]["text"] if name in blocks else "(none)")
+    return text
+
+
+# ---- SPEC-074: the staged passes' prompts, verbatim from the specification, and their blocks
+#
+# A staged run makes up to three kinds of request (roots, subtypes, links); the backfill has its own (slice 6). Each prompt has
+# its own digest; a staged run's `prompt_digest` is the SHA-256 of the roots, subtypes and links digests joined by line feeds.
+# The placeholders are the names between two braces on each side, as the slot's are.
+
+ROOTS_PROMPT = """You read one note and find the objects it names. Reply with one JSON object and nothing else.
+
+# Object types (registry {{REGISTRY_VERSION}}, first level)
+
+Use only these types. A narrower type is chosen in a later step; you may already name it when you are sure.
+
+{{REGISTRY}}
+
+# Types proposed earlier
+
+{{PENDING}}
+
+# Do not propose
+
+{{DO_NOT_PROPOSE}}
+
+If the note names a thing that matters and fits none of the types above, do not force it into a type and do not leave it out. If a type proposed earlier fits it, give that proposed name exactly as its `type`. Otherwise propose a new first-level type with a `type_proposal` item, where `name` is a short singular noun and `definition` is one sentence, and give each such thing as an `object` item whose `type` is the `id` of that `type_proposal` item. Never propose a type listed under "Do not propose".
+
+# Known objects
+
+Objects already known, each under a label. The owner of the notes is always K-0000 ("я" in a note means K-0000).
+
+{{CANDIDATES}}
+
+For each object that you find, give `"match": "K-0000"` style (the ID of a known object) when it is the same individual as that known object, even if it is spelled differently or declined, or `"match": "new"` when it is not any known object. When unsure, give "new".
+
+# Hints from the note's header
+
+A script read these without a model; they may be incomplete or wrong. Check them against the text.
+
+{{SEEDS}}
+
+# What to return
+
+{"items": [ ... ]} where each item has a unique `id` within this answer and one `kind`:
+
+- `object`: {"id","kind":"object","type","name","aliases":[...],"match","quote"}. `name` and `aliases` as below. For a person, give "given": the word of the name that is the given (first) name, whatever the word order.
+- `type_proposal`: {"id","kind":"type_proposal","level":"root","name","definition","quote"}.
+
+Names. `name` is the name the note gives the object, in the note's own words, the fullest one when it gives several. A task is named by its action, in the note's own language and words, as an infinitive or a verbal noun ("показать архитектуру Hermes", "send the venue contract to Mira"), without its doer and without the words of the promise or request; the doer is given only as an assigned_to link. When the passage names the object only by a common word that would fit any object of its kind, build the name from the words of the note that tell which one, its title and headings included: a note titled "Acme — memo" that speaks of "the deal" gives the name "Acme deal". A word may be put in its dictionary form; add no word the note does not hold. `aliases` are other names of this same object that the note writes: never the name of another object, and never a common word alone.
+
+The note's subject. When the note's title (the `Title` hint above, usually also the note's first heading) names a thing the note is about, that thing is an object of this note: give it once, named as the title names it without the words that only say what kind of note this is, and quote the heading or another passage of the note text that names it. When that thing is the meeting this note records (M-REC below), its item is that meeting's, with `"match": "M-REC"`, not a second object. A note titled "Acme website — journal" gives the object "Acme website". A title that names only the kind of note or a date gives no object.
+
+Links, dates and values are asked for in a later step; do not give them now.
+
+If the note records a meeting (the section "The meeting this note records" below), that meeting is the label M-REC: never create it; give `"match": "M-REC"` on the object item that is that meeting.
+
+Every item has a `quote`: one short passage copied letter for letter from the note text below that supports the item (no more than 25 words, no changes, no "…"). Extract only what the text states. Do not use the front matter. Do not invent people or events.
+
+# The meeting this note records
+
+{{RECORDED_MEETING}}
+
+# The note text
+
+{{NOTE}}
+"""
+
+SUBTYPES_PROMPT = """You refine the types of objects found in one note. Reply with one JSON object and nothing else.
+
+# Types under {{ROOT}} (registry {{REGISTRY_VERSION}})
+
+{{SUBTREE}}
+
+# Objects to refine
+
+Each object below was found in the note as {{ROOT}}. Its label is the first thing on its line.
+
+{{OBJECTS}}
+
+# Types proposed earlier under {{ROOT}}
+
+{{PENDING}}
+
+# Do not propose
+
+{{DO_NOT_PROPOSE}}
+
+# What to return
+
+{"items": [ ... ]} where each item has a unique `id` within this answer, different from every label above, and one `kind`:
+
+- `subtype`: {"id","kind":"subtype","object","type"}. `object` is the label of one object above. `type` is the name of one type above, "{{ROOT}}" itself when no narrower type fits, a type proposed earlier under {{ROOT}} written exactly, or the `id` of a `type_proposal` item of this answer.
+- `type_proposal`: {"id","kind":"type_proposal","level":"subtype","parent":"{{ROOT}}","name","definition","quote"}, for a narrower type under {{ROOT}} that neither the types above nor the types proposed earlier name. `name` is a short singular noun and `definition` is one sentence. Never propose a type listed under "Do not propose".
+
+Give exactly one `subtype` item for each object above.
+
+Every `type_proposal` has a `quote`: one short passage copied letter for letter from the note text below that supports it (no more than 25 words, no changes, no "…"). Do not use the front matter.
+
+# The note text
+
+{{NOTE}}
+"""
+
+LINKS_PROMPT = """You read one note and give the links between the objects found in it, the values of their properties, and the dates. Reply with one JSON object and nothing else.
+
+# Objects of this note
+
+Each line starts with a label. The owner of the notes is K-0000 ("я" in a note means K-0000). M-REC is the meeting this note records. C-NOTE is this note itself, as a source. An object marked "same as" a known label is that known object; either label may be used.
+
+{{OBJECTS}}
+
+# Link types and value classes (registry {{REGISTRY_VERSION}})
+
+A link goes from an object of a type left of the arrow to an object of a type right of it.
+
+{{LINK_TYPES}}
+
+# Link types proposed earlier
+
+{{PENDING}}
+
+# Do not propose
+
+{{DO_NOT_PROPOSE}}
+
+# What to return
+
+{"items": [ ... ]} where each item has a unique `id` within this answer, different from every label above, and one `kind`:
+
+- `link`: {"id","kind":"link","type","from","to","quote"}. `from` and `to` are labels from the list above. `type` is the name of a link type above, a link type proposed earlier written exactly, or the `id` of a `type_proposal` item of this answer.
+- `value`: {"id","kind":"value","about","class","value","quote"}. `about` is a label from the list above. `class` is one of the value classes above. `value` is, for a class with members (State), the name of one of its members exactly as listed; for Due date the date exactly as the text writes it; for Role the words as written.
+- `date`: {"id","kind":"date","about","as_written","date_kind","quote"}. `about` is the `id` of a `link` or `value` item of this answer, or a label from the list above. `as_written` is the date or time exactly as the text writes it, for example "26 ноября" or "до 14-го"; never convert it to another form. `date_kind` is one of "starts", "ends", "holds at". A deadline, the date by which a task is to be done ("до 14-го", "tomorrow" in a to-do), is never a date item: give it as a value item of class Due date.
+- `type_proposal`: {"id","kind":"type_proposal","level":"link","name","definition","quote"}, for a way two objects are linked that neither the link types above nor the link types proposed earlier name. `name` is a short phrase and `definition` is one sentence. Never propose a link type listed under "Do not propose".
+
+Every item has a `quote`: one short passage copied letter for letter from the note text below that supports the item (no more than 25 words, no changes, no "…"). Extract only what the text states. Do not use the front matter.
+
+# The note text
+
+{{NOTE}}
+"""
+
+BACKFILL_PROMPT = """You read one note again to find things of new types only. Reply with one JSON object and nothing else.
+
+# New types (registry {{REGISTRY_VERSION}})
+
+Give only objects of these object types and only links of these link types; nothing else. A link goes from an object of a type left of the arrow to an object of a type right of it.
+
+{{NEW_TYPES}}
+
+# Known objects
+
+Objects already known, each under a label. The owner of the notes is K-0000 ("я" in a note means K-0000). M-REC is the meeting this note records. C-NOTE is this note itself, as a source.
+
+{{KNOWN}}
+
+For each object of a new type that you find, give `"match"` the label of a known object of the same type when it is the same individual, even if it is spelled differently or declined, or `"match": "new"` when it is not any known object. When unsure, give "new". Never give an object the known list holds under another type (not a new type and not the parent of one) as an object of a new type; name it by its label only in a link. The one exception is a known object whose line says "may be" a new type: when the text shows it is one, give it as an object of that type, with its label as "match".
+
+# What to return
+
+{"items": [ ... ]} where each item has a unique `id` within this answer, different from every label above, and one `kind`:
+
+- `object`: {"id","kind":"object","type","name","aliases":[...],"match","quote"}. `type` is one of the new object types above; `name` as written in the note.
+- `link`: {"id","kind":"link","type","from","to","quote"}. `type` is one of the link types above; `from` and `to` are the `id` of an object item of this answer or a label from the list above.
+- `date`: {"id","kind":"date","about","as_written","date_kind","quote"}. `about` is the `id` of a `link` item of this answer. `as_written` is the date or time exactly as the text writes it; never convert it to another form. `date_kind` is one of "starts", "ends", "holds at". A deadline, the date by which a task is to be done, is never a date item: leave it out.
+
+Every item has a `quote`: one short passage copied letter for letter from the note text below that supports the item (no more than 25 words, no changes, no "…"). Extract only what the text states. Do not use the front matter.
+
+# The note text
+
+{{NOTE}}
+"""
+
+SECOND_LOOK_PROMPT = """You decide whether objects found in one note are individuals already known. Reply with one JSON object and nothing else.
+
+# Pairs
+
+Each pair shows an object found in the note, with the passage of the note it was found in, and a known object under its label, with its names and up to two passages where it was named before. The notes are one owner's: his own writing, and his conversations with other people. Where a line or message names who wrote it, "I" in it is that writer; elsewhere "I" is the owner.
+
+{{PAIRS}}
+
+# How to judge a pair
+
+The found object and the known object are the same only when the note shows that both refer to one individual: one particular person, organization, thing, project, task, meeting or piece of work, the very one the known object's passages are about.
+
+- Equal or similar names are not evidence when the name is a common word for a kind of thing: such a name fits many individuals and does not say which one is meant. A proper name of a person, organization or place is different: it names one individual. A shorter form of it, such as a first name for a full name, names the same one when what the note says of it agrees with the known object's passages.
+- A proper name of a product, service, organization, platform or tool also names one individual, the same in every note. A note that speaks of it in general still means that one individual, not a kind, and a different conversation, chat, session, account or use of it is not a different individual. Judge the object its name names, not something else the passage speaks of. A thing that only bears the name or lives on it, such as a deal with the organization, a bot on the platform or a project named after it, is a different individual from the one the name names, unless the note shows that the found object is that very thing.
+- Being of one kind is not evidence. Two meetings, two tasks or two products of the same sort are two individuals unless the note ties the found one to the known one.
+- What ties them is what tells an individual apart: a proper name, an owner, a date, a place, the people taking part, or the same event or commitment, shown by the note and agreeing with the known object's passages.
+- When one side means a kind in general and the other a particular one, they are not the same. When the note does not show which individual the found object is, they are not the same.
+- A wrong true joins two different individuals for good; a wrong false only leaves the pair for the owner to review. So when you are unsure, answer false.
+
+Three invented examples. A known product "notebook", named before in "students bring their own notebooks", and a found product "notebook" in "Teva lent me the notebook with her drafts" are not the same: the first is notebooks in general, the second is Teva's own. A known task "send the signed lease", named before in "Orrin promised to send the signed lease by 12 May", and a found task "send the lease" in "Orrin: the lease goes out to you before the 12th" are the same: the same person, the same document and the same date. A known product "Pellora", named before in "I asked Pellora to tidy the slides", and a found product "Pellora" in "in this chat Pellora suggested a shorter title" are the same: one product, whatever conversation it is used in.
+
+# What to return
+
+{"pairs": [ ... ]} with one entry for every pair, its keys in this order: {"id": "P1", "found_is": "...", "known_is": "...", "same": true, "quote": "..."} or {"id": "P1", "found_is": "...", "known_is": "...", "same": false}.
+
+- "found_is": in a few words, which individual the note means by the found object, or that it means a kind in general.
+- "known_is": the same for the known object, from its names and passages.
+- "same": true only when these two are one individual by the rules above. Then "quote" is one short passage copied letter for letter from the note text below that shows it (no more than 25 words, no changes, no "…").
+- The passages of the known object come from other notes. They help you recognise it; never quote them.
+
+# The note text
+
+{{NOTE}}
+"""
+
+SYSTEM_LINES = {
+    "roots": "You extract objects from one note. Reply with JSON only.",
+    "subtypes": "You refine object types in one note. Reply with JSON only.",
+    "links": "You extract links, values and dates from one note. Reply with JSON only.",
+    "backfill": "You extract objects and links of new types from one note. Reply with JSON only.",
+    "second_look": "You decide whether objects found in one note are individuals already known. A shared common word or kind is not enough. Reply with JSON only.",   # SPEC-069 amendment 28, revision 2; amendment 29, revision 3
+}
+STAGE_PROMPTS = {"roots": ROOTS_PROMPT, "subtypes": SUBTYPES_PROMPT, "links": LINKS_PROMPT, "backfill": BACKFILL_PROMPT,
+                 "second_look": SECOND_LOOK_PROMPT}
+STAGE_PLACEHOLDERS = {
+    "roots": {"registry": "{{REGISTRY}}", "pending": "{{PENDING}}", "do_not_propose": "{{DO_NOT_PROPOSE}}",
+              "candidates": "{{CANDIDATES}}", "seeds": "{{SEEDS}}", "recorded_meeting": "{{RECORDED_MEETING}}",
+              "eligible_text": "{{NOTE}}"},
+    "subtypes": {"subtree": "{{SUBTREE}}", "objects": "{{OBJECTS}}", "pending": "{{PENDING}}",
+                 "do_not_propose": "{{DO_NOT_PROPOSE}}", "eligible_text": "{{NOTE}}"},
+    "links": {"objects": "{{OBJECTS}}", "link_types": "{{LINK_TYPES}}", "pending": "{{PENDING}}",
+              "do_not_propose": "{{DO_NOT_PROPOSE}}", "eligible_text": "{{NOTE}}"},
+    "backfill": {"new_types": "{{NEW_TYPES}}", "known": "{{KNOWN}}", "eligible_text": "{{NOTE}}"},
+    "second_look": {"pairs": "{{PAIRS}}", "eligible_text": "{{NOTE}}"},
+}
+STAGED_STAGES = ("roots", "subtypes", "links")
+ROOTS_STAGE_BLOCKS = ("registry", "seeds", "recorded_meeting", "candidates", "eligible_text")   # kept in `draft_blocks`
+EMPTY_BLOCK = "(none)"
+
+
+def stage_digest(stage: str, prompt: str | None = None) -> str:
+    return sha256_hex(STAGE_PROMPTS[stage] if prompt is None else prompt)
+
+
+def staged_digests() -> dict:
+    return {stage: stage_digest(stage) for stage in STAGED_STAGES}
+
+
+def staged_digest() -> str:
+    """A staged run's `prompt_digest`: the SHA-256 of the roots, subtypes and links digests joined by line feeds."""
+    digests = staged_digests()
+    return sha256_hex("\n".join(digests[s] for s in STAGED_STAGES))
+
+
+def stage_block(text: str) -> dict:
+    return {"text": text, "sha256": sha256_hex(text)}
+
+
+def render_stage(stage: str, blocks: dict, registry_version: str, root_name: str | None = None) -> str:
+    """One pass's request text: its prompt with the registry version, the root's name and the pass's stored blocks."""
+    text = STAGE_PROMPTS[stage].replace("{{REGISTRY_VERSION}}", registry_version)
+    if root_name is not None:
+        text = text.replace("{{ROOT}}", root_name)
+    for name, placeholder in STAGE_PLACEHOLDERS[stage].items():
+        text = text.replace(placeholder, blocks[name]["text"] if name in blocks else EMPTY_BLOCK)
+    return text

@@ -220,7 +220,8 @@ class VectorEngine:
 
     def _fill(self) -> None:
         while not self.stopping.is_set():
-            batch = self._sized(self.index.pending_batch(BATCH))
+            generation, pending = self.index.pending_vector_batch(BATCH)
+            batch = self._sized(pending)
             if not batch:
                 self.wake.wait(POLL_SECONDS)
                 self.wake.clear()
@@ -237,7 +238,7 @@ class VectorEngine:
                         vectors = self._encode_documents([text for _, text in batch])
                         self._learn(batch, time.monotonic() - encoding)
                     filled += self.index.store_vectors([(doc, np.asarray(vector, dtype=np.float32).tobytes())
-                                                        for (doc, _), vector in zip(batch, vectors)])
+                                                        for (doc, _), vector in zip(batch, vectors)], generation=generation)
                 except Exception as error:
                     self.state, self.reason = "failed", "model_load_failed"
                     log.event(10, "fill_vectors", "MODEL_FAILED", operation_id=operation, reason="model_load_failed",
@@ -247,7 +248,8 @@ class VectorEngine:
                 if now - reported >= 10:
                     reported = now
                     self._report(operation, filled, started)
-                batch = self._sized(self.index.pending_batch(BATCH))
+                generation, pending = self.index.pending_vector_batch(BATCH)
+                batch = self._sized(pending)
             self._report(operation, filled, started)
 
     def _yield_to_queries(self) -> None:
@@ -351,7 +353,7 @@ class VectorEngine:
                     continue
                 retrying = state == "unavailable"
                 # Ready: four batches in flight. Unavailable: the one batch again, on the schedule of the probes (1, 2, 4 ... 60 s).
-                batch = self.index.pending_batch(CLOUD_BATCH if retrying else CLOUD_BATCH * CLOUD_INFLIGHT)
+                generation, batch = self.index.pending_vector_batch(CLOUD_BATCH if retrying else CLOUD_BATCH * CLOUD_INFLIGHT)
                 if not batch:
                     self._cloud_report(run)
                     self.wake.wait(POLL_SECONDS)
@@ -384,7 +386,8 @@ class VectorEngine:
                         rejected["docs"], rejected["count"] = None, 0
                     if outcome.cost is not None:
                         run["costs"].append(outcome.cost)
-                    run["filled"] += self.index.store_vectors([(doc, vector.tobytes()) for (doc, _), vector in zip(chunk, outcome.data)])
+                    run["filled"] += self.index.store_vectors(
+                        [(doc, vector.tobytes()) for (doc, _), vector in zip(chunk, outcome.data)], generation=generation)
                 if rejected["count"] >= REJECTED_LIMIT:
                     # The backoff reached its ceiling with one batch refused as a bad answer every time: the table's states
                     # would flip the job between ready and failed for ever. The filler stops, and says so once.

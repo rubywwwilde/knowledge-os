@@ -19,7 +19,7 @@ def test_serve_says_ready_once_on_stdout_and_nothing_else(child):
     status, body = instance.call("GET", "/v1/status")
     assert status == 200 and body["contract"] == "kos-search/1" and body["vectors"] == {"state": "not_configured", "reason": "model_not_configured"} and body["reranker"] == {"state": "not_configured", "reason": "model_not_configured"}
     assert body["index"] == {"notes": 0, "units": 0, "cards": 0, "pending_vectors": 0}
-    assert (body["index_version"], body["cut_version"]) == (1, 4)
+    assert (body["index_version"], body["cut_version"]) == (2, 12)
     assert instance.stop() == 0
     assert instance.process.stdout.read() == ""
 
@@ -151,7 +151,7 @@ def test_the_log_is_in_the_pipelines_form_and_holds_no_query_note_text_or_path(c
     assert all("operation_id=" in line for line in lines)
     assert any(("operation_id=" + "c" * 32) in line and "QUERY_ANSWERED" in line for line in lines)
     indexed = next(line for line in lines if "NOTE_INDEXED" in line)
-    for field in ("digest=", "epoch=", "note_sha256=", "reader=", "units=", "cards=", "replaced=", "elapsed_ms="):
+    for field in ("digest=", "epoch=", "note_sha256=", "reader=", "units=", "cards=", "dropped_units=", "moved_cards=", "replaced=", "elapsed_ms="):
         assert field in indexed
 
 

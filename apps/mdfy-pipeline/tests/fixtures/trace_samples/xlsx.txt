@@ -2,7 +2,7 @@
 # Every line also carries operation_id, sha256 and reader. Values are never cell text, sheet names or paths.
 [IMP:7][read_host_xlsx][STARTED] mode=
 [IMP:9][read_host_xlsx][VALIDATED]
-[IMP:8][read_host_xlsx][ROLES_READY] page= text=
+[IMP:8][read_host_xlsx][ROLES_READY] page=
 [IMP:8][read_host_xlsx][SOURCE_OPENED] size_bytes=
 [IMP:8][read_host_xlsx][SOURCE_READ] bytes_read=
 [IMP:9][read_host_xlsx][IDENTITY_VERIFIED]

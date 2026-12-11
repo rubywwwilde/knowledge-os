@@ -9,8 +9,7 @@ import pytest
 
 from memory_os import model_config
 from memory_os.model_config import ResolvedKey, embed_job, resolve_key
-from memory_os.model_roles import ModelRoles, speech_text_of
-from test_model_config import EMBEDDER, HEAD, write
+from test_model_config import HEAD, load, reasons, write
 from test_model_config_search import RERANKER, cloud_search, environ_for
 
 
@@ -64,16 +63,6 @@ def test_one_runtime_provider_serving_both_jobs_has_each_variable_change_only_it
     assert other["weights"] == "/Users/USER/shared"
 
 
-def test_the_speech_model_comes_from_the_speech_role_not_the_text_model(tmp_path):
-    class Stand:
-        text = "text-model"
-
-    assert speech_text_of(Stand()) == "text-model"         # a stand-in that only knows the restricted mode
-    from test_model_config import OPENAI, TEXT_JOB, RULE
-    roles = ModelRoles.from_env({"KOS_MODELS_CONFIG": write(tmp_path, HEAD + OPENAI + TEXT_JOB + RULE), "STUB_KEY": "k"})
-    assert speech_text_of(roles) == "gpt-6.1-terra"
-    none = ModelRoles.from_env({"KOS_MODELS_CONFIG": write(tmp_path, HEAD)})
-    assert speech_text_of(none) is None            # with a file and no speech job, never the text model's name
 
 
 def test_the_spec_table_and_the_code_name_the_same_reasons():
@@ -84,8 +73,10 @@ def test_the_spec_table_and_the_code_name_the_same_reasons():
         cells = line.split("|")
         if len(cells) > 4 and cells[1].strip().startswith("`"):   # a row: its reasons are in the first column
             named |= set(re.findall(r"`([a-z_]+)`", cells[1]))
-    assert named == set(model_config.REASONS), (sorted(named - set(model_config.REASONS)),
-                                                sorted(set(model_config.REASONS) - named))
+    own = {"answer_cap_invalid", "job_retired"}   # SPEC-091 and SPEC-099 name their own reasons; SPEC-064's table is not rewritten for them
+    named -= {"direct_summary_needs_text_job", "legacy_pair_mismatch"}   # removed by SPEC-099
+    assert named == set(model_config.REASONS) - own, (sorted(named - set(model_config.REASONS)),
+                                                      sorted(set(model_config.REASONS) - own - named))
 
 
 @pytest.mark.parametrize("name", ["env_embed", "env_rerank", "env_whisper", "legacy_text", "legacy_x"])
@@ -96,25 +87,22 @@ def test_the_names_the_variables_make_are_reserved(tmp_path, name):
     assert reasons(load(tmp_path, text)) == [("provider_name_invalid", "providers.?", None)]
 
 
-def test_a_search_rule_never_widens_a_chat_jobs_listed_text_egress(tmp_path):
-    from memory_os import door_steps
 
+
+def test_a_search_rule_never_widens_a_chat_jobs_listed_text_egress(tmp_path):
     digest, other = "a" * 64, "b" * 64
-    text = cloud_search(tmp_path).replace(
-        'protocol = ["chat-completions", "embeddings", "rerank"]\nlocality = "cloud"',
-        'protocol = ["chat-completions", "embeddings", "rerank"]\nlocality = "cloud"') + (
-        '[jobs.enrich_text]\nuse = ["openrouter:chat-model"]\n'
+    text = cloud_search(tmp_path) + (
+        '[jobs.harness_generate]\nuse = ["openrouter:chat-model"]\n'
         f'[[egress]]\nto = "openrouter"\nlayers = ["synthetic"]\nmaterial = ["text"]\nsources = "listed"\nlisted = [{{ sha256 = "{digest}" }}]\n')
-    roles = ModelRoles.from_env({"KOS_MODELS_CONFIG": write(tmp_path, text)})
-    assert roles.text_allowed(digest, "text") and not roles.text_allowed(other, "text")   # the search rule (all) adds nothing
-    result = door_steps.describe({"kind": "text", "sha256": other, "source": "/none", "note": None, "provenance": None,
-                                  "legacy_description": 0, "epoch": 0, "convert_model": None}, roles,
-                                 lambda *a, **k: None, 10**12)
-    assert (result.outcome, result.reason) == ("skipped", "egress_not_allowed")
+    eff = load(tmp_path, text, keys="skip")
+    assert eff.valid
+    policy = model_config.Policy(eff)
+    # the search rule (all) adds nothing: only the listed digest may go as text to the chat model
+    assert policy.decide("openrouter", "text", "chat-model", digest).allowed
+    assert not policy.decide("openrouter", "text", "chat-model", other).allowed
     # Without any chat rule the chat job is refused at load, though a search rule for the provider exists.
-    bare = cloud_search(tmp_path) + '[jobs.enrich_text]\nuse = ["openrouter:chat-model"]\n'
-    from test_model_config import load, reasons
-    assert ("job_without_egress", "jobs.enrich_text.use", None) in reasons(load(tmp_path, bare))
+    bare = cloud_search(tmp_path) + '[jobs.harness_generate]\nuse = ["openrouter:chat-model"]\n'
+    assert ("job_without_egress", "jobs.harness_generate.use", None) in reasons(load(tmp_path, bare))
 
 
 def test_a_refused_provider_does_not_make_the_rules_naming_it_invalid(tmp_path):
@@ -135,19 +123,16 @@ def test_the_check_says_in_words_why_a_job_does_not_run_and_prints_request_param
     from test_model_config import OPENAI, RULE, TEXT_JOB
 
     text = (HEAD + OPENAI + TEXT_JOB + '[[egress]]\nto = "openai"\nlayers = ["synthetic"]\nmaterial = ["text"]\nsources = "all"\n'
-            '[jobs.enrich_text.request]\nreasoning = { enabled = false }\nprovider = { order = ["x"], allow_fallbacks = false }\n')
+            '[jobs.harness_generate.request]\nreasoning = { enabled = false }\nprovider = { order = ["x"], allow_fallbacks = false }\n')
     path = write(tmp_path, text)
     monkeypatch.setenv("STUB_KEY", "k")
     assert cli.main(["config", "check", "--config", path]) == 0
     words = capsys.readouterr().out
-    assert "summarize_speech: not run — speech_text_not_authorized (no rule names transcripts)" in words
     assert "read_pages: not run — model_not_configured (no model is set)" in words
-    assert "direct_summary: off" in words
     assert "request (reasoning: enabled false | provider: order x, allow_fallbacks false)" in words and "{" not in words
     assert cli.main(["config", "check", "--config", path, "--json"]) == 0
     rows = {row["job"]: row for row in json.loads(capsys.readouterr().out)["jobs"]}
-    assert rows["summarize_speech"]["reason"] == "speech_text_not_authorized" and rows["enrich_text"]["reason"] is None
-    assert rows["direct_summary"]["reason"] == "off" and rows["read_pages"]["reason"] == "model_not_configured"
+    assert rows["read_pages"]["reason"] == "model_not_configured"
     del RULE
 
 
@@ -166,7 +151,7 @@ def test_request_parameters_in_words_do_not_run_into_the_next_part(tmp_path, cap
     from test_model_config import OPENAI, TEXT_JOB
 
     text = (HEAD + OPENAI + TEXT_JOB + '[[egress]]\nto = "openai"\nlayers = ["synthetic"]\nmaterial = ["text"]\nsources = "all"\n'
-            '[jobs.enrich_text.request]\nreasoning = { enabled = false }\nprovider = { order = ["x"], allow_fallbacks = false }\n')
+            '[jobs.harness_generate.request]\nreasoning = { enabled = false }\nprovider = { order = ["x"], allow_fallbacks = false }\n')
     monkeypatch.setenv("STUB_KEY", "k")
     assert cli.main(["config", "check", "--config", write(tmp_path, text)]) == 0
     assert ("request (reasoning: enabled false | provider: order x, allow_fallbacks false); egress: all"

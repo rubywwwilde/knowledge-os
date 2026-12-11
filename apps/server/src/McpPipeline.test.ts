@@ -14,6 +14,7 @@ import { createHash } from "node:crypto"
 import { vi } from "vitest"
 import { BlobStore } from "./BlobStore.ts"
 import { McpRoutes } from "./Mcp.ts"
+import { idleGraph } from "./GraphInboxFake.ts"
 import {
   type Availability,
   InvalidRequest,
@@ -109,6 +110,7 @@ const harness = Effect.fnUntraced(function*(pipeline: Fake) {
           blobs,
           view,
           Layer.succeed(Clock.Clock, clock),
+          idleGraph,
           HttpServer.layerServices,
           NodeServices.layer
         ])),
@@ -121,6 +123,7 @@ const harness = Effect.fnUntraced(function*(pipeline: Fake) {
     Effect.sync(() =>
       HttpRouter.toWebHandler(
         ProcessingRoutes.pipe(Layer.provide([
+          Layer.succeedContext(copy.context),
           view,
           Layer.succeed(Clock.Clock, clock),
           ConfigProvider.layer(ConfigProvider.fromUnknown({})),
@@ -287,6 +290,8 @@ describe("the two tools", () => {
       assert.strictEqual(readNoteTool.inputSchema.properties.noteContentId.pattern, pattern)
       assert.isDefined(listed.find((tool) => tool.name === "processing")!.outputSchema)
       assert.isUndefined(listed.find((tool) => tool.name === "read_note")!.outputSchema)
+      // SPEC-097 part 7: the tool says what `at` and `anchors` mean in a format-2 note.
+      assert.include(readNoteTool.description, "enrich_format_version 2, an item's at lists the byte ranges of its quotes in the source, and its anchors name the fragments that hold them.")
     })), 60_000)
 })
 
@@ -299,11 +304,11 @@ describe("processing", () => {
       const h = yield* harness(pipeline)
       const one = yield* h.file(idOf("a"), "one.md")
       const other = yield* h.file(idOf("b"), "other.md")
-      // The same bytes in a second file, in the trash, and in an upload, which has no folder.
+      // The same bytes in a second file, in the trash (left out, SPEC-094), and in an upload, which has no folder.
       const copyInTrash = yield* h.file(idOf("a"), "copy.md")
       yield* h.copy.run(Objects.trash({ id: copyInTrash.id }))
       const upload = yield* h.file(idOf("a"), null)
-      const holders = [one.id, copyInTrash.id, upload.id].sort()
+      const holders = [one.id, upload.id].sort()
 
       const answer = yield* h.processing({
         fileIds: [other.id, one.id, other.id],
@@ -322,8 +327,10 @@ describe("processing", () => {
         ]
       )
       assert.deepStrictEqual(answer.notHeld, [idOf("c")])
-      // The upload is a file with no folder; the trashed copy is answered as any file.
+      // The upload is a file with no folder; the content has files outside the trash, so nothing is in inTrash.
       assert.include(answer.versions.map((version: any) => version.fileId), upload.id)
+      assert.notInclude(answer.versions.map((version: any) => version.fileId), copyInTrash.id)
+      assert.deepStrictEqual(answer.inTrash, [])
 
       // Only content IDs, none of them held: the view is not called, and the pipeline's availability is given.
       pipeline.states = () => Effect.die("the view is asked for nothing")
@@ -999,5 +1006,108 @@ describe("read_note", () => {
       yield* Deferred.succeed(gate, undefined)
       for (const call of calls) yield* Fiber.join(call)
       assert.deepStrictEqual([started, most], [3, 2])
+    })), 60_000)
+})
+
+// ---- SPEC-094: a file in the trash gives no note, passage or processing state until it is restored -----------------
+
+describe("the trash (SPEC-094)", () => {
+  // The Lake of AC-1: A holds X and is in the trash; B1 (in the trash) and B2 share Y; Z has a file gone from its folder;
+  // N has no version and is in the trash.
+  const lake = Effect.fnUntraced(function*(pipeline: Fake) {
+    const h = yield* harness(pipeline)
+    const a = yield* h.file(idOf("a"), "a.md")
+    const b1 = yield* h.file(idOf("b"), "b1.md")
+    const b2 = yield* h.file(idOf("b"), "b2.md")
+    yield* h.copy.run(Objects.trash({ id: a.id }))
+    yield* h.copy.run(Objects.trash({ id: b1.id }))
+    return { h, a, b1, b2 }
+  })
+
+  const withNotes = () => {
+    const pipeline = fake()
+    pipeline.views[idOf("a")] = { kind: "held", where: "intake" }
+    pipeline.views[idOf("b")] = { kind: "held", where: "intake" }
+    const asked: Array<string> = []
+    pipeline.note = (contentId) => {
+      asked.push(contentId)
+      return Effect.succeed(noteRead(`# Note of ${contentId.slice(7, 9)}\n`))
+    }
+    return { pipeline, asked }
+  }
+
+  it.live("read_note answers file_trashed for a file or a content in the trash, reads no note for it, and serves the rest (AC-2)", () =>
+    live(Effect.gen(function*() {
+      const { pipeline, asked } = withNotes()
+      const { h, a, b1, b2 } = yield* lake(pipeline)
+      const before = h.lines.length
+      for (const args of [{ fileId: a.id }, { fileId: b1.id }, { contentId: idOf("a") }]) {
+        const { json, page } = yield* h.readNote(args)
+        assert.strictEqual(json.found, false)
+        assert.strictEqual(json.reason, "file_trashed")
+        assert.isUndefined(page)
+      }
+      assert.deepStrictEqual(asked, [])
+      const absent = h.since(before)
+      assert.deepStrictEqual(absent.map((line) => [line.block, line.reason, line.importance]), [
+        ["MCP_NOTE_ABSENT", "file_trashed", 9], ["MCP_NOTE_ABSENT", "file_trashed", 9], ["MCP_NOTE_ABSENT", "file_trashed", 9]
+      ])
+      assert.strictEqual(absent[0]!.file_id, a.id)
+      assert.strictEqual(absent[2]!.file_id, undefined)
+      assert.isFalse(absent.some((line) => line.block === "MCP_NOTE_READ"))
+      // A content a file outside the trash holds, and that file, are served; so is a content no file holds.
+      assert.isTrue((yield* h.readNote({ contentId: idOf("b") })).json.found)
+      assert.isTrue((yield* h.readNote({ fileId: b2.id })).json.found)
+      assert.isTrue((yield* h.readNote({ contentId: idOf("e") })).json.found)
+      // The same note after a restore.
+      const first = yield* h.readNote({ fileId: b2.id })
+      yield* h.copy.run(Objects.restore({ id: a.id }))
+      const restored = yield* h.readNote({ fileId: a.id })
+      assert.isTrue(restored.json.found)
+      assert.strictEqual(restored.json.note.contentId, `sha256:${sha(`# Note of aa\n`)}`)
+      assert.notStrictEqual(first.json.note.contentId, restored.json.note.contentId)
+    })), 60_000)
+
+  it.live("read_note says file_trashed, not no_version, for a file with no version in the trash, and still refuses an unknown ID", () =>
+    live(Effect.gen(function*() {
+      const { pipeline } = withNotes()
+      const { h } = yield* lake(pipeline)
+      // A file with no version, which only a merge can leave so.
+      const bare = "bare-file"
+      yield* h.copy.run(commit(
+        events.objectCreated({ id: bare, typeId: "system:file", name: "", ...remote(1) }),
+        events.filePlacementStarted({ id: bare, folderId: "any-folder", path: "bare.md", ...remote(2) })
+      ))
+      assert.include(yield* h.refused("read_note", { fileId: bare }), "no version")
+      yield* h.copy.run(Objects.trash({ id: bare }))
+      const { json } = yield* h.readNote({ fileId: bare })
+      assert.deepStrictEqual([json.found, json.reason, json.contentId], [false, "file_trashed", null])
+      assert.include(yield* h.refused("read_note", { fileId: missing }), "No object")
+    })), 60_000)
+
+  it.live("processing leaves out files in the trash and a content whose every holder is in it, and names them in inTrash (AC-3)", () =>
+    live(Effect.gen(function*() {
+      const { pipeline } = withNotes()
+      const { h, a, b1, b2 } = yield* lake(pipeline)
+      const before = h.lines.length
+      const byFiles = yield* h.processing({ fileIds: [a.id, b1.id, b2.id] })
+      assert.deepStrictEqual(byFiles.versions.map((version: any) => version.fileId), [b2.id])
+      assert.deepStrictEqual(byFiles.inTrash, [a.id, b1.id])
+      const byContents = yield* h.processing({ contentIds: [idOf("a"), idOf("b")] })
+      assert.deepStrictEqual(byContents.versions.map((version: any) => [version.fileId, version.contentId]), [[b2.id, idOf("b")]])
+      assert.deepStrictEqual(byContents.inTrash, [idOf("a")])
+      const mixed = yield* h.processing({ fileIds: [b1.id, a.id], contentIds: [idOf("a")] })
+      assert.deepStrictEqual(mixed.versions, [])
+      assert.deepStrictEqual(mixed.inTrash, [b1.id, a.id, idOf("a")])
+      const plain = yield* h.processing({ fileIds: [b2.id] })
+      assert.deepStrictEqual(plain.inTrash, [])
+      const notHeld = yield* h.processing({ contentIds: [idOf("e")] })
+      assert.deepStrictEqual([notHeld.notHeld, notHeld.inTrash], [[idOf("e")], []])
+      assert.deepStrictEqual(
+        h.since(before).filter((line) => line.block === "MCP_PROCESSING_READ").map((line) => line.in_trash),
+        [2, 1, 3, 0, 0]
+      )
+      // An unknown file ID still refuses the whole call.
+      assert.include(yield* h.refused("processing", { fileIds: [b2.id, missing] }), "fileIds[1]")
     })), 60_000)
 })

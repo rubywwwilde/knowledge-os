@@ -48,14 +48,14 @@ def put(index, name: str, raw: bytes) -> str:
 class Rig:
     def __init__(self, tmp_path, stub: Stub, *, embed: bool = True, rerank: bool = True, dimensions: int | None = None,
                  key_mode: int = 0o600, model: str | None = None, index: Index | None = None, base_url: str | None = None,
-                 start: bool = True, routing=None) -> None:
+                 start: bool = True, routing=None, timing: Timing | None = None) -> None:
         self.stub = stub
         self.key_path = tmp_path / "keys.env"
         self.key_path.write_text(f"OTHER_KEY=wrong-first-line-value\n{KEY_NAME}={stub.key}\n")
         os.chmod(self.key_path, key_mode)
         self.index = index or Index(tmp_path / "search").open()
         self.owns_index = index is None
-        timing = Timing(**FAST)
+        timing = timing or Timing(**FAST)
         self.routing = routing          # given to the job as its answer's routing: a file cannot carry every shape (see `cloud`)
         embed_request = {"dimensions": dimensions} if dimensions else {}
         self.models = Models(stub_models(tmp_path, base_url or stub.url, self.key_path, KEY_NAME, embed=embed, rerank=rerank,
@@ -452,6 +452,56 @@ def test_a_rerank_past_its_deadline_leaves_the_fused_order_and_the_state(rig, st
     assert got["engines"]["reranker"] == "timed_out" and r.reranker.state == "ready"
     assert [[(u["unitId"], u["rank"]) for u in n["units"]] for n in got["notes"]] == \
            [[(u["unitId"], u["rank"]) for u in n["units"]] for n in fused["notes"]]
+
+
+# -- the default timing (product decision 366): the tests above run on the short `FAST` figures ----------------------------
+
+
+def test_the_default_timing_holds_the_figures_of_product_decision_366():
+    t = Timing()
+    assert (t.embed_hedge, t.embed_deadline, t.rerank_hedge, t.rerank_deadline) == (5.0, 15.0, 5.0, 10.0)
+    assert (t.batch_deadline, t.probe_deadline) == (30.0, 30.0)
+
+
+def test_with_the_default_timing_an_embedding_that_answers_at_nine_seconds_is_used_and_the_hedge_goes_at_five(rig, stub):
+    r = rig(rerank=False, timing=Timing())
+    put(r.index, "d9", lantern_note())
+    r.vectors.wake.set()
+    r.filled()
+    before = len(stub.of("/embeddings"))
+    stub.script = [{"delay": 9.0}, {"hang": 20}]              # the first request answers at 9 s, the hedge never
+    started = time.monotonic()
+    got = r.ask("lantern")
+    elapsed = time.monotonic() - started
+    assert got["engines"]["vectors"] == "used" and 9.0 <= elapsed < 9.6
+    first, hedge = stub.of("/embeddings")[before:before + 2]
+    assert 5.0 <= hedge["time"] - first["time"] < 5.3
+
+
+def test_with_the_default_timing_a_stalled_embedding_gives_words_at_fifteen_seconds_and_the_state_stays(rig, stub):
+    r = rig(rerank=False, timing=Timing())
+    put(r.index, "d15", lantern_note())
+    r.vectors.wake.set()
+    r.filled()
+    stub.mode = {"hang": 20}
+    started = time.monotonic()
+    got = r.ask("lantern")
+    elapsed = time.monotonic() - started
+    assert got["engines"]["vectors"] == "timed_out" and got["notes"] and 15.0 <= elapsed < 16.0
+    assert r.vectors.state == "ready"
+
+
+def test_with_the_default_timing_a_stalled_rerank_keeps_the_fused_order_at_ten_seconds(rig, stub):
+    stub.score_fn = amber_scores
+    r = rig(embed=False, timing=Timing())
+    two_notes(r.index)
+    until(lambda: r.reranker.state == "ready")
+    stub.mode = {"hang": 20}
+    started = time.monotonic()
+    got = r.ask("lantern")
+    elapsed = time.monotonic() - started
+    assert got["engines"]["reranker"] == "timed_out" and 10.0 <= elapsed < 11.0
+    assert r.reranker.state == "ready"
 
 
 def test_a_rate_limited_reranker_is_unavailable_and_a_bad_answer_is_failed_and_the_order_is_fused(rig, stub):

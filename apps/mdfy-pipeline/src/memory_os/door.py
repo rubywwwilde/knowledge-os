@@ -16,13 +16,14 @@ from time import monotonic
 from uuid import UUID, uuid7
 
 from . import door_steps
+from .converters import docling_route
 from .door_source import (TAKE_MEDIA_SECONDS, MediaHashLane, SourceRefusal, check_document_source,
                           check_media_source, hash_source)
 from .routes import HINTS, SHEET_KINDS
 from .door_store import MAX_ATTEMPTS, SCHEMA_VERSION, DoorStore, pending, timestamp
+from .fragment_metadata import FragmentMetadata
 from . import model_config
-from .model_roles import ModelError, ModelRoles
-from .section_models import UnitCancelled
+from .model_roles import ModelRoles
 from .reader import SourceError, check_source_identity
 
 
@@ -109,7 +110,12 @@ class Restart:
     step: str = "full"  # "describe" keeps the stored transcript and runs the description alone
 
 
+# The keys the host's relay writes itself: a fact that carries one would be dropped with its whole line (SPEC-090).
+RESERVED_KEYS = frozenset({"timestamp", "importance", "function", "block", "source", "child_timestamp"})
+
+
 def _trace(importance: int, function: str, block: str, operation: str, /, **facts) -> None:
+    facts = {key: value for key, value in facts.items() if key not in RESERVED_KEYS}
     details = " ".join(f"{key}={value}" for key, value in facts.items())
     level = logging.ERROR if importance == 10 else logging.INFO
     logger.log(level, "[IMP:%d][%s][%s] operation=%s %s", importance, function, block, operation, details)
@@ -164,13 +170,16 @@ class Door:
         self.close_requested = False
         self.worker_finished = False
         self.whisper_configured = False
+        self.docling_folder: Path | None = None
 
     def start(self) -> None:
         self.store = DoorStore(self.instance, self.service_operation)
         self.started_at = timestamp()
         _trace(8, "start", "STORE_OPENED", self.service_operation, head=self.store.head(),
                due=self.store.due_count(), schema_version=SCHEMA_VERSION,
-               page_configured=bool(self.roles.page), text_configured=bool(self.roles.text))
+               page_configured=bool(self.roles.page),
+               text_configured=model_config.describe_routes(getattr(self.roles, "effective", None), os.environ)["text"]
+               == "harness")
         effective = getattr(self.roles, "effective", None)
         if effective is not None:
             # SPEC-064: which model does which job, said once per start; never a key, a path or an address.
@@ -187,7 +196,42 @@ class Door:
         if self.fault is not None:
             _trace(10, "start", "FAULT_ARMED", self.service_operation, sha256=self.fault.sha256,
                    step=self.fault.step, mode=self.fault.mode)
+        self._start_docling()
+        self._start_diagnostics_sweep()
         self.worker.start()
+
+    def _start_diagnostics_sweep(self) -> None:
+        """SPEC-081 amendment 12, part 4: says the diagnostics mode once and keeps the retention of
+        the Harness's kept files while the service runs. Every line carries the service's operation."""
+        from . import harness_enrich
+
+        def say(importance: int, block: str, **facts) -> None:
+            function = "start" if block == "HARNESS_DIAGNOSTICS_MODE" else "diagnostics_sweep"
+            _trace(importance, function, block, self.service_operation, **facts)
+
+        layer = getattr(getattr(self.roles, "effective", None), "layer", None)
+        try:
+            harness_enrich.sweep(self.instance, layer, os.environ, self.stopping, say)
+        except Exception:  # noqa: BLE001 - a diagnostics setting never stops the service
+            pass
+
+    def _start_docling(self) -> None:
+        """SPEC-090: the receipts folder (mode 700) is handed to the Docling route, and the runtime is checked.
+
+        The files are checked, then the interpreter is probed once (`interpreter_broken`); no conversion process starts."""
+        folder: Path | None = self.instance / docling_route.FOLDER
+        try:
+            folder.mkdir(mode=0o700, exist_ok=True)
+            folder.chmod(0o700)
+        except OSError:
+            folder = None
+        self.docling_folder = folder
+        docling_route.configure(folder)
+        for block, facts in docling_route.settings_at_start():
+            _trace(9, "start", block, self.service_operation, **facts)
+        docling_route.probe_interpreter()   # one bounded import check of the interpreter, never per file
+        outcome, reason = docling_route.runtime()
+        _trace(9, "start", "DOCLING_RUNTIME_CHECKED", self.service_operation, outcome=outcome, reason=reason)
 
     def request_stop(self) -> None:
         """Stop because the service was asked to (SIGINT or SIGTERM).
@@ -218,6 +262,8 @@ class Door:
             if self.worker_finished:
                 self.store.close()
         self.worker.join(timeout=0.2)
+        if self.docling_folder is not None and docling_route.directory() == self.docling_folder:
+            docling_route.configure(None)
         if self.whisper_configured:
             from .speech import recognizer
             recognizer.configure(None)
@@ -369,7 +415,8 @@ class Door:
         return {**result, "submission": submission}
 
     def get(self, ref: str, wait_seconds: int, operation: str,
-            cancelled: Cancellation | None = None, *, submission_id: str | None = None) -> dict:
+            cancelled: Cancellation | None = None, *, submission_id: str | None = None,
+            include_fragment_metadata: bool = False) -> dict:
         with self.changed:
             self._admitting()
             canonical = _ref(ref)
@@ -377,8 +424,33 @@ class Door:
                 entry = self.receipted_submissions.get(submission_id)
                 if entry is None or entry.digest != canonical:
                     raise DoorError(404, "submission_not_found")
-                return self._wait(lambda: self._submission_note(entry), wait_seconds, operation, cancelled)
-            return self._wait(lambda: self._note(canonical), wait_seconds, operation, cancelled)
+                reply = self._wait(lambda: self._submission_note(entry), wait_seconds, operation, cancelled)
+            else:
+                reply = self._wait(lambda: self._note(canonical), wait_seconds, operation, cancelled)
+            if include_fragment_metadata:
+                reply["publisher_id"] = self.store.publisher_id
+                if reply["note"] is not None and (item := self.store.item_light(canonical)) is not None:
+                    if (item["epoch"] == reply["epoch"] and item["note_sha256"] == reply["note"]["sha256"]
+                            and item["publication_seq"] is not None):
+                        reply["publication_seq"] = item["publication_seq"]
+                        metadata = self.store.fragment_metadata(item["sha256"], item["note_sha256"])
+                        if metadata is not None:
+                            reply["note"]["fragment_metadata"] = metadata
+            return reply
+
+    def fill_fragment_metadata(self, ref: str, epoch: int, metadata: FragmentMetadata, operation: str) -> str:
+        """Complete the trusted publisher's optional metadata for a still-current note."""
+        with self.changed:
+            self._admitting()
+            item = self._recorded(ref)
+            outcome, seq = self.store.fill_fragment_metadata(item["item_id"], epoch, metadata)
+            digest = metadata.sha256.removeprefix("sha256:")
+            _trace(9, "fill_fragment_metadata", "FRAGMENT_METADATA_FILL", operation,
+                   item_id=item["item_id"], epoch=epoch, note_sha256=metadata.note_content_id,
+                   metadata_sha256=digest if DIGEST.fullmatch(digest) else "-", outcome=outcome, event=seq or 0)
+            if seq is not None:
+                self.changed.notify_all()
+            return outcome
 
     def again(self, ref: str, wait_seconds: int, operation: str,
               cancelled: Cancellation | None = None, *, step: str = "full") -> dict:
@@ -432,14 +504,23 @@ class Door:
             elif item["convert"] != "done" or not provenance.get("note_sha256"):
                 refusal = (409, "base_unavailable")
             else:
-                try:
-                    self.roles.authorized_speech_role(item["sha256"])
-                except ModelError as error:
-                    refusal = (409, str(error))
+                refusal = self._media_describe_refusal(item["sha256"])
         if refusal is not None:
             _trace(9, "again", "REFUSED", operation, item_id=item["item_id"], sha256=item["sha256"],
                    step="describe", reason=refusal[1])
             raise DoorError(*refusal)
+
+    def _media_describe_refusal(self, digest):
+        """Why a media description may not run now (SPEC-099, B5): the route is not the Harness's, or its authorization is
+        refused. Nothing starts: no container, no request."""
+        if model_config.describe_routes(getattr(self.roles, "effective", None), os.environ)["media"] != "harness":
+            return (409, "model_not_configured")
+        from . import harness_enrich
+        try:
+            harness_enrich.authorize(self.roles, os.environ.get("MEMORY_OS_DSH_PROFILE"), digest, "transcripts")
+        except harness_enrich.HarnessFailure:
+            return (409, "speech_text_not_authorized")
+        return None
 
     def _wait(self, snapshot: Callable[[], dict], seconds: int, operation: str,
               cancelled: Cancellation | None) -> dict:
@@ -491,7 +572,7 @@ class Door:
 
     def _runtime(self) -> dict:
         return {
-            "models": {"text": bool(self.roles.text), "page": bool(self.roles.page), "flag": False},
+            "models": {"text": model_config.describe_routes(getattr(self.roles, "effective", None), os.environ)["text"] == "harness", "page": bool(self.roles.page), "flag": False},
             "paused": {},
             "workers": [self.worker_state.copy()],
         }
@@ -662,18 +743,24 @@ class Door:
                 rows.append(self._row(None, ctx, digest=entry.digest, position=position))
         return rows
 
-    def items(self, after: int, limit: int, operation: str) -> dict:
+    def items(self, after: int, limit: int, operation: str, *, include_fragment_metadata: bool = False) -> dict:
         with self.changed:
             self._admitting()
             if not 1 <= limit <= 1000:
                 raise DoorError(400, "invalid_limit")
             if after > self.store.head():
                 raise DoorError(400, "invalid_cursor")
-            found = self.store.item_rows(after, limit + 1)
+            found = self.store.item_rows(after, limit + 1, include_fragment_metadata=include_fragment_metadata)
             more = len(found) > limit
             page = found[:limit]
             ctx = self._context([item["item_id"] for item in page])
             rows = [self._row(item, ctx) for item in page]
+            if include_fragment_metadata:
+                for item, row in zip(page, rows, strict=True):
+                    if item["publication_seq"] is not None:
+                        row["publication_seq"] = item["publication_seq"]
+                    if item["fragment_metadata_sha256"] is not None:
+                        row["fragment_metadata_sha256"] = item["fragment_metadata_sha256"]
             queued = self._queued_rows(ctx) if after == 0 else []
             refused, refused_total, refused_more = self._refused_digests()
             reply = {
@@ -683,6 +770,8 @@ class Door:
             }
             if after == 0:
                 reply.update(refused=refused, refused_more=refused_more)
+            if include_fragment_metadata:
+                reply["publisher_id"] = self.store.publisher_id
             _trace(8, "items", "ITEMS_LISTED", operation, count=len(rows), more=more)
             return reply
 
@@ -810,7 +899,8 @@ class Door:
         return (not pending(item) and item["sha256"] not in self.pending_digests
                 and item["item_id"] not in self.restarts)
 
-    def changes(self, after_event: int, limit: int, item: str | None, operation: str) -> dict:
+    def changes(self, after_event: int, limit: int, item: str | None, operation: str, *,
+                include_fragment_metadata: bool = False) -> dict:
         with self.changed:
             self._admitting()
             if not 0 <= after_event <= self.store.head():
@@ -818,7 +908,7 @@ class Door:
             if not 1 <= limit <= 1000:
                 raise DoorError(400, "invalid_limit")
             item_id = self._recorded(item)["item_id"] if item is not None else None
-            reply = self.store.changes(after_event, limit, item_id)
+            reply = self.store.changes(after_event, limit, item_id, include_fragment_metadata=include_fragment_metadata)
             _trace(8, "changes", "EVENTS_READ", operation, after_event=after_event,
                    next_event=reply["next_event"], count=len(reply["items"]), more=reply["more_items"],
                    item_id=item_id or "-")
@@ -837,6 +927,8 @@ class Door:
                    worker=self.worker_state["state"])
             return {
                 "contract": CONTRACT, "engine_version": self.engine_version, "schema_version": SCHEMA_VERSION,
+                "publisher_id": self.store.publisher_id,
+                "capabilities": {"ordered_publication": True, "fragment_metadata_versions": [1]},
                 "stages": ["convert", "describe"], "queued": len(self.queue), "not_final": not_final,
                 "started_at": self.started_at, **self._runtime(),
             }
@@ -1041,11 +1133,6 @@ class Door:
             try:
                 self._inject(item, step)
                 result = self._execute(item, step, unit, trace, started, deadline, media)
-            except UnitCancelled:
-                # The service is stopping: the step sent nothing more. Its result is dropped just below, whatever its reason.
-                result = door_steps.StepResult("failed", "unexpected")
-                if not self.stopping.is_set():  # a cancellation with no stop is a defect: say so
-                    trace(10, "UNIT_FAILED", stage=step, reason="unexpected", error_class="UnitCancelled")
             except Exception as error:
                 # A unit fails alone: whatever a step raised ends this unit, and the worker goes on.
                 trace(10, "UNIT_FAILED", stage=step, reason="unexpected", error_class=_class(error))
@@ -1055,12 +1142,13 @@ class Door:
                 return
             if media and result.outcome == "done":
                 try:
-                    if monotonic() >= deadline:
+                    completed = result.media_completed_at
+                    if (monotonic() if completed is None else completed) >= deadline:
                         raise SourceRefusal("media_timeout" if step == "convert" else "model_budget")
                     if result.source_identity is None:
                         raise SourceRefusal("source_changed")
                     check_source_identity(item["source"], result.source_identity)
-                    if monotonic() >= deadline:
+                    if completed is None and monotonic() >= deadline:
                         raise SourceRefusal("media_timeout" if step == "convert" else "model_budget")
                 except (SourceRefusal, SourceError) as error:
                     trace(10, "MEDIA_BOUNDARY_FAILED", stage="publication", reason=str(error),
@@ -1097,6 +1185,9 @@ class Door:
                     pages=result.pages, model=result.model, describe_due=describe_due,
                     provenance=result.provenance, jobs_not_run=result.jobs_not_run,
                 )
+                if result.outcome == "done":
+                    # A new note is stored: the receipts and assets of this digest's earlier epochs go (SPEC-090).
+                    docling_route.prune(item["sha256"], item["epoch"])
                 if media:
                     trace(8, "SPEECH_CHECKPOINT_CLEARED", cores=staged, event=seq)
                 if result.outcome == "done":
@@ -1106,20 +1197,38 @@ class Door:
                 if media and result.outcome != "done" and self.store.describe_only(item):
                     # The note kept as current keeps its model (none for a base note).
                     model = json.loads(item["note"])["header"].get("enriched_by")
-                seq = self.store.finish_description(
-                    item, unit, result.outcome, result.reason, model, result.note, duration,
-                )
+                if result.route == "harness" and result.outcome == "done":
+                    from .harness_note_reader import read_note
+
+                    seq = self.store.finish_accepted_harness_description(
+                        item, unit, result.note["markdown"].encode("utf-8"), model, duration,
+                        read_note=read_note, item_map=result.harness_item_map, reason=result.reason or "described",
+                    )
+                else:
+                    seq = self.store.finish_description(
+                        item, unit, result.outcome, result.reason, model, result.note, duration,
+                        fragment_metadata=getattr(result, "fragment_metadata", None),
+                    )
             trace(8, "RESULT_COMMITTED", step=step, event=seq, outcome=result.outcome, ms=duration,
                   note_sha256=result.note["sha256"] if result.note else "-", reason=result.reason or "-")
             self._idle()
 
     def _execute(self, item: Row, step: str, unit: str, trace, started: float, deadline: float, media: bool):
+        def confirm_attempt():
+            with self.changed:
+                self.store.require_unit(item, unit, "convert")
+
         if step == "convert" and media:
             return door_steps.convert(
                 item, self.roles, trace, checkpoints=self.store.fenced_checkpoints(item, unit, self.changed),
-                deadline=deadline, cancelled=self.stopping.is_set,
+                deadline=deadline, cancelled=self.stopping.is_set, conversion_unit=unit,
+                confirm_attempt=confirm_attempt,
             )
+        if step == "convert" and item["kind"] in docling_route.SWITCHED:
+            # The kinds that Docling converts by default take the unit's deadline, its fence and the service's stop.
+            return door_steps.convert(item, self.roles, trace, conversion_unit=unit, deadline=deadline,
+                                      confirm_attempt=confirm_attempt, cancelled=self.stopping.is_set)
         if step == "convert":
-            return door_steps.convert(item, self.roles, trace)
+            return door_steps.convert(item, self.roles, trace, conversion_unit=unit)
         return door_steps.describe(item, self.roles, trace, started + door_steps.DESCRIBE_SECONDS,
-                                   self.stopping.is_set)
+                                   self.stopping.is_set, self.instance)

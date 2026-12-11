@@ -1576,7 +1576,6 @@ def _chart(book: Book, part: str, number: int) -> str | None:
 
 # -- the note ------------------------------------------------------------------------------
 
-_USED = re.compile(r"mdfy-xlsx-(\d{1,9})-")
 
 
 def decide(native: Native, readings: dict[int, str], unread: dict[int, str]) -> dict[int, tuple[str, str | None]]:

@@ -48,14 +48,15 @@ def write(directory, name, text, mode=0o600):
 
 
 def openrouter(work, name, *, layer="synthetic", key=None, material='"text", "transcripts", "queries"',
-               sources="all", rerank_request=""):
+               sources="all", rerank_request="", rule_layer=None):
     secret = work / "openrouter.env"
     secret.write_text("OPENROUTER_API_KEY=invented-key\n")
     secret.chmod(0o600)
     key = key or f'{{ file = "{secret}", var = "OPENROUTER_API_KEY" }}'
-    owner = layer == "owner"
+    rule_layer = rule_layer or layer
+    owner = rule_layer == "owner"
     rule = SEARCH_RULE.format(
-        layer=layer, material=material, sources=sources,
+        layer=rule_layer, material=material, sources=sources,
         models='models = ["qwen/qwen3-embedding-8b", "qwen/qwen3-reranker-8b"]\n' if owner else "",
         listed='listed = [{ sha256 = "' + "a" * 64 + '" }]\n' if sources == "listed" else "",
         recorded='recorded = "a note"\n' if owner else "")
@@ -94,6 +95,8 @@ def main(argv):
         "no_file_invalid_chat_pair": {"MEMORY_OS_TEXT_MODEL": "m", "MEMORY_OS_TEXT_ENDPOINT": "https://x.invalid/v1"},
         "openrouter": {"KOS_MODELS_CONFIG": openrouter(work, "h.toml")},
         "openrouter_owner": {"KOS_MODELS_CONFIG": openrouter(work, "i.toml", layer="owner")},
+        "openrouter_owner_synthetic_rule": {"KOS_MODELS_CONFIG": openrouter(work, "i2.toml", layer="owner",
+                                                                            rule_layer="synthetic")},
         "openrouter_listed_rule": {"KOS_MODELS_CONFIG": openrouter(work, "j.toml", sources="listed")},
         "openrouter_rule_without_transcripts": {"KOS_MODELS_CONFIG": openrouter(work, "k.toml", material='"text", "queries"')},
         "openrouter_env_override": {"KOS_MODELS_CONFIG": openrouter(work, "l.toml"), "SEARCH_EMBEDDING_MODEL": str(present)},

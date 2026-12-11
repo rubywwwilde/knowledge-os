@@ -121,7 +121,7 @@ def convert(kind: str, path, expected_sha256: str, *, roles: ModelRoles | None =
         stage = "roles"
         if roles is None:
             roles = ModelRoles.from_env()
-        event(8, "ROLES_READY", page=int(roles.page_role is not None), text=int(roles.text_role is not None))
+        event(8, "ROLES_READY", page=int(roles.page_role is not None))
 
         stage = "open"
         named = os.stat(path, follow_symlinks=False)

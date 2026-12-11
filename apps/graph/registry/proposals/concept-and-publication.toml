@@ -1,0 +1,77 @@
+# The first types the owner's inbox takes in: Concept and Publication with their links (SPEC-074, "The first types"; Concept's
+# definition and its bar as SPEC-074 Amendment 5 and product decision DEC-384 give them).
+# Generic definitions only. Concept and Publication narrow Product (SPEC-074 Amendment 6). Add it with `kos-graph inbox add --from FILE`, accept each entry on the owner's word, then preview and
+# apply the release.
+format = "kos-graph.inbox-pack/1"
+
+[[entry]]
+kind = "object_type"
+level = "root"
+key = "concept"
+narrows = ["product"]        # SPEC-074 Amendment 6: a release with it retypes a known Product its claims show is one
+name = "Concept"
+aliases = ["Понятие", "Концепция", "Идея", "Concepts"]
+definition = "An idea, teaching or doctrine, principle or term that the text names and explains, such as a coined, foreign or technical word, a model or a school of thought. Only when the text names it as a term and explains it in the quoted sentence or uses it as a term in two or more places; not a common word, a call to the reader, a section's theme, a person, an organization, a product or a written work."
+
+[[entry]]
+kind = "object_type"
+level = "root"
+key = "publication"
+narrows = ["product"]        # SPEC-074 Amendment 6: a release with it retypes a known Product its claims show is one
+name = "Publication"
+aliases = ["Публикация", "Книга", "Статья", "Book", "Article"]
+definition = "A written or recorded work that exists apart from this note and can be cited: a book, article, paper, report, chapter, thesis, published talk or post, usually with an author, a title, perhaps a publisher or a year; not the activity of writing it (that is Work) and not this note itself."
+
+[[entry]]
+kind = "link_type"
+level = "link"
+key = "developed_by"
+name = "Developed by"
+domain = ["concept"]
+range = ["person", "organization"]
+definition = "The person or organization that created, coined or developed the concept."
+
+[[entry]]
+kind = "link_type"
+level = "link"
+widens = "about"
+name = "About"
+domain = ["publication"]
+range = ["concept"]
+definition = "A piece of work or a publication concerns a product or a concept."
+
+[[entry]]
+kind = "link_type"
+level = "link"
+widens = "part_of"
+name = "Part of"
+domain = ["concept"]
+range = ["concept"]
+definition = "A piece of work belongs to a project; a concept is a part or a component of a larger concept."
+
+[[entry]]
+kind = "link_type"
+level = "link"
+key = "authored_by"
+name = "Authored by"
+domain = ["publication"]
+range = ["person", "organization"]
+definition = "The person or organization that wrote or authored the publication."
+
+[[entry]]
+kind = "link_type"
+level = "link"
+key = "published_by"
+name = "Published by"
+domain = ["publication"]
+range = ["organization"]
+definition = "The organization that published or issued the publication."
+
+[[entry]]
+kind = "link_type"
+level = "link"
+key = "cites"
+name = "Cites"
+domain = ["publication", "content"]
+range = ["publication"]
+definition = "A publication, or this note's own source (`C-NOTE`), refers to or quotes another publication."

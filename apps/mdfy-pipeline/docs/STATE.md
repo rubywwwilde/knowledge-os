@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-04
+updated: 2026-12-10
 audited: 2026-11-24
 ---
 
@@ -33,7 +33,7 @@ Models and search: one `models.toml` per instance names each job's model, key re
 - A long description holds every file behind it in the queue, for up to its 4 h budget (T-090).
 - A page reading that loses lines or inserts junk tokens passes the checks; seen on invented pages (T-091).
 - A model call logs no tokens or cost, so spend is read only from outside the module (T-092).
-- Enrich on a Flash-class model with reasoning off finished 15 of 33 descriptions on the invented set, chats 0 of 10: one bad field of one fragment refuses a whole window answer, runaway window answers run to the 64,000-character limit, and a near-empty answer passes silently, as seen also with GLM 5.3 ([T-099](../tasks/backlog/T-099-enrich-works-on-a-flash-class-model.md), which folds in T-095).
+- Enrich on a Flash-class model with reasoning off finished 15 of 33 descriptions on the invented set, chats 0 of 10: one bad field of one fragment refuses a whole window answer, runaway window answers run to the 64,000-character limit, and a near-empty answer passes silently, as seen also with GLM 5.3 ([T-099](../tasks/done/T-099-enrich-works-on-a-flash-class-model.md), which folds in T-095).
 - PDF reduction keeps an ungrounded document type, and the direct summary carries none.
 - Note panel controls for long-text and DOCX notes are still to come; the fact cap of 48 for long notes is still open.
 - A provider's server error or refusal ends a description without a retry ([T-031](../tasks/backlog/T-031-tell-a-refusal-from-a-server-error-and-retry-the-error.md)).
@@ -54,6 +54,7 @@ Models and search: one `models.toml` per instance names each job's model, key re
 - [T-020](../tasks/active/T-020-measure-enrichment-across-kinds-of-content.md): the measurement ran; its acceptance is not asked for.
 - [T-033](../tasks/active/T-033-connect-the-new-formats-to-the-watched-folder.md), [T-034](../tasks/active/T-034-read-text-in-an-older-encoding.md), [T-047](../tasks/active/T-047-hand-uploaded-files-to-the-pipeline.md), [T-061](../tasks/active/T-061-process-a-file-uploaded-in-the-web-app.md): published; their recorded criteria remain.
 - [T-085](../tasks/active/T-085-search-takes-its-models-from-the-models-file.md): search takes its models from `models.toml`; the latency part of AC-3 is open.
+- [T-102](../tasks/active/T-102-enrich-on-flash-the-next-round.md): frozen by product decision 351; no work is done on it, and its code is not in this branch.
 
 ## Next step
 

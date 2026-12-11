@@ -25,6 +25,11 @@ def default_score(query: str, document: str) -> float:
     return min(1.0, len(words & set(document.casefold().split())) / max(len(words), 1))
 
 
+def default_chat(body: dict) -> dict:
+    """An answer citing the first passage: its first word, quoted."""
+    return {"answerable": True, "statements": [{"text": "The notes say something about it.", "cites": [1]}], "missing": ""}
+
+
 class Stub:
     def __init__(self, key: str = "sk-invented-key-0001") -> None:
         self.key = key
@@ -36,6 +41,8 @@ class Stub:
         self.dims = DIMS
         self.upstream = "Stub_Up"
         self.cost = 4.8e-07
+        self.chat_fn = default_chat                # the content of `/chat/completions` from the request body: a dict or a string
+        self.chat_cost: float | None = 0.0008
         self.active = 0
         self.max_active = 0
         self.lock = threading.Lock()
@@ -85,6 +92,24 @@ class Stub:
                     self.send_response(status)
                     if behaviour.get("retry_after") is not None:
                         self.send_header("Retry-After", str(behaviour["retry_after"]))
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                if self.path.endswith("/chat/completions"):
+                    content = stub.chat_fn(body)
+                    if behaviour.get("wrong") == "text":
+                        content = "this is not json"
+                    elif not isinstance(content, str):
+                        content = json.dumps(content)
+                    usage = {"prompt_tokens": 120, "completion_tokens": 40}
+                    if stub.chat_cost is not None:
+                        usage["cost"] = stub.chat_cost
+                    payload = {"choices": [{"message": {"role": "assistant", "content": content}}], "provider": stub.upstream,
+                               "usage": usage}
+                    data = json.dumps(payload).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
                     self.wfile.write(data)

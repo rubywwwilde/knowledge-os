@@ -100,12 +100,12 @@ def kind_cloud(job) -> bool:
     return job is not None and not isinstance(job, str) and job.locality == "cloud"
 
 
-def prepare(directory: Path) -> int:
+def prepare(directory: Path, publisher_id: str | None = None) -> int:
     from kos_search.store import Index, IndexBusy
 
     operation = log.new_operation_id()
     try:
-        index = Index(directory).open()
+        index = Index(directory).open(publisher_id=publisher_id)
     except IndexBusy:
         log.event(10, "prepare", "INDEX_BUSY", operation_id=operation)
         return 3
@@ -142,7 +142,11 @@ def serve(directory: Path, port: int) -> int:
     if index.action == "emptied":
         log.event(8, "serve", "INDEX_PREPARED", operation_id=operation, action="emptied", reason=index.reason)
     vectors, reranker = configure_jobs(index, os.environ)
-    service = Service(index, vectors, token, reranker)
+    from kos_search.answer import Answerer
+    from kos_search.models import Models
+
+    answerer = Answerer.configure(Models(os.environ), index.directory)
+    service = Service(index, vectors, token, reranker, answerer)
     server = make_server(service, port)
     host_port = server.server_address[1]
 
@@ -152,6 +156,19 @@ def serve(directory: Path, port: int) -> int:
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    if os.environ.get("KOS_SEARCH_EXIT_WITH_HOST") == "1":
+        # The host keeps a pipe on this stdin and never writes to it: its end means the host is gone, the same request to
+        # stop as SIGTERM. Without the variable nothing is read, so a run from a terminal is not affected.
+        def watch_host() -> None:
+            try:
+                while sys.stdin.buffer.read(4096):
+                    pass
+            except (OSError, ValueError, AttributeError):
+                pass
+            log.event(9, "serve", "HOST_GONE", operation_id=operation)
+            stop()
+
+        threading.Thread(target=watch_host, name="host-watch", daemon=True).start()
     counts = index.counts(False)
     sys.stdout.write(json.dumps({"ready": True, "url": f"http://127.0.0.1:{host_port}", "pid": os.getpid(),
                                  "contract": "kos-search/1"}, separators=(",", ":")) + "\n")
@@ -160,10 +177,12 @@ def serve(directory: Path, port: int) -> int:
               index_units=counts["units"], index_version=INDEX_VERSION, cut_version=CUT_VERSION)
     vectors.start()
     reranker.start()
+    answerer.start()
     try:
         server.serve_forever(poll_interval=0.2)
     finally:
         server.server_close()
+        answerer.stop()
         reranker.stop()
         vectors.stop()
         index.close()
@@ -173,14 +192,26 @@ def serve(directory: Path, port: int) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="kos-search")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("capabilities")
     for name in ("prepare", "serve"):
         command = commands.add_parser(name)
         command.add_argument("--index", required=True, type=Path)
         if name == "serve":
             command.add_argument("--port", type=int, default=0)
+        else:
+            command.add_argument("--publisher-id")
     args = parser.parse_args(argv)
+    if args.command == "capabilities":
+        from kos_search.server import capabilities
+
+        print(json.dumps(capabilities(), separators=(",", ":")))
+        return 0
     if args.command == "prepare":
-        return prepare(args.index)
+        from kos_search.server import PUBLISHER_ID
+
+        if args.publisher_id is not None and not PUBLISHER_ID.fullmatch(args.publisher_id):
+            parser.error("invalid publisher identity")
+        return prepare(args.index, args.publisher_id)
     return serve(args.index, args.port)
 
 

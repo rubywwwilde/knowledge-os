@@ -52,19 +52,44 @@ describe("the module's vocabulary of trace keys", () => {
     }
   })
 
+  it("relays one line of each block of the note format 2 (SPEC-097 part 11), and drops an unlisted key", () => {
+    const lines = [
+      "mode=passes reason=- note_format=2 format_reason=-",
+      "mode=passes reason=- note_format=1 format_reason=format_invalid",
+      "types=2 reason=-",
+      "types=0 reason=file_absent",
+      "types=0 reason=file_invalid",
+      "family=harness version=2 summary_points=3 topics=2 outcomes=1 mentions=4 sections=5 anchors=5 gists=2 ranges=11 " +
+        "mentions_typed=3 header_bytes=2199 header_lines=90 note_bytes=9741",
+      "harness_attempt=1 proposed=3 kept=3 map=headings fragments=3 map_refused=0 incomplete=2 rows_cut=7",
+      "harness_attempt=1 field=t1.title reason=single_section kept=0",
+      "harness_attempt=1 field=o1.kind reason=outcome_class kept=0",
+      "harness_attempt=1 field=sections.1.gist reason=gist_not_needed kept=0",
+      "harness_attempt=1 field=m3.name reason=duplicate_mention kept=0",
+      "harness_attempt=1 field=m2.type reason=type_not_registered kept=1",
+      "harness_attempt=1 field=sections reason=sections_incomplete kept=0"
+    ]
+    for (const facts of lines) {
+      const { relayed, dropped } = relay(`operation_id=${operation} ${facts}`)
+      expect(dropped, facts).toEqual([])
+      expect(relayed, facts).toHaveLength(1)
+    }
+    expect(relay(`operation_id=${operation} note_format=2 unlisted_format_key=1`).dropped).toHaveLength(1)
+  })
+
   it("drops a line whole for a value outside its key's form, and counts it", () => {
     for (const [key, form] of Object.entries(vocabulary.keys)) {
       if (key === "operation_id" || key === "operation" || form === "model") continue
       const { relayed, dropped } = relay(`operation_id=${operation} ${key}=not.a.value!`)
       expect(relayed, key).toEqual([])
-      expect(dropped, key).toEqual([{ dropped_lines: 1, block: "SOME_BLOCK" }])
+      expect(dropped, key).toEqual([{ dropped_lines: 1, dropped_block: "SOME_BLOCK" }])
     }
   })
 
   it("drops a line with a key that is not listed, counts it, and does not name the key", () => {
     const { relayed, dropped } = relay(`operation_id=${operation} count=3 not_in_the_vocabulary=1`)
     expect(relayed).toEqual([])
-    expect(dropped).toEqual([{ dropped_lines: 1, block: "SOME_BLOCK" }])
+    expect(dropped).toEqual([{ dropped_lines: 1, dropped_block: "SOME_BLOCK" }])
     expect(JSON.stringify(dropped)).not.toContain("not_in_the_vocabulary")
   })
 
@@ -116,6 +141,14 @@ describe("the module's failure reasons", () => {
       "attempts_exhausted", "model_request_invalid"
     ]) {
       expect(vocabulary.reasons).toContain(reason)
+    }
+  })
+
+  it("names the four reasons under which a file Docling does not take ends without a note (SPEC-081 amendment 10)", () => {
+    for (const reason of ["docling_held", "docling_failed", "docling_timeout", "docling_unavailable"]) {
+      expect(vocabulary.reasons).toContain(reason)
+      expect(vocabulary.trace_only_reasons).not.toContain(reason)
+      expect(serviceReason(reason), reason).toBe(reason)
     }
   })
 

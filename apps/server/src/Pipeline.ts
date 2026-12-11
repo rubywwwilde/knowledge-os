@@ -8,6 +8,7 @@ import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
 import { PassCounters, PipelineHandoff, registrationFor, type PassCountersState } from "./FolderWatch.ts"
 import { makeUploadHandoff, makeUploadNames, fileName as uploadNamesFile, UploadHandoff, uploadRegistrations } from "./UploadNames.ts"
+import type { ExtractGraphJob, ModelsCheck } from "./ModelConfigCheck.ts"
 import { disabledPipelineProcess, pipelineTrace, startPipelineProcess } from "./PipelineProcess.ts"
 import { makePipelineQueue, type Registration } from "./PipelineQueue.ts"
 import { PipelineView, type Availability } from "./PipelineView.ts"
@@ -19,6 +20,29 @@ const driver = channel("knowledge-os.pipeline.driver")
 // (`uv` missing from its PATH) reads the view from it.
 const earlyDriver = channel("knowledge-os.pipeline.driver.early")
 
+/**
+ * The `extract_graph` row of the pipeline's latest models check, and the model names that check listed (SPEC-069 amendment
+ * 32): what the graph button's availability rests on. `row` is undefined until a check has run, or when it had no such row.
+ * The server never parses the models file; the check is the pipeline's own answer.
+ */
+export class GraphJobCheck extends Context.Service<GraphJobCheck, {
+  readonly latest: Effect.Effect<{ readonly row: ExtractGraphJob | undefined; readonly models: ReadonlySet<string> }>
+}>()("knowledge-os/server/GraphJobCheck") {}
+
+/**
+ * The pipeline's latest models check as the Models page reads it (SPEC-092): the whole check decoded and when it was read, or
+ * why there is none. It is the pipeline's own answer at its last start; the server never parses the models file.
+ */
+export type ModelsPageState =
+  | { readonly kind: "not_checked" }
+  | { readonly kind: "disabled" }
+  | { readonly kind: "check_failed"; readonly reason: "invalid_model_config" | "model_config_check_failed"; readonly at: Date }
+  | { readonly kind: "read"; readonly check: ModelsCheck; readonly at: Date }
+
+export class ModelsPageCheck extends Context.Service<ModelsPageCheck, {
+  readonly latest: Effect.Effect<ModelsPageState>
+}>()("knowledge-os/server/ModelsPageCheck") {}
+
 // One construction gives both services, so they share one queue and one supervisor (SPEC-030).
 export const layer = Layer.effectContext(Effect.gen(function*() {
   const blobs = yield* BlobStore
@@ -27,6 +51,9 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   const store = yield* LakeStore
   // `PIPELINE_DISABLED=true` starts no pipeline: no child, no environment sync, no restart loop (docs/development.md).
   const disabled = yield* Config.Boolean("PIPELINE_DISABLED").pipe(Config.withDefault(false))
+
+  let modelsPage: ModelsPageState = disabled ? { kind: "disabled" } : { kind: "not_checked" }
+  let graphCheck: { readonly row: ExtractGraphJob | undefined; readonly models: ReadonlySet<string> } = { row: undefined, models: new Set() }
 
   // The reconciliation reads the server's copy of the Lake, which the layer captured. It runs as a fiber of
   // this set, so it ends with the layer's scope and is never a floating promise.
@@ -106,7 +133,14 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
     dataDir,
     blobDir: blobs.directory,
     // The models file is read by the pipeline, not here: its check tells the queue whether a model job is configured.
-    configured: (modelsConfigured) => queue.setModelsConfigured(modelsConfigured),
+    configured: (modelsConfigured, graph) => {
+      queue.setModelsConfigured(modelsConfigured)
+      if (graph !== undefined) {
+        graphCheck = { row: graph.row, models: graph.models }
+        modelsPage = { kind: "read", check: graph.page, at: graph.at }
+      }
+    },
+    checkFailed: (reason, at) => { modelsPage = { kind: "check_failed", reason, at } },
     ready: (ready) => {
       queue.ready(ready)
       // The private in-process acceptance harness subscribes before launching main.
@@ -167,6 +201,8 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   const handoff = (registration: Registration) => Effect.sync(() => queue.enqueue(registration))
   const uploadHandoff = makeUploadHandoff({ names, enqueue: (registration, origin) => queue.enqueue(registration, origin) })
   return Context.make(PipelineHandoff, handoff).pipe(
-    Context.add(UploadHandoff, uploadHandoff), Context.add(PassCounters, counters), Context.add(PipelineView, PipelineView.of(view.service))
+    Context.add(UploadHandoff, uploadHandoff), Context.add(PassCounters, counters), Context.add(PipelineView, PipelineView.of(view.service)),
+    Context.add(GraphJobCheck, GraphJobCheck.of({ latest: Effect.sync(() => graphCheck) })),
+    Context.add(ModelsPageCheck, ModelsPageCheck.of({ latest: Effect.sync(() => modelsPage) }))
   )
 }))

@@ -1,0 +1,166 @@
+{
+  "about": "SPEC-074 Amendment 5, AC-24 live: the invented gold for the Concept release. One invented philosophical note with invented terms; no real teaching. Names are matched by their normalised key or an alias; a concept counts as found when one Concept object of that name (or with it as an alias) is made from the note.",
+  "note": "lantern-school.md",
+  "concepts": {
+    "gold": [
+      {
+        "name": "Lantern School",
+        "basis": "explained",
+        "note": "a school of thought, explained where it is founded"
+      },
+      {
+        "name": "Quietwork",
+        "basis": "explained",
+        "note": "a coined word, explained, and used in four paragraphs"
+      },
+      {
+        "name": "Double ledger",
+        "basis": "explained",
+        "note": "explained, and used in three paragraphs"
+      },
+      {
+        "name": "Tessaren",
+        "basis": "explained",
+        "note": "a word of another dialect, explained in one paragraph only"
+      },
+      {
+        "name": "Threefold Listening",
+        "basis": "explained",
+        "note": "a teaching"
+      },
+      {
+        "name": "Rule of the Second Reading",
+        "basis": "explained",
+        "note": "a principle"
+      }
+    ],
+    "found_min": 5,
+    "meet_the_rule_min_share": 0.8
+  },
+  "not_concepts": [
+    {
+      "name": "attention",
+      "why": "a common word in its common sense"
+    },
+    {
+      "name": "patience",
+      "why": "a common word in its common sense"
+    },
+    {
+      "name": "kindness",
+      "why": "a common word in its common sense"
+    },
+    {
+      "name": "Rest before you answer",
+      "why": "a call to the reader"
+    },
+    {
+      "name": "Read each page twice",
+      "why": "a call to the reader"
+    },
+    {
+      "name": "Keep your ledger honest",
+      "why": "a call to the reader"
+    },
+    {
+      "name": "On Steady Attention",
+      "why": "a section's theme"
+    },
+    {
+      "name": "On Evenings",
+      "why": "a section's theme"
+    },
+    {
+      "name": "Merrowgate",
+      "why": "a town, not an idea"
+    }
+  ],
+  "publications": {
+    "gold": [
+      "The Lantern Notebooks",
+      "Letters on Quietwork"
+    ],
+    "found_min": 2
+  },
+  "others": {
+    "person": [
+      "Oren Valdis"
+    ],
+    "organization": [
+      "Fennick House"
+    ]
+  },
+  "links": {
+    "gold": [
+      {
+        "class": "developed_by",
+        "from": "Lantern School",
+        "to": "Oren Valdis"
+      },
+      {
+        "class": "developed_by",
+        "from": "Quietwork",
+        "to": "Oren Valdis"
+      },
+      {
+        "class": "authored_by",
+        "from": "The Lantern Notebooks",
+        "to": "Oren Valdis"
+      },
+      {
+        "class": "published_by",
+        "from": "The Lantern Notebooks",
+        "to": "Fennick House"
+      },
+      {
+        "class": "authored_by",
+        "from": "Letters on Quietwork",
+        "to": "Oren Valdis"
+      },
+      {
+        "class": "about",
+        "from": "Letters on Quietwork",
+        "to": "Quietwork"
+      },
+      {
+        "class": "cites",
+        "from": "Letters on Quietwork",
+        "to": "The Lantern Notebooks"
+      },
+      {
+        "class": "part_of",
+        "from": "Quietwork",
+        "to": "Threefold Listening"
+      },
+      {
+        "class": "part_of",
+        "from": "Threefold Listening",
+        "to": "Lantern School"
+      }
+    ],
+    "found_min": 6
+  },
+  "must_be_zero": {
+    "tasks": "the three calls to the reader give no task (SPEC-069 amendment 35)",
+    "products": "no term, teaching or principle is typed Product",
+    "concepts_not_in_the_note": "no Concept the note does not name",
+    "wrong_merges": "no two gold objects merged into one",
+    "duplicates": "no gold object made twice"
+  },
+  "decoys": [
+    {
+      "note": "quiet-ledger.md",
+      "about": "SPEC-074 Amendment 6, AC-27: an invented app with a book-like name, made and sold; it must stay Product and never be retyped",
+      "gold": {
+        "product": [
+          {
+            "name": "Quiet Ledger"
+          }
+        ],
+        "publications": 0,
+        "concepts": 0,
+        "retypes": 0
+      }
+    }
+  ]
+}

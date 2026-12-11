@@ -1,4 +1,7 @@
-"""Check the watched text route through the real Knowledge OS host using fictional files."""
+"""Check the watched text route through the real Knowledge OS host using fictional files.
+
+Base note only (SPEC-099): the `legacy` check, which needed the removed text model, is gone; `versions`, `intake` and
+`recovery` have no model role."""
 
 import argparse
 import json
@@ -198,119 +201,10 @@ def recovery(root):
     return {"typed_recoveries": len(placements), "digest_only_text_receipts": 0}
 
 
-def legacy(root):
-    """AC-10 of SPEC-023: texts in older encodings through the watched folder, with a change of setting in between."""
-    from itertools import repeat
-    from check_host_pipeline import MODEL_VARIABLES
-    from compact_note_reader import read_note
-    from check_pdf_recovery import model_env, provider
-    from check_text_acceptance import fragment_response, rows, single_synthesis
-    import text_encoding_fixtures as texts
-
-    fixtures = {item.name: item for item in texts.small()}
-    names = {"ru": "ru-1251.txt", "de": "de-1252.md", "en": "en-a9.txt", "u16": "utf16le.txt", "koi": "ru-koi8r.txt"}
-    watch = root / "legacy-watch"
-    watch.mkdir()
-    digests = {key: sha(fixtures[name].data) for key, name in names.items()}
-    held = digests["ru"]
-
-    def answer(request):
-        schema = request["response_format"]["json_schema"]["schema"]["properties"]
-        if "meeting_record" in schema:  # the type request (SPEC-071)
-            return {"meeting_record": {"gathering": [], "people": [], "date": []}, "doc_type": "report"}
-        if "concepts" in schema and "overview" in schema:
-            return {"chapters": [], "overview": [], "outcomes": [], "concepts": []}
-        if "fragments" not in schema:
-            return single_synthesis(request)
-        body = "".join(row["text"] for row in rows(request))
-        words = [line.split(" ") for line in body.split("\n")]
-        quote = next(q for line in words for i in range(len(line) - 2) for q in [" ".join(line[i:i + 3])]
-                     if body.count(q) == 1)
-        return fragment_response(quote, summary="A fictional note.")
-
-    def describe_started_in(database, digest):
-        rows = sql_rows(database, "SELECT e.change AS change, e.fields AS fields FROM events e JOIN items i "
-                                  "ON i.item_id = e.item_id WHERE i.sha256 = ?", (digest,))
-        return any(r["change"] == "step_started" and json.loads(r["fields"]).get("step") == "describe" for r in rows)
-
-    saved_allow = Host.allow
-    Host.allow = (*MODEL_VARIABLES, "MEMORY_OS_FAULT", "MEMORY_OS_LEGACY_TEXT_ENCODING")
-    try:
-        with provider(repeat(answer)) as (port, requests):
-            env = model_env(port, ("text",))
-            first = Host(root, "legacy-first")
-            with patch.dict(os.environ, {**env, "MEMORY_OS_FAULT": f"exit:{held}:describe"}, clear=True), first.run():
-                first.ready()
-                first.watch(watch)
-                for key in ("de", "en", "u16", "koi"):
-                    write(watch / names[key], fixtures[names[key]].data)
-                for key in ("de", "en", "u16"):
-                    first.result(digests[key], success=True)
-                refused = first.result(digests["koi"], success=False)
-                assert refused["reason"] == "invalid_text_encoding", refused
-                for key in ("de", "en", "u16"):
-                    item = until(lambda key=key: next(iter(
-                        [i for i in [first.item(digests[key])] if i["stages"]["describe"]["state"] in ("done", "failed")]
-                    ), None), "described item", 90)
-                    assert item["stages"]["describe"]["state"] == "done", (key, item["stages"]["describe"])
-                    header = item["note"]["header"]
-                    assert header["converter"] == "utf8" and header["section_map_version"] == 6
-                    assert (header["source_encoding"], header["source_encoding_basis"]) == (
-                        fixtures[names[key]].encoding, fixtures[names[key]].basis)
-                    assert item["note"]["header"]["sha256"] == digests[key]
-                    assert read_note(item["note"]["markdown"])["source"] == fixtures[names[key]].twin.replace(b"\r\n", b"\n")
-                koi = first.item(digests["koi"])
-                assert koi["note"] is None and koi["stages"]["convert"]["reason"] == "invalid_text_encoding"
-                before = requests.qsize()
-                database = first.instance / "door.sqlite3"
-                def descriptions():
-                    return len(sql_rows(database, "SELECT unit FROM attempts WHERE step = 'describe'"))
-                started = descriptions()
-                write(watch / names["ru"], fixtures[names["ru"]].data)
-                # The service ends right after that unit's start is recorded; stop the host before the restarted
-                # service can start the unit again (the unit has three attempts).
-                until(lambda: descriptions() > started, "the held description's start was recorded", 60)
-                first.stop()
-                assert describe_started_in(database, held)
-                first_traces = first.traces()
-            second = Host(root, "legacy-second", persisted=first.root)
-            none = {**env, "MEMORY_OS_LEGACY_TEXT_ENCODING": "none"}
-            with patch.dict(os.environ, none, clear=True), second.run():
-                second.ready()
-                item = until(lambda: next(iter(
-                    [i for i in [second.item(held)] if i["stages"]["describe"]["state"] in ("done", "failed")]
-                ), None), "the recovered description", 90)
-                describe = item["stages"]["describe"]
-                assert describe["state"] == "failed" and describe["reason"] == "invalid_text_encoding", describe
-                base = item["note"]
-                assert base is not None and base["header"]["source_encoding"] == "windows-1251"
-                assert "section_map_version" not in base["header"]  # the base note is kept
-                assert requests.qsize() == before, "the recovered description sent a model request"
-                replacement = "Заменённая версия: теперь файл в UTF-8.\n".encode()
-                write(watch / names["de"], replacement)
-                new = second.result(sha(replacement), success=True)
-                assert new["itemId"] != second.item(digests["de"])["item_id"]
-                second_traces = second.traces()
-    finally:
-        Host.allow = saved_allow
-    traces = first_traces + second_traces
-    assert not any(row["block"] == "RELAY_DROPPED" for row in traces), "a trace line was dropped"
-    normalized = {row["sha256"]: row for row in traces if row["block"] == "TEXT_NORMALIZED"}
-    for key in ("ru", "de", "en", "u16"):
-        assert {"encoding", "basis"} <= set(normalized[digests[key]])
-    assert normalized[digests["de"]]["encoding"] == "windows-1252" and normalized[digests["de"]]["basis"] == "letters"
-    assert normalized[sha(replacement)]["encoding"] == "utf-8"
-    weighed = {row["sha256"] for row in traces if row["block"] == "ENCODING_WEIGHED"}
-    assert weighed == {digests["ru"], digests["de"], digests["koi"]}, weighed
-    assert any(row["block"] == "READER_RETURNED" and row.get("reason") == "invalid_text_encoding" for row in second_traces)
-    assert any(row["block"] == "FAULT_ARMED" for row in first_traces)
-    return {"readable": 4, "refused": 1, "recovered_description_requests": 0, "dropped_lines": 0}
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workspace", type=Path, help="new local workspace outside version control")
-    parser.add_argument("--only", choices=("versions", "intake", "recovery", "legacy"))
+    parser.add_argument("--only", choices=("versions", "intake", "recovery"))
     args = parser.parse_args()
     os.umask(0o077)
     workspace = args.workspace.resolve()
@@ -320,7 +214,7 @@ def main():
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith("MEMORY_OS_") and key != "OPENAI_API_KEY"}
     with patch.dict(os.environ, environment, clear=True):
-        for check in (versions, intake, recovery, legacy):
+        for check in (versions, intake, recovery):
             if args.only is None or args.only == check.__name__:
                 print(json.dumps({check.__name__: check(workspace)}, sort_keys=True))
 

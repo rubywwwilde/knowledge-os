@@ -13,25 +13,29 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from kos_search.cut import Card, Cut, Unit
 from kos_search.textproc import fold, stems_of
 
-INDEX_VERSION = 1
-CUT_VERSION = 4
+INDEX_VERSION = 2
+CUT_VERSION = 12
 DB_NAME = "index.sqlite3"
 LOCK_NAME = "index.lock"
+KEEP_PUBLISHER = object()
 
 SCHEMA = """
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE notes(nid INTEGER PRIMARY KEY AUTOINCREMENT, content_id TEXT NOT NULL UNIQUE, note_content_id TEXT NOT NULL,
   epoch INTEGER NOT NULL, kind TEXT, doc_type TEXT, topic TEXT, reader TEXT NOT NULL, reader_refusal TEXT,
-  units INTEGER NOT NULL, cards INTEGER NOT NULL, indexed_at TEXT NOT NULL, bytes INTEGER NOT NULL);
+  units INTEGER NOT NULL, cards INTEGER NOT NULL, indexed_at TEXT NOT NULL, bytes INTEGER NOT NULL,
+  publication_seq INTEGER, metadata_sha256 TEXT, metadata_json TEXT, metadata_refused_sha256 TEXT, metadata_refusal TEXT);
 CREATE TABLE holders(content_id TEXT NOT NULL, file_id TEXT NOT NULL, PRIMARY KEY(content_id, file_id)) WITHOUT ROWID;
 CREATE INDEX holders_file ON holders(file_id);
 CREATE TABLE note_files(content_id TEXT NOT NULL, file_id TEXT NOT NULL, PRIMARY KEY(content_id, file_id)) WITHOUT ROWID;
 CREATE INDEX note_files_file ON note_files(file_id);
+CREATE TABLE IF NOT EXISTS in_trash(content_id TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE note_terms(content_id TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL,
   PRIMARY KEY(content_id, field, value)) WITHOUT ROWID;
 CREATE INDEX note_terms_value ON note_terms(field, value);
@@ -39,7 +43,7 @@ CREATE TABLE units(content_id TEXT NOT NULL, unit_id TEXT NOT NULL, ordinal INTE
   note_start INTEGER NOT NULL, note_end INTEGER NOT NULL, source_start INTEGER, source_end INTEGER, decoding TEXT NOT NULL,
   page_first INTEGER, page_last INTEGER, start_ms INTEGER, end_ms INTEGER, segment_first INTEGER, segment_last INTEGER,
   slide INTEGER, sheet INTEGER, sheet_name TEXT, columns TEXT, row_first INTEGER, row_last INTEGER, context TEXT NOT NULL,
-  text TEXT NOT NULL, lead_in TEXT NOT NULL, PRIMARY KEY(content_id, unit_id)) WITHOUT ROWID;
+  text TEXT NOT NULL, lead_in TEXT NOT NULL, semantic TEXT, PRIMARY KEY(content_id, unit_id)) WITHOUT ROWID;
 CREATE TABLE cards(content_id TEXT NOT NULL, card_id TEXT NOT NULL, type TEXT NOT NULL, text TEXT NOT NULL, unit_id TEXT,
   PRIMARY KEY(content_id, card_id)) WITHOUT ROWID;
 CREATE TABLE docs(doc INTEGER PRIMARY KEY AUTOINCREMENT, nid INTEGER NOT NULL, content_id TEXT NOT NULL, kind TEXT NOT NULL,
@@ -53,7 +57,7 @@ CREATE TABLE vectors(doc INTEGER PRIMARY KEY, vector BLOB NOT NULL);
 TABLES = ("vectors", "words", "docs", "cards", "units", "note_terms", "notes", "meta")
 UNIT_COLUMNS = ("unit_id", "ordinal", "family", "anchor", "note_start", "note_end", "source_start", "source_end", "decoding",
                 "page_first", "page_last", "start_ms", "end_ms", "segment_first", "segment_last", "slide", "sheet",
-                "sheet_name", "columns", "row_first", "row_last", "context", "text", "lead_in")
+                "sheet_name", "columns", "row_first", "row_last", "context", "text", "lead_in", "semantic")
 
 
 class IndexBusy(Exception):
@@ -76,11 +80,12 @@ class Index:
         self.cache_built = False        # the vector cache exists, so new vectors are queued for it
         self.action = "opened"
         self.reason: str | None = None
+        self.publisher_id: str | None = None
         self.w: sqlite3.Connection
 
     # -- opening -----------------------------------------------------------------------------------------------
 
-    def open(self) -> "Index":
+    def open(self, *, publisher_id=KEEP_PUBLISHER) -> "Index":
         """Create or open the index; empty it when its index or cutting version differs. Takes the index lock."""
         self.directory.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.directory / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
@@ -104,7 +109,8 @@ class Index:
             self.action = "opened" if existed and tables else "created"
         else:
             try:
-                versions = dict(self.w.execute("SELECT key, value FROM meta WHERE key IN ('index_version', 'cut_version')"))
+                versions = dict(self.w.execute(
+                    "SELECT key, value FROM meta WHERE key IN ('index_version', 'cut_version', 'publisher_id')"))
             except sqlite3.DatabaseError:
                 versions, reason = {}, "damaged"
             if reason:
@@ -113,11 +119,21 @@ class Index:
                 reason = "index_version"
             elif versions.get("cut_version") != str(CUT_VERSION):
                 reason = "cut_version"
+            elif publisher_id is not KEEP_PUBLISHER and versions.get("publisher_id") != publisher_id:
+                reason = "publisher_changed"
             if reason is None and not self._healthy():
                 reason = "damaged"
+            if reason is None:
+                # An index made before the trash mark opens as it is: the table starts empty and the next full send of
+                # holders fills it. It is not a required table, so it never empties an index.
+                self.w.execute("CREATE TABLE IF NOT EXISTS in_trash(content_id TEXT PRIMARY KEY) WITHOUT ROWID")
             if reason:
                 self._empty()
                 self.action, self.reason = "emptied", reason
+            self.publisher_id = versions.get("publisher_id")
+        if publisher_id is not KEEP_PUBLISHER:
+            self.publisher_id = publisher_id
+        self.set_meta("publisher_id", self.publisher_id)
         return self
 
     def _connect(self) -> sqlite3.Connection:
@@ -147,6 +163,10 @@ class Index:
                 files = [tuple(row) for row in self.w.execute("SELECT content_id, file_id FROM note_files")]
             except sqlite3.DatabaseError:
                 model, holders, files = {}, [], []
+            try:
+                marks = [tuple(row) for row in self.w.execute("SELECT content_id FROM in_trash")]
+            except sqlite3.DatabaseError:
+                marks = []
             self.w.close()
             for suffix in ("", "-wal", "-shm"):
                 Path(str(self.path) + suffix).unlink(missing_ok=True)
@@ -159,6 +179,7 @@ class Index:
             self.w.execute("BEGIN IMMEDIATE")
             self.w.executemany("INSERT OR IGNORE INTO holders VALUES (?, ?)", holders)
             self.w.executemany("INSERT OR IGNORE INTO note_files VALUES (?, ?)", files)
+            self.w.executemany("INSERT OR IGNORE INTO in_trash VALUES (?)", marks)
             self.w.execute("COMMIT")
             self.generation += 1
 
@@ -207,9 +228,22 @@ class Index:
 
     def list_notes(self, after: str | None, limit: int) -> tuple[list[dict], str | None]:
         rows = self.reader().execute(
-            "SELECT content_id, note_content_id, epoch FROM notes WHERE content_id > ? ORDER BY content_id LIMIT ?",
+            "SELECT content_id, note_content_id, epoch, publication_seq, metadata_sha256, "
+            "metadata_refused_sha256, metadata_refusal FROM notes WHERE content_id > ? ORDER BY content_id LIMIT ?",
             (after or "", limit + 1)).fetchall()
-        notes = [{"content_id": r[0], "note_content_id": r[1], "epoch": r[2]} for r in rows[:limit]]
+        notes = []
+        for row in rows[:limit]:
+            result = {key: row[key] for key in ("content_id", "note_content_id", "epoch")}
+            if row["publication_seq"] is not None:
+                result["publication"] = {"publisher_id": self.publisher_id, "seq": row["publication_seq"]}
+            if row["metadata_sha256"] is not None:
+                result["fragment_metadata_sha256"] = row["metadata_sha256"]
+            if row["metadata_refused_sha256"] is not None:
+                result["fragment_metadata_refusal"] = {
+                    "offered_sha256": row["metadata_refused_sha256"], "reason": row["metadata_refusal"],
+                    "reader_version": CUT_VERSION,
+                }
+            notes.append(result)
         return notes, (notes[-1]["content_id"] if len(rows) > limit else None)
 
     def note_row(self, content_id: str) -> sqlite3.Row | None:
@@ -227,45 +261,115 @@ class Index:
         self.generation += 1
         return removed[0] if removed else 0
 
-    def replace_note(self, content_id: str, note_content_id: str, epoch: int, size: int, cut: Cut) -> bool:
-        """Put a note's units and cards in one transaction, replacing the content's earlier ones. True when it replaced one."""
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        folded_units = [(unit, fold(indexed_text(unit)), stems_of(indexed_text(unit))) for unit in cut.units]
-        units_by_id = {unit.unit_id for unit in cut.units}
-        cards = [card for card in cut.cards if card.type == "note" or card.unit_id in units_by_id]
-        folded_cards = [(card, fold(card.text), stems_of(card.text)) for card in cards]
+    @contextmanager
+    def note_transaction(self):
         with self.wlock:
             self.w.execute("BEGIN IMMEDIATE")
             try:
-                old = self.note_row(content_id)
-                if old:
-                    self._drop(content_id, old["nid"])
-                cursor = self.w.execute(
-                    "INSERT INTO notes(content_id, note_content_id, epoch, kind, doc_type, topic, reader, reader_refusal, units, "
-                    "cards, indexed_at, bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (content_id, note_content_id, epoch, cut.meta.kind, cut.meta.doc_type, cut.meta.topic, cut.reader,
-                     cut.refusal, len(cut.units), len(cut.cards), stamp, size))
-                nid = cursor.lastrowid
-                for field, value in cut.meta.terms:
-                    self.w.execute("INSERT OR IGNORE INTO note_terms VALUES (?, ?, ?)", (content_id, field, value))
-                for unit, folded, stems in folded_units:
-                    self.w.execute(f"INSERT INTO units(content_id, {', '.join(UNIT_COLUMNS)}) VALUES (?{', ?' * len(UNIT_COLUMNS)})",
-                                   (content_id, *(getattr(unit, column) for column in UNIT_COLUMNS)))
-                    doc = self.w.execute("INSERT INTO docs(nid, content_id, kind, ref, unit_id, via, folded) VALUES (?, ?, 'unit', ?, ?, 'unit', ?)",
-                                         (nid, content_id, unit.unit_id, unit.unit_id, folded)).lastrowid
-                    self.w.execute("INSERT INTO words(rowid, stems) VALUES (?, ?)", (doc, " ".join(stems)))
-                for card in cut.cards:
-                    self.w.execute("INSERT OR REPLACE INTO cards VALUES (?, ?, ?, ?, ?)",
-                                   (content_id, card.card_id, card.type, card.text, card.unit_id))
-                for card, folded, stems in folded_cards:
-                    doc = self.w.execute("INSERT INTO docs(nid, content_id, kind, ref, unit_id, via, folded) VALUES (?, ?, 'card', ?, ?, ?, ?)",
-                                         (nid, content_id, card.card_id, card.unit_id, card.type, folded)).lastrowid
-                    self.w.execute("INSERT INTO words(rowid, stems) VALUES (?, ?)", (doc, " ".join(stems)))
+                yield
                 self.w.execute("COMMIT")
             except BaseException:
                 self.w.execute("ROLLBACK")
                 raise
+
+    def _index_document(self, nid, content_id, kind, ref, unit_id, via, text) -> None:
+        doc = self.w.execute(
+            "INSERT INTO docs(nid, content_id, kind, ref, unit_id, via, folded) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (nid, content_id, kind, ref, unit_id, via, fold(text))).lastrowid
+        self.w.execute("INSERT INTO words(rowid, stems) VALUES (?, ?)", (doc, " ".join(stems_of(text))))
+
+    def write_note(self, old, content_id, note_content_id, epoch, size, cut, publication_seq=None) -> None:
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        if old:
+            self._drop(content_id, old["nid"])
+        nid = self.w.execute(
+            "INSERT INTO notes(content_id, note_content_id, epoch, kind, doc_type, topic, reader, reader_refusal, units, "
+            "cards, indexed_at, bytes, publication_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (content_id, note_content_id, epoch, cut.meta.kind, cut.meta.doc_type, cut.meta.topic, cut.reader,
+             cut.refusal, len(cut.units), len(cut.cards), stamp, size, publication_seq)).lastrowid
+        for field, value in cut.meta.terms:
+            self.w.execute("INSERT OR IGNORE INTO note_terms VALUES (?, ?, ?)", (content_id, field, value))
+        for unit in cut.units:
+            self.w.execute(f"INSERT INTO units(content_id, {', '.join(UNIT_COLUMNS)}) VALUES (?{', ?' * len(UNIT_COLUMNS)})",
+                           (content_id, *(getattr(unit, column) for column in UNIT_COLUMNS)))
+            self._index_document(nid, content_id, "unit", unit.unit_id, unit.unit_id, "unit", indexed_text(unit))
+        units_by_id = {unit.unit_id for unit in cut.units}
+        for card in cut.cards:
+            self.w.execute("INSERT OR REPLACE INTO cards VALUES (?, ?, ?, ?, ?)",
+                           (content_id, card.card_id, card.type, card.text, card.unit_id))
+            if card.type == "note" or card.unit_id in units_by_id:
+                self._index_document(nid, content_id, "card", card.card_id, card.unit_id, card.type, card.text)
+
+    def replace_note(self, content_id: str, note_content_id: str, epoch: int, size: int, cut: Cut) -> bool:
+        with self.note_transaction():
+            old = self.note_row(content_id)
+            self.write_note(old, content_id, note_content_id, epoch, size, cut)
         return old is not None
+
+    def update_delivery(self, content_id, epoch, publication_seq, *, clear_refusal=False) -> None:
+        self.w.execute("UPDATE notes SET epoch = ?, publication_seq = ? WHERE content_id = ?",
+                       (epoch, publication_seq, content_id))
+        if clear_refusal:
+            self.record_metadata_refusal(content_id, None, None)
+
+    def record_metadata_refusal(self, content_id, digest, reason) -> None:
+        self.w.execute("UPDATE notes SET metadata_refused_sha256 = ?, metadata_refusal = ? WHERE content_id = ?",
+                       (digest, reason, content_id))
+
+    def accept_metadata(self, content_id, digest, encoded) -> None:
+        self.w.execute("UPDATE notes SET metadata_sha256 = ?, metadata_json = ? WHERE content_id = ?",
+                       (digest, encoded, content_id))
+        self.record_metadata_refusal(content_id, None, None)
+
+    def _remove_document(self, nid, kind, ref) -> None:
+        row = self.w.execute("SELECT doc FROM docs WHERE nid = ? AND kind = ? AND ref = ?", (nid, kind, ref)).fetchone()
+        if row:
+            doc = row["doc"]
+            self.w.execute("DELETE FROM words WHERE rowid = ?", (doc,))
+            self.w.execute("DELETE FROM vectors WHERE doc = ?", (doc,))
+            self.w.execute("DELETE FROM docs WHERE doc = ?", (doc,))
+
+    def refresh_metadata(self, old, cut: Cut) -> bool:
+        """Apply a same-version fill inside the intake transaction, keeping unaffected postings and vectors."""
+        nid, content_id = old["nid"], old["content_id"]
+        saved_units = {row["unit_id"]: row for row in self.w.execute("SELECT * FROM units WHERE content_id = ?", (content_id,))}
+        if set(saved_units) != {unit.unit_id for unit in cut.units}:
+            raise ValueError("metadata changed unit identity")
+        changed_text = False
+        stable_ranges = ("ordinal", "anchor", "note_start", "note_end", "source_start", "source_end")
+        fields = UNIT_COLUMNS[1:]
+        assignment = ", ".join(f"{name} = ?" for name in fields)
+        for unit in cut.units:
+            previous = saved_units[unit.unit_id]
+            if any(previous[name] != getattr(unit, name) for name in stable_ranges):
+                raise ValueError("metadata changed unit range")
+            self.w.execute(f"UPDATE units SET {assignment} WHERE content_id = ? AND unit_id = ?",
+                           (*(getattr(unit, name) for name in fields), content_id, unit.unit_id))
+            previous_text = "\n".join(previous[key] for key in ("context", "lead_in", "text") if previous[key])
+            if previous_text != indexed_text(unit):
+                self._remove_document(nid, "unit", unit.unit_id)
+                self._index_document(nid, content_id, "unit", unit.unit_id, unit.unit_id, "unit", indexed_text(unit))
+                changed_text = True
+
+        previous_cards = {row["card_id"]: (row["type"], row["text"], row["unit_id"]) for row in self.w.execute(
+            "SELECT card_id, type, text, unit_id FROM cards WHERE content_id = ?", (content_id,))}
+        current_cards = {card.card_id: (card.type, card.text, card.unit_id) for card in cut.cards}
+        for card_id in sorted(previous_cards.keys() | current_cards.keys()):
+            card = current_cards.get(card_id)
+            if card == previous_cards.get(card_id):
+                continue
+            self._remove_document(nid, "card", card_id)
+            self.w.execute("DELETE FROM cards WHERE content_id = ? AND card_id = ?", (content_id, card_id))
+            if card is not None:
+                kind, text, unit_id = card
+                self.w.execute("INSERT INTO cards VALUES (?, ?, ?, ?, ?)", (content_id, card_id, kind, text, unit_id))
+                if kind == "note" or unit_id in saved_units:
+                    self._index_document(nid, content_id, "card", card_id, unit_id, kind, text)
+            changed_text = True
+        self.w.execute("UPDATE notes SET cards = ? WHERE content_id = ?", (len(current_cards), content_id))
+        if changed_text:
+            self.generation += 1
+        return changed_text
 
     def set_epoch(self, content_id: str, epoch: int) -> None:
         with self.wlock:
@@ -283,11 +387,18 @@ class Index:
                 raise
         return units
 
-    def put_holders(self, items: list[tuple[str, list[str]]]) -> None:
+    def put_holders(self, items: list[tuple]) -> None:
+        """Each item is (content ID, file IDs) or (content ID, file IDs, in the trash). A content in the trash is left out of
+        every search; the mark is kept beside the holders, and a send without it clears it."""
         with self.wlock:
             self.w.execute("BEGIN IMMEDIATE")
             try:
-                for content_id, file_ids in items:
+                for item in items:
+                    content_id, file_ids = item[0], item[1]
+                    if len(item) > 2 and item[2]:
+                        self.w.execute("INSERT OR IGNORE INTO in_trash VALUES (?)", (content_id,))
+                    else:
+                        self.w.execute("DELETE FROM in_trash WHERE content_id = ?", (content_id,))
                     self.w.execute("DELETE FROM holders WHERE content_id = ?", (content_id,))
                     for file_id in dict.fromkeys(file_ids):
                         self.w.execute("INSERT OR IGNORE INTO holders VALUES (?, ?)", (content_id, file_id))
@@ -304,6 +415,10 @@ class Index:
         where, args = [], []
         if versions == "current":
             where.append("EXISTS (SELECT 1 FROM holders h WHERE h.content_id = n.content_id)")
+        # A content in the trash is searched under neither value of `versions`. Tested only when the table has a row, so
+        # that `all` with no filter still means no narrowing.
+        if self.reader().execute("SELECT 1 FROM in_trash LIMIT 1").fetchone() is not None:
+            where.append("NOT EXISTS (SELECT 1 FROM in_trash x WHERE x.content_id = n.content_id)")
         for column, key in (("kind", "kinds"), ("doc_type", "doc_types")):
             if filters.get(key):
                 where.append(f"n.{column} IN (SELECT value FROM json_each(?))")
@@ -376,6 +491,14 @@ class Index:
                 found[(content_id, unit_id)] = row
         return found
 
+    def any_in_trash(self, content_ids: list[str]) -> bool:
+        """Whether any of these contents is marked in the trash, in one query."""
+        if not content_ids:
+            return False
+        row = self.reader().execute(
+            "SELECT 1 FROM in_trash WHERE content_id IN (SELECT value FROM json_each(?)) LIMIT 1", (json.dumps(content_ids),)).fetchone()
+        return row is not None
+
     def note_rows(self, content_ids: list[str]) -> dict[str, dict]:
         db = self.reader()
         out: dict[str, dict] = {}
@@ -436,10 +559,16 @@ class Index:
             out.append((row["doc"], text))
         return out
 
-    def store_vectors(self, items: list[tuple[int, bytes]]) -> int:
+    def pending_vector_batch(self, size: int) -> tuple[int, list[tuple[int, str]]]:
+        with self.wlock:
+            return self.generation, self.pending_batch(size)
+
+    def store_vectors(self, items: list[tuple[int, bytes]], *, generation: int | None = None) -> int:
         """Store vectors of documents that still exist (a note may have been replaced while the model worked)."""
         stored = 0
         with self.wlock:
+            if generation is not None and self.generation != generation:
+                return 0
             self.w.execute("BEGIN IMMEDIATE")
             try:
                 # A batch that finished after the index changed width must not mix widths: its vectors are dropped.

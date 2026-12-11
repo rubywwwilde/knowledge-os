@@ -12,13 +12,20 @@
 // - An answer, the module ready or not, is `200` with the JSON of the tool's `structuredContent`. A file ID that names no
 //   file is `400`, a module that could not answer `502`, each with the tool's message.
 //
+// `POST /notes/answer` (SPEC-091) is the same door for the MCP tool `answer`: the tool's input and, when the page shows a search, its
+// `searchOperationId`, so the answer reuses that search's passages. Every state of an answer is `200` (the page reads `answer.state`);
+// `400` and `502` are as for search. `GET /notes/answer` says whether an answer can be asked on this instance
+// (`configured`, `not_configured`, `refused`, `starting`), which is what decides whether the page shows its answer block.
+//
 // Every answer says `Cache-Control: no-store` and carries `X-Operation-Id`. The route writes one event of its own,
 // `SEARCH_REQUEST_REFUSED`, for a call it refuses before the search function; the search function writes the rest.
 import { Effect, Layer, Schema, SchemaAST, SchemaIssue, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { randomUUID } from "node:crypto"
 import * as LocalOnly from "./LocalOnly.ts"
+import { AnswerRequestBody, makeAnswer } from "./McpAnswer.ts"
 import { makeSearch, SearchParameters } from "./McpSearch.ts"
+import { Search } from "./Search.ts"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
 
 /** The most a request body may hold: 1 MiB. */
@@ -43,6 +50,7 @@ const isJson = (contentType: string | undefined) =>
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))
 const decodeParameters = Schema.decodeUnknownEffect(SearchParameters)
+const decodeAnswerBody = Schema.decodeUnknownEffect(AnswerRequestBody)
 
 // What a refused body says, in words and without its values: only the fields and what was wrong with each.
 const wrong = (leaf: SchemaIssue.Leaf) => {
@@ -62,7 +70,7 @@ const place = (path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> 
 
 // The fields a request has. Only these are written to the log: a key a caller made up may hold anything.
 const knownFields = new Set([
-  "query", "limit", "unitsPerNote", "versions", "filters",
+  "query", "limit", "unitsPerNote", "versions", "filters", "searchOperationId",
   ...["kinds", "docTypes", "people", "organizations", "places", "tags", "fileIds", "contentIds"].map((name) => `filters.${name}`)
 ])
 const loggedField = (field: string) => knownFields.has(field.replace(/\[\d+\]/gu, "")) ? field : "unknown"
@@ -86,6 +94,8 @@ const invalidRequest = (error: Schema.SchemaError, bytes: number) => {
 // The route without the Lake copy and the search module, so tests and main.ts can provide them.
 export const SearchRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
   const searchFor = yield* makeSearch
+  const answerFor = yield* makeAnswer
+  const searchModule = yield* Search
 
   const reply = (operationId: string, body: unknown, status = 200) =>
     HttpServerResponse.jsonUnsafe(body, {
@@ -93,8 +103,8 @@ export const SearchRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
       headers: { "cache-control": "no-store", "x-operation-id": operationId }
     })
 
-  const refused = (operationId: string) => (error: Refusal) =>
-    trace("SEARCH_REQUEST_REFUSED", {
+  const refused = (operationId: string, block = "SEARCH_REQUEST_REFUSED") => (error: Refusal) =>
+    trace(block, {
       operation_id: operationId,
       reason: error.reason,
       field: error.field,
@@ -124,7 +134,12 @@ export const SearchRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
     return new TextDecoder().decode(Buffer.concat(chunks))
   })
 
-  const search = Effect.fnUntraced(function*(operationId: string) {
+  // One door for both: the body is checked as JSON of the right type and size, decoded strictly, and handed to `run`.
+  const post = Effect.fnUntraced(function*<A>(
+    operationId: string,
+    decode: (json: unknown, bytes: number) => Effect.Effect<A, Refusal>,
+    run: (input: A) => Effect.Effect<{ readonly _tag: "Success"; readonly success: unknown } | { readonly _tag: "Failure"; readonly failure: { readonly message: string; readonly kind: "request" | "module" } }>
+  ) {
     const request = yield* HttpServerRequest.HttpServerRequest
     if (!isJson(request.headers["content-type"])) {
       return yield* new Refusal({
@@ -138,15 +153,23 @@ export const SearchRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
     const json = yield* decodeJson(text).pipe(Effect.mapError(() => new Refusal({
       reason: "malformed_json", message: "The request body is not JSON.", status: 400, bytes
     })))
-    // Strict, as the tool decodes its arguments: an unknown field, at any level, is a refusal.
-    const input = yield* decodeParameters(json, { onExcessProperty: "error", errors: "all" } satisfies SchemaAST.ParseOptions).pipe(
-      Effect.mapError((error) => invalidRequest(error, bytes))
-    )
-    const answered = yield* searchFor(operationId, input, "http").pipe(Effect.result)
+    const input = yield* decode(json, bytes)
+    const answered = yield* run(input)
     if (answered._tag === "Success") return reply(operationId, answered.success)
     const failure = answered.failure
     return reply(operationId, { message: failure.message, operationId }, failure.kind === "request" ? 400 : 502)
   })
+
+  // Strict, as the tool decodes its arguments: an unknown field, at any level, is a refusal.
+  const strictly = { onExcessProperty: "error", errors: "all" } satisfies SchemaAST.ParseOptions
+  const search = (operationId: string) =>
+    post(operationId,
+      (json, bytes) => decodeParameters(json, strictly).pipe(Effect.mapError((error) => invalidRequest(error, bytes))),
+      (input) => searchFor(operationId, input, "http").pipe(Effect.result))
+  const answer = (operationId: string) =>
+    post(operationId,
+      (json, bytes) => decodeAnswerBody(json, strictly).pipe(Effect.mapError((error) => invalidRequest(error, bytes))),
+      ({ searchOperationId, ...input }) => answerFor(operationId, input, "http", searchOperationId).pipe(Effect.result))
 
   yield* router.add(
     "POST",
@@ -155,6 +178,26 @@ export const SearchRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
       // The search function takes this ID as the call's own, so the answer's `operationId` and `X-Operation-Id` are one.
       const operationId = randomUUID()
       return search(operationId).pipe(Effect.catchTag("Refusal", refused(operationId)))
+    })
+  )
+
+  yield* router.add(
+    "POST",
+    "/notes/answer",
+    Effect.suspend(() => {
+      const operationId = randomUUID()
+      return answer(operationId).pipe(Effect.catchTag("Refusal", refused(operationId, "ANSWER_REQUEST_REFUSED")))
+    })
+  )
+
+  // Whether an answer can be asked here: the page shows its block only when this says `configured`.
+  yield* router.add(
+    "GET",
+    "/notes/answer",
+    Effect.gen(function*() {
+      const operationId = randomUUID()
+      const state = searchModule.answerStatus === undefined ? { state: "not_configured" } : yield* searchModule.answerStatus
+      return reply(operationId, state)
     })
   )
 })).pipe(Layer.provide(LocalOnly.layer))

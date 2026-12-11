@@ -3,18 +3,19 @@
 // docs/mcp-schema.md decoded by the tool's own schemas, and the end of an MCP session by `DELETE /mcp`.
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Files, Folders } from "@knowledge-os/lake/operations"
+import { Files, Folders, Objects } from "@knowledge-os/lake/operations"
 import { Clock, ConfigProvider, Effect, FileSystem, Layer, Schema, type Scope } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import { readFileSync } from "node:fs"
 import { vi } from "vitest"
 import { BlobStore } from "./BlobStore.ts"
 import { McpRoutes } from "./Mcp.ts"
+import { idleGraph } from "./GraphInboxFake.ts"
 import { SearchAnswer, SearchParameters, SearchRefused } from "./McpSearch.ts"
 import { parseArguments, run as runConsole, type Options } from "./SearchCommand.ts"
 import { PipelineView } from "./PipelineView.ts"
 import {
-  type ChildAnswer, type IndexProgress, Search, type SearchApi, SearchQueryFailed, type SearchRequest, SearchUnavailable,
+  type AnswerRequest, type ChildAnswer, type IndexProgress, Search, type SearchApi, SearchQueryFailed, type SearchRequest, SearchUnavailable,
   type SearchState
 } from "./Search.ts"
 import { maxBody, SearchRoutes } from "./SearchRoutes.ts"
@@ -30,6 +31,9 @@ interface Fake {
   progress: IndexProgress
   query: (operationId: string, request: SearchRequest) => Effect.Effect<ChildAnswer, SearchUnavailable | SearchQueryFailed>
   asked: Array<{ operationId: string; request: SearchRequest }>
+  answer: (operationId: string, request: AnswerRequest) => Effect.Effect<any, SearchUnavailable | SearchQueryFailed>
+  answerStatus: { state: string }
+  answersAsked: Array<{ operationId: string; request: AnswerRequest }>
 }
 
 const passage = (over: Record<string, unknown> = {}) => ({
@@ -47,6 +51,25 @@ const fake = (): Fake => {
     state: { state: "ready" },
     progress: { notes: 3, units: 12, pendingVectors: 0, pendingNotes: 1, complete: false },
     asked: [],
+    answersAsked: [],
+    answerStatus: { state: "configured" },
+    answer: (operationId, request) => {
+      self.answersAsked.push({ operationId, request })
+      return Effect.succeed({
+        operationId, searchOperationId: request.searchOperationId ?? operationId, searchReused: request.searchOperationId !== undefined,
+        engines,
+        index: { notes: 4, units: 20, pendingVectors: 0 },
+        answer: {
+          state: "answered", statements: [{ text: "A statement.", cites: [1] }], missing: null, removed: 0, passagesWithheld: 0,
+          model: { provider: "p", model: "m", locality: "cloud" },
+          passages: [{
+            n: 1, cited: true, contentId: idOf("a"), note: { contentId: idOf("b"), epoch: 2 }, unitId: "f1", anchor: "mdfy-v3-0-f1",
+            range: { offset: 120, bytes: 480 }, fileIds: ["file-1"], kind: "pdf", topic: "A topic", context: "A topic",
+            text: "the words of the passage", truncated: false, sentBytes: 24, sentWhole: true
+          }]
+        }
+      })
+    },
     query: (operationId, request) => {
       self.asked.push({ operationId, request })
       return Effect.succeed({ engines, index: { notes: 4, units: 20, pendingVectors: 0 }, notes: [hit()] })
@@ -66,14 +89,16 @@ const harness = Effect.fnUntraced(function*(search: Fake, env: Record<string, st
   const api: SearchApi = {
     state: Effect.sync(() => search.state),
     progress: Effect.sync(() => search.progress),
-    query: (operationId, request) => search.query(operationId, request)
+    query: (operationId, request) => search.query(operationId, request),
+    answer: (operationId, request) => search.answer(operationId, request),
+    answerStatus: Effect.sync(() => search.answerStatus as any)
   }
   const blobs = BlobStore.layer(yield* fs.makeTempDirectoryScoped()).pipe(Layer.provide(NodeServices.layer))
   const { handler } = yield* Effect.acquireRelease(
     Effect.sync(() =>
       HttpRouter.toWebHandler(
         Layer.mergeAll(McpRoutes, SearchRoutes).pipe(Layer.provide([
-          Layer.succeedContext(copy.context), blobs, view, Layer.succeed(Search, api), Layer.succeed(Clock.Clock, Clock.Clock.defaultValue()),
+          Layer.succeedContext(copy.context), blobs, view, Layer.succeed(Search, api), idleGraph, Layer.succeed(Clock.Clock, Clock.Clock.defaultValue()),
           ConfigProvider.layer(ConfigProvider.fromUnknown(env)), HttpServer.layerServices, NodeServices.layer
         ])),
         { disableLogger: true }
@@ -91,7 +116,7 @@ const harness = Effect.fnUntraced(function*(search: Fake, env: Record<string, st
           if (text === "") continue
           try {
             const record = JSON.parse(text)
-            if (record.function === "McpSearch" || record.function === "SearchRoutes") lines.push(record)
+            if (record.function === "McpSearch" || record.function === "SearchRoutes" || record.function === "McpAnswer") lines.push(record)
           } catch {
             // Not one of ours.
           }
@@ -136,15 +161,19 @@ const harness = Effect.fnUntraced(function*(search: Fake, env: Record<string, st
     mcp({ id: nextId++, method: "tools/call", params: { name: "search", arguments: args } }, session).pipe(
       Effect.flatMap((response) => Effect.promise(() => response.json() as Promise<any>))
     )
-  const route = (init: { body?: unknown; raw?: string | Uint8Array; headers?: Record<string, string>; contentType?: string | null } = {}) =>
+  const answerTool = (args: object) =>
+    mcp({ id: nextId++, method: "tools/call", params: { name: "answer", arguments: args } }, session).pipe(
+      Effect.flatMap((response) => Effect.promise(() => response.json() as Promise<any>))
+    )
+  const route = (init: { path?: string; method?: string; body?: unknown; raw?: string | Uint8Array; headers?: Record<string, string>; contentType?: string | null } = {}) =>
     Effect.promise(async () => {
       const headers: Record<string, string> = { host: "127.0.0.1:8100", ...init.headers }
       if (init.contentType !== null) headers["content-type"] = init.contentType ?? "application/json"
       const response = await handler(
-        new Request("http://127.0.0.1/notes/search", {
-          method: "POST",
+        new Request(`http://127.0.0.1${init.path ?? "/notes/search"}`, {
+          method: init.method ?? "POST",
           headers,
-          body: init.raw ?? JSON.stringify(init.body)
+          ...((init.method ?? "POST") === "POST" ? { body: init.raw ?? JSON.stringify(init.body) } : {})
         })
       )
       const json: any = await response.json().catch(() => undefined)
@@ -158,7 +187,7 @@ const harness = Effect.fnUntraced(function*(search: Fake, env: Record<string, st
       placement: { folderId: folder.id, path: `file-${++made}.md` },
       version: { contentId, size: 10, modifiedAt: "2026-11-30T09:00:00Z" }
     }))
-  return { lines, mcp, open, session, tool, route, file, handler }
+  return { lines, mcp, open, session, tool, answerTool, route, file, handler, copy }
 })
 
 const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Scope>) =>
@@ -477,5 +506,148 @@ describe("the tool's contract does not move", () => {
         result.content[0].text,
         /^No object has the ID 00000000-0000-0000-0000-000000000000\. It is filters\.fileIds\[0\]\. Nothing was answered\. Operation [0-9a-f-]{36}\.$/
       )
+    })), 60_000)
+})
+
+// ---- The answer (SPEC-091) ---------------------------------------------------------------------------------------------
+
+describe("the answer: the tool and POST /notes/answer", () => {
+  it.live("give the same answer by both doors, one log event each, and leave search untouched", () =>
+    live(Effect.gen(function*() {
+      const search = fake()
+      const h = yield* harness(search)
+      const viaTool = (yield* h.answerTool({ query: "what is it?" })).result
+      const viaRoute = yield* h.route({ path: "/notes/answer", body: { query: "what is it?" } })
+      assert.notOk(viaTool.isError)
+      assert.strictEqual(viaRoute.status, 200)
+      assert.strictEqual(viaRoute.headers.get("cache-control"), "no-store")
+      assert.strictEqual(viaRoute.headers.get("x-operation-id"), viaRoute.json.operationId)
+      const bare = (a: any) => { const { searchOperationId: _s, ...r } = without(a); return r }
+      assert.deepStrictEqual(bare(viaRoute.json), bare(viaTool.structuredContent))
+      assert.strictEqual(viaRoute.json.answer.state, "answered")
+      // The model's share of each passage, and the sentence of what is missing, reach both doors as the module gave them.
+      for (const body of [viaRoute.json.answer, viaTool.structuredContent.answer]) {
+        assert.deepInclude(body.passages[0], { sentBytes: 24, sentWhole: true })
+        assert.isNull(body.missing)
+      }
+      assert.lengthOf(search.asked, 0)
+      assert.lengthOf(search.answersAsked, 2)
+      const read = h.lines.filter((line) => line.function === "McpAnswer" && line.block === "MCP_ANSWER_READ")
+      assert.deepStrictEqual(read.map((line) => line.channel), ["mcp", "http"])
+      assert.notInclude(JSON.stringify(h.lines), "what is it")
+      assert.notInclude(JSON.stringify(h.lines), "A statement")
+    })), 60_000)
+
+  it.live("carry a cut passage's size and the module's missing sentence through both doors unchanged", () =>
+    live(Effect.gen(function*() {
+      const search = fake()
+      const h = yield* harness(search)
+      const original = search.answer
+      search.answer = (operationId, request) => original(operationId, request).pipe(Effect.map((out: any) => ({
+        ...out,
+        answer: {
+          ...out.answer, missing: "The passages do not name the contractor.",
+          passages: [{ ...out.answer.passages[0], truncated: true, sentBytes: 1289, sentWhole: false }]
+        }
+      })))
+      const viaTool = (yield* h.answerTool({ query: "what is it?" })).result
+      const viaRoute = yield* h.route({ path: "/notes/answer", body: { query: "what is it?" } })
+      for (const body of [viaRoute.json.answer, viaTool.structuredContent.answer]) {
+        assert.strictEqual(body.missing, "The passages do not name the contractor.")
+        assert.deepInclude(body.passages[0], { truncated: true, sentBytes: 1289, sentWhole: false })
+      }
+    })), 60_000)
+
+  it.live("pass the search operation of the page to the module", () =>
+    live(Effect.gen(function*() {
+      const search = fake()
+      const h = yield* harness(search)
+      const id = "11111111-2222-3333-4444-555555555555"
+      const answer = yield* h.route({ path: "/notes/answer", body: { query: "x?", searchOperationId: id } })
+      assert.strictEqual(answer.status, 200)
+      assert.strictEqual(search.answersAsked[0]!.request.searchOperationId, id)
+      assert.isTrue(answer.json.searchReused)
+      const bad = yield* h.route({ path: "/notes/answer", body: { query: "x?", searchOperationId: "not an id" } })
+      assert.strictEqual(bad.status, 400)
+    })), 60_000)
+
+  it.live("make an answer this instance cannot give a tool error that starts with its code, and a 200 state on the route", () =>
+    live(Effect.gen(function*() {
+      const search = fake()
+      const h = yield* harness(search)
+      search.answer = (operationId) => Effect.succeed({
+        operationId, searchOperationId: operationId, searchReused: false,
+        answer: { state: "not_configured", reason: "answer_not_configured", statements: [], missing: null, removed: 0, passages: [], passagesWithheld: 0, model: null }
+      })
+      const viaTool = (yield* h.answerTool({ query: "x?" })).result
+      assert.isTrue(viaTool.isError)
+      assert.match(viaTool.content[0].text, /^answer_not_configured\./)
+      const viaRoute = yield* h.route({ path: "/notes/answer", body: { query: "x?" } })
+      assert.strictEqual(viaRoute.status, 200)
+      assert.strictEqual(viaRoute.json.answer.state, "not_configured")
+    })), 60_000)
+
+  it.live("refuse a bad body with -32602 and a 400, an unknown file as a tool error and a 400, a failing module as a 502", () =>
+    live(Effect.gen(function*() {
+      const search = fake()
+      const h = yield* harness(search)
+      const invalid = yield* h.answerTool({ query: "x", limit: 51 })
+      assert.strictEqual(invalid.error.code, -32602)
+      assert.strictEqual((yield* h.route({ path: "/notes/answer", body: { query: "x", limit: 51 } })).status, 400)
+      const unknown = { query: "x", filters: { fileIds: [missing] } }
+      assert.isTrue((yield* h.answerTool(unknown)).result.isError)
+      assert.strictEqual((yield* h.route({ path: "/notes/answer", body: unknown })).status, 400)
+      assert.lengthOf(search.answersAsked, 0)
+      search.answer = () => Effect.fail(new SearchQueryFailed({ reason: "child_status_500", errorClass: "ChildStatus" }))
+      assert.isTrue((yield* h.answerTool({ query: "x" })).result.isError)
+      assert.strictEqual((yield* h.route({ path: "/notes/answer", body: { query: "x" } })).status, 502)
+    })), 60_000)
+
+  it.live("drop the files in the trash from filters.fileIds as search does, and answer no_passages without the module when every ID is in the trash (SPEC-094 AC-6)", () =>
+    live(Effect.gen(function*() {
+      const search = fake()
+      const h = yield* harness(search)
+      const b1 = yield* h.file(idOf("b"))
+      const b2 = yield* h.file(idOf("b"))
+      yield* h.copy.run(Objects.trash({ id: b1.id }))
+      // Some IDs in the trash: the module gets the others, the same list `search` sends, so a cached search stays equal.
+      yield* h.tool({ query: "x", versions: "all", filters: { fileIds: [b1.id, b2.id] } })
+      const viaTool = yield* h.answerTool({ query: "x", versions: "all", filters: { fileIds: [b1.id, b2.id] } })
+      assert.notOk(viaTool.result.isError)
+      assert.deepStrictEqual(search.answersAsked[0]!.request.filters, search.asked[0]!.request.filters)
+      assert.deepStrictEqual(search.answersAsked[0]!.request.filters.fileIds, [b2.id])
+      // Every ID in the trash, both doors: no passage, no module call, and a log line that counts it.
+      for (const door of ["tool", "route"] as const) {
+        const body = { query: "x", versions: "all", filters: { fileIds: [b1.id] } }
+        const out = door === "tool" ? (yield* h.answerTool(body)).result.structuredContent : (yield* h.route({ path: "/notes/answer", body })).json
+        assert.strictEqual(out.answer.state, "no_passages")
+        assert.deepStrictEqual([out.answer.passages, out.searchReused, out.searchOperationId === out.operationId], [[], false, true])
+      }
+      assert.lengthOf(search.answersAsked, 1)
+      const read = h.lines.filter((line) => line.function === "McpAnswer" && line.block === "MCP_ANSWER_READ")
+      assert.deepStrictEqual(read.map((line) => [line.in_trash, line.state]), [[1, "answered"], [1, "no_passages"], [1, "no_passages"]])
+      // An instance that cannot answer keeps its refusal, and an unconfigured one is not turned into an empty answer.
+      search.answerStatus = { state: "not_configured" }
+      const refused = (yield* h.answerTool({ query: "x", filters: { fileIds: [b1.id] } })).result
+      assert.isTrue(refused.isError)
+      assert.include(refused.content[0].text, "answer_not_configured")
+      const viaRoute = yield* h.route({ path: "/notes/answer", body: { query: "x", filters: { fileIds: [b1.id] } } })
+      assert.strictEqual(viaRoute.json.answer.state, "not_configured")
+      search.answerStatus = { state: "refused", reason: "daily_cap_reached" } as any
+      const capped = (yield* h.answerTool({ query: "x", filters: { fileIds: [b1.id] } })).result
+      assert.isTrue(capped.isError)
+      assert.include(capped.content[0].text, "daily_cap_reached")
+      assert.lengthOf(search.answersAsked, 1)
+    })), 60_000)
+
+  it.live("say on GET whether an answer can be asked", () =>
+    live(Effect.gen(function*() {
+      const search = fake()
+      const h = yield* harness(search)
+      const configured = yield* h.route({ path: "/notes/answer", method: "GET" })
+      assert.strictEqual(configured.status, 200)
+      assert.strictEqual(configured.json.state, "configured")
+      search.answerStatus = { state: "not_configured" }
+      assert.strictEqual((yield* h.route({ path: "/notes/answer", method: "GET" })).json.state, "not_configured")
     })), 60_000)
 })

@@ -8,6 +8,7 @@ import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http"
 import { createServer, request as httpRequest } from "node:http"
 import { BlobStore } from "./BlobStore.ts"
 import { McpRoutes } from "./Mcp.ts"
+import { idleGraph } from "./GraphInboxFake.ts"
 import { PipelineView } from "./PipelineView.ts"
 import { Search } from "./Search.ts"
 import { idleSearch } from "./SearchFake.ts"
@@ -202,6 +203,7 @@ const realServer = Effect.fnUntraced(function*(webDir: string) {
         Layer.mock(PipelineView)({}),
         // ... and so does the tool that searches them.
         Layer.succeed(Search, idleSearch),
+        idleGraph,
         config({ WEB_DIR: webDir })
       ]),
       Layer.provideMerge(NodeHttpServer.layer(createServer, { host: "127.0.0.1", port: 0 }))

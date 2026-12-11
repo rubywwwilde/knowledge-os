@@ -260,8 +260,22 @@ describe("PipelineClient description", () => {
     })
   })
 
+  it.each(["described_capped", "described_language_remark"] as const)(
+    "accepts a description the spend cap cut short or whose language may be wrong (%s), in the snapshot and the feed", async (reason) => {
+    const {client, ctx, fetch} = setup()
+    const final = snapshot("done", reason)
+    fetch.mockResolvedValueOnce(acknowledged())
+    fetch.mockResolvedValueOnce(receipted(final))
+    fetch.mockResolvedValueOnce(page([receipt, ...first, ...describeFeed("described", "done", reason)], 10))
+    fetch.mockResolvedValueOnce(response({...final, source}))
+    expect(await (await client.submit(source, ctx))()).toMatchObject({
+      ok: true, unit: oldUnit, describeUnit: newUnit, markdownSha256: enrichedNote.sha256, ...final.stages
+    })
+  })
+
   it.each([
     ["failed", "description_failed", "model_timeout"],
+    ["failed", "description_failed", "description_cap"],
     ["failed", "description_failed", "section_map_invalid"],
     ["failed", "description_failed", "section_map_limit"],
     ["failed", "description_failed", "model_answer_truncated"],

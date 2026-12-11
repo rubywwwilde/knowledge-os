@@ -47,7 +47,10 @@ base_url = "http://127.0.0.1:9002/v1"
 forwards_to = "openrouter"
 key = { keychain = { service = "KEYCHAIN_SERVICE", account = "KEYCHAIN_ACCOUNT" } }
 
-# A model served on this Mac. A "local" provider must be on loopback and never has a key.
+# A model served on this Mac. A "local" provider must be on loopback. It may carry a key of its own, by reference, only
+# when it is on loopback and no cloud provider of this file references the same key (and it never names OPENAI_API_KEY
+# or OPENROUTER_API_KEY). A keyed one, with a placeholder path:
+# key = { file = "/Users/USER/.config/local-model.env", var = "LOCAL_MODEL_API_KEY" }
 [providers.mac_llm]
 protocol = "chat-completions"
 locality = "local"
@@ -73,30 +76,30 @@ gpu = true
 use = ["openai:gpt-6.1-terra"]
 language = "ru"            # "ru", "kk" or "en": the language used when a document's text gives none
 
-[jobs.enrich_text]
+# Enrichment (the header and the summary of a note) is done by the Harness, in two steps: `harness_generate` writes the draft
+# and `harness_review` reads it again against the source. They run only when the server is started under a Harness profile.
+# The earlier jobs `enrich_text`, `summarize_speech` and `direct_summary` are retired: a file may still name them, and they
+# are skipped with the reason `job_retired`.
+[jobs.harness_generate]
 use = ["openrouter:deepseek/deepseek-v4.1-flash"]
 
 # Extra parameters of the Chat Completions body for every request of this job. A closed set: reasoning,
-# reasoning_effort, provider, chat_template_kwargs. model, messages and response_format are set by the pipeline.
-[jobs.enrich_text.request]
+# reasoning_effort, provider, chat_template_kwargs, temperature (an integer 0 to 2). model, messages and response_format are set by the pipeline.
+[jobs.harness_generate.request]
 reasoning = { enabled = false }
 provider = { order = ["example-upstream"], allow_fallbacks = false }
+temperature = 0            # an integer 0, 1 or 2 only; a model that rejects temperature fails every request of this job
 
-# A recording's description uses the text job's model unless this says otherwise. Leaving the section out means
-# the same as:
-#   [jobs.summarize_speech]
-#   same_as = "enrich_text"
+[jobs.harness_review]
+use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+
 # A transcript reaches any model, local or cloud, only by a rule below that names "transcripts".
-
-# The direct summary of a native Markdown or text file in one request. Off unless configured; `use = []` is off.
-[jobs.direct_summary]
-use = ["openai:gpt-6-luna"]
 
 [jobs.recognize_speech]
 use = ["whisper_local"]
 
-# Search on a cloud provider is for the synthetic layer only (invented material); for the owner's or the customer's
-# layer use a local runtime. `dimensions` is the size of the vectors; the search child sets `top_n` and the inputs itself.
+# Search on a cloud provider is for the synthetic layer (invented material), or for the owner's layer when a search
+# rule names `owner`, the job's model and the owner's recorded consent; for the customer's layer use a local runtime. `dimensions` is the size of the vectors; the search child sets `top_n` and the inputs itself.
 [jobs.embed]
 use = ["openrouter:qwen/qwen3-embedding-8b"]
 
@@ -105,6 +108,54 @@ dimensions = 1024
 
 [jobs.rerank]
 use = ["openrouter:qwen/qwen3-reranker-8b"]
+
+# The short answer the search page and the MCP tool `answer` write from the best passages found (SPEC-091). The passages and
+# the question go to this model, so a cloud model needs the rule for answers below (material text, transcripts and queries,
+# `sources = "all"`, the model named); a local model on loopback needs no rule, and speech passages go to it only by a rule that
+# names `transcripts`. Without this section there is no answer block and no button. Spending is capped: per answer above 0 and
+# at most 0.10 USD (default 0.02), per day above 0 and at most 10 USD (default 1.00); the day's total is kept in a file of the
+# search module's data and survives a rebuild of the index. `request` may carry `reasoning`, `reasoning_effort` and `temperature`
+# like any chat job.
+[jobs.answer]
+use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+spend_cap_per_answer = 0.02
+spend_cap_per_day = 1.00
+
+[jobs.answer.request]
+reasoning = { effort = "low" }
+
+# The harness enrichment (SPEC-081) reserves each generation request at the highest listed price of its pinned
+# providers instead of the `max_price` ceiling. `listed_prices` is a closed table of `[jobs.harness_generate]`: one row
+# per provider named in its `request.provider.order` (lower case), `input` and `output` in USD per million tokens
+# (positive, finite, not above the ceiling of 0.30 and 1.20), and `listed_on`, the date the listing was read.
+# [jobs.harness_generate]
+# use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+# [jobs.harness_generate.request]
+# provider = { order = ["Wafer", "DeepInfra"], allow_fallbacks = true }
+# [jobs.harness_generate.listed_prices]
+# wafer = { input = 0.19, output = 0.65, listed_on = "2026-12-07" }
+# deepinfra = { input = 0.21, output = 0.63, listed_on = "2026-12-07" }
+
+# The graph module's extraction of objects and links from an enriched note (a chat job on the `text` material). The
+# pipeline neither runs it nor resolves its key: the graph module asks for the job and the key itself, and takes a key
+# named by `{ env = "NAME" }` from that one variable. The module accepts only the models gpt-6.1-terra and gpt-6-luna
+# at https://api.openai.com/v1, on the synthetic layer, or on the owner's layer with gpt-6.1-terra alone; the `text`
+# rule below is what lets the text go.
+[jobs.extract_graph]
+use = ["openai:gpt-6.1-terra"]
+
+# The second route of the same step (`process --route harness`, an experiment on the synthetic layer): the extraction
+# requests are answered by an agent running in a sealed container, whose only way out is a broker that forwards to
+# OpenRouter. The job must name this model, the OpenRouter base URL and exactly this provider table; `extract_graph`
+# above stays required (the second look uses it). Needs its own `text` egress rule to the provider, and the instance's
+# layer must be `synthetic`. The optional `app_spend_cap` (a number above 0 and at most 1.00, USD) moves the app's
+# Update graph button to this route with that cap for one run; without it the button runs the direct route.
+# [jobs.extract_graph_harness]
+# use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+# app_spend_cap = 0.08
+#
+# [jobs.extract_graph_harness.request]
+# provider = { order = ["wafer", "deepinfra"], allow_fallbacks = false }
 
 # ---- egress: what may leave this Mac, to which provider and model ---------------------------------------------
 
@@ -130,6 +181,15 @@ sources = "all"
 to = "openrouter"
 layers = ["synthetic"]
 material = ["text", "transcripts"]
+models = ["deepseek/deepseek-v4.1-flash"]
+sources = "all"
+
+# A rule for answers: the same shape as the search rule, naming the answer's model. A rule without `queries` never serves
+# the answer job, and this one never serves the other chat jobs.
+[[egress]]
+to = "openrouter"
+layers = ["synthetic"]
+material = ["text", "transcripts", "queries"]
 models = ["deepseek/deepseek-v4.1-flash"]
 sources = "all"
 

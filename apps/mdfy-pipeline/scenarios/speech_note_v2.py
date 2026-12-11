@@ -4,7 +4,7 @@ The construction applies SPEC-011 to an existing note: the visible text of every
 its source links become the derived timecodes, the header says version 2, and chosen Brief rows
 may take a kind. Transcript, timeline and spans stay byte for byte. It uses the reader's selection
 routine, so the reader and this tool do not check each other; the by-hand expectations that do are
-in `T-012-readable-timed-speech-guide.md` and in the self-test of `check_speech_guide.py`.
+in `T-012-readable-timed-speech-guide.md` and in the removed self-test of `check_speech_guide.py`.
 Fictional notes only.
 """
 import argparse

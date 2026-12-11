@@ -1,10 +1,23 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Option, Schema } from "effect"
 import { readFileSync } from "node:fs"
+import { vi } from "vitest"
 import {
   announcementOf,
   type Answer,
+  askAnswer,
+  askStatus,
+  endsWithQuestion,
+  passageKey,
+  readWritten,
+  recallWritten,
+  rememberWritten,
+  retryable,
+  showsBlock,
+  stateWordsOf,
+  type Written,
   ask,
+  answerLimit,
   clock,
   counted,
   downWords,
@@ -212,6 +225,23 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
 describe("asking the server", () => {
   const never = new AbortController().signal
 
+  it("waits 45 s by default, so a child's 26 s answer and its slowest 27 s one are not cut (AC-20)", async () => {
+    assert.strictEqual(answerLimit, 45_000)
+    const timeout = vi.spyOn(AbortSignal, "timeout")
+    try {
+      await ask("when", never, json(answer()))
+      assert.deepStrictEqual(timeout.mock.calls.map((call) => call[0]), [45_000])
+    } finally {
+      timeout.mockRestore()
+    }
+  })
+
+  it("shows the server's own answer that search is down, not silence, when the server answers before the limit (AC-20)", async () => {
+    const down = { message: "Search is down (unreachable)", operationId: "o9" }
+    const outcome = await ask("x", never, json(down, 502, { "x-operation-id": "o9" }))
+    assert.deepStrictEqual(outcome, { kind: "failed", operationId: "o9" })
+  })
+
   it("gets the answer", async () => {
     const outcome = await ask("when", never, json(answer()))
     assert.strictEqual(outcome.kind, "answer")
@@ -310,5 +340,68 @@ describe("singular and plural", () => {
       engines: { words: "used", exact: "no_terms", vectors: "pending", reranker: "not_needed" }
     })
     assert.strictEqual(stateLine(pending), "words used · meaning used, still indexing (1 passage to go)")
+  })
+})
+
+describe("the written answer", () => {
+  const written = (state: string, over: Record<string, unknown> = {}): Written => ({
+    operationId: "o", searchOperationId: "s", searchReused: true,
+    answer: { state, statements: [], missing: null, removed: 0, passages: [], ...over }
+  } as Written)
+  const reply = (status: number, body: unknown) =>
+    () => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "x-operation-id": "op" } }))
+
+  it("asks by itself only for a question mark of any script at the end", () => {
+    assert.isTrue(endsWithQuestion("What is due?  "))
+    assert.isTrue(endsWithQuestion("Что это？"))
+    assert.isTrue(endsWithQuestion("ما هذا؟"))
+    assert.isFalse(endsWithQuestion("camp schedule"))
+    assert.isFalse(endsWithQuestion("what? is it"))
+  })
+
+  it("reads an answer, sends the search operation, and fails on a body it cannot read", async () => {
+    const seen: Array<any> = []
+    const good = written("answered", { statements: [{ text: "A.", cites: [1] }] })
+    const fetcher = (input: string, init: RequestInit) => {
+      seen.push({ input, body: JSON.parse(String(init.body)) })
+      return reply(200, good)()
+    }
+    const outcome = await askAnswer("q?", "search-op", new AbortController().signal, fetcher)
+    assert.strictEqual(outcome.kind, "written")
+    assert.strictEqual(seen[0].input, "/notes/answer")
+    assert.strictEqual(seen[0].body.searchOperationId, "search-op")
+    assert.deepStrictEqual((await askAnswer("q?", "s", new AbortController().signal, reply(200, { nope: 1 }))), { kind: "failed", operationId: "op" })
+    assert.deepStrictEqual((await askAnswer("q?", "s", new AbortController().signal, reply(502, { message: "x" }))), { kind: "failed", operationId: "op" })
+    const dead = () => Promise.reject(new Error("down"))
+    assert.deepStrictEqual(await askAnswer("q?", "s", new AbortController().signal, dead), { kind: "silent" })
+    assert.isTrue(Option.isNone(readWritten({})))
+  })
+
+  it("reads the status and says unknown for anything else", async () => {
+    assert.strictEqual(await askStatus(new AbortController().signal, reply(200, { state: "configured" })), "configured")
+    assert.strictEqual(await askStatus(new AbortController().signal, reply(500, {})), "unknown")
+    assert.strictEqual(await askStatus(new AbortController().signal, () => Promise.reject(new Error("x"))), "unknown")
+  })
+
+  it("has words for each state and shows nothing where the table says nothing", () => {
+    assert.strictEqual(stateWordsOf(written("not_found", { missing: "No dates." })), "No dates.")
+    assert.include(stateWordsOf(written("not_found"))!, "do not answer")
+    assert.include(stateWordsOf(written("rejected"))!, "could not be checked")
+    assert.include(stateWordsOf(written("refused", { reason: "daily_cap_reached" }))!, "limit")
+    assert.isTrue(retryable(written("timed_out")))
+    assert.isFalse(retryable(written("answered")))
+    for (const state of ["no_passages", "search_not_ready", "not_configured"]) assert.isFalse(showsBlock(written(state)))
+    assert.isTrue(showsBlock(written("answered")))
+  })
+
+  it("keeps an answer for Back but not a timeout", () => {
+    rememberWritten("kept?", written("answered"))
+    rememberWritten("slow?", written("timed_out"))
+    assert.isDefined(recallWritten("kept?"))
+    assert.isUndefined(recallWritten("slow?"))
+  })
+
+  it("keys a passage by its note and offset", () => {
+    assert.strictEqual(passageKey("sha256:a", 12), "sha256:a@12")
   })
 })

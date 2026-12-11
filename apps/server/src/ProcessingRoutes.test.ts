@@ -2,9 +2,10 @@
 // and their statuses, the asked order, the 60-second rule on a test clock, and the log events.
 // The routes are built with the view and nothing else (no Lake, no store, no data directory), so
 // they have nothing to write to; the last test shows the view is all they read.
-import { NodeHttpServer } from "@effect/platform-node"
+import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Clock, ConfigProvider, Context, Effect, Layer, type Scope } from "effect"
+import { Files, Folders, Objects } from "@knowledge-os/lake/operations"
+import { Clock, ConfigProvider, Context, Effect, FileSystem, Layer, type Scope } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import { createServer } from "node:http"
 import { TestClock } from "effect/testing"
@@ -18,6 +19,7 @@ import {
   type VersionView
 } from "./PipelineView.ts"
 import { memory, ProcessingRoutes } from "./ProcessingRoutes.ts"
+import { freshHistory, serverCopy } from "./testing.ts"
 
 const digest = (letter: string) => letter.repeat(64)
 const idOf = (letter: string) => `sha256:${digest(letter)}`
@@ -40,11 +42,18 @@ const fake = (): Fake => ({
   asked: []
 })
 
+// The server's copy of the Lake the route reads for the trash (`GET /notes` only), empty unless a test fills it.
+const lakeCopy = Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+  return yield* serverCopy(yield* freshHistory, yield* fs.makeTempDirectoryScoped(), yield* Effect.scope)
+})
+
 // The route on the fake, with a test clock; asks as the web app does. The log lines the route
 // wrote during a call are returned with its answer.
 // `env` is the configuration the server reads, given explicitly so the shell's own ALLOWED_HOST can't change a test.
 const served = Effect.fnUntraced(function*(pipeline: Fake, env: Record<string, string> = {}) {
   const clock = yield* TestClock.make()
+  const copy = yield* lakeCopy
   // The status reads of the view (SPEC-031) are not this route's: `Layer.mock` leaves them unimplemented.
   const view = Layer.mock(PipelineView)({
     availability: Effect.sync(() => pipeline.availability),
@@ -67,6 +76,7 @@ const served = Effect.fnUntraced(function*(pipeline: Fake, env: Record<string, s
     Effect.sync(() =>
       HttpRouter.toWebHandler(
         ProcessingRoutes.pipe(Layer.provide([
+          Layer.succeedContext(copy.context),
           view,
           Layer.succeed(Clock.Clock, clock),
           ConfigProvider.layer(ConfigProvider.fromUnknown(env)),
@@ -113,7 +123,7 @@ const served = Effect.fnUntraced(function*(pipeline: Fake, env: Record<string, s
   const states = (...letters: Array<string>) => call("/processing", {
     body: { versions: letters.map((letter) => ({ fileId: `file-${letter}`, contentId: idOf(letter) })) }
   })
-  return { call, states, clock }
+  return { call, states, clock, copy }
 })
 
 // A POST to the route on a real server, its body sent in chunks, so without a Content-Length. Returns the
@@ -150,7 +160,8 @@ const postInChunks = async (port: number, chunks: Array<string>) => {
   }
 }
 
-const live = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) => Effect.scoped(effect)
+const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Scope>) =>
+  effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 
 describe("POST /processing", () => {
   it.live("answers each asked version in the asked order, and says it keeps nothing", () =>
@@ -251,9 +262,11 @@ describe("POST /processing", () => {
         }),
         note: () => Effect.succeed({ found: false })
       })
+      const copy = yield* lakeCopy
       const context = yield* Layer.build(
         HttpRouter.serve(ProcessingRoutes, { disableLogger: true }).pipe(
           Layer.provide([
+            Layer.succeedContext(copy.context),
             view,
             ConfigProvider.layer(ConfigProvider.fromUnknown({}))
           ]),
@@ -472,10 +485,12 @@ describe("POST /processing", () => {
 
   it.live("answers 400 when the pipeline view itself refuses the list", () =>
     live(Effect.gen(function*() {
+      const copy = yield* lakeCopy
       const refusing = yield* Effect.acquireRelease(
         Effect.sync(() =>
           HttpRouter.toWebHandler(
             ProcessingRoutes.pipe(Layer.provide([
+              Layer.succeedContext(copy.context),
               Layer.mock(PipelineView)({
                 availability: Effect.succeed({ state: "ready" }),
                 states: () => Effect.fail(new InvalidRequest({ reason: "invalid_content_id", index: 0 })),
@@ -537,6 +552,48 @@ describe("GET /notes/<content ID>", () => {
       assert.notInclude(JSON.stringify(answer.lines), "A note with")
       const base = yield* call(`/notes/${idOf("b")}`)
       assert.deepStrictEqual([base.json.processing.state, base.json.processing.running], ["enriching", undefined])
+    })))
+
+  it.live("answers 404 for a content whose every holding file is in the trash, without reading the note, and serves it again after the restore (SPEC-094 AC-4)", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const reads: Array<string> = []
+      pipeline.note = (contentId) => {
+        reads.push(contentId)
+        return Effect.succeed({ found: true, epoch: 1, final: true, sha256: "c".repeat(64), markdown: "A note.", describe: { state: "done" } })
+      }
+      const { call, copy } = yield* served(pipeline)
+      const folder = yield* copy.run(Folders.record({ name: "Library" }))
+      const record = (contentId: string, path: string) =>
+        copy.run(Files.record({
+          placement: { folderId: folder.id, path },
+          version: { contentId, size: 10, modifiedAt: "2026-11-30T09:00:00Z" }
+        }))
+      const a = yield* record(idOf("a"), "a.md")
+      const b1 = yield* record(idOf("b"), "b1.md")
+      yield* record(idOf("b"), "b2.md")
+      yield* copy.run(Objects.trash({ id: a.id }))
+      yield* copy.run(Objects.trash({ id: b1.id }))
+      const trashed = yield* call(`/notes/${idOf("a")}`)
+      assert.strictEqual(trashed.status, 404)
+      assert.match(trashed.json.message, /trash/)
+      assert.deepStrictEqual(Object.keys(trashed.json), ["message"])
+      assert.strictEqual(trashed.headers.get("cache-control"), "no-store")
+      assert.strictEqual(trashed.headers.get("x-operation-id"), trashed.lines[0]?.operation_id)
+      assert.deepStrictEqual(
+        trashed.lines.map((line) => [line.block, line.reason, line.status, line.importance]),
+        [["NOTE_ABSENT", "file_trashed", 404, 9]]
+      )
+      assert.deepStrictEqual(reads, [])
+      // A content a file outside the trash holds is served.
+      const shared = yield* call(`/notes/${idOf("b")}`)
+      assert.strictEqual(shared.status, 200)
+      assert.deepStrictEqual(reads, [idOf("b")])
+      // Restored, the same note.
+      yield* copy.run(Objects.restore({ id: a.id }))
+      const restored = yield* call(`/notes/${idOf("a")}`)
+      assert.strictEqual(restored.status, 200)
+      assert.strictEqual(restored.json.markdown, "A note.")
     })))
 
   it.live("answers 404 when there is no note yet", () =>

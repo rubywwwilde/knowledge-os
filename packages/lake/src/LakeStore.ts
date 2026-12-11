@@ -18,7 +18,8 @@ import {
   makeShutdownDeferred,
   type ShutdownDeferred,
   queryDb,
-  signal
+  signal,
+  StoreInternalsSymbol
 } from "@livestore/livestore"
 import { trace } from "@opentelemetry/api"
 import { Context, Deferred, Effect, Layer, Schema } from "effect"
@@ -27,7 +28,7 @@ import { type Durability, Lake } from "./Lake.ts"
 import type { Argument, Query } from "./queries/query.ts"
 import { makeRead } from "./Read.ts"
 import { events, type Meta, objects, schema as lakeSchema, tables } from "./Schema.ts"
-import { Store } from "./Store.ts"
+import { Store, StoreStopped } from "./Store.ts"
 import { movedSystemTypes, systemRelationClasses, systemRelations, systemTypes, SystemTypeId } from "./SystemObjects.ts"
 
 export type { Durability } from "./Lake.ts"
@@ -72,6 +73,12 @@ export class LakeStore extends Context.Service<LakeStore, {
   readonly setDocument: (...events: ReadonlyArray<{ readonly name: string; readonly args: unknown }>) => void
   // Completes when the store stops, with why.
   readonly stopped: Effect.Effect<Stopped>
+  // Whether the store has stopped or begun to, without waiting: `stopped` then completes soon.
+  readonly isStopped: () => boolean
+  // The length of the WebAssembly heap this session's SQLite runs in, in bytes, or undefined where
+  // the store doesn't expose it. The heap is capped at 2 GiB and never shrinks; the server logs it
+  // with a store error (SPEC-100).
+  readonly sqliteHeapBytes: () => number | undefined
 }>()("knowledge-os/lake/LakeStore") {}
 
 // Every device stamps the built-in objects the same way, so their creation
@@ -183,6 +190,9 @@ const opened = (adapter: Adapter, options: Options) =>
       batchUpdates: options.batchUpdates ?? ((run) => run()),
       shutdownDeferred: shutdown
     })
+    // A materializer that fails in this session marks the store shut down at once, and completes
+    // `shutdown` a moment later; one that fails in the leader completes `shutdown` only.
+    const isStopped = () => store[StoreInternalsSymbol].isShutdown === true || Deferred.isDoneUnsafe(shutdown)
     // Each run reads afresh (Read.ts keeps what it reads for the length of one run).
     const run = <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A>, ...args: Args): A =>
       query.run(makeRead(store), ...args)
@@ -232,9 +242,20 @@ const opened = (adapter: Adapter, options: Options) =>
         }
         if (events.length > 0) store.commit(...(events as Array<never>))
       },
-      stopped: Deferred.await(shutdown).pipe(Effect.match({ onFailure: (cause) => cause, onSuccess: (cause) => cause }))
+      stopped: Deferred.await(shutdown).pipe(Effect.match({ onFailure: (cause) => cause, onSuccess: (cause) => cause })),
+      isStopped,
+      sqliteHeapBytes: () => {
+        // LiveStore's internals: wa-sqlite's Emscripten module, through the database's file system.
+        const db: unknown = (store[StoreInternalsSymbol].sqliteDbWrapper as unknown as { readonly db?: unknown }).db
+        const heap = (db as { readonly metadata?: { readonly vfs?: { readonly _module?: { readonly HEAPU8?: Uint8Array } } } })
+          ?.metadata?.vfs?._module?.HEAPU8
+        return heap instanceof Uint8Array ? heap.length : undefined
+      }
     })
-    return Context.make(Store, store as Store["Service"]).pipe(Context.add(LakeStore, lakeStore))
+    return Context.make(Store, store as Store["Service"]).pipe(
+      Context.add(LakeStore, lakeStore),
+      Context.add(StoreStopped, { isStopped })
+    )
   })).pipe(Layer.provide(NoTracer))
 
 // The Lake on `adapter`: the server passes a file system adapter, the web app a browser one,

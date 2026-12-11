@@ -77,23 +77,10 @@ def run(root, source, mode, after_core):
     inbox = root/"inbox"
     inbox.mkdir()
     base = mode == "video"
-    for name in ("MEMORY_OS_TEXT_MODEL","MEMORY_OS_SPEECH_TEXT_MODEL"):
-        os.environ[name] = "gpt-6.1-terra"
-    for name in ("MEMORY_OS_TEXT_ENDPOINT","MEMORY_OS_SPEECH_TEXT_ENDPOINT"):
-        os.environ[name] = "https://api.openai.com/v1"
-    os.environ.update(MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256="" if base else digest,
-                      MEMORY_OS_ALLOWED_SHA256=digest,MEMORY_OS_ALLOWED_MODEL="gpt-6.1-terra",
-                      MEMORY_OS_RESTRICT_MODEL_ACCESS="1")
-    if mode=="corrupt":
-        for name in ("MEMORY_OS_TEXT_MODEL","MEMORY_OS_TEXT_ENDPOINT","OPENAI_API_KEY"):
-            os.environ.pop(name,None)
+    # SPEC-099: no description runs here (the passes route needs the Harness profile): the base note is what is exported.
     audit = root/"audit"
     audit.mkdir()
-    (audit/"sitecustomize.py").write_text(
-        "import os\nif os.environ.get('DATA_DIR'):\n from speech_egress_audit import install\n install()\n")
-    os.environ["SPEECH_ACCEPTANCE_AUDIT"] = str(root/"provider-counts.json")
-    os.environ["PYTHONPATH"] = os.pathsep.join((str(audit),str(Path(__file__).resolve().parent),
-                                                os.environ.get("PYTHONPATH","")))
+    os.environ["PYTHONPATH"] = os.pathsep.join((str(Path(__file__).resolve().parent),os.environ.get("PYTHONPATH","")))
     first = Host(root,"host")
     with first.run():
         first.ready()
@@ -137,7 +124,7 @@ def run(root, source, mode, after_core):
             result = await_result(first,digest)
             note, states = export(first,source,digest,root,"base" if base else "final",result)
             if not base:
-                assert states["describe"][0]=="done", states
+                assert states["describe"]==["skipped","model_not_configured"], states
                 # A second identical placement must resolve to the existing durable epoch.
                 place_source(source, inbox/("second-placement"+source.suffix))
                 started=monotonic()
@@ -146,13 +133,12 @@ def run(root, source, mode, after_core):
                 assert len(first.versions(digest))>=2
                 assert first.item(digest)["note"]["sha256"]==note["sha256"]
                 return
-            assert states["describe"]==["skipped","speech_text_not_authorized"]
+            assert states["describe"]==["skipped","model_not_configured"]
     if mode=="corrupt":
         import sqlite3
         from contextlib import closing
         with closing(sqlite3.connect(db)) as connection, connection:
             connection.execute("UPDATE speech_checkpoints SET payload='{}' WHERE core=0")
-    os.environ["MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256"]=digest
     with Host(root,"restart",persisted=first.root).run() as resumed:
         resumed.ready()
         # The host already observes the unfinished epoch on restart (SPEC-021 C).
@@ -165,7 +151,7 @@ def run(root, source, mode, after_core):
             assert states["describe"]==["skipped","model_not_configured"]
             assert any(q["block"]=="SPEECH_CHECKPOINT_INVALIDATED" for q in resumed.traces())
         else:
-            assert states["describe"][0]=="done",states
+            assert states["describe"]==["skipped","model_not_configured"],states
         if base:
             assert final["header"]["timeline_sha256"]==note["header"]["timeline_sha256"]
         assert not sql_rows(resumed.instance/"door.sqlite3","SELECT core FROM speech_checkpoints")

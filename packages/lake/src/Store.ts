@@ -8,3 +8,9 @@ import { Context } from "effect"
 // The schema can be wider than the Lake's: the web app adds its client documents (Schema.ts,
 // `makeLakeSchema`). The Lake's own code only touches the Lake's tables and events.
 export class Store extends Context.Service<Store, LiveStore<LiveStoreSchema>>()("knowledge-os/lake/Store") {}
+
+// Whether the store has stopped, or begun to: LakeStore.ts makes it from the store's own shutdown
+// and its reason to stop, so a commit can tell that the store will never apply or save it.
+export class StoreStopped extends Context.Service<StoreStopped, {
+  readonly isStopped: () => boolean
+}>()("knowledge-os/lake/StoreStopped") {}

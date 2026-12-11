@@ -6,7 +6,6 @@ import hashlib
 from html import escape
 from html.parser import HTMLParser
 import io
-import json
 import os
 import posixpath
 import re
@@ -24,7 +23,7 @@ import zlib
 from .. import visual_input as visual
 from ..language import language_hint
 from ..not_run import note_not_run
-from ..notes import MAX_MARKDOWN_BYTES, render_note, split_note
+from ..notes import MAX_MARKDOWN_BYTES, render_note
 from ..reader import SourceError, _confirm_source, _identity, _regular_file, check_source_identity
 from .docx import shown_media_type
 from .docx_archive import DocxRefusal
@@ -219,7 +218,8 @@ def _html_picture(source: str) -> Picture:
 class _Sanitizer(HTMLParser):
     """Replace picture references with private slots and emit only inert document markup."""
 
-    def __init__(self, pictures, resolve, *, epub=False, generated_title="", project_spans=False):
+    def __init__(self, pictures, resolve, *, epub=False, generated_title="", project_spans=False,
+                 omit_aria_hidden=False):
         super().__init__(convert_charrefs=True)
         self.pictures = pictures
         self.resolve = resolve
@@ -227,6 +227,7 @@ class _Sanitizer(HTMLParser):
         self.generated_title = generated_title
         self.project_spans = project_spans
         self.html_head_rules = project_spans and not epub
+        self.omit_aria_hidden = omit_aria_hidden
         self.titlepage_depth = 0
         self.heading_start: int | None = None
         self.parts: list[str] = []
@@ -324,6 +325,7 @@ class _Sanitizer(HTMLParser):
             self._before_table_start(tag)
         attrs = dict(raw_attrs)
         if (tag in SKIP or self.html_head_rules and tag == "title" or
+                self.omit_aria_hidden and (attrs.get("aria-hidden") or "").lower() == "true" or
                 "hidden" in attrs or VISUALLY_HIDDEN.search(attrs.get("style") or "")):
             if not closed:
                 self.suppressed.append(tag)
@@ -398,20 +400,79 @@ class _Sanitizer(HTMLParser):
         return "".join(self.parts).encode("utf-8")
 
 
-def _decode_markup(data, kind):
+def _markup_encoding(data, kind):
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         encoding = "utf-16"
     else:
         encoding = "utf-8-sig"
         if kind == "html" and (declared := CHARSET.search(data[:1024])):
             encoding = LEGACY_CHARSETS.get(declared[1].decode("ascii").lower(), encoding)
+    return encoding
+
+
+def _decode_markup(data, kind):
     try:
-        return data.decode(encoding).replace("\x00", "\ufffd")
+        return data.decode(_markup_encoding(data, kind)).replace("\x00", "\ufffd")
     except UnicodeError as error:
         raise LocalDocumentError(f"{kind}_malformed", "sanitize") from error
 
 
-def _epub_markup(content, pictures, trace, *, project_spans):
+def html_fallback_resources(content, image_keys, caption_keys):
+    """Read requested embedded images and figure captions from the original saved HTML."""
+    slots, images, captions = {}, {}, {}
+
+    def resolve(source):
+        key = hashlib.sha256(source.encode()).hexdigest()
+        if key in image_keys and key not in images:
+            images[key] = _html_picture(source)
+        return key
+
+    sanitized = _Sanitizer(slots, resolve, project_spans=True, omit_aria_hidden=True).output(
+        _decode_markup(content, "html"))
+
+    def figure_content(node, *, root=False):
+        for child in node.children:
+            if isinstance(child, str) or child.tag == "figure":
+                continue
+            if child.tag == "img" or root and child.tag == "figcaption":
+                yield child
+            else:
+                yield from figure_content(child)
+
+    def text_content(node):
+        for child in node.children:
+            if isinstance(child, str):
+                yield child
+            elif child.tag == "br":
+                yield "\n"
+            else:
+                yield from text_content(child)
+
+    if caption_keys:
+        root = parse_html(sanitized.decode())
+        stack = [(root, 0)]
+        figures = []
+        while stack:
+            node, depth = stack.pop()
+            if depth > MAX_DEPTH:
+                raise LocalDocumentError("local_document_limit", "sanitize")
+            if node.tag == "figure":
+                figures.append(node)
+            stack.extend((child, depth + 1) for child in node.children if isinstance(child, Node))
+        for figure in figures:
+            items = list(figure_content(figure, root=True))
+            pictures = [item for item in items if item.tag == "img"]
+            texts = [item for item in items if item.tag == "figcaption"]
+            if len(pictures) == len(texts) == 1:
+                source_key = slots[pictures[0].attrs["src"]]
+                text = " ".join("".join(text_content(texts[0])).split())
+                key = (source_key, hashlib.sha256(text.encode()).hexdigest())
+                if key in caption_keys:
+                    captions[key] = text
+    return images, captions
+
+
+def _epub_markup(content, pictures, trace, *, project_spans, chapter_reader=None):
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             index = _archive_index(archive, trace)
@@ -447,7 +508,7 @@ def _epub_markup(content, pictures, trace, *, project_spans):
             source_bytes = markup_bytes = elements = 0
             image_cache = {}
 
-            for entry in spine:
+            for ordinal, entry in enumerate(spine, 1):
                 path, media = manifest.get(entry.get("idref"), (None, None))
                 if path not in index or media not in {"application/xhtml+xml", "text/html"}:
                     raise LocalDocumentError("epub_malformed", "archive")
@@ -476,17 +537,23 @@ def _epub_markup(content, pictures, trace, *, project_spans):
                             image_cache[target] = Picture(reason="picture_malformed")
                     return image_cache[target]
 
-                chapter = _decode_markup(_read_member(archive, index[path]), "epub")
+                raw = _read_member(archive, index[path])
+                chapter = _decode_markup(raw, "epub")
                 generated_title = (title if posixpath.basename(path) == "title_page.xhtml"
                                    and PANDOC_GENERATOR.search(chapter) else "")
-                sanitizer = _Sanitizer(pictures, picture, epub=True, generated_title=generated_title,
-                                       project_spans=project_spans)
-                markup = sanitizer.output(chapter)
-                markup_bytes += len(markup)
-                elements += sanitizer.elements
+                if chapter_reader is None:
+                    sanitizer = _Sanitizer(pictures, picture, epub=True, generated_title=generated_title,
+                                           project_spans=project_spans)
+                    markup = sanitizer.output(chapter)
+                    chapters.append(markup)
+                    chapter_size, chapter_elements = len(markup), sanitizer.elements
+                else:
+                    chapter_size, chapter_elements = chapter_reader(
+                        ordinal, entry.get("idref"), path, raw, chapter, generated_title, picture)
+                markup_bytes += chapter_size
+                elements += chapter_elements
                 if markup_bytes > MAX_HTML or elements > MAX_ELEMENTS:
                     raise LocalDocumentError("local_document_limit", "sanitize")
-                chapters.append(markup)
             return b"\n".join(chapters)
     except (*ZIP_ERRORS, ElementTree.ParseError) as error:
         raise LocalDocumentError("epub_malformed", "archive") from error
@@ -622,11 +689,11 @@ def _renderer_tree(html, pictures, *, project_spans):
     return project(root, 0)
 
 
-def operation(trace, kind):
+def operation(trace, kind, *, reader=READER):
     reader_operation = uuid4().hex
 
     def event(importance, block, *, function=None, **facts):
-        trace(importance, block, reader_operation=reader_operation, route=READER, **facts)
+        trace(importance, block, reader_operation=reader_operation, route=reader, **facts)
 
     event(7, "LOCAL_DOCUMENT_STARTED", kind=kind)
     return event
@@ -708,7 +775,7 @@ def _contexts(rendered):
     return around
 
 
-def read_pictures(document, roles, path, digest, trace):
+def read_pictures(document, roles, path, digest, trace, *, normalized_slots=None):
     rendered = document.rendered
     session = visual.open_visual_session(roles, digest)
     language = language_hint(hint_text(rendered.blocks)) or roles.visual_language
@@ -727,7 +794,10 @@ def read_pictures(document, roles, path, digest, trace):
             if refusal is not None:
                 reason = refusal.reason
         if reason is None:
-            normalized = visual.normalize_picture(picture.data, picture.media_type, session=session)
+            if normalized_slots is None:
+                normalized = visual.normalize_picture(picture.data, picture.media_type, session=session)
+            else:
+                normalized = normalized_slots[key]
             if isinstance(normalized, visual.PictureRefusal):
                 reason = normalized.reason
         if reason is None:
@@ -791,25 +861,3 @@ def finish(document, outcomes, kind, digest, trace):
     return Conversion(markdown, assembled.body, assembled.spans, outcomes, len(readings))
 
 
-def reverify(item, trace):
-    path, digest, kind = item["source"], item["sha256"], item["kind"]
-    try:
-        base, saved = json.loads(item["note"]), json.loads(item["provenance"])
-        if (type(base) is not dict or type(base.get("markdown")) is not str or
-                type(saved) is not dict or saved.keys() != {"reader", "epoch", "note_sha256", "outcomes", "spans"} or
-                saved["reader"] != READER or type(saved["epoch"]) is not int or saved["epoch"] != item["epoch"] or
-                saved["note_sha256"] != base.get("sha256")):
-            raise LocalDocumentError("local_document_note_invalid", "provenance")
-        header = base.get("header")
-        if type(header) is not dict or (TABLE_PROFILE_KEY in header and header[TABLE_PROFILE_KEY] != TABLE_PROFILE):
-            raise LocalDocumentError("local_document_note_invalid", "provenance")
-    except (TypeError, ValueError, KeyError) as error:
-        raise LocalDocumentError("local_document_note_invalid", "provenance") from error
-    document = extract(path, digest, kind, trace, table_profile=header.get(TABLE_PROFILE_KEY))
-    converted = finish(document, saved["outcomes"], kind, digest, trace)
-    expected = {"markdown": converted.markdown, "header": split_note(converted.markdown)[0],
-                "sha256": hashlib.sha256(converted.markdown.encode("utf-8")).hexdigest()}
-    if expected != base or json.dumps(converted.spans, sort_keys=True) != json.dumps(saved["spans"], sort_keys=True):
-        raise LocalDocumentError("local_document_note_invalid", "provenance")
-    check_source_identity(path, document.identity)
-    return base, document.identity, converted.body, converted.spans, document.rendered.has_native_text

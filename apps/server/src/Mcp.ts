@@ -31,9 +31,12 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Context, Effect, Layer, Schema } from "effect"
 import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
+import { InboxToolHandlers, InboxTools } from "./McpInbox.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 import { PipelineToolHandlers, PipelineTools, ReadNoteTool } from "./McpPipeline.ts"
+import { AnswerToolHandlers, AnswerTools } from "./McpAnswer.ts"
 import { SearchToolHandlers, SearchTools } from "./McpSearch.ts"
+import { reportingStoreErrors } from "./LakeStoreError.ts"
 import { ReadFileTool } from "./ReadFile.ts"
 
 const Id = (description: string) => Schema.String.annotate({ description })
@@ -380,11 +383,15 @@ const asMcpClient = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
   const store = yield* LakeStore
   const lake = yield* Effect.context<Lake | LakeStore>()
+  // Each tool names itself and the Lake operation it runs, for the log of a store error
+  // (LakeStoreError.ts), which goes to stderr while the client gets the framework's generic text.
+  const reporting = (tool: string, operation: string) => reportingStoreErrors(store, { via: "mcp", tool, operation })
   // A read, on this Lake.
-  const asRead = <A, E>(effect: Effect.Effect<A, E, LakeStore>) => effect.pipe(Effect.provideContext(lake))
+  const asRead = <A, E>(tool: string, operation: string, effect: Effect.Effect<A, E, LakeStore>) =>
+    effect.pipe(Effect.provideContext(lake), reporting(tool, operation))
   // A change, on this Lake, as the MCP client that sent the request.
-  const asChange = <A, E>(effect: Effect.Effect<A, E, Lake | LakeStore | Caller>) =>
-    asMcpClient(effect.pipe(Effect.provideContext(lake)))
+  const asChange = <A, E>(tool: string, operation: string, effect: Effect.Effect<A, E, Lake | LakeStore | Caller>) =>
+    asMcpClient(effect.pipe(Effect.provideContext(lake))).pipe(reporting(tool, operation))
 
   const fileView = (facts: Queries.FileFacts): typeof FileView.Type => ({
     path: facts.path,
@@ -461,44 +468,44 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
       : { text: value.text, formatId: value.formatId }
 
   return LakeTools.of({
-    get_object: ({ id }) => asRead(details(id)),
+    get_object: ({ id }) => asRead("get_object", "Reads.valuesOf", details(id)),
     list_objects: ({ typeId }) =>
-      asRead(Queries.Reads.elementsOf(typeId ?? SystemTypeId.thing).pipe(Effect.map((objects) => ({ objects: objects.map(view) })))),
+      asRead("list_objects", "Reads.elementsOf", Queries.Reads.elementsOf(typeId ?? SystemTypeId.thing).pipe(Effect.map((objects) => ({ objects: objects.map(view) })))),
     // Relation classes are types too, but an agent meets them as properties.
     list_types: () =>
-      asRead(Queries.Reads.elementsOf(SystemTypeId.type).pipe(Effect.map((types) => ({
+      asRead("list_types", "Reads.elementsOf", Queries.Reads.elementsOf(SystemTypeId.type).pipe(Effect.map((types) => ({
         types: types.filter((type) => !type.typeIds.includes(SystemTypeId.relationClass)).map(view)
       })))),
     get_properties: ({ typeId }) =>
-      asRead(Queries.Reads.fieldsOf(typeId).pipe(Effect.map((properties) => ({ properties: properties.map(describe) })))),
-    create_object: (input) => asChange(Objects.create(input).pipe(Effect.map(view))),
-    create_type: (input) => asChange(Types.create(input).pipe(Effect.map(view))),
-    create_property: (input) => asChange(createProperty(input)),
+      asRead("get_properties", "Reads.fieldsOf", Queries.Reads.fieldsOf(typeId).pipe(Effect.map((properties) => ({ properties: properties.map(describe) })))),
+    create_object: (input) => asChange("create_object", "Objects.create", Objects.create(input).pipe(Effect.map(view))),
+    create_type: (input) => asChange("create_type", "Types.create", Types.create(input).pipe(Effect.map(view))),
+    create_property: (input) => asChange("create_property", "Properties.create", createProperty(input)),
     add_property: ({ id, propertyId }) =>
-      asChange(Effect.gen(function*() {
+      asChange("add_property", "Properties.record", Effect.gen(function*() {
         yield* Properties.record({ id, propertyId })
         return describe(yield* Queries.Reads.get(propertyId))
       })),
-    rename: (input) => asChange(Objects.rename(input).pipe(Effect.map(view))),
-    set_type: (input) => asChange(Objects.setType(input).pipe(Effect.map(view))),
+    rename: (input) => asChange("rename", "Objects.rename", Objects.rename(input).pipe(Effect.map(view))),
+    set_type: (input) => asChange("set_type", "Objects.setType", Objects.setType(input).pipe(Effect.map(view))),
     add_value: ({ after, id, propertyId, value }) =>
-      asChange(Effect.gen(function*() {
+      asChange("add_value", "Values.add", Effect.gen(function*() {
         const added = yield* Values.add({ id, propertyId, value: valueOf(value), after })
         return { relationId: added.relation.id, value: view(added.value) }
       })),
     replace_value: ({ id, relationId, value }) =>
-      asChange(Effect.gen(function*() {
+      asChange("replace_value", "Values.replace", Effect.gen(function*() {
         const replaced = yield* Values.replace({ id, relationId, value: valueOf(value) })
         return { relationId: replaced.relation.id, value: view(replaced.value) }
       })),
     remove_value: (input) =>
-      asChange(Effect.gen(function*() {
+      asChange("remove_value", "Values.remove", Effect.gen(function*() {
         yield* Values.remove(input)
         return yield* details(input.id)
       })),
-    set_text: (input) => asChange(Texts.set(input).pipe(Effect.map(view))),
-    trash: (input) => asChange(Objects.trash(input).pipe(Effect.map(view))),
-    restore: (input) => asChange(Objects.restore(input).pipe(Effect.map(view)))
+    set_text: (input) => asChange("set_text", "Texts.set", Texts.set(input).pipe(Effect.map(view))),
+    trash: (input) => asChange("trash", "Objects.trash", Objects.trash(input).pipe(Effect.map(view))),
+    restore: (input) => asChange("restore", "Objects.restore", Objects.restore(input).pipe(Effect.map(view)))
   })
 }))
 
@@ -512,7 +519,7 @@ export const instructions = [
   "individual things such as books and people, the types that class them, and properties, whose values are other " +
   "objects such as people, numbers, dates and texts. The books and people themselves are in the world, not in the " +
   "Lake. The owner's web app changes the same Lake through the same operations, so the owner sees every change " +
-  "you make. Three tools, processing, read_note and search, only read what the file pipeline makes of the owner's files.",
+  "you make. Four tools, processing, read_note, search and answer, only read what the file pipeline makes of the owner's files.",
   "",
   "- Tools find everything by ID, never by name, and names can repeat. Read the IDs you need before you change " +
   "anything: start with list_types, then list_objects and get_properties for the types you work with.",
@@ -536,7 +543,9 @@ export const instructions = [
   "content ID: each version's state, whether it is final and the note's content ID. read_note gives the note in " +
   "pages: its answer says where the next page starts (next), so call again with that as the offset, and pass the " +
   "first page's note content ID as noteContentId with every later page. If the note changed meanwhile, the call is " +
-  "refused: start again from offset 0. A note that is not final may still change.",
+  "refused: start again from offset 0. A note that is not final may still change. A file in the trash gives no bytes, " +
+  "note, passage or processing state (read_note says the file is in the trash, processing lists it under inTrash) until restore " +
+  "brings it back; get_object still shows it, marked trashed.",
   "- search finds notes by words and by meaning in those notes, and returns the best passages grouped by note, each " +
   "with its place in the note: read_note from that passage's range.offset (with the note's content ID as " +
   "noteContentId) gives it in full. By default only the current versions of files are searched. Results may be " +
@@ -544,6 +553,17 @@ export const instructions = [
   "by rank gives one list from best to worst. When a reranker is configured it orders the best passages, and " +
   "engines.reranker says whether it did. When meaning search or the reranker is unavailable, engines says so and " +
   "words still answer.",
+  "- answer runs that search and has a model write a short answer, in the question's language, from the best passages: " +
+  "every statement cites numbered passages, each with its place in its note, which read_note reads in full. It says so when " +
+  "the passages do not answer, and says nothing beyond them. A model writes it, so check the cited passages. It spends money, " +
+  "and an instance may have no model for it: then the call is refused, and search still works. For the passages " +
+  "themselves, or many of them, use search.",
+  "- inbox_list and the tools beside it are the owner's inbox of proposed types: the types and link types the graph's reading " +
+  "of the notes found that the registry lacks. inbox_show reads an entry with quotes, and inbox_accept, inbox_merge, inbox_defer, " +
+  "inbox_reject and inbox_reopen decide it with a basis in your words, recorded as the owner's agent. Nothing reaches the registry " +
+  "until types_apply. Before types_apply, call types_preview and show the person its spend (the price of each way); types_apply " +
+  "itself asks the person, with the price, and starts only on a yes (a client that cannot be asked is refused, and nothing starts). " +
+  "Only the way backfill costs money. Decisions wait while a graph run is in hand; graph_run_status shows it.",
   "- create_object, create_type and create_property make something new on every call, and so does add_value with " +
   "a text. So look before you create, and after an unclear result, read before creating again.",
   "- A refused call changes nothing, and its message names what was wrong."
@@ -559,6 +579,8 @@ export const McpRoutes = Layer.mergeAll(
   McpServer.toolkit(LakeTools),
   McpServer.toolkit(PipelineTools),
   McpServer.toolkit(SearchTools),
+  McpServer.toolkit(AnswerTools),
+  McpServer.toolkit(InboxTools),
   ReadFileTool,
   ReadNoteTool,
   McpServer.layerHttp({
@@ -570,4 +592,4 @@ export const McpRoutes = Layer.mergeAll(
     allowedOrigins: [],
     allowSessionTermination: true
   })
-).pipe(Layer.provide([LakeToolHandlers, PipelineToolHandlers, SearchToolHandlers, LocalOnly.layer]))
+).pipe(Layer.provide([LakeToolHandlers, PipelineToolHandlers, SearchToolHandlers, AnswerToolHandlers, InboxToolHandlers, LocalOnly.layer]))

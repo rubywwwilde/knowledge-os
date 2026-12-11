@@ -11,8 +11,10 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { Reads } from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { inMemory, type Provided, unchanged } from "@knowledge-os/lake/testing"
-import { Clock, ConfigProvider, type Crypto, Duration, Effect, FileSystem, Layer, Logger, Option, Path } from "effect"
+import { MaterializeError, SqliteError, UnknownError } from "@livestore/common"
+import { Clock, ConfigProvider, Context, type Crypto, Duration, Effect, FileSystem, Layer, Logger, Option, Path } from "effect"
 import { createHash } from "node:crypto"
+import { vi } from "vitest"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import { lstat } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -1109,4 +1111,60 @@ describe("The folder the server takes a folder for", () => {
     assert.isUndefined(recognise([unknown], { path: "/usb/Scans 2", directory: null }))
     assert.strictEqual(recognise([unknown], { path: "/usb/Scans", directory: null }), unknown)
   })
+})
+
+describe("The folder watch on a failing store", () => {
+  // As LiveStore stops a store whose materializer failed: a commit doesn't advance the head, and
+  // the store stops with the SQLite error inside, whose own message names a value.
+  const secret = "Invented Secret Person"
+  const failingCommits = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.updateContext(effect, (context: Context.Context<R>) => {
+    const stopped = new UnknownError({
+      cause: new MaterializeError({
+        cause: new SqliteError({ query: { sql: "INSERT INTO objects", bindValues: {} }, code: 19, cause: new Error(`UNIQUE constraint failed: ${secret}`) })
+      })
+    })
+    // The Lake service is internal to its package: it is found by its key.
+    return Context.makeUnsafe(new Map([...context.mapUnsafe].map(([key, service]) => [
+      key,
+      key === LakeStore.key
+        ? { ...(service as LakeStore["Service"]), stopped: Effect.succeed(stopped as never) }
+        : key === "knowledge-os/lake/Lake"
+        ? { ...(service as object), commit: () => Effect.die({ _tag: "CommitNotApplied", message: "The commit did not advance the local head." }) }
+        : service
+    ]))) as Context.Context<R>
+  })
+
+  // The LAKE_STORE_ERROR lines `effect` writes to stderr, read as JSON.
+  const storeErrorLines = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function*() {
+      const written: Array<string> = []
+      const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+        written.push(String(chunk))
+        return true
+      })
+      yield* Effect.exit(effect).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())))
+      return written.join("").split("\n").filter((line) => line.includes("LAKE_STORE_ERROR"))
+    })
+
+  withFolder("logs the folder's record and a file's record whose commits SQLite failed", (root) =>
+    Effect.gen(function*() {
+      // The first pass records the folder.
+      const first = yield* storeErrorLines(pass(root).pipe(failingCommits))
+      assert.lengthOf(first, 1)
+      assert.deepInclude(JSON.parse(first[0]!), {
+        block: "LAKE_STORE_ERROR",
+        via: "watch",
+        tool: "folder_watch",
+        operation: "Folders.record",
+        sqlite_code: "19",
+        sqlite_message: "constraint failed"
+      })
+      // With the folder in the Lake, a pass records a new file.
+      yield* pass(root)
+      yield* write(root, `${secret}.md`, "# Notes")
+      const second = yield* storeErrorLines(pass(root).pipe(failingCommits))
+      assert.lengthOf(second, 1)
+      assert.deepInclude(JSON.parse(second[0]!), { via: "watch", tool: "folder_watch", operation: "Files.recordWithOutcome" })
+      for (const line of [...first, ...second]) assert.notInclude(line, secret)
+    }))
 })

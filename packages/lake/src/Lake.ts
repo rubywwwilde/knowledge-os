@@ -2,12 +2,12 @@
 // one-write-at-a-time permit, and `commit`, which stamps an operation's events and commits them
 // together. Internal to the package: outside it, the Lake changes only through an operation.
 import { EventSequenceNumber, type LiveStoreEvent } from "@livestore/livestore"
-import { Clock, Context, Crypto, Duration, Effect, Layer, Ref, Schedule, Semaphore } from "effect"
+import { Clock, Context, Crypto, Duration, Effect, Layer, Ref, Schedule, Schema, Semaphore } from "effect"
 import { Caller } from "./Caller.ts"
 import { later, tick, type Timestamp, zero } from "./Hlc.ts"
 import { makeRead, type Read } from "./Read.ts"
 import type { Meta, schema } from "./Schema.ts"
-import { Store } from "./Store.ts"
+import { Store, StoreStopped } from "./Store.ts"
 
 // When an operation returns. "disk": once the leader has the events on disk, so a process that
 // exits right after an operation keeps them; the server and the tests. "local": once the events
@@ -53,6 +53,7 @@ export class Lake extends Context.Service<Lake, {
       Lake,
       Effect.gen(function*() {
         const store = yield* Store
+        const stopped = yield* StoreStopped
         const crypto = yield* Crypto.Crypto
         const clockRead = makeRead(store)
         const writes = yield* Semaphore.make(1)
@@ -82,11 +83,16 @@ export class Lake extends Context.Service<Lake, {
         })
 
         // Commits the drafts as one commit. A commit whose materializer fails
-        // returns normally and shuts the store down; the local head then hasn't
-        // moved, and that is caught here, as a defect.
+        // returns normally and shuts the store down at once (LiveStore 0.5's
+        // `commit`), so the head can't be read after it; a store that stopped,
+        // or whose local head hasn't moved, didn't apply the commit, and that
+        // is caught here, as a defect (CommitNotApplied).
         //
         // With "disk", it returns once the leader has them on disk, so a
         // process that stops right after an operation keeps what it committed.
+        // A leader whose materializer fails stops the store instead of
+        // confirming: the wait sees that within a millisecond and fails with
+        // CommitNotApplied too, rather than at its timeout.
         // LiveStore's types promise only that `upstreamHead` is what the leader
         // has confirmed. That this means "on disk" rests on 0.5.0's leader, which
         // writes the event log before it confirms. The status is polled rather
@@ -117,12 +123,16 @@ export class Lake extends Context.Service<Lake, {
           const committed = yield* Effect.sync(() => {
             const before = globalSeq(store.syncStatus().localHead)
             store.commit(...inputs)
+            if (stopped.isStopped()) throw new CommitNotApplied({ message: "The store stopped during the commit." })
             const after = globalSeq(store.syncStatus().localHead)
-            if (after <= before) throw new Error("The commit did not advance the local head.")
+            if (after <= before) throw new CommitNotApplied({ message: "The commit did not advance the local head." })
             return after
           })
           if (durability === "local") return
-          yield* Effect.sync(() => globalSeq(store.syncStatus().upstreamHead) >= committed).pipe(
+          yield* Effect.sync(() => {
+            if (stopped.isStopped()) throw new CommitNotApplied({ message: "The store stopped before the commit was on disk." })
+            return globalSeq(store.syncStatus().upstreamHead) >= committed
+          }).pipe(
             Effect.repeat({ until: (persisted) => persisted, schedule: Schedule.spaced(Duration.millis(1)) }),
             Effect.timeout(Duration.seconds(10)),
             Effect.orDie
@@ -138,6 +148,14 @@ export class Lake extends Context.Service<Lake, {
       })
     )
 }
+
+// A commit LiveStore didn't apply, or whose leader stopped before it had it on disk: a
+// materializer failed, so the store is stopping, and why is the cause LakeStore's `stopped`
+// completes with. Raised as a defect; the server looks for it to
+// log that cause (apps/server/src/LakeStoreError.ts).
+export class CommitNotApplied extends Schema.TaggedError<CommitNotApplied>()("CommitNotApplied", {
+  message: Schema.String
+}) {}
 
 // Sync status heads are strings in LiveStore's notation. Only the global part
 // orders events across the leader boundary.

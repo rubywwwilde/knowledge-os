@@ -1,0 +1,117 @@
+import { assert, describe, it } from "@effect/vitest"
+import { countLines, endedWords, harnessLines, lastLine, outcomeWords, phaseWords, routeLine, runningLine, unavailableWords } from "./graphRunWords.ts"
+
+const finished = (over: Record<string, unknown> = {}) => ({
+  operationId: "run-1", startedAt: "2027-02-01T10:00:00.000Z", finishedAt: "2027-02-01T10:01:00.000Z", outcome: "done", exitCode: 0, ...over
+}) as Parameters<typeof lastLine>[0]
+
+describe("the words of the graph run", () => {
+  it("says every reason the button is not offered in words, and an unknown code as itself", () => {
+    for (const code of [
+      "module_missing", "graph_data_dir_not_absolute", "pipeline_disabled", "pipeline_not_ready", "model_not_configured", "off",
+      "key_by_variable", "key_missing", "egress_none", "graph_not_set_up", "already_running", "host_shutdown"
+    ]) {
+      assert.notStrictEqual(unavailableWords(code), code, code)
+    }
+    assert.strictEqual(unavailableWords("some_new_reason"), "some_new_reason")
+    assert.strictEqual(endedWords("some_new_reason"), "some_new_reason")
+    assert.strictEqual(phaseWords("another_phase"), "another_phase")
+    assert.strictEqual(outcomeWords("another_outcome"), "another_outcome")
+  })
+
+  it("says why a run ended, the module's reasons included", () => {
+    assert.strictEqual(lastLine(finished({ outcome: "refused", reason: "owner_missing" })), "Refused: no owner is recorded for this graph yet")
+    assert.strictEqual(lastLine(finished({ outcome: "refused", reason: "store_in_use", exitCode: 3 })), "Refused: another graph run is using the store")
+    assert.include(lastLine(finished({ outcome: "failed", reason: "time_limit" })), "press again to go on where it stopped")
+    assert.strictEqual(lastLine(finished()), "Done")
+  })
+
+  it("never shows an apply's reason as a raw code", () => {
+    assert.strictEqual(lastLine(finished({ job: "apply", outcome: "stopped", reason: "provider_refused" })), "Stopped: the model's provider refused")
+    assert.strictEqual(lastLine(finished({ job: "apply", outcome: "stopped", reason: "some_new_reason" })),
+      "Stopped: the graph gave a reason this page has no words for")
+  })
+
+  it("counts the notes so far, never a total", () => {
+    assert.strictEqual(runningLine({ phase: "listing", notes: { done: 0, unchanged: 0, skipped: 0, notDone: 0 } }), "Listing the notes")
+    assert.strictEqual(runningLine({ phase: "processing", notes: { done: 5, unchanged: 3, skipped: 1, notDone: 3 } }), "Reading notes: 12 notes so far")
+    assert.strictEqual(runningLine({ phase: "processing", notes: { done: 1, unchanged: 0, skipped: 0, notDone: 0 } }), "Reading notes: 1 note so far")
+  })
+
+  it("shows the counts of a run, a count it didn't give left out, and the cost unknown when it is", () => {
+    const lines = countLines(finished({
+      counts: {
+        done: 3, unchanged: 2, skipped: 1, notDone: 2, objectsCreated: 5, enriched: 1, claims: 9, refused: 2, assertionsWritten: 7,
+        proposals: 2, proposalsNew: 1, costUsd: 0.0123, costUnknown: 1
+      },
+      countsFrom: "line",
+      notDoneReasons: { egress_not_allowed: 2 }
+    }))
+    assert.deepStrictEqual(lines, [
+      "3 notes processed", "2 already up to date", "1 skipped", "2 not done (no rule lets the note go to the model: 2)",
+      "5 objects created", "1 known object enriched", "7 links and values accepted, new or already known", "2 refused",
+      "7 new assertions", "2 type proposals touched, 1 new", "Cost $0.0123, unknown for 1 call"
+    ])
+    assert.deepStrictEqual(countLines(finished({ counts: { done: 1 }, countsFrom: "log" })), ["1 note processed", "Cost unknown"])
+    assert.deepStrictEqual(countLines(finished()), [])
+  })
+
+  describe("the Harness route (SPEC-089, Amendment 1; SPEC-096)", () => {
+    const figures = (over: Record<string, unknown> = {}) => ({
+      notes: 3, published: 3, passes: 9, drafts: 3, described: 7, unchanged: 2, noOutput: 0, costUsd: 0.00674959, costFrom: "line", refused: {}, ...over
+    }) as Parameters<typeof harnessLines>[0]
+
+    it("says the route under the button: direct, or the Harness with its cap", () => {
+      assert.strictEqual(routeLine({ route: "direct" }), "Route: direct")
+      assert.strictEqual(routeLine({ route: "harness", spendCap: 0.08 }), "Route: Harness, spend cap $0.08")
+      assert.strictEqual(routeLine({ route: "harness", spendCap: 1 }), "Route: Harness, spend cap $1.00")
+      assert.strictEqual(routeLine({ route: "harness" }), "Route: Harness")
+      assert.strictEqual(routeLine({}), undefined)
+    })
+
+    it("says the passes over the notes, the cost and where it came from", () => {
+      assert.deepStrictEqual(harnessLines(figures()), [
+        "9 passes over 3 notes: 3 drafts, 4 reviews changed, 2 unchanged, 0 without output; 3 notes published",
+        "Harness cost $0.0067"
+      ])
+      assert.deepStrictEqual(harnessLines(figures({ notes: 1, published: 1, passes: 1, drafts: 1, described: 1, unchanged: 0, costFrom: "log" })), [
+        "1 pass over 1 note: 1 draft, 0 reviews changed, 0 unchanged, 0 without output; 1 note published",
+        "Harness cost $0.0067 (from the log)"
+      ])
+    })
+
+    it("says the Harness refusals in words, and adds the figures to a Harness run's lines only", () => {
+      const refused = figures({ notes: 0, published: 0, passes: 0, drafts: 0, described: 0, unchanged: 0, costUsd: 0, refused: { harness_runtime_unavailable: 1 } })
+      assert.deepStrictEqual(harnessLines(refused), ["Harness cost $0.0000", "Harness refused: Docker or the pinned image isn't available: 1"])
+      const lines = countLines(finished({ route: "harness", counts: { done: 1 }, countsFrom: "line", harness: figures() }))
+      assert.strictEqual(lines.at(-1), "Harness cost $0.0067")
+      assert.deepStrictEqual(countLines(finished({ route: "direct", counts: { done: 1 }, countsFrom: "line" })), ["1 note processed"])
+    })
+
+    it("has words for every Harness reason, in both tables, and an unknown code as itself", () => {
+      for (const code of [
+        "harness_not_configured", "harness_key_by_variable", "harness_key_missing", "harness_egress_none", "harness_profile_refused", "spend_cap_invalid",
+        "harness_runtime_unavailable", "harness_budget", "harness_route_refused", "harness_material_refused", "harness_sandbox_setup",
+        "harness_broker_unavailable", "harness_failed", "schema_failed", "harness_cancelled", "harness_request_limit", "harness_input_limit",
+        "harness_staged_only", "check_failed", "none_kept", "nothing_kept", "answer_cut", "part_invalid"
+      ]) {
+        assert.notStrictEqual(unavailableWords(code), code, code)
+        assert.notStrictEqual(endedWords(code), code, code)
+      }
+      assert.strictEqual(endedWords("harness_new_reason"), "harness_new_reason")
+    })
+
+    it("names the limit of the run's route in the time-limit words", () => {
+      assert.include(endedWords("time_limit"), "two hours")
+      assert.include(endedWords("time_limit", "direct"), "two hours")
+      assert.include(endedWords("time_limit", "harness"), "four hours")
+      assert.include(lastLine(finished({ outcome: "failed", reason: "time_limit", route: "harness" })), "four hours")
+      assert.include(lastLine(finished({ outcome: "failed", reason: "time_limit", route: "direct" })), "two hours")
+    })
+
+    it("shows the not-done reasons of a Harness run in words", () => {
+      const lines = countLines(finished({ route: "harness", counts: { notDone: 1 }, notDoneReasons: { harness_budget: 1 } }))
+      assert.strictEqual(lines[0], "1 not done (the run's spend cap was reached: 1)")
+    })
+  })
+})

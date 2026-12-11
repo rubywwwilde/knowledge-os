@@ -5,7 +5,7 @@ import type { Caller } from "./Caller.ts"
 import { contentId } from "./File.ts"
 import { Lake } from "./Lake.ts"
 import { events } from "./Schema.ts"
-import { Store } from "./Store.ts"
+import { Store, StoreStopped } from "./Store.ts"
 import { systemObjectIds, systemTypes, SystemTypeId } from "./SystemObjects.ts"
 import { key, zero } from "./Hlc.ts"
 import { allRows, commit, head, inMemory, madeAt, names, onDisk, refusal, remote } from "./testing.ts"
@@ -267,7 +267,7 @@ describe("What an operation reads", () => {
       }
     })
     yield* operations.pipe(
-      Effect.provide(Lake.layer("disk").pipe(Layer.provide([Layer.succeed(Store, noting), NodeCrypto.layer])))
+      Effect.provide(Lake.layer("disk").pipe(Layer.provide([Layer.succeed(Store, noting), Layer.succeed(StoreStopped, { isStopped: () => false }), NodeCrypto.layer])))
     )
     return asked.map(({ bindValues, query }) => ({
       query,
@@ -278,7 +278,9 @@ describe("What an operation reads", () => {
 
   // SQLite's plan says "SCAN <table>" for a table it reads from end to end, and "SEARCH" where it
   // goes to the rows through an index. The plan is the same whatever the tables hold, so a nearly
-  // empty Lake shows what a full one would do, without recording thousands of files.
+  // empty Lake shows what a full one would do, without recording thousands of files. A read of the
+  // rows in a list (Read.ts, `listShapes`) scans `json_each`, which is the list itself.
+  const scansATable = (step: string) => step.startsWith("SCAN") && !step.startsWith("SCAN json_each")
   it.live("reads no table from end to end to rename an object, or to record, change, move or lose a file", () =>
     inMemory(Effect.gen(function*() {
       const version = (digit: string) => ({ contentId: contentId(digit.repeat(64)), size: 12, modifiedAt: "2026-11-08T14:03:12Z" })
@@ -292,7 +294,7 @@ describe("What an operation reads", () => {
         yield* Files.markGone({ id: file.id })
       }))
       assert.isTrue(reads.some((read) => read.query.includes("'clock'")), "the clock's read is among them")
-      assert.deepStrictEqual(reads.filter((read) => read.plan.some((step) => step.startsWith("SCAN"))), [])
+      assert.deepStrictEqual(reads.filter((read) => read.plan.some(scansATable)), [])
     })))
 })
 

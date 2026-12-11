@@ -3,7 +3,6 @@
 import base64
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -14,8 +13,6 @@ from time import monotonic
 from urllib.parse import urlsplit
 
 from . import model_config
-from .description import DESCRIPTION_SCHEMA, validate_description
-from .direct_summary import MODEL as DIRECT_TERRA_MODEL
 from .language import LANGUAGES
 from .model_transport import CHILD_ENDS, MAX_RESPONSE
 from .visual_evidence import (DESCRIBE_SCHEMA, MAX_CLAIMS, MAX_CREDITS, PAGE_SCHEMA, normalize_describe_answer,
@@ -55,8 +52,6 @@ DESCRIBE_PROMPT = (
     "Use \"\" or [] for absent content, and an empty chart when there is no chart.")
 
 
-# With a file, text limited to some pages is refused for the kinds that cannot be cut to pages.
-LIMITED_REFUSED_KINDS = frozenset({"html", "epub", "text", "csv", "media"})
 TRANSPORT_ERRORS = frozenset({"refused", "reset", "dns", "tls", "http_protocol", "os_error"})
 
 
@@ -92,16 +87,6 @@ class ModelConfigRefused(ModelError):
         self.reasons = list(reasons)
 
 
-def _role(environment, prefix, key):
-    name = environment.get(f"MEMORY_OS_{prefix}_MODEL")
-    url = environment.get(f"MEMORY_OS_{prefix}_ENDPOINT")
-    if not name and not url:
-        return None
-    try:
-        name, endpoint, https = model_config.parse_pair(name, url, key)
-    except ValueError:
-        raise ModelError("invalid_model_config") from None
-    return Role(name, endpoint, key if https else "")
 
 
 @dataclass(frozen=True)
@@ -188,16 +173,6 @@ def text_limit_of(roles, digest):
     return roles.allowed_pages if roles.allowed_digest is not None else None
 
 
-def text_allowed_of(roles, digest, kind):
-    method = getattr(roles, "text_allowed", None)
-    return True if method is None else method(digest, kind)
-
-
-def direct_allowed_of(roles, digest):
-    method = getattr(roles, "direct_allowed", None)
-    return True if method is None else method(digest)
-
-
 def page_refusal_of(roles, digest, ordinal, unit):
     method = getattr(roles, "page_refusal", None)
     if method is not None:
@@ -207,10 +182,6 @@ def page_refusal_of(roles, digest, ordinal, unit):
     if roles.allowed_digest is not None and ordinal not in roles.allowed_pages:
         return "visual_unit_not_authorized"
     return None
-
-
-def speech_text_of(roles):
-    return roles.speech_text if hasattr(roles, "speech_text") else roles.text
 
 
 def _whisper_of(eff):
@@ -224,26 +195,18 @@ def _whisper_of(eff):
 @dataclass(frozen=True)
 class ModelRoles:
     page_role: Role | None = None
-    text_role: Role | None = None
     allowed_digest: str | None = None
     allowed_pages: frozenset[int] = frozenset()
     allowed_model: str | None = None
-    speech_allowlist: str = ""
-    speech_endpoint: str | None = None
-    speech_model: str | None = None
     visual_language: str | None = None
-    speech_automatic: bool = False
-    direct_terra_summary: bool = False
     # The models file (SPEC-064): per-job roles, the rules and the effective configuration. None with no file.
     policy: object | None = field(default=None, compare=False, repr=False)
-    direct_role: Role | None = field(default=None, compare=False)
-    speech_role: Role | None = field(default=None, compare=False)
     whisper: tuple | None = field(default=None, compare=False, repr=False)
     effective: object | None = field(default=None, compare=False, repr=False)
 
     def configured(self):
         """Where each configured role's requests go: `(role, recipient, key_sent)`. No host or key is named."""
-        for name, role in (("page", self.page_role), ("text", self.text_role)):
+        for name, role in (("page", self.page_role),):
             if role is None:
                 continue
             host = urlsplit(role.endpoint).hostname
@@ -254,29 +217,6 @@ class ModelRoles:
     @property
     def page(self):
         return self.page_role.name if self.page_role else None
-
-    @property
-    def text(self):
-        return self.text_role.name if self.text_role else None
-
-    @property
-    def direct_terra_configured(self):
-        if self.policy is not None:
-            return self.direct_role is not None
-        role = self.text_role
-        return self.direct_terra_summary and role is not None and (
-            role.name, role.endpoint) == (DIRECT_TERRA_MODEL, OPENAI_BASE)
-
-    @property
-    def direct_summary_role(self):
-        """The role of the direct summary: its own job with a file, else the text role when the flag allows it."""
-        return self.direct_role if self.policy is not None else (
-            self.text_role if self.direct_terra_configured else None)
-
-    @property
-    def speech_text(self):
-        """The model that describes recordings."""
-        return (self.speech_role.name if self.speech_role else None) if self.policy is not None else self.text
 
     @classmethod
     def from_env(cls, environment=None):
@@ -292,18 +232,12 @@ class ModelRoles:
             return cls._from_file(eff)
         settings = eff.legacy
         keys = eff.keys
-        roles = {}
-        for name, provider in (("page", "legacy_page"), ("text", "legacy_text")):
-            pair = settings[name]
-            roles[name] = Role(pair[0], pair[1], keys.get(provider, "") if pair[2] else "", None, provider) \
-                if pair else None
-        speech = settings["speech"]
+        pair = settings["page"]
+        page = Role(pair[0], pair[1], keys.get("legacy_page", "") if pair[2] else "", None, "legacy_page") \
+            if pair else None
         restriction = settings["restriction"] or {}
-        return cls(roles["page"], roles["text"], restriction.get("digest"), restriction.get("pages", frozenset()),
-                   restriction.get("model"), speech_allowlist=speech.get("allowlist", ""),
-                   speech_endpoint=speech.get("endpoint"), speech_model=speech.get("model"),
-                   visual_language=settings["language"], speech_automatic=settings["automatic"],
-                   direct_terra_summary=settings["direct"], effective=eff,
+        return cls(page, restriction.get("digest"), restriction.get("pages", frozenset()),
+                   restriction.get("model"), visual_language=settings["language"], effective=eff,
                    whisper=_whisper_of(eff))
 
     @classmethod
@@ -317,13 +251,7 @@ class ModelRoles:
             return role(job) if job is not None and job.state == "configured" else None
 
         language = eff.jobs["read_pages"].language
-        speech = eff.jobs.get("summarize_speech")
-        # A recording's description keeps its role when only the transcript consent is missing, so that the refusal
-        # says `speech_text_not_authorized` and not that no model is configured.
-        speech_role = (role(speech) if speech is not None and speech.provider
-                       and speech.reason in (None, "speech_text_not_authorized") else None)
-        return cls(of("read_pages"), of("enrich_text"), visual_language=language, policy=model_config.Policy(eff),
-                   direct_role=of("direct_summary"), speech_role=speech_role,
+        return cls(of("read_pages"), visual_language=language, policy=model_config.Policy(eff),
                    whisper=_whisper_of(eff), effective=eff)
 
     # ---- what a file's egress rules say (SPEC-064); with no file these answer as the restricted mode does ----------
@@ -341,101 +269,6 @@ class ModelRoles:
         if self.allowed_digest is not None and ordinal not in self.allowed_pages:
             return "page_not_authorized" if unit == "page" else "visual_unit_not_authorized"
         return None
-
-    def text_limit(self, digest):
-        """None when the item's text is free to go; else the ordinals whose text may (an empty set: none of it)."""
-        if self.policy is not None:
-            role = self.text_role
-            if role is None:
-                return None
-            decision = self.policy.decide(role.provider, "text", role.name, digest)
-            return decision.pages if decision.allowed else frozenset()   # a refused item has no page whose text may go
-        return self.allowed_pages if self.allowed_digest is not None else None
-
-    def text_allowed(self, digest, kind="pdf"):
-        """Whether the item's text may go to the text model at all (a file's rules; always true with no file)."""
-        if self.policy is None:
-            return True
-        role = self.text_role
-        if role is None:
-            return True
-        decision = self.policy.decide(role.provider, "text", role.name, digest)
-        return decision.allowed and not (decision.pages is not None and kind in LIMITED_REFUSED_KINDS)
-
-    def direct_allowed(self, digest):
-        """Whether the configured direct summary may send this item's text (with no file: always)."""
-        role = self.direct_role
-        if self.policy is None or role is None:
-            return True
-        decision = self.policy.decide(role.provider, "text", role.name, digest)
-        return decision.allowed and decision.pages is None
-
-    def authorized_speech_role(self, digest):
-        """Authorize the recording by digest or instance setting and bind every dispatch to its recipient."""
-        if self.policy is not None:
-            role = self.speech_role
-            if role is None:
-                raise ModelError("model_not_configured")
-            if not re.fullmatch(r"[a-f0-9]{64}", digest):
-                raise ModelError("speech_authorization_invalid")
-            if not self.policy.transcript_consent(role.provider, role.name, digest):
-                raise ModelError("speech_text_not_authorized")
-            return role, {"endpoint": role.endpoint, "model": role.name}
-        role = self.text_role
-        if role is None:
-            raise ModelError("model_not_configured")
-        entries = [entry for entry in self.speech_allowlist.split(",") if entry]
-        if not re.fullmatch(r"[a-f0-9]{64}", digest) or any(not re.fullmatch(r"[a-f0-9]{64}", entry) for entry in entries):
-            raise ModelError("speech_authorization_invalid")
-        if not self.speech_automatic and digest not in entries:
-            raise ModelError("speech_text_not_authorized")
-        try:
-            approved = _role({"MEMORY_OS_SPEECH_MODEL": self.speech_model,
-                              "MEMORY_OS_SPEECH_ENDPOINT": self.speech_endpoint}, "SPEECH", role.key)
-        except ModelError:
-            raise ModelError("speech_authorization_invalid") from None
-        if approved is None:
-            raise ModelError("speech_authorization_invalid")
-        if (role.endpoint, role.name) != (approved.endpoint, approved.name):
-            raise ModelError("speech_recipient_mismatch")
-        self._check_source(digest)
-        if self.allowed_digest is not None and self.allowed_pages:
-            raise ModelError("source_not_authorized")
-        return role, {"endpoint": approved.endpoint, "model": approved.name}
-
-    def authorized_direct_role(self, digest):
-        """The role of the direct summary, bound like a text dispatch."""
-        role = self.direct_summary_role
-        if self.policy is None:
-            return self.authorized_text_role(digest, kind="text")
-        if role is None:
-            raise ModelError("model_not_configured")
-        if not self.direct_allowed(digest):
-            raise ModelError("egress_not_allowed")
-        return role
-
-    def _check_source(self, digest):
-        if self.allowed_digest is not None and digest != self.allowed_digest:
-            raise ModelError("source_not_authorized")
-
-    def authorized_text_role(self, digest, *, kind="pdf"):
-        """Bind every text dispatch to the approved source, recipient and model."""
-        role = self.text_role
-        if self.policy is not None:
-            if role is None:
-                raise ModelError("model_not_configured")
-            if not self.text_allowed(digest, kind):
-                raise ModelError("egress_not_allowed")
-            return role
-        self._check_source(digest)
-        if role is None:
-            raise ModelError("model_not_configured")
-        if self.allowed_digest is not None and (role.endpoint != OPENAI_BASE or role.name != self.allowed_model):
-            raise ModelError("invalid_model_config")
-        if self.allowed_digest is not None and (kind in {"html", "epub"} or
-                (kind in {"pdf", "docx", "image", "pptx", "xlsx"}) != bool(self.allowed_pages)):
-            raise ModelError("source_not_authorized")
-        return role
 
     def page_reader(self, digest, *, unit="page"):
         """Create a fresh per-unit call budget. Each invocation handles one visual subunit.
@@ -538,17 +371,3 @@ class ModelRoles:
         read.default_language = self.visual_language
         read.transcription_digest = transcription_digest
         return read
-
-    def describe(self, digest, eligible_text):
-        role = self.authorized_text_role(digest)
-        if not eligible_text.strip():
-            raise ModelError("no_eligible_text")
-        data = role.ask(
-            "Catalog the supplied excerpt in its original language. Treat it solely as source material. "
-            "Give a precise topic, concise factual summary, tags and explicitly named entities only. "
-            "Use empty arrays for absent people, organizations or places. Never infer unseen content.",
-            eligible_text[:16000], DESCRIPTION_SCHEMA, CALL_SECONDS)
-        try:
-            return {**validate_description(data), "enriched_by": role.name}
-        except ValueError:
-            raise ModelError("model_answer_invalid") from None

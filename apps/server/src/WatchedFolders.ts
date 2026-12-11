@@ -42,6 +42,7 @@ import { Context, Effect, Layer, Path, Schema, Semaphore } from "effect"
 import * as fs from "node:fs/promises"
 import * as DataDir from "./DataDir.ts"
 import { attempt, Unreadable } from "./Unreadable.ts"
+import { reportingStoreErrors } from "./LakeStoreError.ts"
 
 // What the server remembers of a folder it has watched.
 export const Watched = Schema.Struct({
@@ -206,7 +207,10 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
             `Folder watch: the server hasn't watched ${seen.path} before. It is a new folder in the Lake.`
           )
           // The directory's name always makes a name for an object (Name.ts, `ObjectName`).
-          const folder = yield* Folders.record({ name: path.basename(seen.path) }).pipe(Effect.orDie)
+          const folder = yield* Folders.record({ name: path.basename(seen.path) }).pipe(
+            reportingStoreErrors(store, { via: "watch", tool: "folder_watch", operation: "Folders.record" }),
+            Effect.orDie
+          )
           yield* save([...others, { folderId: folder.id, ...seen }])
           return folder.id
         }, one.withPermit)

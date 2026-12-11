@@ -17,7 +17,7 @@ import { channel } from "node:diagnostics_channel"
 import { errorClassOf, makePipelineClient, type ClientResult, type PipelineClientContext, type Prepared } from "./PipelineClient.ts"
 import type { FormatHint } from "./FolderWatch.ts"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
-import type { Feed, ItemsReply, LogReply, LookupReply, QueueReply, Snapshot } from "./PipelineResult.ts"
+import type { Feed, ItemsReply, LogReply, LookupReply, PublisherStatus, QueueReply, SearchFeed, Snapshot } from "./PipelineResult.ts"
 
 /** How many versions the intake keeps. Past it a version is not kept and a reconciliation follows the next drain. */
 export const intakeLimit = 100_000
@@ -84,14 +84,16 @@ export interface PipelineClientLike {
   readonly again: (ctx: PipelineClientContext, step?: "full" | "describe") => Promise<Prepared>
   readonly recover: (path: string, ctx: PipelineClientContext, baseline?: number, textCandidate?: boolean,
     mediaCandidate?: boolean, format?: FormatHint) => Promise<Prepared>
-  readonly lookup: (ctx: PipelineClientContext, retryRefusedIntake?: boolean) => Promise<Snapshot | undefined>
+  readonly lookup: (ctx: PipelineClientContext, retryRefusedIntake?: boolean, includeFragmentMetadata?: boolean) => Promise<Snapshot | undefined>
   readonly observeFrom: (ctx: PipelineClientContext, snapshot: Snapshot) => Promise<Prepared>
   // The body-less reads of a status screen (SPEC-031), one request each.
-  readonly listItems: (ctx: PipelineClientContext, after: number, limit: number) => Promise<typeof ItemsReply.Type>
+  readonly listItems: (ctx: PipelineClientContext, after: number, limit: number, includeFragmentMetadata?: boolean) => Promise<typeof ItemsReply.Type>
   readonly lookupMany: (ctx: PipelineClientContext, digests: ReadonlyArray<string>) => Promise<typeof LookupReply.Type>
   readonly serviceQueue: (ctx: PipelineClientContext, limit: number) => Promise<typeof QueueReply.Type>
   readonly itemLog: (ctx: PipelineClientContext, after: number, limit: number) => Promise<typeof LogReply.Type>
   readonly feed: (ctx: PipelineClientContext, after: number, limit: number) => Promise<typeof Feed.Type>
+  readonly searchFeed?: (ctx: PipelineClientContext, after: number, limit: number) => Promise<typeof SearchFeed.Type>
+  readonly publisherStatus?: (ctx: PipelineClientContext) => Promise<typeof PublisherStatus.Type>
 }
 
 /** The status reads, for a fake client that has none: each fails the way a test notices. */

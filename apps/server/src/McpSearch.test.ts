@@ -5,12 +5,13 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { events } from "@knowledge-os/lake/Schema"
 import { commit, remote } from "@knowledge-os/lake/testing"
-import { Files, Folders } from "@knowledge-os/lake/operations"
+import { Files, Folders, Objects } from "@knowledge-os/lake/operations"
 import { Effect, FileSystem, Layer, type Scope } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import { readFileSync } from "node:fs"
 import { vi } from "vitest"
 import { BlobStore } from "./BlobStore.ts"
+import { idleGraph } from "./GraphInboxFake.ts"
 import { instructions, McpRoutes } from "./Mcp.ts"
 import { docTypes, kinds, trimQuery } from "./McpSearch.ts"
 import { PipelineView } from "./PipelineView.ts"
@@ -74,7 +75,7 @@ const harness = Effect.fnUntraced(function*(search: Fake) {
     Effect.sync(() =>
       HttpRouter.toWebHandler(
         McpRoutes.pipe(Layer.provide([
-          Layer.succeedContext(copy.context), blobs, view, Layer.succeed(Search, api), HttpServer.layerServices, NodeServices.layer
+          Layer.succeedContext(copy.context), blobs, view, Layer.succeed(Search, api), idleGraph, HttpServer.layerServices, NodeServices.layer
         ])),
         { disableLogger: true }
       )
@@ -386,6 +387,47 @@ describe("a search", () => {
       // A file with no version is a file: it matches nothing, and the module is asked.
       yield* h.answer({ query: "x", filters: { fileIds: [bare, one.id] } })
       assert.deepStrictEqual(search.asked[0]!.request.filters.fileIds, [bare, one.id])
+    })), 60_000)
+
+  it.live("drops the files in the trash from filters.fileIds before the module sees them, and does not ask it when every ID is in the trash (SPEC-094 AC-6)", () =>
+    live(Effect.gen(function*() {
+      const search = fake()
+      const h = yield* harness(search)
+      const a = yield* h.file(idOf("a"))
+      const b1 = yield* h.file(idOf("b"))
+      const b2 = yield* h.file(idOf("b"))
+      yield* h.copy.run(Objects.trash({ id: a.id }))
+      yield* h.copy.run(Objects.trash({ id: b1.id }))
+      for (const versions of ["all", "current"] as const) {
+        const some = yield* h.answer({ query: "x", versions, filters: { fileIds: [b1.id, b2.id] } })
+        assert.deepStrictEqual(search.asked.at(-1)!.request.filters.fileIds, [b2.id])
+        assert.lengthOf(some.notes, 1)
+      }
+      assert.strictEqual(search.asked.length, 2)
+      // Every ID is in the trash: the module is not asked, and the answer is empty, not refused.
+      for (const fileIds of [[b1.id], [a.id], [a.id, b1.id]]) {
+        for (const versions of ["all", "current"] as const) {
+          const none = yield* h.answer({ query: "x", versions, filters: { fileIds } })
+          assert.deepStrictEqual(none.notes, [])
+          assert.isUndefined(none.engines)
+          assert.deepStrictEqual(none.search, { state: "ready" })
+          assert.deepStrictEqual(none.index, { notes: 3, units: 12, pendingNotes: 1, pendingVectors: 0, complete: false })
+        }
+      }
+      assert.strictEqual(search.asked.length, 2)
+      const reads = h.lines.filter((line) => line.block === "MCP_SEARCH_READ")
+      assert.deepStrictEqual(reads.slice(0, 2).map((line) => line.in_trash), [1, 1])
+      const empty = reads.slice(2)
+      assert.lengthOf(empty, 6)
+      assert.isTrue(empty.every((line) => line.notes === 0 && line.vectors === "-" && line.reranker === "-" && line.in_trash >= 1))
+      // A call with no ID in the trash says 0, and the module gets the filter as given.
+      yield* h.answer({ query: "x", filters: { fileIds: [b2.id] } })
+      assert.strictEqual(h.lines.filter((line) => line.block === "MCP_SEARCH_READ").at(-1)!.in_trash, 0)
+      assert.deepStrictEqual(search.asked.at(-1)!.request.filters.fileIds, [b2.id])
+      // Restored, the file matches again.
+      yield* h.copy.run(Objects.restore({ id: a.id }))
+      yield* h.answer({ query: "x", filters: { fileIds: [a.id] } })
+      assert.deepStrictEqual(search.asked.at(-1)!.request.filters.fileIds, [a.id])
     })), 60_000)
 
   it.live("says a module that is not ready as an answer: its state, no notes, no error", () =>

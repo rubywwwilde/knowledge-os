@@ -1,10 +1,9 @@
 """SPEC-022 acceptance: pictures, DOCX, PPTX, XLSX and CSV reach the watched folder directly.
 
-    uv run --locked python -B scenarios/check_watched_formats.py NEW_DIRECTORY [CASE ...] [--run A|B]
+    uv run --locked python -B scenarios/check_watched_formats.py NEW_DIRECTORY [CASE ...]
 
-Run A has no model role and takes every case. Run B gives the page and the text role `gpt-6.1-terra` at the OpenAI
-endpoint, each through its own `counting_proxy.py` proxy (the key is read from `OPENAI_API_KEY` into the proxy only,
-never into the host or the service), and takes the cases `image`, `docx`, `pptx` and `xlsx`.
+The run has no model role and takes every case: it is conversion only (SPEC-099 removed the text-role description and
+with it Run B, which gave the page and the text role a proxy each).
 
 Cases: image (AC-1), docx (AC-2), pptx (AC-3), xlsx (AC-4), refusals (AC-5), unsupported (AC-6), links (AC-7), again
 (AC-8), startup (AC-12). AC-9 (the log reconstruction and `RELAY_DROPPED` counting 0) is checked at the end of every run.
@@ -39,7 +38,6 @@ import image_fixtures
 import pptx_fixtures
 import sheet_fixtures
 from compact_note_reader import read_note
-from counting_proxy import CountingProxy
 from memory_os.image_reader import read_host_image
 from memory_os.converters.docx import read_host_docx
 from memory_os.model_roles import ModelRoles, Role
@@ -50,7 +48,6 @@ from memory_os.sheet_reader import read_host_csv, read_host_xlsx
 MODEL = "gpt-6.1-terra"
 UPSTREAM = "https://api.openai.com"
 ALL = ("docx", "image", "pptx", "xlsx", "refusals", "unsupported", "links", "again", "startup")
-MODEL_CASES = ("docx", "image", "pptx", "xlsx")
 READERS = {"image": read_host_image, "docx": read_host_docx, "pptx": read_host_pptx,
            "xlsx": read_host_xlsx, "csv": read_host_csv}
 
@@ -691,33 +688,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("work", type=Path, help="new scratch directory outside version control")
     parser.add_argument("cases", nargs="*", choices=ALL)
-    parser.add_argument("--run", choices=("A", "B"), default="A")
+    parser.add_argument("--run", choices=("A",), default="A")
     args = parser.parse_args()
     if not __debug__:
         raise RuntimeError("this verifier requires Python assertions")
-    cases = args.cases or (list(MODEL_CASES) if args.run == "B" else list(ALL))
-    if args.run == "B" and set(cases) - set(MODEL_CASES):
-        parser.error("run B takes only: " + ", ".join(MODEL_CASES))
+    cases = args.cases or list(ALL)
     os.umask(0o077)
     work = args.work.resolve()
     if any((ancestor / ".git").exists() for ancestor in work.parents):
         parser.error("place the workspace outside version control")
     work.mkdir(mode=0o700)
     proxies = None
-    stack = []
     environment = {name: value for name, value in os.environ.items()
                    if not name.startswith("MEMORY_OS_") and name != "OPENAI_API_KEY"}
-    key = os.environ.get("OPENAI_API_KEY", "")
-    if args.run == "B":
-        assert key, "run B needs OPENAI_API_KEY in the environment (it is given to the proxies only)"
-        proxies = {"page": CountingProxy(UPSTREAM, key, record_path=work / "page-proxy.jsonl"),
-                   "text": CountingProxy(UPSTREAM, key, record_path=work / "text-proxy.jsonl")}
-        for proxy in proxies.values():
-            proxy.__enter__()
-            stack.append(proxy)
-        environment.update(
-            MEMORY_OS_PAGE_MODEL=MODEL, MEMORY_OS_PAGE_ENDPOINT=f"http://127.0.0.1:{proxies['page'].port}/v1",
-            MEMORY_OS_TEXT_MODEL=MODEL, MEMORY_OS_TEXT_ENDPOINT=f"http://127.0.0.1:{proxies['text'].port}/v1")
     os.environ.clear()
     os.environ.update(environment)
     Host.allow = tuple(name for name in MODEL_VARIABLES if name != "OPENAI_API_KEY")
@@ -738,8 +721,7 @@ def main():
         (work / "result.json").write_text(json.dumps({"run": args.run, "cases": cases, "files": run.summary}, indent=1))
         say("passed", run=args.run, cases=cases)
     finally:
-        for proxy in reversed(stack):
-            proxy.__exit__(None, None, None)
+        pass
 
 
 if __name__ == "__main__":

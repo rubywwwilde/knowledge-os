@@ -698,3 +698,16 @@ it("reads the earlier golden notes as before, and the version-2 files differ fro
     expect(goldenV3(name).replace("speech_guide_version: 3", "speech_guide_version: 2")).toBe(golden(name))
   }
 })
+
+// SPEC-010 amendment 1 (AC-11): the writer's note of a recording with cut seams carries `speech_seam_cuts`; the host's
+// header schema ignores the key, and `verifyNote` accepts the note, as it accepts the same note without the key.
+it("accepts a base note that marks its cut seams in the header, and one without the key alike", () => {
+  const markdown = readFileSync(new URL("./fixtures/speech-seam-cut-base.md", import.meta.url), "utf8")
+  const source = /^sha256: ([0-9a-f]{64})$/m.exec(markdown)![1]!
+  expect(markdown).toContain("speech_seam_cuts:\n- '0:00:03.000'\n- '0:00:07.500'\n")
+  const verified = verifyNote({markdown, sha256: hash(markdown)}, source, "media", skipped)
+  const without = markdown.replace(/speech_seam_cuts:\n(- '[0-9:.]+'\n)+/, "")
+  expect(without).not.toContain("speech_seam_cuts")
+  const plain = verifyNote({markdown: without, sha256: hash(without)}, source, "media", skipped)
+  expect(verified.bodySha256).toEqual(plain.bodySha256)
+})

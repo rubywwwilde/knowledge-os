@@ -1,0 +1,520 @@
+"""The commands of SPEC-069: `prepare`, `owner`, `process`, `show`, `export` (called from `cli.Run.execute`)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import signal
+from pathlib import Path
+
+from kos_graph import log, registry as registry_mod
+from kos_graph.errors import GraphError, InputRefused, UsageError
+from kos_graph.extraction import EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, extractor_version, draft as draft_mod, model as model_mod, persist, prompt as prompt_mod
+from kos_graph.extraction import reference as reference_mod, run as run_mod, source as source_mod
+from kos_graph.extraction.index import ObjectIndex
+from kos_graph.extraction.note import ReaderRefused, read_note_bytes
+from kos_graph.extraction.registry_view import ModelView
+from kos_graph.store import Store
+
+COMMANDS = {"prepare", "owner", "process", "show", "export"}
+from kos_graph.harness import route as harness_mod     # noqa: E402  (the Harness route's reasons, SPEC-089)
+MCP_VARIABLE = "KOS_GRAPH_MCP_URL"
+
+
+def add_parsers(top, common) -> None:
+    prepare = top.add_parser("prepare")
+    prepare.add_argument("--data", required=True)
+    prepare.add_argument("--log-level", type=int, default=4)
+    prepare.add_argument("--operation-id")
+    owner = top.add_parser("owner")
+    owner.add_argument("--data", required=True)
+    owner.add_argument("--name", required=True)
+    owner.add_argument("--alias", action="append", default=[])
+    owner.add_argument("--log-level", type=int, default=4)
+    owner.add_argument("--operation-id")
+    process = top.add_parser("process")
+    common(process, url=False, registry=True, today=True)
+    process.add_argument("--mcp")
+    process.add_argument("--content-id", action="append", default=[])
+    process.add_argument("--all", action="store_true")
+    process.add_argument("--again", action="store_true")
+    process.add_argument("--answer-file", action="append", default=[])
+    process.add_argument("--passes", choices=("staged", "single"), default="staged")
+    process.add_argument("--live-pass", choices=("second_look",))     # checking only (SPEC-069 amendment 28, revision 2)
+    process.add_argument("--route", choices=("direct", "harness"), default="direct")      # SPEC-089: who answers the extraction requests
+    process.add_argument("--spend-cap")                                                   # SPEC-089: USD, the Harness passes of the command
+    process.add_argument("--bundle-dir")                                                  # SPEC-096: checking only, each pass's input files
+    process.add_argument("--harness-probe", action="store_true")                          # SPEC-089 AC-2: checking only
+    show = top.add_parser("show")
+    common(show, url=False, test_lake=False)
+    show.add_argument("--mcp")
+    show.add_argument("--content-id", required=True)
+    show.add_argument("--run")
+    export = top.add_parser("export")
+    export.add_argument("--data", required=True)
+    export.add_argument("--out", required=True)
+    export.add_argument("--run", action="append", required=True)
+    export.add_argument("--log-level", type=int, default=4)
+    export.add_argument("--operation-id")
+
+
+def _url(args) -> str:
+    url = getattr(args, "mcp", None) or os.environ.get(MCP_VARIABLE)
+    if not url:
+        raise UsageError("mcp_missing")
+    return url
+
+
+def execute(run, command: str) -> int:
+    return {"prepare": prepare, "owner": owner, "process": process, "show": show, "export": export}[command](run)
+
+
+def prepare(run) -> int:
+    run.store = Store.open(run.args.data)      # creates or opens and migrates; writes nothing else (no `asrt_runs` row)
+    return 0
+
+
+def owner(run) -> int:
+    a = run.args
+    run.store = Store.open(a.data)
+    run.store.start_run(run.run_id, "owner")
+    index = ObjectIndex(run.store)
+    with run.store.tx():
+        known = index.owner()
+        created = known is None
+        if created:
+            known = index.add_object("person", a.name, a.alias, run=run.run_id, owner=True)
+            added = len(a.alias)
+        else:
+            added = sum(index.add_alias(known.object_id, form, run.run_id, hint=False) for form in [a.name, *a.alias])
+    run.result = {"owner_created": int(created), "owner_aliases_added": added}
+    log.event(8, "index", "OWNER_RECORDED", aliases_added=added)
+    return 0
+
+
+# ---- process -------------------------------------------------------------------------------------------------------
+
+
+STAGE_PREFIXES = ("roots", "links", "subtypes")
+SECOND_LOOK_PREFIX = "second_look"        # SPEC-069 amendment 28, revision 2: `--answer-file second_look:FILE`, in a staged and in a single run
+
+
+def parse_answer_file(spec: str) -> tuple:
+    """`(stage, path)` of an `--answer-file`: `STAGE:FILE` for a staged run (`roots`, `subtypes:<root key>`, `links`), a bare
+    path (stage None) for a single run's. A prefix that is not a pass of `process` is misuse."""
+    head, sep, rest = spec.partition(":")
+    if sep and head == "subtypes":
+        root, sep2, path = rest.partition(":")
+        if not sep2 or not root or not path:
+            raise UsageError("answer_file_stage_unknown")
+        return f"subtypes:{root}", path
+    if sep and head in STAGE_PREFIXES:
+        return head, rest
+    if sep and head == SECOND_LOOK_PREFIX:
+        return SECOND_LOOK_PREFIX, rest
+    if sep and head == "backfill":
+        raise UsageError("answer_file_stage_unknown")
+    return None, spec
+
+
+def parse_pass_answer(spec: str) -> tuple:
+    """`(N, path)` of a Harness `--answer-file N:FILE` (N = 1 to 3: the agent's answer to pass N), or `("second_look", path)`. Anything else is misuse."""
+    head, sep, rest = spec.partition(":")
+    if sep and head == SECOND_LOOK_PREFIX:
+        return SECOND_LOOK_PREFIX, rest
+    if sep and head in ("1", "2", "3") and rest:
+        return int(head), rest
+    raise UsageError("answer_file_stage_unknown")
+
+
+def _configure_harness_answers(a, environ):
+    """A Harness checking run (SPEC-096 part 10): `--answer-file N:FILE` is pass N's answer for every note run; several files of one N are its
+    parts, in the order given. The second look's file is read as before."""
+    given: dict = {}
+    second_text = None
+    for spec in a.answer_file:
+        stage, name = parse_pass_answer(spec)
+        try:
+            text = Path(name).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            raise UsageError("answer_file_unreadable") from None
+        if stage == SECOND_LOOK_PREFIX:
+            second_text = text
+        else:
+            given.setdefault(stage, []).append(text)
+    if any(len(parts) > 8 for parts in given.values()):
+        raise UsageError("answer_files_too_many")
+    a.harness_answers = given
+    injected = model_mod.StagedInjectedSource({}, second_look=second_text)
+    if getattr(a, "live_pass", None):
+        try:
+            setup = model_mod.configure(environ)
+        except model_mod.ConfigRefused as refused:
+            model_mod.log_refused(refused.reason)
+            return injected, None, refused.reason, None
+        model_mod.log_configured(setup)
+        return injected, setup, None, model_mod.ModelSource(setup)
+    try:
+        setup = model_mod.configure_injected(environ)
+    except model_mod.ConfigRefused as refused:
+        model_mod.log_refused(refused.reason)
+        return injected, None, refused.reason, None
+    model_mod.log_configured(setup, injected=True)
+    return injected, setup, None, None
+
+
+def _configure(a, environ):
+    """Step 1, once per command: `(source, setup, refusal, live)`. A checking run (`--answer-file`) asks step 1's job question and
+    `layer_not_allowed` too, and is refused as a real run is when its models file is missing, invalid or names no `extract_graph` job
+    (amendment 28, revision 2); it needs no key, host check or filled prompt. With `--live-pass second_look` step 1 is a real run's and
+    `live` is the real source of the second look."""
+    if a.answer_file and getattr(a, "route", "direct") == "harness":
+        return _configure_harness_answers(a, environ)
+    if a.answer_file:
+        parsed = [parse_answer_file(name) for name in a.answer_file]
+        second = [(stage, name) for stage, name in parsed if stage == SECOND_LOOK_PREFIX]
+        parsed = [(stage, name) for stage, name in parsed if stage != SECOND_LOOK_PREFIX]
+        if a.passes == "single" and any(stage for stage, _ in parsed):
+            raise UsageError("answer_file_stage_in_single")
+        if a.passes == "staged" and any(stage is None for stage, _ in parsed):
+            raise UsageError("answer_file_stage_missing")
+        texts = []
+        for _, name in [*parsed, *second]:
+            try:
+                texts.append(Path(name).read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                raise UsageError("answer_file_unreadable") from None
+        second_text = texts[len(parsed):][-1] if second else None
+        texts = texts[:len(parsed)]
+        if a.passes == "single":
+            injected = model_mod.InjectedSource(texts, second_look=second_text)
+        else:
+            by_stage: dict = {}
+            for (stage, _), text in zip(parsed, texts):
+                by_stage.setdefault(stage, []).append(text)
+            injected = model_mod.StagedInjectedSource(by_stage, second_look=second_text)
+        if getattr(a, "live_pass", None):
+            try:
+                setup = model_mod.configure(environ)
+            except model_mod.ConfigRefused as refused:
+                model_mod.log_refused(refused.reason)
+                return injected, None, refused.reason, None
+            model_mod.log_configured(setup)
+            return injected, setup, None, model_mod.ModelSource(setup)
+        try:
+            setup = model_mod.configure_injected(environ)
+        except model_mod.ConfigRefused as refused:
+            model_mod.log_refused(refused.reason)
+            return injected, None, refused.reason, None
+        model_mod.log_configured(setup, injected=True)
+        return injected, setup, None, None
+    try:
+        setup = model_mod.configure(environ)
+    except model_mod.ConfigRefused as refused:
+        model_mod.log_refused(refused.reason)
+        return None, None, refused.reason, None
+    model_mod.log_configured(setup)
+    return model_mod.ModelSource(setup), setup, None, None
+
+
+def process(run) -> int:
+    before = signal.getsignal(signal.SIGTERM)
+    try:
+        return _process(run)
+    finally:
+        if signal.getsignal(signal.SIGTERM) is not before:      # an in-process caller (a test) gets its own handler back
+            install_term_handler(None, before)
+
+
+def _process(run) -> int:
+    from kos_graph.enter import enter_batches
+    from kos_graph.session import Session
+    a, environ = run.args, os.environ
+    harness = a.route == "harness"
+    if not harness and (a.spend_cap is not None or a.harness_probe or a.bundle_dir):
+        raise UsageError("harness_option_on_direct_route")
+    if harness and a.passes == "single":            # SPEC-096: the Harness route answers the staged run only
+        raise UsageError("harness_staged_only")
+    if a.bundle_dir and environ.get(model_mod.CHECKING_VARIABLE) != "1":
+        raise UsageError("checking_off")
+    if harness and a.harness_probe:                 # SPEC-089 AC-2: checking only; it starts containers but sends no model request
+        if environ.get(model_mod.CHECKING_VARIABLE) != "1":
+            raise UsageError("checking_off")
+        return _probe(run)
+    cap = _spend_cap(a.spend_cap) if harness else None
+    model_mod.require_live_pass(a.live_pass, a.answer_file, environ)
+    # on the Harness route the answer files are one request's attempts: several notes may share them (SPEC-089 "Configuration")
+    model_mod.require_checking(a.answer_file, environ, None if harness else a.content_id)
+    if not a.all and not a.content_id:
+        raise UsageError("content_missing")
+    url = _url(a)
+    run.store = Store.open(a.data)
+    store = run.store
+    index = ObjectIndex(store)
+    run_mod.require_owner(index)                 # before the guard and any read
+    composed = registry_mod.compose_for_store(store, a.registry, a.registry_none, writing=True)
+    registry = composed.registry
+    store.start_run(run.run_id, "process")       # after the composition: a refused registry leaves no run row
+    persist.close_stopped(store)
+    from kos_graph.cli import _day
+    today = _day(a.today)
+    a.url = url
+    source, setup, refusal, live = _configure(a, environ)
+    harness_route = None
+    if harness:
+        harness_route, refusal = _harness_route(a, environ, refusal, cap)
+        install_term_handler(harness_route)        # SPEC-089 Amendment 1: the Harness route only; the direct route installs none
+    view = ModelView(registry)
+    staged = a.passes == "staged"
+    direct_digest = prompt_mod.staged_digest() if staged else prompt_mod.digest()
+    if harness:
+        from kos_graph.harness import passes as harness_passes
+        direct_digest = harness_passes.passes_digest()
+    log.event(8, "extract", "EXTRACTOR_CONFIGURED", variant="model", extractor_version=extractor_version(staged, a.route),
+              registry_version=view.version, prompt_digest=direct_digest,
+              checking=bool(a.answer_file), mode=a.passes, live_pass=a.live_pass or "-")
+    writer = run.lake(store, a.test_lake)         # the guard: a refusal ends the command before any note is read
+    registry_mod.precheck(registry, store)                     # every refusal the store alone can give, then
+    registry_mod.record_files(store, composed, run.run_id)     # the first write: after the composition passed
+    registry_mod.ensure(registry, run.client, writer, store)
+    run.lake_writer = writer
+    session = Session(store, writer, registry, today)
+    run.S = session
+    client = run.client
+    params = run_mod.Params(store=store, index=index, registry=registry, run_id=run.run_id, source=source, setup=setup,
+                            config_refusal=refusal, passes=a.passes, live_source=live, harness=harness_route)
+    totals = {"notes": 0, "done": 0, "unchanged": 0, "skipped": 0, "not_done": 0, "claims_refused": 0}
+    cost, cost_unknown = 0.0, 0
+    plan = _plan(client, a, params, registry)
+    stopped, refused_in_a_row = None, 0
+    for n, item in enumerate(plan, 1):
+        outcome = _one(run, params, item, today, enter_batches, a.again)
+        totals["notes"] += 1
+        totals[{"handoff": "done"}.get(outcome.result, outcome.result)] += 1
+        totals["claims_refused"] += outcome.counts.get("refused", 0) if outcome.result == "handoff" else 0
+        cost += outcome.counts.get("cost", 0.0)
+        cost_unknown += outcome.counts.get("cost_unknown", 0)
+        refused_in_a_row = refused_in_a_row + 1 if outcome.reason == "provider_refused" else 0
+        if harness and outcome.reason in harness_mod.INFRASTRUCTURE and n < len(plan):   # SPEC-089: no further note run starts
+            stopped = {"stopped": outcome.reason, "not_started": len(plan) - n}
+            break
+        if outcome.reason == "quota_exhausted":        # no credit: no further note run starts (SPEC-074 Amendment 3)
+            stopped = {"stopped": "quota_exhausted", "not_started": len(plan) - n}
+            if outcome.quota is not None:
+                model_mod.log_quota(outcome.quota, stopped["not_started"])
+            break
+        if refused_in_a_row >= model_mod.PROVIDER_REFUSED_AFTER and n < len(plan):   # SPEC-069 amendment 26: two in a row end the command
+            stopped = {"stopped": "provider_refused", "not_started": len(plan) - n}
+            model_mod.log_provider_refused(stopped["not_started"], getattr(outcome.refused, "status", 403))
+            break
+    run.result = {**totals, **(stopped or {}), "cost_usd": round(cost, 6), "cost_unknown": cost_unknown}
+    if harness_route is not None:
+        run.result["harness_cost_usd"] = round(harness_route.spent, 6)
+    if a.passes == "staged":
+        from kos_graph.inbox import place as inbox_place
+        run.result = {**run.result, **inbox_place.command_summary(store, run.run_id)}
+    if stopped and stopped["stopped"] == "quota_exhausted":
+        return 8
+    if totals["not_done"]:
+        return 7
+    return 1 if totals["claims_refused"] else 0
+
+
+def install_term_handler(route, handler=None) -> None:
+    """The one place that installs the SIGTERM handler (SPEC-089 Amendment 1): a stopped run ends its attempt in hand cleanly, then ends as
+    SIGTERM ends it. A command that is not the main thread of its process (an embedding caller) keeps the default."""
+    try:
+        signal.signal(signal.SIGTERM, handler if route is None else route.on_sigterm)
+    except ValueError:
+        pass
+
+
+def _spend_cap(text) -> float:
+    """SPEC-089: `--spend-cap` USD, above 0 and at most 1.00 (`spend_cap_missing`, `spend_cap_invalid`; exit 2)."""
+    if text is None:
+        raise UsageError("spend_cap_missing")
+    try:
+        cap = float(text)
+    except ValueError:
+        raise UsageError("spend_cap_invalid") from None
+    if not (0 < cap <= 1.00) or cap != cap:
+        raise UsageError("spend_cap_invalid")
+    return cap
+
+
+def _harness_route(a, environ, refusal, cap):
+    """The Harness route of a command: `(HarnessRoute, refusal)`. The job's refusals (`model_not_configured`, `harness_route_refused`,
+    `harness_profile_refused`, a key's) are recorded on every note run like step 1's; they come before the direct job's own."""
+    from kos_graph.harness import config as harness_config, route as harness_mod
+    checking = bool(a.answer_file)
+    try:
+        setup = harness_config.configure(environ, injected=checking)
+    except model_mod.ConfigRefused as refused:
+        harness_config.log_refused(refused.reason)
+        return harness_mod.HarnessRoute(setup=None, cap=cap, checking=checking, answers=getattr(a, "harness_answers", {}),
+                                      bundle_dir=a.bundle_dir), refused.reason
+    harness_config.log_configured(setup, cap)
+    return harness_mod.HarnessRoute(setup=setup, cap=cap, checking=checking, answers=getattr(a, "harness_answers", {}),
+                                  bundle_dir=a.bundle_dir), refusal
+
+
+def _probe(run) -> int:
+    """`--harness-probe` (SPEC-089 AC-2): the seal check, its result in the summary line; exit 0 when every try failed as it must, else 1."""
+    from kos_graph.harness import config as harness_config, probe, runner as runner_mod
+    try:
+        result = probe.seal_check()
+    except runner_mod.InfraError as error:
+        harness_config.log_refused(error.reason, infrastructure=True)
+        run.result = {"probe": "not_run", "reason": error.reason}
+        return 7
+    run.result = {"probe": "passed" if result["ok"] else "failed", "probe_detail": result}
+    return 0 if result["ok"] else 1
+
+
+class Planned:
+    def __init__(self, content_id, skip=None, fetched=None, file_id=None, modified=None, file_name=None):
+        self.content_id, self.skip, self.fetched, self.file_id, self.modified = content_id, skip, fetched, file_id, modified
+        self.file_name = file_name          # the file's name as the app shows it: the content object's name (SPEC-069 amendment 35)
+        self.sort = reference_mod.day_order(None, None, content_id)
+
+
+def _plan(client, a, params, registry) -> list:
+    """The contents to run, each read once: by the IDs given, or every final enriched content, ordered by day
+    (SPEC-069 amendment 25): the resolved document date or else the UTC date of the weak date, a content with neither last, a document date
+    first within a day, then content ID."""
+    if a.content_id:
+        wanted = [{"content_id": c, "file_id": None, "state": None, "final": None} for c in a.content_id]
+    else:
+        wanted = source_mod.list_contents(client)
+    plan = []
+    for entry in wanted:
+        cid = entry["content_id"]
+        fetched = source_mod.fetch_note(client, cid)
+        item = Planned(cid, fetched=fetched)
+        if not fetched.found:
+            item.skip = "no_note"
+        elif not fetched.final:
+            item.skip = "not_final"
+        elif fetched.state != "ready":
+            item.skip = "not_enriched"
+        else:
+            item.file_id, modified, item.file_name = source_mod.file_of(client, cid)
+            item.modified = modified
+            if a.all:
+                try:
+                    read = read_note_bytes(fetched.data, params.reader)
+                    refs = reference_mod.resolve_references(read.seeds.date.value if read.seeds.date else None,
+                                                            read.records_meeting, modified)
+                    item.sort = reference_mod.day_order(refs.document_date, refs.modified_at, cid)
+                except ReaderRefused:
+                    pass
+        plan.append(item)
+    if a.all:
+        plan.sort(key=lambda i: i.sort)
+    return plan
+
+
+def _one(run, params, item, today, enter_batches, again):
+    if item.skip:
+        f = item.fetched
+        return run_mod.record_skip(params, content_id=item.content_id, reason=item.skip,
+                                   note_content_id=f.note_content_id if f else None, epoch=f.epoch if f else None)
+    f = item.fetched
+    outcome = run_mod.process_note(params, content_id=item.content_id, note=f.data, epoch=f.epoch if f.epoch is not None else 0, file=item.file_id,
+                                   file_name=item.file_name, modified_at=item.modified, again=again, expected_note_content_id=f.note_content_id,
+                                   pages=f.pages, state=f.state, final=f.final)
+    if outcome.result != "handoff":
+        return outcome
+    try:
+        result = enter_batches(params.store, run.lake_writer, params.registry, [outcome.batch], today, outcome.run)
+    except BaseException:
+        with params.store.tx():
+            persist.finish_run(params.store, outcome.run, "not_done", "stopped", outcome.counts)
+        log.event(9, "extract", "NOTE_RUN_FINISHED", run=outcome.run, result="not_done", reason="stopped", created=0, enriched=0,
+                  aliases=0, claims=0, refused=0, possibly_same=0, calls=outcome.counts.get("calls", 0), tokens_in=0,
+                  tokens_out=0, ms=0)
+        raise
+    run_mod.complete_handoff(params, outcome, result)
+    for key, value in result["summary"].items():
+        if key in run.S.counts and isinstance(value, int):
+            run.S.counts[key] += value
+    run.S.__dict__["retyped"] = run.S.__dict__.get("retyped", 0) + outcome.counts.get("retyped", 0)
+    run.S.contradictions.extend(result["summary"].get("contradictions", []))
+    return outcome
+
+
+# ---- show and export ------------------------------------------------------------------------------------------------
+
+
+def _draft_row(store, content_id: str, run_id: str | None):
+    if run_id:
+        return store.one("SELECT * FROM draft_drafts WHERE run=?", (run_id,))
+    return store.one("SELECT * FROM draft_drafts WHERE source_content_id=? ORDER BY draft_id DESC", (content_id,))
+
+
+def show(run) -> int:
+    from kos_graph.lake import LakeClient
+    a = run.args
+    run.store = Store.open(a.data, write=False)
+    store = run.store
+    row = _draft_row(store, a.content_id, a.run)
+    if row is None:
+        raise InputRefused("draft_not_found", line=0)
+    draft = json.loads(row["draft_json"])
+    client = LakeClient(_url(a), run.run_id, transport=run.transport)
+    run.client = client
+    names = {}
+    items = []
+    for item in draft["items"]:
+        out = dict(item)
+        if item["kind"] == "object" and item.get("object_id"):
+            known = store.one("SELECT lake_id FROM idx_objects WHERE object_id=?", (item["object_id"],))
+            lake = known["lake_id"] if known else None
+            out["lake_id"] = lake
+            if lake:
+                if lake not in names:
+                    names[lake] = client.get_object(lake)["object"]["name"]
+                out["current_name"] = names[lake]
+        items.append(out)
+    run.result = {"content_id": a.content_id, "run": draft["run"], "status": row["status"], "items": items,
+                  "draft_version": draft["draft_version"], "reference": draft["reference"]}
+    if draft["draft_version"] >= draft_mod.DRAFT_VERSION_STAGED:     # SPEC-074: the run's proposals, and what came after it
+        later = []
+        if store.schema_version >= 3:
+            later = [{"run": r["run"], "mode": r["mode"], "result": r["result"], "items": r["items"], "calls": r["calls"]}
+                     for r in store.q("SELECT run, mode, result, items, calls FROM run_runs WHERE from_run=? ORDER BY started_at",
+                                      (draft["run"],))]
+        run.result.update(mode=draft.get("mode", "staged"), registry_release=draft.get("registry_release", 0),
+                          proposals=draft.get("proposals", []), later_runs=later)
+    return 0
+
+
+def export(run) -> int:
+    a = run.args
+    run.store = Store.open(a.data, write=False)
+    store = run.store
+    registry = registry_mod.compose_for_store(store, [], False, writing=False).registry
+    object_names = {k: t.name for k, t in registry.object_types.items()}
+    link_names = {k: c.name.casefold() for k, c in registry.classes.items() if c.kind == "link"}
+    owner_row = store.one("SELECT object_id FROM idx_objects WHERE owner=1")
+    out = Path(a.out)
+    (out / "drafts").mkdir(parents=True, exist_ok=True)
+    notes, models = [], []
+    for run_ref in a.run:
+        row = store.one("SELECT * FROM draft_drafts WHERE run=?", (run_ref,))
+        if row is None:
+            raise InputRefused("draft_not_found", line=0)
+        draft = json.loads(row["draft_json"])
+        v1 = draft_mod.export_v1(draft, object_names=object_names, link_names=link_names,
+                                 owner_id=owner_row["object_id"] if owner_row else None)
+        sha = row["note_content_id"].split(":")[-1]
+        (out / "drafts" / f"{sha}.json").write_text(json.dumps(v1, ensure_ascii=False, indent=1), encoding="utf-8")
+        models.append((store.one("SELECT model FROM run_runs WHERE run=?", (run_ref,)) or {"model": None})["model"] or "none")
+        notes.append({"note_sha256": sha, "content_id": row["source_content_id"], "run": run_ref, "epoch": row["epoch"]})
+    models = list(dict.fromkeys(models))
+    model = "none" if not models or models == ["none"] else (models[0] if len(models) == 1 else models)
+    (out / "run.json").write_text(json.dumps({"run": run.run_id, "variant": "build", "model": model,
+                                              "status": "complete", "notes": notes}, ensure_ascii=False, indent=1), encoding="utf-8")
+    run.result = {"exported": len(notes), "out": "-"}
+    return 0

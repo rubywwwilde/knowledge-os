@@ -198,11 +198,11 @@ export function makePipelineViewService(deps: ViewDeps) {
   })
 
   /** One read of the service for the digest (its whole snapshot, for `note`). */
-  async function read(digest: string): Promise<Reading> {
+  async function read(digest: string, includeFragmentMetadata = false): Promise<Reading> {
     const reader = queue.reader()
     if (reader === undefined) return { kind: "failure", reason: "pipeline_unavailable", retryable: true }
     try {
-      const snapshot = await limited(() => reader.client.lookup(contextFor(digest)))
+      const snapshot = await limited(() => reader.client.lookup(contextFor(digest), false, includeFragmentMetadata))
       return { kind: "answer", snapshot }
     } catch (error) {
       return failureOf(error)
@@ -250,6 +250,8 @@ export function makePipelineViewService(deps: ViewDeps) {
     attempts: row.attempts,
     lost: row.lost,
     note: row.note,
+    ...(row.publication_seq === undefined ? {} : { publicationSeq: row.publication_seq }),
+    ...(row.fragment_metadata_sha256 === undefined ? {} : { fragmentMetadataSha256: row.fragment_metadata_sha256 }),
     previousNote: row.previous_note,
     refusal: row.refusal === null ? null : { reason: row.refusal.reason, ...(row.refusal.hint === undefined ? {} : { hint: row.refusal.hint }) }
   })
@@ -393,14 +395,14 @@ export function makePipelineViewService(deps: ViewDeps) {
     return result
   })
 
-  const note: PipelineView["Service"]["note"] = Effect.fn("PipelineView.note")(function*(contentId: string) {
+  const note: PipelineView["Service"]["note"] = Effect.fn("PipelineView.note")(function*(contentId: string, includeFragmentMetadata = false) {
     if (!isContentId(contentId)) return yield* new NoteUnavailable({ reason: "invalid_content_id", retryable: false })
     const current = deps.availability()
     if (current.state !== "ready") {
       return yield* new NoteUnavailable({ reason: "pipeline_unavailable", retryable: true, availability: current })
     }
     const digest = contentHash(contentId)!
-    const result = yield* Effect.promise(() => read(digest))
+    const result = yield* Effect.promise(() => read(digest, includeFragmentMetadata))
     if (result.kind === "failure") {
       if (result.reason !== "pipeline_unavailable") logFailure(digest, result)
       return yield* new NoteUnavailable({
@@ -414,7 +416,10 @@ export function makePipelineViewService(deps: ViewDeps) {
       return yield* new NoteUnavailable({ reason: "note_digest_mismatch", retryable: false })
     }
     return {
-      found: true, epoch: snapshot.epoch, final: snapshot.final, sha256, markdown, describe: stage(snapshot.stages.describe)
+      found: true, epoch: snapshot.epoch, final: snapshot.final, sha256, markdown, describe: stage(snapshot.stages.describe),
+      ...(includeFragmentMetadata && snapshot.publisher_id !== undefined ? { publisherId: snapshot.publisher_id } : {}),
+      ...(includeFragmentMetadata && snapshot.publication_seq !== undefined ? { publicationSeq: snapshot.publication_seq } : {}),
+      ...(includeFragmentMetadata && snapshot.note.fragment_metadata !== undefined ? { fragmentMetadata: snapshot.note.fragment_metadata } : {})
     } as NoteRead
   })
 
@@ -444,7 +449,7 @@ export function makePipelineViewService(deps: ViewDeps) {
     const invalid = checkLimit(limit)
     if (invalid !== undefined) return yield* invalid
     const after = page.after ?? 0
-    return yield* through(undefined, (client) => client.listItems(contextFor("0".repeat(64)), after, limit), (reply): ItemsPage => {
+    return yield* through(undefined, (client) => client.listItems(contextFor("0".repeat(64)), after, limit, page.includeFragmentMetadata), (reply): ItemsPage => {
       // One row that does not fit the contract is reported by itself; the page and its other rows stay.
       const unreadable: Array<{ sha256?: string; itemId?: string; reason: "invalid_row" }> = []
       const read = (raw: unknown): ServiceRow | undefined => {
@@ -461,6 +466,7 @@ export function makePipelineViewService(deps: ViewDeps) {
       const queued = reply.queued.map(read).filter((row): row is ServiceRow => row !== undefined)
       return {
         availability: deps.availability(), rows, queued, unreadable,
+        ...(reply.publisher_id === undefined ? {} : { publisherId: reply.publisher_id }),
         refused: (reply.refused ?? []).map((entry) => ({ sha256: entry.sha256, refused: entry.refused, ...(entry.hint === undefined ? {} : { hint: entry.hint }) })),
         refusedMore: reply.refused_more ?? false,
         next: reply.next, more: reply.more, head: reply.head, counts: reply.counts
@@ -525,6 +531,22 @@ export function makePipelineViewService(deps: ViewDeps) {
     return yield* through(undefined, (client) => client.feed(contextFor("0".repeat(64)), after, size), (reply) => reply)
   })
 
+  const searchChanges: NonNullable<PipelineView["Service"]["searchChanges"]> = Effect.fn("PipelineView.searchChanges")(function*(after, limit) {
+    const size = limitOf(limit, 200)
+    const invalid = checkLimit(size)
+    if (invalid !== undefined) return yield* invalid
+    return yield* through(undefined, (client) => {
+      const context = contextFor("0".repeat(64))
+      return client.searchFeed?.(context, after, size) ?? client.feed(context, after, size)
+    }, (reply) => reply)
+  })
+
+  const searchPublisher = through(undefined, async (client) => {
+    const reply = await client.publisherStatus?.(contextFor("0".repeat(64)))
+    return reply?.capabilities?.ordered_publication === true && reply.capabilities.fragment_metadata_versions?.includes(1)
+      ? reply.publisher_id ?? null : null
+  }, (publisherId) => publisherId)
+
   const health = Effect.sync((): Health => ({ availability: deps.availability(), ...deps.health() }))
 
   const reprocess: PipelineView["Service"]["reprocess"] = Effect.fn("PipelineView.reprocess")(function*(contentId, step) {
@@ -560,7 +582,7 @@ export function makePipelineViewService(deps: ViewDeps) {
   })
 
   return {
-    service: { availability, states, note, health, items, queue: queueRead, log, changes, reprocess, recover } satisfies PipelineView["Service"],
+    service: { availability, states, note, health, items, queue: queueRead, log, changes, searchChanges, searchPublisher, reprocess, recover } satisfies PipelineView["Service"],
     forget
   }
 }

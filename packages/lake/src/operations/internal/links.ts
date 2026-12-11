@@ -4,7 +4,7 @@
 import { Effect } from "effect"
 import { ChangeRefused } from "../../Errors.ts"
 import { draft, type Draft } from "../../Lake.ts"
-import { isValidKey, keyAfter, keysAfter, lastValidKey } from "../../Order.ts"
+import { keyAfter, keysAfter } from "../../Order.ts"
 import type { LakeObject, Read } from "../../Read.ts"
 import { relationId } from "../../RelationId.ts"
 import { SystemRelationClassId } from "../../SystemObjects.ts"
@@ -57,7 +57,9 @@ export type Pending = Map<string, string>
 // goes at the end on both sides: after the last key either side has given
 // out, trash included, so a restored value never shares a key with a new
 // one. Keys on that side that count as missing get fresh ones first, in
-// the order they show in. `at`, when given, is the key on one side instead: for a record that
+// the order they show in. A new link reads the relation, then two indexed rows on each side,
+// never the list of values on either side, so it costs the same however many links an object
+// has gathered (SPEC-100 F2). `at`, when given, is the key on one side instead: for a record that
 // must land at a field's current position, or a value that takes a replaced value's place. The
 // relation gets it whether it is new, restored or already linked.
 export const linkEvents = (
@@ -88,10 +90,10 @@ export const linkEvents = (
       pending.set(slot, next)
       return next
     }
-    const siblings = read.siblings(relationClassId, place, other)
-    const missing = siblings.filter((sibling) => !isValidKey(sibling.order))
-    const fresh = keysAfter(lastValidKey(siblings.map((sibling) => sibling.order)), missing.length + 1)
-    missing.forEach((sibling, i) => out.push(draft("v1.RelationMoved", { id: sibling.relationId, place, order: fresh[i]! })))
+    // Two indexed reads, whatever the number of values on that side (Read.ts, `lastStoredKey`).
+    const missing = read.missingKeys(relationClassId, place, other)
+    const fresh = keysAfter(read.lastStoredKey(relationClassId, place, other), missing.length + 1)
+    missing.forEach((relation, i) => out.push(draft("v1.RelationMoved", { id: relation, place, order: fresh[i]! })))
     const next = fresh[missing.length]!
     pending.set(slot, next)
     return next

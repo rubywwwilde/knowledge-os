@@ -289,7 +289,6 @@ if (preload) {
     cwd: serverDir,
     env: {
       ...clean, PORT: String(port), DATA_DIR: join(dir, "data"), BLOB_DIR: join(dir, "blobs"),
-      MEMORY_OS_TEXT_MODEL: "stub-model", MEMORY_OS_TEXT_ENDPOINT: stubReady.base_url,
       KOS_VIEW_CHECK: "preload", KOS_VIEW_WORK: dir, KOS_VIEW_LOG: out
     },
     stdio: ["ignore", "ignore", spawn("sh", ["-c", `cat > ${JSON.stringify(out)}`], { stdio: ["pipe", "ignore", "inherit"] }).stdin]

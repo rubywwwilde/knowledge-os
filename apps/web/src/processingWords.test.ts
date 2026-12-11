@@ -9,11 +9,35 @@ describe("the words of a state", () => {
     assert.strictEqual(reasonWords("malformed_pdf"), "the PDF is damaged")
   })
 
+  it("has words for the four classes under which a file Docling does not take ends without a note", () => {
+    assert.strictEqual(reasonWords("docling_held"), "the converter held the file back at one of its limits or checks")
+    assert.strictEqual(reasonWords("docling_failed"), "the converter could not read the file")
+    assert.strictEqual(reasonWords("docling_timeout"), "the converter took too long")
+    assert.strictEqual(reasonWords("docling_unavailable"), "the converter is not available on this server")
+  })
+
   it("labels each way an enrichment ends", () => {
     const row = (why: string) => describeProcessing({ ...base, state: "ready_base", final: true, why })
-    assert.strictEqual(row("not_described").title, "No text model is set, so it isn't enriched.")
+    assert.strictEqual(row("not_described").title, "Enrichment is not set up on this server, so it isn't enriched.")
     assert.include(row("model_refused").title, "Enrichment failed (the model refused)")
-    assert.include(row("speech_text_not_authorized").title, "the recording isn't approved for the text model")
+    assert.include(row("speech_text_not_authorized").title, "the recording isn't approved for enrichment")
+  })
+
+  it("tells an item whose reviews the spend cap cut short Ready, and one the cap stopped before any description Not enriched", () => {
+    const capped = describeProcessing({ ...base, state: "ready", final: true, why: "described_capped" })
+    assert.strictEqual(capped.label, "Ready")
+    assert.strictEqual(capped.title, "Enriched; reviews cut short by the spend cap of USD 0.50.")
+    assert.strictEqual(describeProcessing({ ...base, state: "ready", final: true }).title, "Converted and enriched.")
+    const failed = describeProcessing({ ...base, state: "ready_base", final: true, why: "description_cap" })
+    assert.strictEqual(failed.label, "Not enriched")
+    assert.strictEqual(failed.title, "Enrichment failed (the description would pass its spend cap of USD 0.50). The note without enrichment is shown.")
+  })
+
+  it("tells an item whose description may not be in the file's language Ready, with that title", () => {
+    const marked = describeProcessing({ ...base, state: "ready", final: true, why: "described_language_remark" })
+    assert.strictEqual(marked.label, "Ready")
+    assert.strictEqual(marked.title, "Enriched; the description may not be in the file's language.")
+    assert.strictEqual(marked.tone, "done")
   })
 
   it("labels a note that isn't enriched in a few words", () => {

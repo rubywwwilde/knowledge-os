@@ -8,7 +8,9 @@ import * as LakeStore from "@knowledge-os/lake/LakeStore"
 import * as MediaType from "@knowledge-os/lake/MediaType"
 import * as Queries from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
-import { Clock, Effect, FileSystem, Layer, Path, Predicate, type Scope } from "effect"
+import type { Lake } from "@knowledge-os/lake/operations"
+import { MaterializeError, SqliteError, UnknownError } from "@livestore/common"
+import { Clock, Context, Effect, FileSystem, Layer, Path, Predicate, type Scope } from "effect"
 import { vi } from "vitest"
 import { HttpRouter } from "effect/http"
 import { createHash } from "node:crypto"
@@ -33,7 +35,12 @@ type Upload = { readonly fileId: string; readonly contentId: string; readonly na
 type Handoff = (upload: Upload) => Effect.Effect<void>
 
 // `handoff` is what the pipeline layer does with a recorded upload; the default does nothing, as without a pipeline.
-const serverWith = (handoff?: Handoff) => Effect.gen(function*() {
+// `serving` changes the Lake's services the route gets, such as to make them fail; the default serves them as they are.
+const serverWith = (
+  handoff?: Handoff,
+  serving: (context: Context.Context<Lake | LakeStore.LakeStore>) => Context.Context<Lake | LakeStore.LakeStore> = (context) =>
+    context
+) => Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const history = yield* freshHistory
@@ -47,7 +54,7 @@ const serverWith = (handoff?: Handoff) => Effect.gen(function*() {
       HttpRouter.toWebHandler(
         Layer.mergeAll(UploadRoutes, ContentRoutes).pipe(
           Layer.provide([
-            Layer.succeedContext(copy.context),
+            Layer.succeedContext(serving(copy.context)),
             Uploads.layer(arriving).pipe(Layer.provide(NodeServices.layer)),
             BlobStore.layer(blobDir).pipe(Layer.provide(NodeServices.layer)),
             NodeHttpServer.layerHttpServices,
@@ -313,5 +320,55 @@ describe("Upload", () => {
       }))
       assert.deepStrictEqual(offers, [])
       assert.deepStrictEqual(lines, [])
+    })), 60_000)
+
+  it.live("logs a record whose commit SQLite failed, as the MCP tools do, with nothing of the file", () =>
+    live(Effect.gen(function*() {
+      // As LiveStore stops a store whose materializer failed: the commit doesn't advance the head,
+      // and the store stops with the SQLite error inside, whose own message names a value.
+      const secret = "Invented Secret Person"
+      const stopped = new UnknownError({
+        cause: new MaterializeError({
+          cause: new SqliteError({ query: { sql: "INSERT INTO objects", bindValues: {} }, code: 19, cause: new Error(`UNIQUE constraint failed: ${secret}`) })
+        })
+      })
+      // One service replaced, found by its key: the Lake service is internal to its package.
+      const replacing = <S>(context: Context.Context<Lake | LakeStore.LakeStore>, key: string, change: (service: S) => S) =>
+        Context.makeUnsafe(new Map([...context.mapUnsafe].map(([k, service]) => [k, k === key ? change(service as S) : service]))) as
+          Context.Context<Lake | LakeStore.LakeStore>
+      const { ask } = yield* serverWith(undefined, (context) =>
+        replacing<Lake["Service"]>(
+          replacing<LakeStore.LakeStore["Service"]>(context, LakeStore.LakeStore.key, (store) => ({
+            ...store,
+            stopped: Effect.succeed(stopped as never)
+          })),
+          "knowledge-os/lake/Lake",
+          (lake) => ({ ...lake, commit: () => Effect.die({ _tag: "CommitNotApplied", message: "The commit did not advance the local head." }) })
+        )
+      )
+      const written: Array<string> = []
+      const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+        written.push(String(chunk))
+        return true
+      })
+      // A defect: the route answers with the server's error status and no body.
+      const answer = yield* ask(`/files?name=${encodeURIComponent(secret)}.txt`, { method: "POST", body: bytes }).pipe(
+        Effect.ensuring(Effect.sync(() => spy.mockRestore()))
+      )
+      assert.strictEqual(answer.status, 500)
+      const lines = written.join("").split("\n").filter((line) => line.includes("LAKE_STORE_ERROR"))
+      assert.lengthOf(lines, 1)
+      assert.deepInclude(JSON.parse(lines[0]!), {
+        function: "lake",
+        block: "LAKE_STORE_ERROR",
+        importance: 10,
+        via: "route",
+        tool: "POST /files",
+        operation: "Files.record",
+        error_class: "UnknownError",
+        sqlite_code: "19",
+        sqlite_message: "constraint failed"
+      })
+      assert.notInclude(lines[0]!, secret)
     })), 60_000)
 })

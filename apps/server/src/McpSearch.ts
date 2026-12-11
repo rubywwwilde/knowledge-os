@@ -12,6 +12,7 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { Cause, Clock, Context, Effect, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import { randomUUID } from "node:crypto"
+import { reduceFileIds } from "./FileTrash.ts"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
 import { Engines, Search, type SearchApi, SearchState, type SearchRequest } from "./Search.ts"
 
@@ -117,13 +118,37 @@ export type SearchInput = typeof SearchParameters.Type
 // ---- Output ------------------------------------------------------------------------------------------------------
 
 const Count = Schema.Int
+const ByteRange = Schema.Struct({ offset: Count, bytes: Count })
+const SourceLocation = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("page"), number: Count, sourceRange: ByteRange,
+    bbox: Schema.optionalKey(Schema.Struct({
+      origin: Schema.Literal("top_left"), unit: Schema.Literal("pt"),
+      left: Schema.Finite, top: Schema.Finite, right: Schema.Finite, bottom: Schema.Finite,
+      pageWidth: Schema.Finite, pageHeight: Schema.Finite
+    })) }),
+  Schema.Struct({ kind: Schema.Literal("slide"), number: Count, sourceRange: ByteRange }),
+  Schema.Struct({ kind: Schema.Literal("sheet"), number: Count, name: Schema.String, sourceRange: ByteRange,
+    fromCell: Schema.optionalKey(Schema.String), toCell: Schema.optionalKey(Schema.String) }),
+  Schema.Struct({ kind: Schema.Literal("time"), startMs: Count, endMs: Count, sourceRange: ByteRange })
+])
+const Fragment = Schema.Struct({
+  noteRange: ByteRange, sourceRange: ByteRange, sourceSha256: Schema.String,
+  metadata: Schema.Struct({
+    title: Schema.optionalKey(Schema.String), headingPath: Schema.optionalKey(Schema.Array(Schema.String)),
+    topicIds: Schema.optionalKey(Schema.Array(Schema.String)), mentionIds: Schema.optionalKey(Schema.Array(Schema.String)),
+    keywords: Schema.optionalKey(Schema.Array(Schema.String)), locations: Schema.optionalKey(Schema.Array(SourceLocation))
+  })
+})
 const Passage = Schema.Struct({
   unitId: Schema.String.annotate({ description: "The passage's place in its note, stable for the same note." }),
   family: Schema.String.annotate({ description: "What the passage is: a fragment, section, speech window, slide, sheet, rows block or heading section." }),
   anchor: Schema.NullOr(Schema.String).annotate({ description: "The note's own anchor the passage starts under, when it has one." }),
-  range: Schema.Struct({ offset: Count, bytes: Count }).annotate({
+  range: ByteRange.annotate({
     description: "UTF-8 bytes of the note: read_note's offset, and the passage's size. Pass maxBytes at least this, and at least 1024."
   }),
+  sourceRange: Schema.optionalKey(ByteRange),
+  locations: Schema.optionalKey(Schema.Array(SourceLocation)),
+  fragment: Schema.optionalKey(Fragment),
   page: Schema.optionalKey(Schema.Struct({ first: Count, last: Count })),
   time: Schema.optionalKey(Schema.Struct({ startMs: Count, endMs: Count })),
   segments: Schema.optionalKey(Schema.Struct({ first: Count, last: Count })),
@@ -209,6 +234,8 @@ const SearchTool = Tool.make("search", {
     "some file has as its current version are searched (versions all adds older ones, marked current false). " +
     "filters limit the notes before ranking. When meaning search or the reranker is unavailable, engines says so and words still answer. A search module that is not ready is an answer: search says so and notes " +
     "is empty. index.complete false means notes or their meaning are still being indexed, so the results may be incomplete. " +
+    "A file in the trash gives no note: its contents are not searched under either versions value, and its ID in " +
+    "filters.fileIds matches nothing; restore it to search it again. " +
     "A file ID that names no file refuses the call. It changes nothing.",
   parameters: SearchParameters,
   success: SearchAnswer,
@@ -227,12 +254,12 @@ const refusalText = (reason: "unknown_file" | "not_a_file", id: string) =>
 /** Which door a search came in by: the MCP tool or the HTTP route. It is in every event of the search function. */
 export type Channel = "mcp" | "http"
 
-const requestOf = (input: SearchInput): SearchRequest => ({
+const requestOf = (input: SearchInput, filters: SearchRequest["filters"] = input.filters ?? {}): SearchRequest => ({
   query: trimQuery(input.query),
   limit: input.limit ?? 8,
   unitsPerNote: input.unitsPerNote ?? 3,
   versions: input.versions ?? "current",
-  filters: input.filters ?? {}
+  filters
 })
 
 /**
@@ -259,7 +286,37 @@ const searchNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
       })
     }
   }
-  const answered = yield* search.query(operationId, requestOf(input)).pipe(Effect.result)
+  // The files in the trash are dropped from `filters.fileIds` before the child sees the request (SPEC-094).
+  const reduced = reduceFileIds(store, filters)
+  if (reduced.allTrashed) {
+    // Every ID given is in the trash: nothing can match, and the child is not asked (it would read an empty list as no filter).
+    const progress = yield* search.progress
+    const finished = yield* clock.currentTimeMillis
+    yield* trace("MCP_SEARCH_READ", {
+      operation_id: operationId,
+      channel,
+      query_chars: [...trimQuery(input.query)].length,
+      filters: Object.keys(filters).length,
+      versions: input.versions ?? "current",
+      in_trash: reduced.dropped,
+      notes: 0,
+      units: 0,
+      vectors: "-",
+      reranker: "-",
+      complete: progress.complete,
+      elapsed_ms: finished - started
+    }, 9)
+    return {
+      operationId,
+      search: yield* search.state,
+      index: {
+        notes: progress.notes, units: progress.units, pendingNotes: progress.pendingNotes,
+        pendingVectors: progress.pendingVectors, complete: progress.complete
+      },
+      notes: []
+    } satisfies typeof SearchAnswer.Type
+  }
+  const answered = yield* search.query(operationId, requestOf(input, reduced.filters)).pipe(Effect.result)
   const progress = yield* search.progress
   if (answered._tag === "Failure") {
     const error = answered.failure
@@ -292,6 +349,7 @@ const searchNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
     query_chars: [...trimQuery(input.query)].length,
     filters: Object.keys(filters).length,
     versions: input.versions ?? "current",
+    in_trash: reduced.dropped,
     notes: notes.length,
     units: notes.reduce((total, note) => total + note.units.length, 0),
     vectors: answer.engines.vectors,

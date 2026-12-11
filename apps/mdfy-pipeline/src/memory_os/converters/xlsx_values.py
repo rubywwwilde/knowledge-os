@@ -62,9 +62,6 @@ def canonical(value: Decimal) -> str:
     return f"{sign}{mantissa}E{'+' if exponent >= 0 else '-'}{abs(exponent)}"
 
 
-def times_hundred(value: Decimal) -> Decimal:
-    parts = value.as_tuple()
-    return Decimal((parts.sign, parts.digits, parts.exponent + 2))
 
 
 # -- number formats ------------------------------------------------------------------------
@@ -78,7 +75,6 @@ MAX_PLACEHOLDERS = 32  # digit placeholders in one section
 MAX_PERCENTS = 4  # `%` signs in one section
 DATE_IDS = {14, 15, 16, 17, 27, 28, 29, 30, 31, 36, 50, 51, 54, 57, 58}
 AMBIGUOUS_IDS = {34, 35, 52, 53, 55, 56}  # East Asian ids whose class depends on the locale: not guessed
-FRACTION_IDS = {12, 13}
 BUILTIN_CODES = {
     1: "0", 2: "0.00", 3: "#,##0", 4: "#,##0.00", 5: "#,##0_);(#,##0)", 6: "#,##0_);[Red](#,##0)",
     7: "#,##0.00_);(#,##0.00)", 8: "#,##0.00_);[Red](#,##0.00)", 9: "0%", 10: "0.00%", 11: "0.00E+00",

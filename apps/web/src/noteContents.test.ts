@@ -803,3 +803,78 @@ describe("version 6 Contents tree", () => {
     expect(rows.filter((row) => !row.text.startsWith("  - "))).toEqual([])
   })
 })
+
+describe("Harness notes (SPEC-097 part 10)", () => {
+  const ns = "mdfy-v3-0-"
+  const halves = ["# Один\n\nAlpha text.\n\n", "## Two: part\n\nBeta text.\n"]
+  const text = halves.join("")
+  const hash = createHash("sha256").update(text).digest("hex")
+  const common = (version: number) => [
+    "kind: text", "media_type: text/markdown", "converter: t", "enriched_by: fictional", `enrich_format_version: ${version}`,
+    `source_sha256: sha256:${hash}`, `source_bytes: ${size(text)}`, `eligible_runs: [[0, ${size(text)}]]`, "doc_type: note", "summary: S"
+  ]
+  const fragments = (marked: boolean) => halves.map((half, i) =>
+    `<!--${ns}open-f${i + 1}--><a id="${ns}f${i + 1}"></a>\n${marked ? `^${ns}f${i + 1}\n\n` : ""}${half}<!--${ns}close-f${i + 1}-->\n`
+  ).join("")
+  const second = () => [
+    "---", ...common(2), "section_map: model", "sections:",
+    "- id: s1", "  level: 1", "  title: Один", `  anchor: ${ns}f1`, "  title_from: model", "  gist: A gist.", '  keywords: ["alpha"]',
+    "- id: s2", "  level: 2", "  title: 'Two: part'", `  anchor: ${ns}f2`, "  title_from: model",
+    "topics:", "- id: t1", `  anchors: ["${ns}f1", "${ns}f2"]`, "  at: [[0, 5], [10, 20]]", "  title: Themes", "  description: D", '  keywords: ["x"]',
+    "navigation:", `- "[[#^${ns}f1|Один]]"`, `- "[[#^${ns}f2|Two: part]]"`, "---", "", fragments(true)
+  ].join("\n")
+  const first = () => [
+    "---", ...common(1), "section_map: model",
+    `sections: [{"id": "s1", "level": 1, "title": "Один", "anchor": "${ns}f1", "title_from": "model"}, ` +
+      `{"id": "s2", "level": 2, "title": "Two: part", "anchor": "${ns}f2", "title_from": "model"}]`,
+    "topics:", "- id: t1", "  anchors:", `  - ${ns}f1`, `  - ${ns}f2`, "  title: Themes", "---", "",
+    `<!--${ns}guide-->\n## Contents\n- Один [§1](#${ns}f1) <!--${ns}s1-->\n<!--${ns}guide-end-->\n${fragments(false)}`
+  ].join("\n")
+
+  test("format 2: titles written as JSON strings read back with an apostrophe, DEL, ESC and an empty keywords list", async () => {
+    const written = second().replace("  title: 'Two: part'", '  title: "It\'s \\u007f\\u001b \\u2028 \\u0085 \\u0000 ok"')
+      .replace('  keywords: ["x"]', "  keywords: []")
+    const rows = await noteContents(written, written.length)
+    expect(rows.map((row) => row.text)).toEqual(["- Один", "  - It's \u007f\u001b \u2028 \u0085 \u0000 ok", "- Themes"])
+  })
+
+  test("format 2: a title in the single-quoted form with an apostrophe still reads", async () => {
+    const written = second().replace("  title: 'Two: part'", "  title: 'It''s two'")
+    expect((await noteContents(written, written.length)).map((row) => row.text)[1]).toBe("  - It's two")
+  })
+
+  for (const [name, note, marked] of [["format 1", first, false], ["format 2", second, true]] as const) {
+    test(`${name}: one row per section by level, then one per topic, each at its fragment's opening`, async () => {
+      const markdown = note()
+      const rows = await noteContents(markdown, markdown.length)
+      expect(rows.map((row) => row.text)).toEqual(["- Один", "  - Two: part", "- Themes"])
+      expect(rows.map((row) => row.navigation)).toEqual([
+        { kind: "section", level: 1 }, { kind: "section", level: 2 }, { kind: "topic", level: 1 }
+      ])
+      const opening = (n: number) => markdown.indexOf(`<!--${ns}open-f${n}-->`)
+      expect(rows.map((row) => row.start)).toEqual([opening(1), opening(2), opening(1)])
+      expect(rows.every((row) => row.start === row.end && row.references.length === 0)).toBe(true)
+    })
+
+    test(`${name}: a changed body, a missing mark or a wrong anchor shows no rows`, async () => {
+      const markdown = note()
+      for (const broken of [
+        markdown.replace("Alpha", "Alpho"),
+        markdown.replace(`<!--${ns}close-f1-->`, `<!--${ns}close-f9-->`),
+        markdown.replace(`anchor: ${ns}f2`, `anchor: ${ns}f7`).replace(`"anchor": "${ns}f2"`, `"anchor": "${ns}f7"`),
+        markdown.replace(`source_bytes: ${size(text)}`, `source_bytes: ${size(text) + 1}`),
+        markdown.replace(/^enrich_format_version: \d$/m, "enrich_format_version: 3").replace("---\n", "---\nkind: pptx\n")
+      ]) expect(await noteContents(broken, broken.length)).toEqual([])
+      if (marked) {
+        const unmarked = markdown.replaceAll(/\^mdfy-v3-0-f\d\n\n/g, "")
+        expect(await noteContents(unmarked, unmarked.length)).toEqual([])
+      }
+    })
+
+    test(`${name}: a row past the shown part is left out`, async () => {
+      const markdown = note()
+      const rows = await noteContents(markdown, markdown.indexOf(`<!--${ns}open-f2-->`))
+      expect(rows.map((row) => row.text)).toEqual(["- Один", "- Themes"])
+    })
+  }
+})

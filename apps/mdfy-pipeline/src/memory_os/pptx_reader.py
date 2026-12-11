@@ -68,12 +68,6 @@ def read_host_pptx(path, expected_sha256: str, *, roles: ModelRoles | None = Non
     return _read_host_pptx(path, expected_sha256, roles=roles, saved=saved, visual=visual)
 
 
-def reverify_pptx(path, digest: str, roles: ModelRoles, *, base: dict, provenance: dict,
-                 model: str | None) -> PptxReverification:
-    """Re-derive the service's stored conversion after the caller verifies its epoch binding."""
-    saved = {"sha256": digest, "markdown": base["markdown"], "model": model,
-             "provenance": {**provenance, "epoch": 0}}
-    return _read_host_pptx(path, digest, roles=roles, saved=saved, for_description=True)
 
 
 def _read_host_pptx(path, expected_sha256: str, *, roles: ModelRoles | None, saved: dict | None,
@@ -105,7 +99,7 @@ def _read_host_pptx(path, expected_sha256: str, *, roles: ModelRoles | None, sav
         stage = "roles"
         if roles is None:
             roles = ModelRoles.from_env()
-        event(8, "ROLES_READY", page=int(roles.page_role is not None), text=int(roles.text_role is not None))
+        event(8, "ROLES_READY", page=int(roles.page_role is not None))
 
         stage = "open"
         named = os.stat(path, follow_symlinks=False)

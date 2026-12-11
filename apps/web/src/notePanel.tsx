@@ -9,7 +9,7 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { createEffect, createMemo, createResource, createSignal, type JSX, Match, onCleanup, Show, Switch } from "solid-js"
 import { live } from "./lake/live.ts"
 import { noteContents } from "./noteContents.ts"
-import { NoteContents } from "./noteContentsView.tsx"
+import { NoteContents, NoteNavigation } from "./noteContentsView.tsx"
 import { domRange, judge, moveToRows } from "./notePassage.ts"
 import type { PassageAddress } from "./paths.ts"
 import { ruleNameOf } from "./processing.ts"
@@ -109,10 +109,19 @@ function NoteOf(props: {
               source,
               rows: await noteContents(source, noteShown)
             }))
-            const contents = createMemo(() => {
+            const verifiedRows = createMemo(() => {
               if (verifiedContents.state !== "ready") return undefined
               const verified = verifiedContents()
               return verified.source === markdown() && verified.rows.length ? verified.rows : undefined
+            })
+            // Rows that replace text of the note (the Contents controls) and rows that only list a Harness note's sections and topics.
+            const contents = createMemo(() => {
+              const rows = verifiedRows()?.filter((row) => row.navigation === undefined)
+              return rows?.length ? rows : undefined
+            })
+            const navigation = createMemo(() => {
+              const rows = verifiedRows()?.filter((row) => row.navigation !== undefined)
+              return rows?.length ? rows : undefined
             })
             const [status, setStatus] = createSignal<string | undefined>(undefined)
             // The passage is applied once the choice between the plain text and the Contents view
@@ -182,6 +191,9 @@ function NoteOf(props: {
               <>
                 <Show when={status()}>
                   {(line) => <p role="status" class="kos-file-note kos-passage-status">{line()}</p>}
+                </Show>
+                <Show when={navigation()} keyed>
+                  {(rows) => <NoteNavigation rows={rows} root={() => section?.querySelector<HTMLElement>('[aria-label="Note"]') ?? undefined} />}
                 </Show>
                 <div class="kos-file-show">
                   <Show when={contents()} keyed fallback={

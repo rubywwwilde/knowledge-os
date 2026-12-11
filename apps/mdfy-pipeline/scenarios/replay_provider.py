@@ -1,7 +1,7 @@
 """A loopback Chat Completions process that records a real model's answers and replays them.
 
 Acceptance tooling, built to the text of SPEC-013 ("Proving 'unchanged'"). The service reaches it through its
-ordinary endpoint settings (MEMORY_OS_TEXT_ENDPOINT, MEMORY_OS_PAGE_ENDPOINT, MEMORY_OS_SPEECH_TEXT_ENDPOINT, all
+ordinary endpoint settings (MEMORY_OS_PAGE_ENDPOINT, and the Harness base URL, all
 set to the printed `base_url`); the service has no switch for it. Use it on fictional fixtures only.
 
     python scenarios/replay_provider.py record UPSTREAM_BASE_URL RECORDING [--counts FILE] [--append]

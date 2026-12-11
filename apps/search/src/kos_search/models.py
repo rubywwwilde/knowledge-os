@@ -1,7 +1,7 @@
 """The two jobs and the key of search come from the instance's models file, through the pipeline's `model_config.py` (SPEC-067).
 
 The module is loaded by its path beside this package, as `readers.py` loads the offline readers (DEC-067); nothing of it is
-copied. Only `embed_job`, `rerank_job` and `resolve_key` are called, each with one dictionary built from this process's own
+copied. Only `embed_job`, `rerank_job`, `answer_job` (when the module has it) and `resolve_key` are called, each with one dictionary built from this process's own
 environment: `KOS_MODELS_CONFIG`, `SEARCH_EMBEDDING_MODEL` and `SEARCH_RERANKER_MODEL`, each when set and not empty. Nothing
 here prints a key, a path or a variable name.
 """
@@ -67,6 +67,19 @@ class Models:
             return None
         try:
             return getattr(self.module, f"{name}_job")(dict(self.environ))
+        except Exception:
+            return {"refused": "config_unreadable"}
+
+    def answer_description(self):
+        """The answer of the module's `answer_job` (SPEC-091): a dictionary; `model_not_configured` when the module has none;
+        None when the module cannot be loaded."""
+        if not self.loadable:
+            return None
+        function = getattr(self.module, "answer_job", None)
+        if not callable(function):
+            return {"refused": "model_not_configured"}
+        try:
+            return function(dict(self.environ))
         except Exception:
             return {"refused": "config_unreadable"}
 

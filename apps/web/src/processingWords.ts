@@ -49,11 +49,16 @@ export const isProgress = (state: ProcessingState): boolean =>
   state === "queued" || state === "converting" || state === "enriching"
 
 const reasonTable: Readonly<Record<string, string>> = {
-  model_not_configured: "no text model is set",
-  not_described: "no text model is set",
+  docling_held: "the converter held the file back at one of its limits or checks",
+  docling_failed: "the converter could not read the file",
+  docling_timeout: "the converter took too long",
+  docling_unavailable: "the converter is not available on this server",
+  model_not_configured: "enrichment is not set up on this server",
+  not_described: "enrichment is not set up on this server",
   no_eligible_text: "no text to enrich",
-  speech_text_not_authorized: "the recording isn't approved for the text model",
+  speech_text_not_authorized: "the recording isn't approved for enrichment",
   model_refused: "the model refused",
+  description_cap: "the description would pass its spend cap of USD 0.50",
   model_answer_invalid: "the model's answer was unusable",
   model_answer_truncated: "the model's answer was unusable",
   model_timeout: "it took too long",
@@ -140,6 +145,7 @@ export interface Described {
 // The enrichment ended without a model's answer for these reasons, so "failed", not "skipped".
 const enrichmentFailed: ReadonlySet<string> = new Set([
   "model_refused",
+  "description_cap",
   "model_answer_invalid",
   "model_answer_truncated",
   "model_timeout",
@@ -155,7 +161,7 @@ export const unsupportedTitle =
   "Knowledge OS doesn't read this kind of file, or can't tell its kind: it goes by the extension of the file's name, and by the content for a PDF. If it is a kind Knowledge OS reads, give the file a name with its extension (an uploaded file: upload it again under that name)."
 
 const notEnrichedTitle = (why: string | undefined): string => {
-  if (why === "not_described" || why === "model_not_configured") return "No text model is set, so it isn't enriched."
+  if (why === "not_described" || why === "model_not_configured") return "Enrichment is not set up on this server, so it isn't enriched."
   // The note is complete as converted; enrichment of these kinds is a later step (SPEC-022's phrase).
   if (why === "description_not_built") return "Enrichment of this file type is not built yet; the converted note is complete."
   if (why !== undefined && enrichmentFailed.has(why)) {
@@ -239,7 +245,11 @@ export const describeProcessing = (processing: Processing, pipeline?: Availabili
         ? { label: "Enriching", title: "Converted; enriching now.", tone: "progress" }
         : { label: "Waiting to enrich", title: "Converted; waiting to be enriched.", tone: "progress" }
     case "ready":
-      return { label: "Ready", title: "Converted and enriched.", tone: "done" }
+      return why === "described_capped"
+        ? { label: "Ready", title: "Enriched; reviews cut short by the spend cap of USD 0.50.", tone: "done" }
+        : why === "described_language_remark"
+          ? { label: "Ready", title: "Enriched; the description may not be in the file's language.", tone: "done" }
+          : { label: "Ready", title: "Converted and enriched.", tone: "done" }
     case "ready_base":
       return { label: "Not enriched", title: notEnrichedTitle(why), tone: "muted" }
     case "not_read":

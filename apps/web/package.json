@@ -25,7 +25,10 @@
     "@tanstack/solid-virtual": "3.13.53",
     "cva": "1.0.0-beta.8",
     "effect": "catalog:",
+    "graphology": "0.26.0",
+    "graphology-layout-forceatlas2": "0.10.1",
     "lucide-solid": "1.41.0",
+    "sigma": "4.0.6",
     "solid-js": "^1.9.17",
     "tailwind-merge": "3.6.0"
   },

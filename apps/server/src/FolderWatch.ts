@@ -52,6 +52,7 @@ import type { Registration } from "./PipelineQueue.ts"
 import type { Unreadable } from "./Unreadable.ts"
 import { type Found, type Reason, toRemember, WatchedFiles, whyRead } from "./WatchedFiles.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
+import { reportingStoreErrors } from "./LakeStoreError.ts"
 
 export const mediaSuffix = /\.(?:ogg|oga|opus|wav|mp3|m4a|aac|flac|mp4|m4v|mov|mkv|webm)$/
 
@@ -167,6 +168,14 @@ const change = (folderId: string, next: Reconcile.Change) =>
         return undefined
     }
   })
+
+// The Lake operation each change makes, for the log of a store error (LakeStoreError.ts).
+const operationOf: Record<Reconcile.Change["_tag"], string> = {
+  Record: "Files.recordWithOutcome",
+  NewPlacement: "Files.newPlacement",
+  NewVersion: "Files.newVersionWithOutcome",
+  MarkGone: "Files.markGone"
+}
 
 // Why a pass read a file's bytes, in words for the log, each after the number of such files:
 // the three reasons of WatchedFiles.ts, and bytes that the blob store no longer has.
@@ -293,6 +302,7 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
     () => Effect.gen(function*() {
     for (const next of changes) {
       yield* change(folderId, next).pipe(
+        reportingStoreErrors(store, { via: "watch", tool: "folder_watch", operation: operationOf[next._tag] }),
         Effect.provideService(Caller, caller),
         Effect.matchEffect({
           onSuccess: (outcome) => {

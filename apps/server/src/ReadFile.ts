@@ -24,6 +24,9 @@ import { Reads } from "@knowledge-os/lake/queries"
 import { Context, Effect, FileSystem, Layer, Schema, Semaphore } from "effect"
 import { McpSchema, McpServer } from "effect/ai"
 import { BlobStore } from "./BlobStore.ts"
+import { fileInTrash, fileTrashed } from "./FileTrash.ts"
+import { pipelineTrace } from "./PipelineProcess.ts"
+import { randomUUID } from "node:crypto"
 
 // The most read_file gives in one answer, in bytes. The bytes travel as base64 in JSON, a third
 // larger, and the server holds a call's bytes, base64 and JSON in memory at once. At this size
@@ -48,7 +51,7 @@ const Parameters = Schema.Struct({
 const description = "Read the bytes of a file's current version: a text as text, a PNG, JPEG, GIF or WebP " +
   "picture as an image, and anything else, such as a PDF, a DOCX or a video, as an embedded resource with its " +
   "media type. First comes the file as JSON, with the contentId that names exactly the bytes given. A file gone " +
-  `from its folder still has its bytes. A file over ${largest / 1_000_000} MB is refused; the owner can ` +
+  `from its folder still has its bytes. A file in the trash is refused until it is restored. A file over ${largest / 1_000_000} MB is refused; the owner can ` +
   "download it from the file's page in the web app."
 
 const refused = (message: string) => new McpSchema.CallToolResult({ isError: true, content: [{ type: "text", text: message }] })
@@ -69,11 +72,18 @@ export const ReadFileTool = Layer.effectDiscard(Effect.gen(function*() {
   const blobs = yield* BlobStore
   const fs = yield* FileSystem.FileSystem
   const lake = yield* Effect.context<LakeStore>()
+  const store = yield* LakeStore
   const reading = Semaphore.makeUnsafe(atOnce)
 
   const read = Effect.fnUntraced(function*(id: string) {
     const { facts, object, version } = yield* Reads.file(id).pipe(Effect.provideContext(lake))
     const name = object.name === "" ? id : object.name
+    // What was made of a file's bytes is not served while the file is in the trash (SPEC-094).
+    if (fileInTrash(store, id)) {
+      const operationId = randomUUID()
+      pipelineTrace("ReadFile", "MCP_FILE_REFUSED", { operation_id: operationId, file_id: id, reason: fileTrashed }, 9)
+      return refused(`${name} is in the trash, so its bytes are not given. Use restore to bring it back. Operation ${operationId}.`)
+    }
     if (version.size > largest) {
       return refused(
         `${name} is ${megabytes(version.size)}; read_file gives at most ${megabytes(largest)}. ` +

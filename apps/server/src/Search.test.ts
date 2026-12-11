@@ -10,12 +10,16 @@ import { commit, remote } from "@knowledge-os/lake/testing"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import { Config, Context, Effect, FileSystem, type Scope } from "effect"
 import { createHash } from "node:crypto"
+import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { vi } from "vitest"
 import { NoteUnavailable, PipelineReadError, type Availability } from "./PipelineView.ts"
-import { pipelineStderr } from "./PipelineProcess.ts"
-import { make, searchChild, searchEnvironment, searchFields } from "./Search.ts"
+import { defaultLaunch, pipelineStderr } from "./PipelineProcess.ts"
+import { stepEnvironment } from "./PipelineEnvironment.ts"
+import { defaultGraphLaunch } from "./GraphRun.ts"
+import { make, searchChild, searchEnvironment, searchFields, searchLaunch } from "./Search.ts"
 import { startFakeChild, writeStub } from "./SearchFake.ts"
+import type { FragmentMetadata } from "./PipelineResult.ts"
 import { eventually, freshHistory, serverCopy } from "./testing.ts"
 
 const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex")
@@ -29,9 +33,12 @@ interface PipelineFake {
   availability: Availability
   starts: number
   workerStartedAt: string | null
-  rows: Array<{ itemId: string; contentId: string; epoch: number; note: { sha256: string; bytes: number } | null }>
+  rows: Array<{ itemId: string; contentId: string; epoch: number; note: { sha256: string; bytes: number } | null;
+    publicationSeq?: number; fragmentMetadataSha256?: string }>
   events: Array<{ seq: number; item_id: string; change: string; epoch?: number }>
-  notes: Map<string, { markdown: string; epoch: number; sha256?: string }>
+  notes: Map<string, { markdown: string; epoch: number; sha256?: string; publicationSeq?: number; fragmentMetadata?: FragmentMetadata }>
+  publisherId?: string
+  searchFeedReads?: number
   itemsFail: boolean
   noteFail: NoteUnavailable | undefined
   /** Added to the feed's positions: a smaller number than before is a new store. */
@@ -53,8 +60,25 @@ const writeNote = (fake: PipelineFake, contentId: string, markdown: string, epoc
   }
   row.epoch = epoch
   row.note = { sha256: sha(markdown), bytes: Buffer.byteLength(markdown) }
-  fake.notes.set(contentId, { markdown, epoch })
+  if (fake.publisherId !== undefined) row.publicationSeq = fake.events.length + 1
+  fake.notes.set(contentId, { markdown, epoch, ...(row.publicationSeq === undefined ? {} : { publicationSeq: row.publicationSeq }) })
   if (announce) fake.events.push({ seq: fake.events.length + 1, item_id: row.itemId, change: "note_written", epoch })
+}
+
+const fillMetadata = (fake: PipelineFake, contentId: string, json: string) => {
+  const row = fake.rows.find((entry) => entry.contentId === contentId)!
+  const note = fake.notes.get(contentId)!
+  const envelope = { version: 1, sha256: `sha256:${sha(json)}`, json } as const
+  row.fragmentMetadataSha256 = envelope.sha256
+  note.fragmentMetadata = envelope
+  fake.events.push({ seq: fake.events.length + 1, item_id: row.itemId, change: "fragment_metadata_written" })
+  return envelope
+}
+
+const fakeFeed = (fake: PipelineFake, after: number, limit: number, search: boolean) => {
+  const items = fake.events.filter((event) => event.seq + fake.feedOffset > after && (search || event.change !== "fragment_metadata_written"))
+    .slice(0, limit).map((event) => ({ ...event, seq: event.seq + fake.feedOffset }))
+  return { items, next_event: Math.max(fake.events.length + fake.feedOffset, 0), more_items: false } as any
 }
 
 const viewOf = (fake: PipelineFake) => ({
@@ -63,7 +87,7 @@ const viewOf = (fake: PipelineFake) => ({
     availability: fake.availability, serverStartedAt: "2026-11-30T08:00:00Z", workerStartedAt: fake.workerStartedAt,
     starts: fake.starts, events: []
   })),
-  items: (page: { readonly after?: number; readonly limit?: number }) =>
+  items: (page: { readonly after?: number; readonly limit?: number; readonly includeFragmentMetadata?: boolean }) =>
     fake.itemsFail
       ? Effect.fail(new PipelineReadError({ reason: "pipeline_unavailable", retryable: true }))
       : Effect.sync(() => {
@@ -73,17 +97,18 @@ const viewOf = (fake: PipelineFake) => ({
         const next = after + rows.length
         return {
           availability: fake.availability, rows, queued: [], unreadable: [], refused: [], refusedMore: false,
+          ...(page.includeFragmentMetadata ? { publisherId: fake.publisherId } : {}),
           next, more: next < fake.rows.length, head: fake.events.length + fake.feedOffset,
           counts: { items: fake.rows.length, queued: 0, waiting: 0, running: 0, idle: 0, failed: 0, final: 0, refused: 0 }
         } as any
       }),
-  changes: (after: number, limit?: number) =>
-    Effect.sync(() => {
-      const items = fake.events.filter((event) => event.seq + fake.feedOffset > after).slice(0, limit ?? 200)
-        .map((event) => ({ ...event, seq: event.seq + fake.feedOffset }))
-      return { items, next_event: Math.max(fake.events.length + fake.feedOffset, 0), more_items: false } as any
-    }),
-  note: (contentId: string) =>
+  changes: (after: number, limit = 200) => Effect.sync(() => fakeFeed(fake, after, limit, false)),
+  searchChanges: (after: number, limit = 200) => Effect.sync(() => {
+    fake.searchFeedReads = (fake.searchFeedReads ?? 0) + 1
+    return fakeFeed(fake, after, limit, true)
+  }),
+  searchPublisher: Effect.sync(() => fake.publisherId ?? null),
+  note: (contentId: string, includeFragmentMetadata = false) =>
     fake.noteFail !== undefined
       ? Effect.fail(fake.noteFail)
       : Effect.sync(() => {
@@ -92,7 +117,9 @@ const viewOf = (fake: PipelineFake) => ({
           ? { found: false } as const
           : {
             found: true, epoch: note.epoch, final: true, sha256: note.sha256 ?? sha(note.markdown), markdown: note.markdown,
-            describe: { state: "skipped" }
+            describe: { state: "skipped" },
+            ...(includeFragmentMetadata ? { publisherId: fake.publisherId, publicationSeq: note.publicationSeq,
+              fragmentMetadata: note.fragmentMetadata } : {})
           } as any
       })
 })
@@ -102,19 +129,24 @@ const harness = Effect.fnUntraced(function*(over: {
   readonly disabled?: boolean
   readonly env?: NodeJS.ProcessEnv
   readonly retryMs?: number
+  readonly holdersMs?: number
+  readonly maxNoteRequestBytes?: number
+  readonly refuseFullMetadata?: boolean
 } = {}) {
   const fs = yield* FileSystem.FileSystem
   const hostPath = yield* Config.String("PATH")
   const history = yield* freshHistory
   const copy = yield* serverCopy(history, yield* fs.makeTempDirectoryScoped(), yield* Effect.scope)
   const store = Context.get(copy.context, LakeStore)
-  const child = yield* Effect.acquireRelease(Effect.promise(() => startFakeChild()), (fake) => Effect.promise(() => fake.close()))
+  const child = yield* Effect.acquireRelease(Effect.promise(() => startFakeChild(over.maxNoteRequestBytes)), (fake) => Effect.promise(() => fake.close()))
+  child.refuseFullMetadata = over.refuseFullMetadata ?? false
   const root = yield* fs.makeTempDirectoryScoped()
   const data = join(root, "data")
   const blobs = join(root, "blobs")
   yield* fs.makeDirectory(data, { recursive: true })
   yield* fs.makeDirectory(blobs, { recursive: true })
   const stub = writeStub(join(root, "stub"))
+  const prepared = join(root, "prepared.jsonl")
   const pipe = over.fake ?? pipeline()
 
   const lines: Array<Line> = []
@@ -145,13 +177,16 @@ const harness = Effect.fnUntraced(function*(over: {
     launch: {
       cwd: root,
       sync: ["node", "-e", "0"],
-      migrate: () => ["node", "-e", "0"],
+      ...(over.maxNoteRequestBytes === undefined ? {} : { capabilities: ["node", "-e", `console.log(${JSON.stringify(JSON.stringify({
+        ordered_publication: true, fragment_metadata_versions: [1], max_note_request_bytes: over.maxNoteRequestBytes
+      }))})`] as const }),
+      migrate: () => ["node", "-e", "require('node:fs').appendFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)) + '\\n')", "--", prepared],
       serve: () => ["node", stub, child.origin],
       syncLimitMs: 20_000, migrateLimitMs: 20_000, startupMs: 20_000
     },
     backoff: { firstMs: 20, maxMs: 100, stableMs: 600_000 },
     env: { PATH: hostPath, HOME: "/home/test", ...over.env },
-    followMs: 40, holdersMs: 150, tickMs: 15, retryMs: over.retryMs ?? 60
+    followMs: 40, holdersMs: over.holdersMs ?? 150, tickMs: 15, retryMs: over.retryMs ?? 60
   })
 
   const folder = yield* copy.run(Folders.record({ name: "Library" }))
@@ -167,11 +202,108 @@ const harness = Effect.fnUntraced(function*(over: {
     Effect.andThen(eventually(search.state.pipe(Effect.map((state) => state.state === "ready"))))
   )
   const complete = eventually(search.progress.pipe(Effect.map((progress) => progress.complete)))
-  return { search, child, pipe, copy, file, lines, blocks, wait, ready, complete }
+  return { search, child, pipe, copy, file, lines, blocks, wait, ready, complete, prepared: fs.readFileString(prepared) }
 })
 
 const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Scope>) =>
   effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+
+const publishers = ["00000000-0000-4000-8000-000000000011", "00000000-0000-4000-8000-000000000022"] as const
+
+describe("versioned publication and fragment metadata", () => {
+  it.live("pins the publisher, forwards a same-version metadata fill, and prepares again on stream change", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      fake.publisherId = publishers[0]
+      const contentId = idOf("a")
+      writeNote(fake, contentId, "# Inspection\n\nThe bracket holds.\n")
+      const h = yield* harness({ fake, maxNoteRequestBytes: 8_000 })
+      yield* h.complete
+      const put = () => h.child.requests.filter((call) => call.method === "PUT" && call.path.startsWith("/v1/notes/"))
+      assert.deepStrictEqual(JSON.parse((yield* h.prepared).trim()), ["--publisher-id", publishers[0]])
+      assert.deepStrictEqual(put()[0]?.body.publication, { publisher_id: publishers[0], seq: 1 })
+      assert.notProperty(put()[0]?.body, "fragment_metadata")
+
+      const supplied = fillMetadata(fake, contentId, '{"fragments":[]}')
+      yield* h.wait(() => h.child.notes.get(contentId)?.metadataSha256 === supplied.sha256)
+      assert.deepStrictEqual(put().at(-1)?.body.fragment_metadata, supplied)
+      assert.deepStrictEqual(put().at(-1)?.body.publication, { publisher_id: publishers[0], seq: 1 })
+      assert.isAbove(fake.searchFeedReads ?? 0, 0)
+
+      fake.rows[0]!.publicationSeq = 3
+      fake.notes.get(contentId)!.publicationSeq = 3
+      fake.starts += 1
+      yield* h.wait(() => h.child.notes.get(contentId)?.publication?.seq === 3)
+      assert.deepStrictEqual(put().at(-1)?.body.fragment_metadata, supplied)
+
+      fake.publisherId = publishers[1]
+      writeNote(fake, contentId, "# Updated inspection\n\nThe bracket holds.\n", 1)
+      yield* h.wait(() => h.child.notes.get(contentId)?.publication?.publisher_id === publishers[1])
+      assert.deepStrictEqual((yield* h.prepared).trim().split("\n").map((line) => JSON.parse(line)),
+        publishers.map((publisherId) => ["--publisher-id", publisherId]))
+      assert.lengthOf(h.child.hellos, 2)
+      assert.notEqual(put()[0]?.authorization, put().at(-1)?.authorization)
+    })), 60_000)
+
+  it.live("uses compact refusal on HTTP 413 and skips that same refused offer after reconciliation", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      fake.publisherId = publishers[0]
+      const contentId = idOf("b")
+      writeNote(fake, contentId, "# A note\n\nA fictional passage.\n")
+      const offered = fillMetadata(fake, contentId, '{"fragments":[]}')
+      const h = yield* harness({ fake, maxNoteRequestBytes: 8_000, refuseFullMetadata: true })
+      yield* h.complete
+      const put = () => h.child.requests.filter((call) => call.method === "PUT" && call.path.startsWith("/v1/notes/"))
+      assert.lengthOf(put(), 2)
+      assert.deepStrictEqual(put()[0]?.body.fragment_metadata, offered)
+      assert.deepStrictEqual(put()[1]?.body.fragment_metadata, { version: 1, sha256: offered.sha256, omitted: "too_large" })
+      assert.isUndefined(h.child.notes.get(contentId)?.metadataSha256)
+      const reconciliations = h.blocks("RECONCILE_FINISHED").length
+      fake.starts += 1
+      yield* h.wait(() => h.blocks("RECONCILE_FINISHED").length > reconciliations)
+      assert.lengthOf(put(), 2)
+    })), 60_000)
+
+  it.live("sends the bare ordered note when even compact metadata exceeds the advertised limit", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      fake.publisherId = publishers[0]
+      const contentId = idOf("c")
+      writeNote(fake, contentId, "# Inspection\n\nThe bracket holds.\n")
+      fillMetadata(fake, contentId, JSON.stringify({ title: "fixture ".repeat(100) }))
+      const h = yield* harness({ fake, maxNoteRequestBytes: 320 })
+      yield* h.complete
+      const put = () => h.child.requests.filter((call) => call.method === "PUT" && call.path.startsWith("/v1/notes/"))
+      assert.lengthOf(put(), 1)
+      assert.property(put()[0]?.body, "publication")
+      assert.notProperty(put()[0]?.body, "fragment_metadata")
+      assert.isDefined(h.child.notes.get(contentId))
+      const reconciliations = h.blocks("RECONCILE_FINISHED").length
+      fake.starts += 1
+      yield* h.wait(() => h.blocks("RECONCILE_FINISHED").length > reconciliations)
+      assert.lengthOf(put(), 1)
+    })), 60_000)
+
+  it.live("keeps the original prepare and note request if either peer is legacy", () =>
+    live(Effect.gen(function*() {
+      for (const capableChild of [false, true]) {
+        yield* Effect.scoped(Effect.gen(function*() {
+          const fake = pipeline()
+          if (!capableChild) fake.publisherId = publishers[0]
+          const contentId = idOf("d")
+          writeNote(fake, contentId, "# Inspection\n\nThe bracket holds.\n")
+          if (!capableChild) fillMetadata(fake, contentId, '{"fragments":[]}')
+          const h = yield* harness({ fake, ...(capableChild ? { maxNoteRequestBytes: 8_000 } : {}) })
+          yield* h.complete
+          assert.deepStrictEqual(JSON.parse((yield* h.prepared).trim()), [])
+          const put = h.child.requests.find((call) => call.method === "PUT" && call.path.startsWith("/v1/notes/"))
+          assert.deepStrictEqual(Object.keys(put?.body).sort(), ["epoch", "markdown", "note_content_id"])
+          assert.isUndefined(fake.searchFeedReads)
+        }))
+      }
+    })), 60_000)
+})
 
 describe("the child under the supervisor", () => {
   it.live("passes the models file's path and the weights overrides only when set, names each retired variable and never passes it", () =>
@@ -186,7 +318,7 @@ describe("the child under the supervisor", () => {
       yield* h.ready
       const hello = h.child.hellos[0]!
       assert.deepStrictEqual(hello.environment.filter((name) => name.startsWith("SEARCH_") || name.startsWith("KOS_")), [
-        "KOS_MODELS_CONFIG", "KOS_SEARCH_TOKEN", "SEARCH_RERANKER_MODEL"
+        "KOS_MODELS_CONFIG", "KOS_SEARCH_EXIT_WITH_HOST", "KOS_SEARCH_TOKEN", "SEARCH_RERANKER_MODEL"
       ])
       assert.strictEqual(hello.values.SEARCH_RERANKER_MODEL, "/old/reranker")
       assert.match(hello.values.KOS_MODELS_CONFIG!, /\/models\.toml$/)
@@ -208,6 +340,83 @@ describe("the child under the supervisor", () => {
       const log = JSON.stringify(h.lines)
       for (const value of ["<job>", "<key file>", "<KEY_NAME>", "/old/reranker", hello.values.KOS_MODELS_CONFIG!]) assert.notInclude(log, value)
     })), 60_000)
+
+  it("never lets uv read an env file into the search child: both `uv run` commands carry --no-env-file", () => {
+    assert.deepStrictEqual(searchLaunch.migrate("/i"), ["uv", "run", "--locked", "--no-sync", "--no-env-file", "kos-search", "prepare", "--index", "/i"])
+    assert.deepStrictEqual(
+      searchLaunch.serve("/i"), ["uv", "run", "--locked", "--no-sync", "--no-env-file", "kos-search", "serve", "--index", "/i", "--port", "0"]
+    )
+  })
+
+  it("lets no `uv run` of the server read an env file: every one, the pipeline's, search's and the graph's, carries --no-env-file", () => {
+    // Every argv anywhere in the launches, nested fields and functions included (called with a placeholder).
+    const argvs = (value: unknown): Array<ReadonlyArray<string>> =>
+      typeof value === "function" ? argvs((value as (x: string) => unknown)("/placeholder"))
+        : Array.isArray(value) ? (value.every((part) => typeof part === "string") ? [value as Array<string>] : value.flatMap(argvs))
+        : value !== null && typeof value === "object" ? Object.values(value).flatMap(argvs)
+        : []
+    // The graph's launch takes an object, so it is called by hand, with and without the Harness route's spend cap.
+    const graph = { data: "/d", mcp: "/m", operationId: "o" }
+    const graphArgvs = [defaultGraphLaunch.command(graph), defaultGraphLaunch.command({ ...graph, spendCap: "1" })]
+    // Every command whose program is uv or uvx (`uv tool run`, which reads an env file too), by any path: a new one
+    // changes this count of 2 syncs and 8 runs, so it is looked at here.
+    const uvs = [...[defaultLaunch, searchLaunch].flatMap(argvs), ...graphArgvs]
+      .filter((argv) => ["uv", "uvx"].includes(argv[0]!.split("/").pop()!))
+    assert.strictEqual(uvs.length, 10)
+    // The first word after `from` that is neither an option nor the separate value of one of the options listed here
+    // (`--python 3.14`, `--directory X`); `--` ends the options. An option missing from the list makes this test fail,
+    // never pass.
+    const takesValue = new Set(["--directory", "--project", "--cache-dir", "--config-file", "--python", "-p", "--package", "--with", "--env-file", "--index-url", "--extra-index-url", "--index"])
+    const firstWord = (argv: ReadonlyArray<string>, from: number) => {
+      for (let index = from; index < argv.length; index++) {
+        const part = argv[index]!
+        if (part === "--") return index + 1
+        if (!part.startsWith("-")) return index
+        if (takesValue.has(part)) index++
+      }
+      return argv.length
+    }
+    // Where the command a uv argv runs starts, or -1 for a command that runs nothing (a sync): `uv run X`, `uvx X` and
+    // `uv tool run X` all run X, and all read an env file.
+    const commandStart = (argv: ReadonlyArray<string>) => {
+      if (argv[0]!.split("/").pop() === "uvx") return firstWord(argv, 1)
+      const first = firstWord(argv, 1)
+      if (argv[first] === "run") return firstWord(argv, first + 1)
+      if (argv[first] === "tool" && argv[firstWord(argv, first + 1)] === "run") return firstWord(argv, firstWord(argv, first + 1) + 1)
+      return -1
+    }
+    const runs = uvs.filter((argv) => commandStart(argv) >= 0)
+    assert.strictEqual(runs.length, 8)
+    for (const argv of runs) {
+      const command = commandStart(argv)
+      // The flag is uv's only before the command it runs; after it, uv hands it to the child.
+      assert.isTrue(argv.indexOf("--no-env-file") > 0 && argv.indexOf("--no-env-file") < command, argv.join(" "))
+      assert.isFalse(argv.slice(0, command).some((part) => part === "--env-file" || part.startsWith("--env-file=")), argv.join(" "))
+    }
+  })
+
+  it("lets only PipelineProcess.ts, GraphRun.ts and GraphInbox.ts of the server start a child process, so no uv command is built elsewhere", () => {
+    const directory = new URL(".", import.meta.url)
+    const importers = readdirSync(directory)
+      .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
+      .filter((name) => /from\s+["'](?:node:)?child_process["']|require\(["'](?:node:)?child_process["']\)|import\(["'](?:node:)?child_process["']\)/
+        .test(readFileSync(new URL(name, directory), "utf8")))
+    assert.deepStrictEqual(importers.sort(), ["GraphInbox.ts", "GraphRun.ts", "PipelineProcess.ts"])
+  })
+
+  it("gives search's sync the same uv settings as the pipeline's, and its prepare and serve none (DEC-082)", () => {
+    const host = {
+      PATH: "/bin", HOME: "/h", UV_CACHE_DIR: "/c", UV_INDEX_URL: "https://user:invented-secret@index.example/simple", UV_PYTHON: "3.14",
+      UV_ENV_FILE: "/elsewhere/.env", UV_PROJECT_ENVIRONMENT: "/elsewhere/venv", UV_PUBLISH_USERNAME: "x", UV_INDEX_PASSWORD: "x",
+      UV_AUTH_TOKEN: "x"
+    }
+    const extras = { doorToken: "tok", configPath: "/data/models.toml" }
+    const uv = (names: ReadonlyArray<string>) => names.filter((name) => name.startsWith("UV_"))
+    assert.deepStrictEqual(uv(searchChild.environment("sync", host, extras).names), ["UV_CACHE_DIR", "UV_INDEX_URL", "UV_PYTHON"])
+    assert.deepStrictEqual(uv(searchChild.environment("sync", host, extras).names), uv(stepEnvironment("sync", host).names))
+    assert.deepStrictEqual(uv(searchChild.environment("migrate", host, extras).names), [])
+    assert.deepStrictEqual(uv(searchChild.environment("serve", host, extras).names), [])
+  })
 
   it("gives the child each override variable only when it is set and not empty", () => {
     const given = searchEnvironment({
@@ -259,7 +468,7 @@ describe("the child under the supervisor", () => {
       const hello = h.child.hellos[0]!
       // (macOS adds `__CF_USER_TEXT_ENCODING` to every process it starts.)
       assert.deepStrictEqual(hello.environment.filter((name) => !name.startsWith("__CF")), [
-        "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "KOS_MODELS_CONFIG", "KOS_SEARCH_TOKEN", "PATH",
+        "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "KOS_MODELS_CONFIG", "KOS_SEARCH_EXIT_WITH_HOST", "KOS_SEARCH_TOKEN", "PATH",
         "PYTHONDONTWRITEBYTECODE", "SEARCH_EMBEDDING_MODEL", "TRANSFORMERS_OFFLINE"
       ])
       assert.strictEqual(hello.values.HF_HUB_OFFLINE, "1")
@@ -436,6 +645,50 @@ describe("following the feed", () => {
 })
 
 describe("holders", () => {
+  it.live("sends the trash mark of a content whose every holder is in the trash, and the same content without it after a restore, with no look at the 10-second fallback and no note sent or removed (SPEC-094 AC-6, AC-7)", () =>
+    live(Effect.gen(function*() {
+      // The fallback look is an hour away: only the Lake's own change can make the holders move.
+      const h = yield* harness({ holdersMs: 3_600_000 })
+      const a = yield* h.file(idOf("a"), "a.md")
+      const b1 = yield* h.file(idOf("b"), "b1.md")
+      const b2 = yield* h.file(idOf("b"), "b2.md")
+      yield* h.ready
+      yield* h.wait(() => h.child.holders.has(idOf("a")) && h.child.holders.has(idOf("b")))
+      const bodies = () => h.child.requests.filter((request) => request.path === "/v1/holders").map((request) => request.body)
+      // With no file in the trash no entry carries the field, and the body is as it was.
+      assert.isFalse(bodies().some((body) => body.contents.some((entry: any) => "in_trash" in entry)))
+      assert.strictEqual(h.child.trashMarks.size, 0)
+      const noteRequests = () => h.child.requests.filter((request) => request.path.startsWith("/v1/notes") && request.method !== "GET").length
+      const notesBefore = noteRequests()
+
+      yield* h.copy.run(Objects.trash({ id: a.id }))
+      yield* h.copy.run(Objects.trash({ id: b1.id }))
+      yield* h.wait(() => h.child.trashMarks.has(idOf("a")) && h.child.holders.get(idOf("b"))?.length === 1 && h.blocks("HOLDERS_SENT").some((line) => line.in_trash === 1))
+      // The content of A has no open holder and carries the mark; the content of B1 and B2 still has B2 and no mark.
+      assert.deepStrictEqual([...h.child.trashMarks], [idOf("a")])
+      assert.deepStrictEqual(h.child.holders.get(idOf("b")), [b2.id])
+      const marked = bodies().flatMap((body) => body.contents).filter((entry: any) => entry.in_trash !== undefined)
+      assert.deepStrictEqual(marked, [{ content_id: idOf("a"), file_ids: [], in_trash: true }])
+      const sent = h.blocks("HOLDERS_SENT")
+      assert.isTrue(sent.some((line) => line.in_trash === 1))
+      assert.isTrue(sent.slice(0, 1).every((line) => line.in_trash === 0))
+
+      // The last open holder goes: the other content is marked too.
+      yield* h.copy.run(Objects.trash({ id: b2.id }))
+      yield* h.wait(() => h.child.trashMarks.has(idOf("b")))
+      // Restored: the mark is cleared, the holders are back.
+      yield* h.copy.run(Objects.restore({ id: a.id }))
+      yield* h.wait(() => !h.child.trashMarks.has(idOf("a")) && h.child.holders.has(idOf("a")))
+      assert.deepStrictEqual(h.child.holders.get(idOf("a")), [a.id])
+      yield* h.copy.run(Objects.restore({ id: b1.id }))
+      yield* h.copy.run(Objects.restore({ id: b2.id }))
+      yield* h.wait(() => h.child.trashMarks.size === 0 && h.child.holders.get(idOf("b"))?.length === 2)
+      // The child holds the change before the server logs its answer: the last send, after the restore, carries no mark.
+      yield* h.wait(() => h.blocks("HOLDERS_SENT").at(-1)?.in_trash === 0 && h.blocks("HOLDERS_SENT").length > 2)
+      // Neither the trash nor the restore sent or removed a note.
+      assert.strictEqual(noteRequests(), notesBefore)
+    })), 60_000)
+
   it.live("sends the holders of every content, then every change of them: a trash, a new version, a second file", () =>
     live(Effect.gen(function*() {
       const h = yield* harness()
@@ -607,6 +860,22 @@ describe("the question", () => {
       assert.deepInclude(yield* h.search.progress, { notes: 4, units: 9, pendingVectors: 3 })
     })), 60_000)
 
+  it.live("calls the child's /v1/search with a 40 s limit, above its longest answer of 26 s and below the web app's and console's 45 s (AC-20)", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness()
+      yield* h.ready
+      h.child.search = () => ({ status: 200, json: { engines: { words: "used", exact: "used", vectors: "used", reranker: "used" }, index: { notes: 1, units: 1, pendingVectors: 0 }, notes: [] } })
+      const timeout = vi.spyOn(AbortSignal, "timeout")
+      try {
+        yield* h.search.query("00000000-0000-4000-8000-0000000000bb", { query: "x", limit: 8, unitsPerNote: 3, versions: "current", filters: {} })
+        const asked = timeout.mock.calls.map((call) => call[0])
+        assert.include(asked, 40_000)
+        assert.notInclude(asked, 60_000)
+      } finally {
+        timeout.mockRestore()
+      }
+    })), 60_000)
+
   it.live("says the child is stopping, down or starting, and fails on an answer that is not the contract's", () =>
     live(Effect.gen(function*() {
       const h = yield* harness()
@@ -720,6 +989,14 @@ describe("the child's lines", () => {
   const call = (fields: string) =>
     `[provider_call][PROVIDER_CALL] ${op} job=embed purpose=query provider=open-router model=qwen/qwen3-embedding-8b:nitro host=openrouter.ai ${fields}`
 
+  it("keeps a NOTE_INDEXED line with the cut's two counters (SPEC-097 S0-6)", () => {
+    const { kept, dropped } = relay(
+      `[put_note][NOTE_INDEXED] ${op} digest=${"a".repeat(64)} note_sha256=${"b".repeat(64)} epoch=3 reader=semantic units=70 cards=84 dropped_units=4 moved_cards=1 replaced=false elapsed_ms=12`
+    )
+    assert.deepStrictEqual(dropped, [])
+    assert.deepInclude(kept[0]!.fields, { units: 70, cards: 84, dropped_units: 4, moved_cards: 1 })
+  })
+
   it("keeps the child's failed, timed-out, hedged and abandoned provider calls with their fields", () => {
     const { kept, dropped } = relay(
       call("upstream=- status=429 attempt=1 documents=16 tokens=- cost=- elapsed_ms=312"),
@@ -736,6 +1013,56 @@ describe("the child's lines", () => {
     })
     assert.deepInclude(kept[4]!.fields, { tokens: "-", cost: "-", status: "abandoned" })
     assert.strictEqual(kept[5]!.fields.cost, "0.0036379999999999997")
+  })
+
+  // SPEC-091 Amendment 1 (AC-A4): every line of the answer's own events, as the child writes them, passes the relay.
+  const answerOp = "operation_id=00000000-0000-4000-8000-000000000002"
+  const answerModel = "provider=openrouter model=deepseek/deepseek-v4.1-flash locality=cloud"
+  const written = (missing: string, state = "answered", extra = "") =>
+    `[answer][ANSWER_WRITTEN] ${answerOp} search_operation_id=00000000-0000-4000-8000-000000000002 search_reused=false ` +
+    `query_chars=37 passages_sent=2 passages_withheld=0 passage_chars=100 passage_bytes=100 passages_cut=1 passages_stale=0 ` +
+    `passages_over_budget=0 ${missing} state=${state} reason=- statements=1 kept=1 removed_uncited=0 removed_passage=0 ` +
+    `removed_quote=0 removed_markup=0 removed_long=0 quotes=0 quotes_found=0 answer_chars=37 answer_ms=1 requests=1 cost=0.0008 ` +
+    `day_cost=0.0008 prompt_version=a2 elapsed_ms=2${extra}`
+
+  it("keeps every line of the answer's events with its fields", () => {
+    const { kept, dropped } = relay(
+      `[answer][ANSWER_JOB_CONFIGURED] ${answerOp} answer=configured reason=- ${answerModel} answer_key=readable transcripts=true cap_answer=0.02 cap_day=1`,
+      `[answer_state][ANSWER_JOB_READY] ${answerOp} ${answerModel} load_ms=1`,
+      `[answer_state][ANSWER_JOB_UNAVAILABLE] ${answerOp} ${answerModel} reason=server_error retry_after_ms=599 purpose=query`,
+      written("missing_outcome=covered missing_parts=1 parts_covered=1 parts_foreign=0"),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "unavailable"),
+      `[answer][ANSWER_REFUSED] ${answerOp} reason=daily_cap_reached`,
+      `[answer][ANSWER_OVER_CAP] ${answerOp} cost=0.06 cap_answer=0.05`,
+      `[answer][ANSWER_DAY_CAP_REACHED] ${answerOp} day_cost=1.002 cap_day=1 answers=2`,
+      `[answer][ANSWER_FAILED] ${answerOp} reason=unexpected error_class=ValueError`,
+      `[provider_call][PROVIDER_CALL] ${answerOp} job=answer purpose=query ${answerModel.replace("locality=cloud ", "")} host=openrouter.ai ` +
+        "upstream=DeepInfra status=200 attempt=1 documents=2 tokens=120 cost=0.0008 elapsed_ms=900 out_tokens=150",
+      `[provider_call][PROVIDER_CALL] ${answerOp} job=answer purpose=query ${answerModel.replace("locality=cloud ", "")} host=openrouter.ai ` +
+        "upstream=- status=500 attempt=1 documents=2 tokens=- cost=- elapsed_ms=40 out_tokens=-"
+    )
+    assert.deepStrictEqual(dropped, [])
+    assert.deepStrictEqual(kept.map((line) => line.block), [
+      "ANSWER_JOB_CONFIGURED", "ANSWER_JOB_READY", "ANSWER_JOB_UNAVAILABLE", "ANSWER_WRITTEN", "ANSWER_WRITTEN", "ANSWER_REFUSED",
+      "ANSWER_OVER_CAP", "ANSWER_DAY_CAP_REACHED", "ANSWER_FAILED", "PROVIDER_CALL", "PROVIDER_CALL"
+    ])
+    assert.deepInclude(kept[3]!.fields, {
+      passage_bytes: 100, passages_cut: 1, passages_stale: 0, passages_over_budget: 0, missing_outcome: "covered", missing_parts: 1,
+      parts_covered: 1, parts_foreign: 0, prompt_version: "a2"
+    })
+    assert.deepInclude(kept[4]!.fields, { missing_outcome: "-", missing_parts: 0, state: "unavailable" })
+    assert.deepInclude(kept[2]!.fields, { reason: "server_error", retry_after_ms: 599, purpose: "query" })
+    assert.strictEqual(kept[9]!.fields.out_tokens, 150)
+    assert.strictEqual(kept[10]!.fields.out_tokens, "-")
+  })
+
+  it("drops an answer line whose missing outcome or count is not of the form", () => {
+    const { kept, dropped } = relay(
+      written("missing_outcome=a_missing_sentence_of_words_that_is_not_a_code_at_all_and_much_too_long_to_be_one_of_the_outcomes_x_y_z_1 missing_parts=0 parts_covered=0 parts_foreign=0"),
+      written("missing_outcome=none missing_parts=many parts_covered=0 parts_foreign=0")
+    )
+    assert.lengthOf(kept, 0)
+    assert.lengthOf(dropped, 2)
   })
 
   it("keeps a query's answer with the rerank call's count and digests, and drops a malformed digest", () => {

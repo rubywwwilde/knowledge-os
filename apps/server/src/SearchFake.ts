@@ -14,6 +14,9 @@ export interface FakeNote {
   noteContentId: string
   epoch: number
   markdown: string
+  publication?: { publisher_id: string; seq: number }
+  metadataSha256?: string
+  metadataRefusal?: { offered_sha256: string; reader_version: number; reason: string }
 }
 
 export interface FakeRequest {
@@ -30,11 +33,14 @@ export interface FakeChild {
   readonly notes: Map<string, FakeNote>
   /** The holders it has, by content ID. */
   readonly holders: Map<string, Array<string>>
+  /** The contents the child holds marked in the trash (`in_trash: true` of `PUT /v1/holders`), kept beside the holders. */
+  readonly trashMarks: Set<string>
   readonly requests: Array<FakeRequest>
   /** What the stand-in program said of itself when it started: its process ID and the names of its environment. */
   readonly hellos: Array<{ pid: number; environment: Array<string>; values: Record<string, string> }>
   /** A status to answer instead of success for the next requests of that path (a test sets and clears it). */
   readonly fail: Map<string, number>
+  refuseFullMetadata: boolean
   /** What `POST /v1/search` answers; the default has no notes. */
   search: (body: any) => { status: number; json: unknown }
   readonly close: () => Promise<void>
@@ -55,15 +61,16 @@ const send = (response: ServerResponse, status: number, json: unknown) => {
   response.end(JSON.stringify(json))
 }
 
-export const startFakeChild = async (): Promise<FakeChild> => {
+export const startFakeChild = async (maxNoteRequestBytes?: number): Promise<FakeChild> => {
   const notes = new Map<string, FakeNote>()
   const holders = new Map<string, Array<string>>()
+  const trashMarks = new Set<string>()
   const requests: Array<FakeRequest> = []
   const hellos: FakeChild["hellos"] = []
   const fail = new Map<string, number>()
   const fake: FakeChild = {
     origin: "",
-    notes, holders, requests, hellos, fail,
+    notes, holders, trashMarks, requests, hellos, fail, refuseFullMetadata: false,
     search: () => ({
       status: 200,
       json: {
@@ -95,6 +102,9 @@ export const startFakeChild = async (): Promise<FakeChild> => {
     if (request.method === "GET" && url.pathname === "/v1/status") {
       return send(response, 200, {
         contract: "kos-search/1", started_at: "2026-11-30T10:00:00.000Z", index_version: 1, cut_version: 1,
+        ...(maxNoteRequestBytes === undefined ? {} : { capabilities: {
+          ordered_publication: true, fragment_metadata_versions: [1], max_note_request_bytes: maxNoteRequestBytes, reader_version: 1
+        } }),
         index: { notes: notes.size, units: notes.size, cards: 0, pending_vectors: 0 },
         vectors: { state: "not_configured" }, reranker: { state: "not_configured" }
       })
@@ -105,7 +115,11 @@ export const startFakeChild = async (): Promise<FakeChild> => {
       const ids = [...notes.keys()].sort().filter((id) => after === null || id > after)
       const page = ids.slice(0, limit)
       return send(response, 200, {
-        notes: page.map((id) => ({ content_id: id, note_content_id: notes.get(id)!.noteContentId, epoch: notes.get(id)!.epoch })),
+        notes: page.map((id) => {
+          const note = notes.get(id)!
+          return { content_id: id, note_content_id: note.noteContentId, epoch: note.epoch,
+            publication: note.publication, fragment_metadata_sha256: note.metadataSha256, fragment_metadata_refusal: note.metadataRefusal }
+        }),
         next: ids.length > limit ? page.at(-1)! : null
       })
     }
@@ -113,14 +127,30 @@ export const startFakeChild = async (): Promise<FakeChild> => {
     if (noteRoute !== null) {
       const contentId = decodeURIComponent(noteRoute[1]!)
       if (request.method === "PUT") {
+        if (maxNoteRequestBytes !== undefined && (Buffer.byteLength(text) > maxNoteRequestBytes ||
+            fake.refuseFullMetadata && body.fragment_metadata?.json !== undefined)) {
+          return send(response, 413, { error: "request_too_large" })
+        }
         if (`sha256:${sha(body.markdown)}` !== body.note_content_id) return send(response, 409, { error: "note_digest_mismatch" })
         const before = notes.get(contentId)
         const outcome = before === undefined || before.noteContentId !== body.note_content_id
           ? "indexed"
           : before.epoch === body.epoch ? "unchanged" : "epoch_updated"
-        notes.set(contentId, { noteContentId: body.note_content_id, epoch: body.epoch, markdown: body.markdown })
+        const offer = body.fragment_metadata
+        const metadata = offer === undefined ? undefined : offer.omitted === "too_large"
+          ? { outcome: "refused", reason: "metadata_request_too_large", offered_sha256: offer.sha256 }
+          : { outcome: "accepted", offered_sha256: offer.sha256, accepted_sha256: offer.sha256 }
+        const beforeSame = before?.noteContentId === body.note_content_id ? before : undefined
+        notes.set(contentId, { noteContentId: body.note_content_id, epoch: body.epoch, markdown: body.markdown,
+          ...(body.publication === undefined ? {} : { publication: body.publication }),
+          ...(metadata?.outcome === "accepted" ? { metadataSha256: offer.sha256 }
+            : beforeSame?.metadataSha256 === undefined ? {} : { metadataSha256: beforeSame.metadataSha256 }),
+          ...(metadata?.outcome === "refused" ? { metadataRefusal: { offered_sha256: offer.sha256,
+            reason: "metadata_request_too_large", reader_version: 1 } } : {})
+        })
         return send(response, 200, {
-          outcome, replaced: before !== undefined && outcome === "indexed", reader: "fallback", reader_refusal: null, units: 1, cards: 0
+          outcome, replaced: before !== undefined && outcome === "indexed", reader: "fallback", reader_refusal: null, units: 1, cards: 0,
+          ...(body.publication === undefined ? {} : { publication_outcome: "applied", metadata })
         })
       }
       if (request.method === "DELETE") {
@@ -130,6 +160,8 @@ export const startFakeChild = async (): Promise<FakeChild> => {
     }
     if (request.method === "PUT" && url.pathname === "/v1/holders") {
       for (const entry of body.contents) {
+        if (entry.in_trash === true) trashMarks.add(entry.content_id)
+        else trashMarks.delete(entry.content_id)
         if (entry.file_ids.length === 0) holders.delete(entry.content_id)
         else holders.set(entry.content_id, entry.file_ids)
       }
@@ -175,5 +207,14 @@ export const idleSearch: SearchApi = {
     engines: { words: "used", exact: "no_terms", vectors: "not_configured", reranker: "not_configured" },
     index: { notes: 0, units: 0, pendingVectors: 0 },
     notes: []
-  })
+  }),
+  // The answer job is not configured: what a test that does not ask for an answer gets.
+  answer: (operationId) => Effect.succeed({
+    operationId, searchOperationId: operationId, searchReused: false,
+    answer: {
+      state: "not_configured", reason: "answer_not_configured", statements: [], missing: null, removed: 0, passages: [],
+      passagesWithheld: 0, model: null
+    }
+  }),
+  answerStatus: Effect.succeed({ state: "not_configured" })
 }

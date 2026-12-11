@@ -6,6 +6,7 @@ import type { RouteSectionProps } from "@solidjs/router"
 import { ChevronRight, CornerLeftUp, Hash, List, Plus } from "lucide-solid"
 import { createMemo, onCleanup, Show } from "solid-js"
 import { NewType } from "./commands/library/index.ts"
+import { GraphRunPanel } from "./graphRunPanel.tsx"
 import { type ColumnSpec, createDataTable, DataTableView, focusFromCell, RowCells } from "./dataTable.tsx"
 import { LIBRARY_PROPERTIES_PATH, LIBRARY_TYPES_PATH, typePath } from "./paths.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
@@ -24,6 +25,7 @@ export function LibraryPage(props: RouteSectionProps) {
     <>
       <h1 class="kos-title">Library</h1>
       <p class="kos-lede">Types and properties give objects their structure.</p>
+      <GraphRunPanel />
       <Tabs label="Library">
         <Tab href={LIBRARY_TYPES_PATH} icon={Hash} label="Types" count={types().length} />
         <Tab href={LIBRARY_PROPERTIES_PATH} icon={List} label="Properties" />

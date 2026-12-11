@@ -261,7 +261,7 @@ def test_open_call_limit_and_disconnect(tmp_path):
 
 @pytest.mark.parametrize("settings", [
     {"MEMORY_OS_PAGE_MODEL": "fictional.page"},
-    {"MEMORY_OS_TEXT_ENDPOINT": "http://127.0.0.1:1234/v1"},
+    {"MEMORY_OS_PAGE_ENDPOINT": "http://127.0.0.1:1234/v1"},
     {"MEMORY_OS_PAGE_MODEL": "fictional.page", "MEMORY_OS_PAGE_ENDPOINT": "http://localhost:1234/v1"},
 ])
 def test_invalid_role_configuration_refuses_startup_without_creating_instance(tmp_path, settings):

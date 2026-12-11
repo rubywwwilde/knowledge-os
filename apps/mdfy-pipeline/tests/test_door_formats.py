@@ -321,11 +321,9 @@ def test_the_four_events_of_a_format_carry_the_keys_of_their_sample(tmp_path, ca
     for line in (SAMPLES / "door_formats.txt").read_text().splitlines():
         match = re.match(r"\S+ \S+ \[IMP:\d+\]\[[a-z_]+\]\[([A-Z_]+)\] (.*)", line)
         sample[match.group(1)] = [fact.split("=")[0] for fact in match.group(2).split()]
-    assert set(sample) == {"ROUTE_SELECTED", "READER_RETURNED", "CONVERSION_SKIPPED", "DESCRIPTION_SKIPPED"}
+    assert set(sample) == {"ROUTE_SELECTED", "READER_RETURNED", "CONVERSION_SKIPPED"}
     for block, keys in sample.items():
         emitted = [message for message in blocks(caplog, block)]
         assert emitted, block
         seen = [[fact.split("=")[0] for fact in message.split("] ", 1)[1].split()] for message in emitted]
         assert keys in seen, (block, seen)
-    description = " ".join(blocks(caplog, "DESCRIPTION_SKIPPED"))
-    assert "reason=model_not_configured" in description

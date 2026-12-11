@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from memory_os import cli, model_config
-from memory_os.door_store import DoorStore
+from memory_os.door_store import SCHEMA_VERSION, DoorStore
 from memory_os.model_roles import ModelConfigRefused, ModelError, ModelRoles
 from recording_provider_stub import RecordingProvider
 
@@ -27,7 +27,7 @@ LOCAL = ('[providers.mac_llm]\nprotocol = "chat-completions"\nlocality = "local"
 WHISPER = '[providers.whisper_local]\nprotocol = "whisper-cpp"\nlocality = "local"\nweights = "/Users/USER/w.bin"\n'
 EMBEDDER = '[providers.embedder_local]\nprotocol = "sentence-transformers"\nlocality = "local"\nweights = "/Users/USER/e"\n'
 RULE = '[[egress]]\nto = "openai"\nlayers = ["synthetic"]\nmaterial = ["text", "pages", "transcripts"]\nsources = "all"\n'
-TEXT_JOB = '[jobs.enrich_text]\nuse = ["openai:gpt-6.1-terra"]\n'
+TEXT_JOB = '[jobs.harness_generate]\nuse = ["openai:gpt-6.1-terra"]\n'
 DIGEST = "a" * 64
 OTHER = "b" * 64
 
@@ -75,16 +75,15 @@ CASES = {
     "key_reference_invalid_shape": (HEAD + OPENAI.replace('{ env = "STUB_KEY" }', '{ env = "A", file = "/x" }'),
                                     [("key_reference_invalid", "providers.openai.key", None)]),
     "job_unknown": (HEAD + "[jobs.summarise]\nuse = []\n", [("job_unknown", "jobs.summarise", None)]),
-    "job_not_built": (HEAD + "[jobs.extract_graph]\nuse = []\n", [("job_not_built", "jobs.extract_graph", None)]),
-    "use_entry_invalid": (HEAD + OPENAI + '[jobs.enrich_text]\nuse = ["Open AI:m"]\n',
-                          [("use_entry_invalid", "jobs.enrich_text.use[0]", None)]),
+    "use_entry_invalid": (HEAD + OPENAI + '[jobs.harness_generate]\nuse = ["Open AI:m"]\n',
+                          [("use_entry_invalid", "jobs.harness_generate.use[0]", None)]),
     "language_invalid": (HEAD + '[jobs.read_pages]\nlanguage = "de"\n', [("language_invalid", "jobs.read_pages.language", None)]),
-    "request_param_unknown": (HEAD + OPENAI + RULE + TEXT_JOB + "[jobs.enrich_text.request]\ntemperature = 0\n",
-                              [("request_param_unknown", "jobs.enrich_text.request.temperature", None)]),
-    "request_param_reserved": (HEAD + OPENAI + RULE + TEXT_JOB + '[jobs.enrich_text.request]\nmodel = "m"\n',
-                               [("request_param_reserved", "jobs.enrich_text.request.model", None)]),
-    "request_param_invalid": (HEAD + OPENAI + RULE + TEXT_JOB + '[jobs.enrich_text.request]\nreasoning = { effort = "max" }\n',
-                              [("request_param_invalid", "jobs.enrich_text.request.reasoning", None)]),
+    "request_param_unknown": (HEAD + OPENAI + RULE + TEXT_JOB + "[jobs.harness_generate.request]\ntop_p = 1\n",
+                              [("request_param_unknown", "jobs.harness_generate.request.top_p", None)]),
+    "request_param_reserved": (HEAD + OPENAI + RULE + TEXT_JOB + '[jobs.harness_generate.request]\nmodel = "m"\n',
+                               [("request_param_reserved", "jobs.harness_generate.request.model", None)]),
+    "request_param_invalid": (HEAD + OPENAI + RULE + TEXT_JOB + '[jobs.harness_generate.request]\nreasoning = { effort = "max" }\n',
+                              [("request_param_invalid", "jobs.harness_generate.request.reasoning", None)]),
     "egress_rule_invalid_value": (HEAD + OPENAI + '[[egress]]\nto = "openai"\nlayers = ["mine"]\nmaterial = ["text"]\n'
                                   'sources = "all"\n', [("egress_rule_invalid", "egress[0].layers", None)]),
     "local_provider_not_loopback": (HEAD + OPENAI.replace('"cloud"', '"local"').replace(
@@ -93,7 +92,10 @@ CASES = {
                                   [("proxy_without_forwards_to", "providers.openai", None)]),
     "forwards_to_invalid": (HEAD + OPENAI.replace("https://api.openai.com", "http://127.0.0.1:9") +
                             'forwards_to = "nowhere"\n', [("forwards_to_invalid", "providers.openai.forwards_to", None)]),
-    "key_on_local_provider": (HEAD + LOCAL + 'key = { env = "STUB_KEY" }\n', [("key_on_local_provider", "providers.mac_llm.key", None)]),
+    # a keyed local provider on loopback is accepted since the fifth amendment of 2026-12-04; the shared reference
+    # (the cloud provider's `STUB_KEY`) is what the reason means now, more cases in test_model_config_local_key.py
+    "key_on_local_provider": (HEAD + OPENAI + LOCAL + 'key = { env = "STUB_KEY" }\n',
+                              [("key_on_local_provider", "providers.mac_llm.key", None)]),
     "customer_layer_cloud": (HEAD.replace("synthetic", "customer") + OPENAI, [("customer_layer_cloud", "providers.openai", None)]),
     "customer_layer_rule": (HEAD.replace("synthetic", "owner") + OPENAI + TEXT_JOB +
                             '[[egress]]\nto = "openai"\nlayers = ["owner", "customer"]\nmaterial = ["text"]\n'
@@ -102,25 +104,30 @@ CASES = {
     "owner_rule_without_models": (HEAD.replace("synthetic", "owner") + OPENAI + TEXT_JOB +
                                   '[[egress]]\nto = "openai"\nlayers = ["owner"]\nmaterial = ["text"]\nsources = "all"\n'
                                   'recorded = "a note"\n', [("field_missing", "egress[0].models", None)]),
-    "job_provider_unknown": (HEAD + '[jobs.enrich_text]\nuse = ["ghost:m"]\n', [("job_provider_unknown", "jobs.enrich_text.use[0]", None)]),
-    "job_protocol_mismatch": (HEAD + LOCAL + '[jobs.enrich_text]\nuse = ["mac_llm"]\n',
-                              [("job_protocol_mismatch", "jobs.enrich_text.use[0]", None)]),
+    "job_provider_unknown": (HEAD + '[jobs.harness_generate]\nuse = ["ghost:m"]\n', [("job_provider_unknown", "jobs.harness_generate.use[0]", None)]),
+    "job_protocol_mismatch": (HEAD + LOCAL + '[jobs.harness_generate]\nuse = ["mac_llm"]\n',
+                              [("job_protocol_mismatch", "jobs.harness_generate.use[0]", None)]),
     "job_must_be_local": (HEAD + EMBEDDER.replace('"local"', '"cloud"') + '[jobs.embed]\nuse = ["embedder_local"]\n',
                           [("job_must_be_local", "jobs.embed.use[0]", None)]),
-    "fallback_crosses_locality": (HEAD + OPENAI + LOCAL + RULE + '[jobs.enrich_text]\nuse = ["mac_llm:m", "openai:gpt-6.1-terra"]\n',
-                                  [("fallback_crosses_locality", "jobs.enrich_text.use", None)]),
+    "fallback_crosses_locality": (HEAD + OPENAI + LOCAL + RULE + '[jobs.harness_generate]\nuse = ["mac_llm:m", "openai:gpt-6.1-terra"]\n',
+                                  [("fallback_crosses_locality", "jobs.harness_generate.use", None)]),
     "fallback_not_built": (HEAD + LOCAL + '[providers.second]\nprotocol = "chat-completions"\nlocality = "local"\n'
-                           'base_url = "http://127.0.0.1:9101/v1"\n[jobs.enrich_text]\nuse = ["mac_llm:m", "second:m"]\n',
-                           [("fallback_not_built", "jobs.enrich_text.use", None)]),
-    "same_as_invalid": (HEAD + OPENAI + RULE + TEXT_JOB + '[jobs.read_pages]\nsame_as = "enrich_text"\n',
+                           'base_url = "http://127.0.0.1:9101/v1"\n[jobs.harness_generate]\nuse = ["mac_llm:m", "second:m"]\n',
+                           [("fallback_not_built", "jobs.harness_generate.use", None)]),
+    "same_as_invalid": (HEAD + OPENAI + RULE + TEXT_JOB + '[jobs.read_pages]\nsame_as = "harness_generate"\n',
                         [("same_as_invalid", "jobs.read_pages", None)]),
-    "direct_summary_needs_text_job": (HEAD + OPENAI + RULE + '[jobs.direct_summary]\nuse = ["openai:gpt-6-luna"]\n',
-                                      [("direct_summary_needs_text_job", "jobs.direct_summary", None)]),
     "egress_rule_to_local_text": (HEAD + LOCAL + '[[egress]]\nto = "mac_llm"\nlayers = ["synthetic"]\nmaterial = ["text"]\n'
                                   'sources = "all"\n', [("egress_rule_invalid", "egress[0].material", None)]),
-    "job_without_egress": (HEAD + OPENAI + TEXT_JOB, [("job_without_egress", "jobs.enrich_text.use", None)]),
+    "job_without_egress": (HEAD + OPENAI + TEXT_JOB, [("job_without_egress", "jobs.harness_generate.use", None)]),
     "legacy_variable_with_file": (HEAD, [("legacy_variable_with_file", None, "MEMORY_OS_RESTRICT_MODEL_ACCESS")]),
 }
+
+
+def test_a_reserved_job_name_is_refused_job_not_built(tmp_path, monkeypatch):
+    # `extract_graph` was reserved until SPEC-069 built it; the mechanism stays for the next name held back.
+    monkeypatch.setattr(model_config, "RESERVED_JOBS", ("extract_graph",))
+    assert reasons(load(tmp_path, HEAD + "[jobs.extract_graph]\nuse = []\n")) == [
+        ("job_not_built", "jobs.extract_graph", None)]
 
 
 @pytest.mark.parametrize("name", sorted(CASES))
@@ -136,7 +143,8 @@ def test_every_reason_of_the_table_is_exercised_here_or_below():
     covered = {reason for _, expected in CASES.values() for reason, _, _ in expected}
     covered |= {"config_file_unsafe", "config_unreadable", "config_unparsable", "config_file_too_large", "override_invalid",
                 "override_provider_unknown", "key_missing", "key_file_unsafe",
-                "config_file_missing", "job_layer_not_allowed", "search_rule_invalid", "override_provider_mismatch"}  # in test_model_config_search.py
+                "job_not_built", "config_file_missing", "job_layer_not_allowed", "search_rule_invalid", "override_provider_mismatch",
+                "answer_cap_invalid", "job_retired"}  # in test_model_config_search.py, test_model_config_answer.py
     assert set(model_config.REASONS) <= covered
 
 
@@ -193,7 +201,7 @@ def test_the_env_key_is_found_deferred_or_missing(tmp_path):
     assert load(tmp_path, text, {"STUB_KEY": "sk-invented"}, "check").valid
     missing = load(tmp_path, text, {}, "check")
     assert [(e.reason, e.config_path, e.provider, e.job) for e in missing.errors] == [
-        ("key_missing", "providers.openai.key", "openai", "enrich_text")]
+        ("key_missing", "providers.openai.key", "openai", "harness_generate")]
     deferred = load(tmp_path, text, {}, "defer")
     assert deferred.valid and deferred.key_state["openai"] == ("env", "deferred")
     assert model_config.report(deferred)["env_names"] == ["STUB_KEY"]
@@ -273,48 +281,6 @@ def test_the_check_prints_no_key_path_account_weights_or_address(tmp_path, capsy
             assert forbidden not in out
 
 
-def test_the_check_says_key_state_in_words_and_json(tmp_path, capsys, monkeypatch):
-    path = write(tmp_path, HEAD + OPENAI + RULE + TEXT_JOB + WHISPER + '[jobs.recognize_speech]\nuse = ["whisper_local"]\n')
-    monkeypatch.delenv("STUB_KEY", raising=False)
-    assert cli.main(["config", "check", "--config", path, "--json"]) == 2
-    answer = json.loads(capsys.readouterr().out)
-    assert answer["valid"] is False and answer["errors"] == [
-        {"reason": "key_missing", "path": "providers.openai.key", "variable": None, "line": None}]
-    row = next(r for r in answer["jobs"] if r["job"] == "enrich_text")
-    assert (row["key_source"], row["key"], row["egress"]) == ("env", "missing", "all")
-    assert next(r for r in answer["jobs"] if r["job"] == "recognize_speech")["weights"] == "missing"
-    assert cli.main(["config", "check", "--config", path, "--defer-env-keys"]) == 0
-    words = capsys.readouterr().out
-    assert "key from env: deferred" in words and "stays here" in words
-    monkeypatch.setenv("STUB_KEY", "sk-invented")
-    assert cli.main(["config", "check", "--config", path, "--json"]) == 0
-    answer = json.loads(capsys.readouterr().out)
-    assert answer["valid"] and answer["models"] == ["gpt-6.1-terra"] and answer["models_configured"] is True
-    assert answer["env_names"] == ["STUB_KEY"] and answer["nothing_leaves"] is False
-    assert answer["leaves"] == [{"to": "openai", "layers": ["synthetic"], "models": None, "sources": "all",
-                                 "listed": None, "recorded": None, "material": ["text", "pages", "transcripts"]}]
-    assert answer["config_sha256"] == hashlib.sha256(Path(path).read_bytes()).hexdigest()
-    assert answer["layer"] == "synthetic" and answer["origin"] == "file"
-
-
-def test_nothing_leaves_and_consents_for_the_customer_layer(tmp_path, capsys, monkeypatch):
-    text = (HEAD.replace("synthetic", "customer") + LOCAL + WHISPER + EMBEDDER +
-            '[jobs.enrich_text]\nuse = ["mac_llm:m"]\n[jobs.recognize_speech]\nuse = ["whisper_local"]\n'
-            '[jobs.embed]\nuse = ["embedder_local"]\n'
-            f'[[egress]]\nto = "mac_llm"\nlayers = ["customer"]\nmaterial = ["transcripts"]\nsources = "listed"\n'
-            f'listed = [{{ sha256 = "{DIGEST}" }}]\nrecorded = "a note"\n')
-    path = write(tmp_path, text)
-    assert cli.main(["config", "check", "--config", path]) == 0
-    assert "Nothing leaves this Mac." in capsys.readouterr().out
-    assert cli.main(["config", "check", "--config", path, "--json"]) == 0
-    answer = json.loads(capsys.readouterr().out)
-    assert answer["nothing_leaves"] is True and answer["leaves"] == []
-    assert answer["consents"] == [{"to": "mac_llm", "layers": ["customer"], "models": None, "sources": "listed",
-                                   "listed": 1, "recorded": "a note"}]
-    assert next(r for r in answer["jobs"] if r["job"] == "embed")["weights"] == "missing"
-    assert next(r for r in answer["jobs"] if r["job"] == "summarize_speech")["same_as"] == "enrich_text"
-
-
 def test_the_owner_layer_lists_models_sources_and_where_consent_is_recorded(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("STUB_KEY", "sk-invented")
     rule = ('[[egress]]\nto = "openai"\nlayers = ["owner"]\nmaterial = ["text"]\nmodels = ["gpt-6.1-terra"]\n'
@@ -322,38 +288,12 @@ def test_the_owner_layer_lists_models_sources_and_where_consent_is_recorded(tmp_
     path = write(tmp_path, HEAD.replace("synthetic", "owner") + OPENAI + TEXT_JOB + rule)
     assert cli.main(["config", "check", "--config", path, "--json"]) == 0
     answer = json.loads(capsys.readouterr().out)
-    row = next(r for r in answer["jobs"] if r["job"] == "enrich_text")
+    row = next(r for r in answer["jobs"] if r["job"] == "harness_generate")
     assert (row["egress"], row["listed"]) == ("listed", 1)
     assert answer["leaves"][0]["models"] == ["gpt-6.1-terra"] and answer["leaves"][0]["recorded"] == "the consent note"
 
 
 # ---- overrides from the environment ----------------------------------------------------------------------------
-
-
-def test_an_override_is_logged_as_env_and_cannot_widen_what_leaves(tmp_path):
-    other = ('[providers.other_cloud]\nprotocol = "chat-completions"\nlocality = "cloud"\n'
-             'base_url = "https://example.invalid/v1"\nkey = { env = "STUB_KEY" }\n')
-    text = HEAD + OPENAI + other + RULE + TEXT_JOB
-    ok = load(tmp_path, text, {"MEMORY_OS_TEXT_MODEL": "gpt-6-luna", "MEMORY_OS_TEXT_ENDPOINT": "https://api.openai.com/v1"})
-    assert ok.valid and ok.jobs["enrich_text"].model == "gpt-6-luna" and ok.jobs["enrich_text"].origin == "env"
-    assert ok.overrides == ["MEMORY_OS_TEXT_MODEL", "MEMORY_OS_TEXT_ENDPOINT"] and ok.override_jobs == 1
-    wide = load(tmp_path, text, {"MEMORY_OS_TEXT_MODEL": "m", "MEMORY_OS_TEXT_ENDPOINT": "https://example.invalid/v1"})
-    assert reasons(wide) == [("job_without_egress", "jobs.enrich_text.use", None)]
-    unknown = load(tmp_path, text, {"MEMORY_OS_TEXT_MODEL": "m", "MEMORY_OS_TEXT_ENDPOINT": "https://unknown.invalid/v1"})
-    assert reasons(unknown) == [("override_provider_unknown", None, "MEMORY_OS_TEXT_ENDPOINT")]
-    half = load(tmp_path, text, {"MEMORY_OS_TEXT_MODEL": "m"})
-    assert reasons(half) == [("override_invalid", None, "MEMORY_OS_TEXT_ENDPOINT")]
-    owner = HEAD.replace("synthetic", "owner") + OPENAI + TEXT_JOB + (
-        '[[egress]]\nto = "openai"\nlayers = ["owner"]\nmaterial = ["text"]\nmodels = ["gpt-6.1-terra"]\n'
-        'sources = "all"\nrecorded = "a note"\n')
-    narrow = load(tmp_path, owner, {"MEMORY_OS_TEXT_MODEL": "gpt-6-luna", "MEMORY_OS_TEXT_ENDPOINT": "https://api.openai.com/v1"})
-    assert reasons(narrow) == [("job_without_egress", "jobs.enrich_text.use", None)]
-    for variable in ("MEMORY_OS_RESTRICT_MODEL_ACCESS", "MEMORY_OS_SPEECH_TEXT_AUTO"):
-        assert reasons(load(tmp_path, text, {variable: "1"})) == [("legacy_variable_with_file", None, variable)]
-    assert reasons(load(tmp_path, text, {"MEMORY_OS_VISUAL_LANGUAGE": "de"})) == [
-        ("override_invalid", None, "MEMORY_OS_VISUAL_LANGUAGE")]
-    assert reasons(load(tmp_path, text, {"MEMORY_OS_WHISPER_GPU": "yes"})) == [
-        ("override_invalid", None, "MEMORY_OS_WHISPER_GPU")]
 
 
 def test_whisper_and_embed_overrides_make_local_providers(tmp_path):
@@ -366,42 +306,10 @@ def test_whisper_and_embed_overrides_make_local_providers(tmp_path):
 # ---- the no-file mode -------------------------------------------------------------------------------------------
 
 
-def test_the_no_file_mode_describes_today_s_variables():
-    env = {"MEMORY_OS_TEXT_MODEL": "gpt-6.1-terra", "MEMORY_OS_TEXT_ENDPOINT": "https://api.openai.com/v1",
-           "OPENAI_API_KEY": "sk-invented"}
-    eff = model_config.load(env, keys="resolve")
-    assert eff.origin == "env" and eff.config_sha256 is None and not eff.errors
-    job = eff.jobs["enrich_text"]
-    assert (job.provider, job.origin) == ("legacy_text", "env")
-    assert eff.providers["legacy_text"].locality == "undeclared"
-    assert model_config.egress_summary(eff, job) == ("unrestricted", None)
-    assert model_config.env_names(eff) == ["OPENAI_API_KEY"]
-    assert eff.jobs["direct_summary"].state == "off"
-    mismatch = model_config.load({**env, "MEMORY_OS_TEXT_MODEL": "gpt-6-luna", "MEMORY_OS_DIRECT_TERRA_SUMMARY": "1"})
-    assert (mismatch.jobs["direct_summary"].state, mismatch.jobs["direct_summary"].reason) == (
-        "not_configured", "legacy_pair_mismatch")
-    nothing = model_config.load({})
-    assert nothing.origin == "built_in" and not nothing.configured()
-    assert model_config.report(nothing)["nothing_leaves"] is True
-
-
-def test_the_host_check_of_the_no_file_mode_needs_no_key_and_lists_the_name(capsys, monkeypatch):
-    for name in ("KOS_MODELS_CONFIG", "OPENAI_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("MEMORY_OS_TEXT_MODEL", "gpt-6.1-terra")
-    monkeypatch.setenv("MEMORY_OS_TEXT_ENDPOINT", "https://api.openai.com/v1")
-    assert cli.main(["config", "check", "--json", "--defer-env-keys"]) == 0
-    answer = json.loads(capsys.readouterr().out)
-    assert answer["valid"] and answer["env_names"] == ["OPENAI_API_KEY"] and answer["models"] == ["gpt-6.1-terra"]
-    assert answer["models_configured"] is True and answer["origin"] == "env" and answer["config_sha256"] is None
-    assert cli.main(["config", "check", "--json"]) == 2   # without the deferral the key itself is needed
-    assert json.loads(capsys.readouterr().out)["errors"][0]["reason"] == "override_invalid"
-
-
 def test_no_file_refusals_exit_with_the_model_configuration_status(tmp_path, monkeypatch, caplog):
     monkeypatch.setenv("MEMORY_OS_DOOR_TOKEN", "t" * 40)
     monkeypatch.delenv("KOS_MODELS_CONFIG", raising=False)
-    monkeypatch.setenv("MEMORY_OS_TEXT_MODEL", "only-half")
+    monkeypatch.setenv("MEMORY_OS_PAGE_MODEL", "only-half")
     (tmp_path / "instance").mkdir()
     caplog.set_level(logging.INFO)
     assert cli.main(["serve", "--instance", str(tmp_path / "instance")]) == 6
@@ -460,7 +368,9 @@ def test_the_embed_probe_runs_isolated_with_the_expected_answers(tmp_path):
     assert rerank["local_rerank"]["origin"] == "file" and rerank["local_rerank_env"]["origin"] == "env"
     assert rerank["local_rerank_weights_missing"]["weights"] is True and rerank["job"] == {"refused": "model_not_configured"}
     assert embed["openrouter"]["request"] == {"dimensions": 1024} and rerank["openrouter"]["request"] is None
-    assert [embed[c]["refused"] for c in ("openrouter_owner", "openrouter_listed_rule", "openrouter_rule_without_transcripts",
+    # the owner's declared consent (third amendment of 2026-12-02): both jobs; a synthetic-only rule keeps the refusal
+    assert embed["openrouter_owner"]["locality"] == "cloud" and rerank["openrouter_owner"]["locality"] == "cloud"
+    assert [embed[c]["refused"] for c in ("openrouter_owner_synthetic_rule", "openrouter_listed_rule", "openrouter_rule_without_transcripts",
                                           "openrouter_env_override", "openrouter_top_n", "openrouter_env_key")] == [
         "job_layer_not_allowed", "search_rule_invalid", "search_rule_invalid", "override_provider_mismatch",
         "request_param_reserved", "key_reference_invalid"]
@@ -493,8 +403,8 @@ def test_the_example_holds_no_secret_and_is_valid_apart_from_its_placeholder_key
     hosts = {line.split("//")[1].split("/")[0].split(":")[0] for line in text.splitlines()
              if "base_url" in line and "//" in line}
     assert hosts <= {"api.openai.com", "openrouter.ai", "127.0.0.1"}
-    for section in ("[instance]", "[providers.", "[jobs.read_pages]", "[jobs.enrich_text.request]", "[[egress]]",
-                    "[jobs.direct_summary]", "[jobs.recognize_speech]", "[jobs.embed]", "[jobs.rerank]", "keychain", "forwards_to",
+    for section in ("[instance]", "[providers.", "[jobs.read_pages]", "[jobs.harness_generate.request]", "[[egress]]",
+                    "[jobs.recognize_speech]", "[jobs.embed]", "[jobs.rerank]", "keychain", "forwards_to",
                     'protocol = ["chat-completions", "embeddings", "rerank"]', "queries", "sentence-transformers"):
         assert section in text
 
@@ -507,7 +417,7 @@ def roles_for(tmp_path, text, env=None, keys=None):
     return ModelRoles.from_env(environment)
 
 
-def two_stubs_config(tmp_path, a, b, *, text_request="", text_on="stub_b"):
+def two_stubs_config(tmp_path, a, b, *, text_request="", text_on="stub_b", page_on="stub_a", page_request=""):
     secret = tmp_path / "b.env"
     secret.write_text("KEY_B=invented-b\n")
     secret.chmod(0o600)
@@ -523,47 +433,10 @@ def two_stubs_config(tmp_path, a, b, *, text_request="", text_on="stub_b"):
     return (HEAD + proxy("stub_a", a, "upstream_a", '{ env = "KEY_A" }') +
             proxy("stub_b", b, "upstream_b", f'{{ file = "{secret}", var = "KEY_B" }}') +
             upstream("upstream_a") + upstream("upstream_b") +
-            '[jobs.read_pages]\nuse = ["stub_a:page-model"]\n'
-            f'[jobs.enrich_text]\nuse = ["{text_on}:text-model"]\n{text_request}'
+            f'[jobs.read_pages]\nuse = ["{page_on}:page-model"]\n{page_request}'
+            f'[jobs.harness_generate]\nuse = ["{text_on}:text-model"]\n{text_request}'
             '[[egress]]\nto = "upstream_a"\nlayers = ["synthetic"]\nmaterial = ["pages"]\nsources = "all"\n'
             '[[egress]]\nto = "upstream_b"\nlayers = ["synthetic"]\nmaterial = ["text"]\nsources = "all"\n')
-
-
-def test_each_key_goes_only_to_its_own_provider_and_request_parameters_to_their_own_job(tmp_path):
-    a, b = RecordingProvider().start(), RecordingProvider().start()
-    try:
-        request = ('[jobs.enrich_text.request]\nreasoning = { enabled = false }\n'
-                   'provider = { order = ["x"], allow_fallbacks = false }\n')
-        port_a, port_b = a.server.server_port, b.server.server_port
-        roles = roles_for(tmp_path, two_stubs_config(tmp_path, port_a, port_b, text_request=request),
-                          {"KEY_A": "invented-a"})
-        assert roles.page_role.key == "invented-a" and roles.text_role.key == "invented-b"
-        for role in (roles.page_role, roles.text_role):
-            with pytest.raises(ModelError):
-                role.ask("s", "u", {"type": "object"}, 5)
-        assert [r["keys"] for r in a.records] == [["messages", "model", "response_format"]]
-        assert [r["keys"] for r in b.records] == [["messages", "model", "provider", "reasoning", "response_format"]]
-        assert b.records[0]["extra"] == {"provider": '{"allow_fallbacks":false,"order":["x"]}',
-                                         "reasoning": '{"enabled":false}'}
-        assert a.records[0]["authorization_sha256"] == hashlib.sha256(b"Bearer invented-a").hexdigest()
-        assert b.records[0]["authorization_sha256"] == hashlib.sha256(b"Bearer invented-b").hexdigest()
-    finally:
-        a.stop()
-        b.stop()
-
-
-def test_a_local_provider_sends_no_authorization_header(tmp_path):
-    b = RecordingProvider().start()
-    try:
-        port = b.server.server_port
-        text = (HEAD + f'[providers.mac_llm]\nprotocol = "chat-completions"\nlocality = "local"\n'
-                f'base_url = "http://127.0.0.1:{port}/v1"\n[jobs.enrich_text]\nuse = ["mac_llm:m"]\n')
-        roles = roles_for(tmp_path, text)
-        with pytest.raises(ModelError):
-            roles.text_role.ask("s", "u", {"type": "object"}, 5)
-        assert b.records[0]["authorization_sha256"] == "none"
-    finally:
-        b.stop()
 
 
 def test_the_pipeline_keys_of_the_body_cannot_be_replaced_by_request_parameters(tmp_path, monkeypatch):
@@ -581,58 +454,6 @@ def test_the_pipeline_keys_of_the_body_cannot_be_replaced_by_request_parameters(
     assert payload["model"] == "m" and payload["reasoning"] == {"enabled": False}
 
 
-def test_egress_decisions_for_pages_text_and_transcripts(tmp_path):
-    a, b = 1111, 2222
-    config = two_stubs_config(tmp_path, a, b)
-    config = config.replace('material = ["text"]\nsources = "all"\n', 'material = ["text"]\nsources = "listed"\n'
-                            f'listed = [{{ sha256 = "{DIGEST}", pages = [2] }}, {{ sha256 = "{OTHER}" }}]\n')
-    config = config.replace('material = ["pages"]\nsources = "all"\n', 'material = ["pages"]\nsources = "listed"\n'
-                            f'listed = [{{ sha256 = "{DIGEST}", pages = [1] }}]\n')
-    roles = roles_for(tmp_path, config, {"KEY_A": "invented-a"})
-    assert roles.page_refusal(DIGEST, 1, "page") is None
-    assert roles.page_refusal(DIGEST, 3, "page") == "egress_not_allowed"
-    assert roles.page_refusal(OTHER, 1, "page") == "egress_not_allowed"
-    assert roles.text_limit(DIGEST) == frozenset({2}) and roles.text_limit(OTHER) is None
-    assert roles.text_allowed(DIGEST, "pdf") and not roles.text_allowed(DIGEST, "html")
-    assert not roles.text_allowed("c" * 64, "pdf")
-    with pytest.raises(ModelError, match="egress_not_allowed"):
-        roles.authorized_text_role("c" * 64)
-    reader = roles.page_reader(DIGEST)
-    with pytest.raises(ModelError, match="egress_not_allowed"):
-        reader(3, b"png", "scan")
-
-
-def test_transcripts_reach_a_model_only_through_a_rule_that_names_them(tmp_path):
-    base = HEAD + OPENAI + TEXT_JOB + '[[egress]]\nto = "openai"\nlayers = ["synthetic"]\nmaterial = ["text"]\nsources = "all"\n'
-    roles = roles_for(tmp_path, base, {"STUB_KEY": "k"})
-    assert roles.speech_role is not None
-    with pytest.raises(ModelError, match="speech_text_not_authorized"):
-        roles.authorized_speech_role(DIGEST)
-    effective = roles.effective
-    assert effective.jobs["summarize_speech"].state == "not_configured"
-    assert effective.jobs["summarize_speech"].reason == "speech_text_not_authorized"
-    listed = base + (f'[[egress]]\nto = "openai"\nlayers = ["synthetic"]\nmaterial = ["transcripts"]\n'
-                     f'sources = "listed"\nlisted = [{{ sha256 = "{DIGEST}" }}]\n')
-    roles = roles_for(tmp_path, listed, {"STUB_KEY": "k"})
-    role, recipient = roles.authorized_speech_role(DIGEST)
-    assert role.name == "gpt-6.1-terra" and recipient["model"] == "gpt-6.1-terra"
-    with pytest.raises(ModelError, match="speech_text_not_authorized"):
-        roles.authorized_speech_role(OTHER)
-    assert roles.effective.jobs["summarize_speech"].same_as == "enrich_text"
-
-
-def test_a_transcript_rule_to_a_local_provider_may_name_the_customer_layer(tmp_path):
-    text = (HEAD.replace("synthetic", "customer") + LOCAL + '[jobs.enrich_text]\nuse = ["mac_llm:m"]\n')
-    roles = roles_for(tmp_path, text)
-    with pytest.raises(ModelError, match="speech_text_not_authorized"):
-        roles.authorized_speech_role(DIGEST)
-    consent = text + (f'[[egress]]\nto = "mac_llm"\nlayers = ["customer"]\nmaterial = ["transcripts"]\n'
-                      f'sources = "listed"\nlisted = [{{ sha256 = "{DIGEST}" }}]\n')
-    roles = roles_for(tmp_path, consent)
-    assert roles.authorized_speech_role(DIGEST)[0].name == "m"
-    assert roles.page_role is None
-
-
 def test_from_env_raises_one_refusal_with_every_reason(tmp_path):
     with pytest.raises(ModelConfigRefused) as caught:
         roles_for(tmp_path, HEAD.replace("synthetic", "x") + "oops = 1\n")
@@ -641,20 +462,6 @@ def test_from_env_raises_one_refusal_with_every_reason(tmp_path):
 
 
 # ---- the direct summary as a job ---------------------------------------------------------------------------------
-
-
-def test_the_direct_summary_follows_its_own_job_and_its_egress(tmp_path):
-    base = (HEAD + OPENAI + TEXT_JOB + '[jobs.direct_summary]\nuse = ["openai:gpt-6-luna"]\n' +
-            '[[egress]]\nto = "openai"\nlayers = ["synthetic"]\nmaterial = ["text"]\nsources = "listed"\n'
-            f'listed = [{{ sha256 = "{DIGEST}" }}]\n')
-    roles = roles_for(tmp_path, base, {"STUB_KEY": "k"})
-    assert roles.direct_terra_configured and roles.direct_summary_role.name == "gpt-6-luna"
-    assert roles.direct_allowed(DIGEST) and not roles.direct_allowed(OTHER)
-    assert roles.authorized_direct_role(DIGEST).name == "gpt-6-luna"
-    with pytest.raises(ModelError, match="egress_not_allowed"):
-        roles.authorized_direct_role(OTHER)
-    off = roles_for(tmp_path, base.replace('use = ["openai:gpt-6-luna"]', "use = []"), {"STUB_KEY": "k"})
-    assert not off.direct_terra_configured and off.effective.jobs["direct_summary"].state == "off"
 
 
 # ---- jobs not run: the ledger, the log and the stored stage ------------------------------------------------------
@@ -685,10 +492,14 @@ def test_the_store_migrates_from_schema_six_and_keeps_jobs_not_run(tmp_path, cap
     store = DoorStore(instance, "migration-test")
     store.close()
     assert any("MIGRATION_STARTED" in m and "from_version=6" in m for m in caplog.messages)
-    assert any("MIGRATION_FINISHED" in m and "to_version=7" in m for m in caplog.messages)
+    # The chain from schema 6 runs to the store's current version (7 added `convert_jobs_not_run`; 8, the layer's
+    # publication sequence and fragment metadata, SPEC-031's migration rule), and the jobs-not-run column is kept.
+    assert SCHEMA_VERSION == 8
+    assert any("MIGRATION_FINISHED" in m and f"to_version={SCHEMA_VERSION}" in m for m in caplog.messages)
     with closing(sqlite3.connect(instance / "door.sqlite3")) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
-        assert "convert_jobs_not_run" in {row[1] for row in db.execute("PRAGMA table_info(items)")}
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        columns = {row[1] for row in db.execute("PRAGMA table_info(items)")}
+        assert {"convert_jobs_not_run", "publication_seq"} <= columns
 
 
 def pdf_with_two_unread_scans():
@@ -715,7 +526,7 @@ def run_door(tmp_path, roles, content, **hints):
 
 def test_a_pdf_with_unread_scans_says_which_job_did_not_run_in_the_log_the_stage_and_the_store(tmp_path, caplog):
     caplog.set_level(logging.INFO)
-    text = HEAD + LOCAL + '[jobs.enrich_text]\nuse = ["mac_llm:m"]\n'
+    text = HEAD + LOCAL + '[jobs.harness_generate]\nuse = ["mac_llm:m"]\n'
     roles = roles_for(tmp_path, text)
     reply, row, digest = run_door(tmp_path, roles, pdf_with_two_unread_scans())
     assert reply["stages"]["convert"]["jobs_not_run"] == [
@@ -731,7 +542,7 @@ def test_a_pdf_with_every_page_read_has_no_jobs_not_run(tmp_path):
     from test_door import make_source
     from test_reader import SENTENCE, pdf
 
-    roles = roles_for(tmp_path, HEAD + LOCAL + '[jobs.enrich_text]\nuse = ["mac_llm:m"]\n')
+    roles = roles_for(tmp_path, HEAD + LOCAL + '[jobs.harness_generate]\nuse = ["mac_llm:m"]\n')
     reply, row, _ = run_door(tmp_path, roles, pdf(SENTENCE))
     assert "jobs_not_run" not in reply["stages"]["convert"] and row["convert_jobs_not_run"] is None
     del make_source
@@ -760,16 +571,127 @@ def test_a_page_the_rules_do_not_list_is_counted_egress_not_allowed(tmp_path, ca
         provider.stop()
 
 
-def test_a_description_the_rules_refuse_is_skipped_once_and_logged(tmp_path, caplog):
-    caplog.set_level(logging.INFO)
-    text = (HEAD + OPENAI + TEXT_JOB + '[[egress]]\nto = "openai"\nlayers = ["synthetic"]\nmaterial = ["text"]\n'
-            f'sources = "listed"\nlisted = [{{ sha256 = "{OTHER}" }}]\n')
-    roles = roles_for(tmp_path, text, {"STUB_KEY": "k"})
-    content = b"# Heading\n\nA fictional paragraph about a spring.\n"
-    reply, row, digest = run_door(tmp_path, roles, content, format="text",
-                                  expected_sha256=hashlib.sha256(content).hexdigest())
-    assert row["describe"] == "skipped" and row["describe_reason"] == "egress_not_allowed"
-    assert any("[MODEL_JOB_NOT_RUN]" in m and "job=enrich_text" in m and "reason=egress_not_allowed" in m
-               for m in caplog.messages)
-    assert not any("SECTION_MODEL_REQUEST" in m for m in caplog.messages)
-    assert digest
+# ---- kept behaviour of the removed text jobs, re-pointed at `read_pages` and the Harness jobs (SPEC-099) -------------
+
+def test_a_local_provider_sends_no_authorization_header(tmp_path):
+    b = RecordingProvider().start()
+    try:
+        port = b.server.server_port
+        text = (HEAD + f'[providers.mac_llm]\nprotocol = "chat-completions"\nlocality = "local"\n'
+                f'base_url = "http://127.0.0.1:{port}/v1"\n[jobs.read_pages]\nuse = ["mac_llm:m"]\n')
+        roles = roles_for(tmp_path, text)
+        with pytest.raises(ModelError):
+            roles.page_role.ask("s", "u", {"type": "object"}, 5)
+        assert b.records[0]["authorization_sha256"] == "none"
+    finally:
+        b.stop()
+
+
+def test_each_key_goes_only_to_its_own_provider_and_request_parameters_to_their_own_job(tmp_path):
+    a, b = RecordingProvider().start(), RecordingProvider().start()
+    try:
+        request = ('[jobs.read_pages.request]\nreasoning = { enabled = false }\n'
+                   'provider = { order = ["x"], allow_fallbacks = false }\n')
+        port_a, port_b = a.server.server_port, b.server.server_port
+        # the page job goes to A with its parameters; the Harness generation job is configured on B, which no role sends to
+        config = two_stubs_config(tmp_path, port_a, port_b, page_request=request)
+        roles = roles_for(tmp_path, config, {"KEY_A": "invented-a"})
+        assert roles.page_role.key == "invented-a" and roles.effective.keys["stub_b"] == "invented-b"
+        with pytest.raises(ModelError):
+            roles.page_role.ask("s", "u", {"type": "object"}, 5)
+        assert b.records == []
+        assert [r["keys"] for r in a.records] == [["messages", "model", "provider", "reasoning", "response_format"]]
+        assert a.records[0]["extra"] == {"provider": '{"allow_fallbacks":false,"order":["x"]}',
+                                         "reasoning": '{"enabled":false}'}
+        assert a.records[0]["authorization_sha256"] == hashlib.sha256(b"Bearer invented-a").hexdigest()
+        # without parameters on the job, none are sent
+        roles = roles_for(tmp_path, two_stubs_config(tmp_path, port_a, port_b), {"KEY_A": "invented-a"})
+        with pytest.raises(ModelError):
+            roles.page_role.ask("s", "u", {"type": "object"}, 5)
+        assert a.records[1]["keys"] == ["messages", "model", "response_format"]
+    finally:
+        a.stop()
+        b.stop()
+
+
+def test_the_check_says_key_state_in_words_and_json(tmp_path, capsys, monkeypatch):
+    path = write(tmp_path, HEAD + OPENAI + RULE + TEXT_JOB + WHISPER + '[jobs.recognize_speech]\nuse = ["whisper_local"]\n')
+    monkeypatch.delenv("STUB_KEY", raising=False)
+    assert cli.main(["config", "check", "--config", path, "--json"]) == 2
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["valid"] is False and answer["errors"] == [
+        {"reason": "key_missing", "path": "providers.openai.key", "variable": None, "line": None}]
+    row = next(r for r in answer["jobs"] if r["job"] == "harness_generate")
+    assert (row["key_source"], row["key"], row["egress"]) == ("env", "missing", "all")
+    assert next(r for r in answer["jobs"] if r["job"] == "recognize_speech")["weights"] == "missing"
+    assert cli.main(["config", "check", "--config", path, "--defer-env-keys"]) == 0
+    words = capsys.readouterr().out
+    assert "key from env: deferred" in words and "stays here" in words
+    monkeypatch.setenv("STUB_KEY", "sk-invented")
+    assert cli.main(["config", "check", "--config", path, "--json"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["valid"] and answer["models"] == ["gpt-6.1-terra"]
+    assert answer["env_names"] == ["STUB_KEY"] and answer["nothing_leaves"] is False
+    assert answer["leaves"] == [{"to": "openai", "layers": ["synthetic"], "models": None, "sources": "all",
+                                 "listed": None, "recorded": None, "material": ["text", "pages", "transcripts"]}]
+    assert answer["config_sha256"] == hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    assert answer["layer"] == "synthetic" and answer["origin"] == "file"
+
+
+def test_nothing_leaves_and_consents_for_the_customer_layer(tmp_path, capsys, monkeypatch):
+    text = (HEAD.replace("synthetic", "customer") + LOCAL + WHISPER + EMBEDDER +
+            '[jobs.harness_generate]\nuse = ["mac_llm:m"]\n[jobs.recognize_speech]\nuse = ["whisper_local"]\n'
+            '[jobs.embed]\nuse = ["embedder_local"]\n'
+            f'[[egress]]\nto = "mac_llm"\nlayers = ["customer"]\nmaterial = ["transcripts"]\nsources = "listed"\n'
+            f'listed = [{{ sha256 = "{DIGEST}" }}]\nrecorded = "a note"\n')
+    path = write(tmp_path, text)
+    assert cli.main(["config", "check", "--config", path]) == 0
+    assert "Nothing leaves this Mac." in capsys.readouterr().out
+    assert cli.main(["config", "check", "--config", path, "--json"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["nothing_leaves"] is True and answer["leaves"] == []
+    assert answer["consents"] == [{"to": "mac_llm", "layers": ["customer"], "models": None, "sources": "listed",
+                                   "listed": 1, "recorded": "a note"}]
+    assert next(r for r in answer["jobs"] if r["job"] == "embed")["weights"] == "missing"
+    assert next(r for r in answer["jobs"] if r["job"] == "harness_generate")["state"] == "configured"
+
+
+def test_transcripts_reach_a_model_only_through_a_rule_that_names_them(tmp_path):
+    base = HEAD + OPENAI + TEXT_JOB + '[[egress]]\nto = "openai"\nlayers = ["synthetic"]\nmaterial = ["text"]\nsources = "all"\n'
+    eff = load(tmp_path, base, {"STUB_KEY": "k"}, keys="resolve")
+    assert eff.valid
+    policy = model_config.Policy(eff)
+    assert policy.decide("openai", "text", "gpt-6.1-terra", DIGEST).allowed
+    assert not policy.transcript_consent("openai", "gpt-6.1-terra", DIGEST)
+    listed = base + (f'[[egress]]\nto = "openai"\nlayers = ["synthetic"]\nmaterial = ["transcripts"]\n'
+                     f'sources = "listed"\nlisted = [{{ sha256 = "{DIGEST}" }}]\n')
+    policy = model_config.Policy(load(tmp_path, listed, {"STUB_KEY": "k"}, keys="resolve"))
+    assert policy.transcript_consent("openai", "gpt-6.1-terra", DIGEST)
+    assert not policy.transcript_consent("openai", "gpt-6.1-terra", OTHER)
+
+
+def test_an_override_is_logged_as_env_and_cannot_widen_what_leaves(tmp_path):
+    other = ('[providers.other_cloud]\nprotocol = "chat-completions"\nlocality = "cloud"\n'
+             'base_url = "https://example.invalid/v1"\nkey = { env = "STUB_KEY" }\n')
+    page = '[jobs.read_pages]\nuse = ["openai:gpt-6.1-terra"]\n'
+    text = HEAD + OPENAI + other + RULE + page
+    ok = load(tmp_path, text, {"MEMORY_OS_PAGE_MODEL": "gpt-6-luna", "MEMORY_OS_PAGE_ENDPOINT": "https://api.openai.com/v1"})
+    assert ok.valid and ok.jobs["read_pages"].model == "gpt-6-luna" and ok.jobs["read_pages"].origin == "env"
+    assert ok.overrides == ["MEMORY_OS_PAGE_MODEL", "MEMORY_OS_PAGE_ENDPOINT"] and ok.override_jobs == 1
+    wide = load(tmp_path, text, {"MEMORY_OS_PAGE_MODEL": "m", "MEMORY_OS_PAGE_ENDPOINT": "https://example.invalid/v1"})
+    assert reasons(wide) == [("job_without_egress", "jobs.read_pages.use", None)]
+    unknown = load(tmp_path, text, {"MEMORY_OS_PAGE_MODEL": "m", "MEMORY_OS_PAGE_ENDPOINT": "https://unknown.invalid/v1"})
+    assert reasons(unknown) == [("override_provider_unknown", None, "MEMORY_OS_PAGE_ENDPOINT")]
+    half = load(tmp_path, text, {"MEMORY_OS_PAGE_MODEL": "m"})
+    assert reasons(half) == [("override_invalid", None, "MEMORY_OS_PAGE_ENDPOINT")]
+    owner = HEAD.replace("synthetic", "owner") + OPENAI + page + (
+        '[[egress]]\nto = "openai"\nlayers = ["owner"]\nmaterial = ["pages"]\nmodels = ["gpt-6.1-terra"]\n'
+        'sources = "all"\nrecorded = "a note"\n')
+    narrow = load(tmp_path, owner, {"MEMORY_OS_PAGE_MODEL": "gpt-6-luna", "MEMORY_OS_PAGE_ENDPOINT": "https://api.openai.com/v1"})
+    assert reasons(narrow) == [("job_without_egress", "jobs.read_pages.use", None)]
+    for variable in ("MEMORY_OS_RESTRICT_MODEL_ACCESS", "MEMORY_OS_SPEECH_TEXT_AUTO"):
+        assert reasons(load(tmp_path, text, {variable: "1"})) == [("legacy_variable_with_file", None, variable)]
+    assert reasons(load(tmp_path, text, {"MEMORY_OS_VISUAL_LANGUAGE": "de"})) == [
+        ("override_invalid", None, "MEMORY_OS_VISUAL_LANGUAGE")]
+    assert reasons(load(tmp_path, text, {"MEMORY_OS_WHISPER_GPU": "yes"})) == [
+        ("override_invalid", None, "MEMORY_OS_WHISPER_GPU")]

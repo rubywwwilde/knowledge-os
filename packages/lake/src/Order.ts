@@ -16,6 +16,14 @@ export const isValidKey = (key: string): boolean => {
   }
 }
 
+// Whether the Lake keeps the key as a valid one in its tables (Schema.ts, `relation_ends`'s
+// `orderValid`), so that SQLite can find the last one: a key fractional indexing accepts, all of
+// whose characters are ASCII. Fractional indexing accepts some keys with other characters, such
+// as `a0é`, which another device could send. SQLite compares texts by their UTF-8 bytes and this
+// file by UTF-16 code units, and the two orders differ beyond ASCII, so such a key counts as
+// missing when a new link reads the last key, and gets a fresh one then, as an invalid key does.
+export const isStoredKey = (key: string): boolean => /^[\x00-\x7f]*$/.test(key) && isValidKey(key)
+
 // Keys compare by code unit, which is what fractional indexing expects, never by
 // locale.
 export const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)

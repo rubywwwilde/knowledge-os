@@ -86,3 +86,239 @@
     animation: none !important;
   }
 }
+
+/* The Inbox page (src/inboxPage.tsx, SPEC-101) and the count beside its item in the sidebar (src/Layout.tsx). */
+@layer components {
+  .kos-badge {
+    margin-left: auto;
+    min-width: 20px;
+    padding: 0 6px;
+    border-radius: 10px;
+    background: var(--primary);
+    color: var(--on-primary);
+    font-size: var(--text-xs, 12px);
+    font-weight: 500;
+    line-height: 20px;
+    text-align: center;
+  }
+  .kos-inbox-run,
+  .kos-inbox-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    max-width: 60ch;
+    margin-top: 12px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--hover);
+    color: var(--ink-2);
+    font-size: var(--text-s);
+    line-height: var(--leading-s);
+  }
+  .kos-inbox-empty {
+    margin-top: 24px;
+  }
+  .kos-inbox-list {
+    display: flex;
+    flex-direction: column;
+    max-width: 70ch;
+    margin-top: 8px;
+  }
+  .kos-inbox-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 16px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .kos-inbox-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 12px;
+  }
+  .kos-inbox-name {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .kos-inbox-meta {
+    margin-top: 0;
+  }
+  .kos-inbox-definition {
+    color: var(--ink-2);
+  }
+  .kos-inbox-seen,
+  .kos-inbox-earlier {
+    margin-top: 0;
+  }
+  .kos-inbox-builtin {
+    margin-top: 0;
+    color: var(--ink-2);
+  }
+  .kos-inbox-after {
+    margin-top: 0;
+  }
+  .kos-inbox-quotes {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-left: 12px;
+    border-left: 2px solid var(--line-strong);
+  }
+  .kos-inbox-quote {
+    display: block;
+    color: var(--ink-2);
+    font-size: var(--text-s);
+    line-height: var(--leading-s);
+    overflow-wrap: anywhere;
+  }
+  .kos-inbox-ends {
+    display: block;
+    margin-top: 0;
+  }
+  .kos-inbox-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .kos-inbox-link {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: var(--line-strong);
+    text-underline-offset: 3px;
+  }
+  .kos-inbox-edit,
+  .kos-inbox-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--hover);
+  }
+  .kos-inbox-label,
+  .kos-inbox-why {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: var(--text-s);
+  }
+  .kos-inbox-why {
+    max-width: 40ch;
+  }
+  .kos-inbox-why > .kos-hint {
+    margin-top: 0;
+  }
+  .kos-inbox-options {
+    max-height: 200px;
+    overflow-y: auto;
+  }
+  .kos-inbox-option {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 6px 8px;
+    border-radius: 6px;
+    text-align: left;
+  }
+  .kos-inbox-option:hover {
+    background: var(--paper);
+  }
+  .kos-inbox-option > .kos-hint {
+    margin-top: 0;
+  }
+  .kos-inbox-settled {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .kos-inbox-settled-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .kos-inbox-later > summary {
+    cursor: pointer;
+  }
+  .kos-inbox-apply {
+    max-width: 60ch;
+  }
+  .kos-inbox-apply > .kos-hint {
+    margin-bottom: 12px;
+  }
+  .kos-inbox-dialog {
+    gap: 12px;
+    overflow-y: auto;
+  }
+  .kos-inbox-release ul {
+    padding-left: 18px;
+    list-style: disc;
+  }
+  .kos-inbox-ways {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .kos-inbox-way {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    box-shadow: 0 0 0 1px var(--line-strong);
+    cursor: pointer;
+  }
+  .kos-inbox-way-on {
+    box-shadow: 0 0 0 2px var(--ink);
+  }
+  .kos-inbox-way > input {
+    margin-top: 5px;
+  }
+  .kos-inbox-way > span {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .kos-inbox-line {
+    margin-top: 0;
+  }
+}
+
+/* The Library's "Graph" panel (src/graphRunPanel.tsx): the button, one line of state and, after a run, its counts. */
+@layer components {
+  .kos-graph {
+    max-width: 60ch;
+    margin-top: 16px;
+    padding: 12px 0;
+    border-block: 1px solid var(--line);
+  }
+  .kos-graph-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .kos-graph-title {
+    font-size: var(--text-heading);
+    line-height: var(--leading-heading);
+    font-weight: 600;
+  }
+  .kos-graph-state {
+    margin-top: 8px;
+  }
+  .kos-graph-counts {
+    margin-top: 8px;
+    padding-left: 18px;
+    list-style: disc;
+    font-size: var(--text-s);
+    line-height: var(--leading-s);
+    color: var(--ink-2);
+  }
+}

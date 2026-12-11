@@ -2,7 +2,7 @@
 # Every line also carries operation_id, sha256 and reader. Values are never document text or paths.
 [IMP:7][read_host_pptx][STARTED] mode=
 [IMP:9][read_host_pptx][VALIDATED]
-[IMP:8][read_host_pptx][ROLES_READY] page= text=
+[IMP:8][read_host_pptx][ROLES_READY] page=
 [IMP:8][read_host_pptx][SOURCE_OPENED] size_bytes=
 [IMP:8][read_host_pptx][SOURCE_READ] bytes_read=
 [IMP:9][read_host_pptx][IDENTITY_VERIFIED]

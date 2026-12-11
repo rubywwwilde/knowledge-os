@@ -115,7 +115,8 @@ const handClock = () => {
 
 const begin = (over: {
   launch?: Launch; backoff?: Backoff; stopAfter: number; ready?: (ready: ReadyPipeline) => void; exited?: (reason: string) => void
-  now?: () => number; configured?: (modelsConfigured: boolean) => void; env?: NodeJS.ProcessEnv
+  now?: () => number; configured?: (modelsConfigured: boolean, graph?: any) => void; env?: NodeJS.ProcessEnv
+  checkFailed?: (reason: "invalid_model_config" | "model_config_check_failed", at: Date) => void
 }) => {
   const waits = sleeper(over.stopAfter)
   const ready: Array<ReadyPipeline> = []
@@ -124,6 +125,7 @@ const begin = (over: {
     dataDir: join(directory, "data"), blobDir: join(directory, "blobs"),
     ...(over.configured === undefined ? {} : { configured: over.configured }),
     ...(over.env === undefined ? {} : { env: over.env }),
+    ...(over.checkFailed === undefined ? {} : { checkFailed: over.checkFailed }),
     ready: (value) => { ready.push(value); over.ready?.(value) },
     exited: (reason) => { exited.push(reason); over.exited?.(reason) },
     launch: over.launch ?? launch(), backoff: over.backoff ?? defaultBackoff, sleep: waits.sleep,
@@ -596,7 +598,7 @@ describe("relayed lines that are dropped", () => {
   it("counts a line in the trace format with an unregistered key, logs the first at once, and logs no key and no value", () => {
     const { write, logged } = relay()
     write(Buffer.from(unlisted))
-    expect(logged).toEqual([{ operation_id: "host-operation", dropped_lines: 1, block: "NEW_EVENT" }])
+    expect(logged).toEqual([{ operation_id: "host-operation", dropped_lines: 1, dropped_block: "NEW_EVENT" }])
   })
 
   it("holds later drops to one report a minute, with the count since the last report and the block of the last line", () => {
@@ -612,7 +614,7 @@ describe("relayed lines that are dropped", () => {
     expect(timers[0]!.ms).toBe(50_000)
     clock.now += 40_000
     timers[0]!.run()
-    expect(logged.map((fields) => [fields.dropped_lines, fields.block])).toEqual([[1, "NEW_EVENT"], [2, "THIRD_EVENT"]])
+    expect(logged.map((fields) => [fields.dropped_lines, fields.dropped_block])).toEqual([[1, "NEW_EVENT"], [2, "THIRD_EVENT"]])
     clock.now += 70_000
     write(Buffer.from(unlisted))
     expect(logged.at(-1)).toMatchObject({ dropped_lines: 1 })
@@ -646,7 +648,7 @@ describe("the step that reads the models file (SPEC-064)", () => {
 
   it("runs between the sync and the migration, with a 60-second limit and the pipeline's own command", async () => {
     expect(defaultLaunch.checkLimitMs).toBe(60_000)
-    expect(defaultLaunch.check).toEqual(["uv", "run", "--locked", "--no-sync", "memory-os", "config", "check", "--json", "--defer-env-keys"])
+    expect(defaultLaunch.check).toEqual(["uv", "run", "--locked", "--no-sync", "--no-env-file", "memory-os", "config", "check", "--json", "--defer-env-keys"])
     const run = begin({ launch: launch(), stopAfter: 99 })
     await wait(() => run.ready.length === 1, "a ready worker")
     await run.child.close()
@@ -654,6 +656,11 @@ describe("the step that reads the models file (SPEC-064)", () => {
       ["ENVIRONMENT_SYNCED", "CONFIG_CHECK_STARTED", "CONFIG_CHECKED", "MIGRATED", "SPAWN"].includes(block as string))
     expect(order.slice(0, 5)).toEqual(["ENVIRONMENT_SYNCED", "CONFIG_CHECK_STARTED", "CONFIG_CHECKED", "MIGRATED", "SPAWN"])
   }, 30_000)
+
+  it("runs the service and the migration with --no-env-file, so uv reads no env file into them", () => {
+    expect(defaultLaunch.serve("/i")).toEqual(["uv", "run", "--locked", "--no-sync", "--no-env-file", "memory-os", "serve", "--instance", "/i"])
+    expect(defaultLaunch.migrate("/i")).toEqual(["uv", "run", "--locked", "--no-sync", "--no-env-file", "memory-os", "migrate", "--instance", "/i"])
+  })
 
   it("gives the queue whether a model job is configured, taken from each start's check", async () => {
     for (const configured of [true, false]) {
@@ -667,6 +674,42 @@ describe("the step that reads the models file (SPEC-064)", () => {
       expect(seen).toEqual([configured])
       records = []
     }
+  }, 30_000)
+
+  it("gives the callback the extract_graph row and the model names of the same check (SPEC-069 amendment 32)", async () => {
+    const seen: Array<{ row: unknown; models: ReadonlyArray<string> }> = []
+    const jobs = [{ job: "extract_graph", state: "configured", key_source: "file", key: "found", egress: "all" }]
+    const run = begin({
+      launch: launch({ check: printing(checkJson({ models_configured: true, models: ["gpt-test-1"], jobs })) }), stopAfter: 99,
+      configured: (_value, graph) => seen.push({ row: graph?.row, models: [...(graph?.models ?? [])] })
+    })
+    await wait(() => run.ready.length === 1, "a ready worker")
+    await run.child.close()
+    expect(seen).toEqual([{ row: { state: "configured", reason: undefined, keySource: "file", key: "found", egress: "all" }, models: ["gpt-test-1"] }])
+  }, 30_000)
+
+  it("gives the callback the whole decoded check and the time it was read (SPEC-092)", async () => {
+    const seen: Array<{ layer: unknown; jobs: unknown; at: unknown }> = []
+    const jobs = [{ job: "enrich_text", state: "configured", provider: "cloudy", model: "gpt-test-1", egress: "all", material: ["text"], rules: [0] }]
+    const run = begin({
+      launch: launch({ check: printing(checkJson({ models_configured: true, models: ["gpt-test-1"], jobs, layer: "owner" })) }), stopAfter: 99,
+      configured: (_value, graph) => seen.push({ layer: graph?.page.layer, jobs: graph?.page.jobs.map((job: any) => job.job), at: graph?.at })
+    })
+    await wait(() => run.ready.length === 1, "a ready worker")
+    await run.child.close()
+    expect(seen).toEqual([{ layer: "owner", jobs: ["enrich_text"], at: expect.any(Date) }])
+  }, 30_000)
+
+  it("tells the page a check failed: a refusal, and a check that is not the one JSON object (SPEC-092)", async () => {
+    const failed: Array<string> = []
+    const refusal = begin({ launch: launch({ check: ["node", "-e", "process.exit(2)"] }), stopAfter: 1, checkFailed: (reason) => failed.push(reason) })
+    await wait(() => refusal.delays.length >= 1, "a refusal")
+    await refusal.child.close()
+    records = []
+    const garbled = begin({ launch: launch({ check: printing("not json") }), stopAfter: 1, checkFailed: (reason) => failed.push(reason) })
+    await wait(() => garbled.delays.length >= 1, "a garbled check")
+    await garbled.child.close()
+    expect(failed).toEqual(["invalid_model_config", "model_config_check_failed"])
   }, 30_000)
 
   it("reads exit 2 as invalid_model_config, starts no migration and no service, and tries again after the backoff", async () => {
@@ -773,8 +816,10 @@ describe("the step that reads the models file (SPEC-064)", () => {
 
   it("refuses to spawn the service when a variable the file refers to is not set, naming the variable and never a value", async () => {
     const env = { PATH: nodePath, NAME_B: "an-invented-secret-value", NAME_A: "" }
+    const refused: Array<string> = []
     const run = begin({
-      launch: launch({ check: printing(checkJson({ models_configured: true, env_names: ["NAME_B", "NAME_A"] })) }), stopAfter: 1, env
+      launch: launch({ check: printing(checkJson({ models_configured: true, env_names: ["NAME_B", "NAME_A"] })) }), stopAfter: 1, env,
+      checkFailed: (reason) => refused.push(reason)
     })
     await wait(() => run.delays.length >= 1, "a refused start")
     await run.child.close()
@@ -782,6 +827,7 @@ describe("the step that reads the models file (SPEC-064)", () => {
     expect(blocks("STARTUP_FAILED").map((record) => record.reason)).toEqual(["invalid_model_config"])
     expect(blocks("SPAWN")).toHaveLength(0)
     expect(JSON.stringify(records)).not.toContain("an-invented-secret-value")
+    expect(refused).toEqual(["invalid_model_config"])
     expect(run.exited).toEqual(["invalid_model_config"])
   }, 30_000)
 
@@ -813,7 +859,7 @@ describe("the named environment of each step (SPEC-064)", () => {
     return String(lines[0]!.names).slice(1, -1).split(",")
   }
 
-  it("gives sync and migrate the base only, the check the file's path and MEMORY_OS_*, and the service exactly its own, and logs each set by name", async () => {
+  it("gives sync the base and its install settings, migrate the base only, the check the file's path and MEMORY_OS_*, and the service exactly its own, and logs each set by name", async () => {
     const run = begin({
       stopAfter: 99, env: hostEnv,
       launch: launch({
@@ -823,12 +869,13 @@ describe("the named environment of each step (SPEC-064)", () => {
     })
     await wait(() => run.ready.length === 1, "a ready worker")
     await run.child.close()
-    const base = ["HOME", "LANG", "PATH", "PYTHONDONTWRITEBYTECODE", "USER", "UV_CACHE_DIR"]
+    // uv's settings go to the sync alone (DEC-082).
+    const base = ["HOME", "LANG", "PATH", "PYTHONDONTWRITEBYTECODE", "USER"]
     const files = { sync: dumped("sync-env.json"), migrate: dumped("migrate-env.json"), check: dumped("check-env.json"), serve: JSON.parse(readFileSync(join(directory, "serve-env.json"), "utf8")) as Array<string> }
-    expect(files.sync).toEqual([...base, "HTTPS_PROXY", "SSL_CERT_FILE"].sort())
+    expect(files.sync).toEqual([...base, "HTTPS_PROXY", "SSL_CERT_FILE", "UV_CACHE_DIR"].sort())
     expect(files.migrate).toEqual(base)
     expect(files.check).toEqual([...base, "KOS_MODELS_CONFIG", "MEMORY_OS_TEXT_MODEL"].sort())
-    expect(files.serve).toEqual([...base, "HF_HUB_CACHE", "KOS_MODELS_CONFIG", "MEMORY_OS_DOOR_TOKEN", "MEMORY_OS_TEXT_MODEL", "OPENAI_API_KEY"].sort())
+    expect(files.serve).toEqual([...base, "HF_HUB_CACHE", "KOS_MODELS_CONFIG", "MEMORY_OS_DOOR_TOKEN", "MEMORY_OS_EXIT_WITH_HOST", "MEMORY_OS_TEXT_MODEL", "OPENAI_API_KEY"].sort())
     // The log says the same, in names.
     expect(loggedNames("sync")).toEqual(files.sync)
     expect(loggedNames("migrate")).toEqual(files.migrate)
@@ -843,6 +890,23 @@ describe("the named environment of each step (SPEC-064)", () => {
     // The path of the file the host passes is the instance's own, not whatever the host's environment held.
     expect(files.check).toContain("KOS_MODELS_CONFIG")
   }, 30_000)
+
+  it("spawns the service with a stdin pipe and the exit-with-host variable, and the short steps without", async () => {
+    const probe = `require("node:fs").writeFileSync(process.argv[1], JSON.stringify({ stdin: require("node:fs").fstatSync(0).isFIFO() || require("node:fs").fstatSync(0).isSocket(), variable: process.env.MEMORY_OS_EXIT_WITH_HOST ?? null }))`
+    const serveProbe = join(directory, "serve-probe.mjs")
+    writeFileSync(serveProbe, `${stub.replace('writeFileSync("serve-env.json"', `writeFileSync("serve-stdin.json", JSON.stringify({ stdin: (await import("node:fs")).fstatSync(0).isFIFO() || (await import("node:fs")).fstatSync(0).isSocket(), variable: process.env.MEMORY_OS_EXIT_WITH_HOST ?? null }));\nwriteFileSync("serve-env.json"`)}`)
+    const run = begin({
+      stopAfter: 99,
+      launch: launch({
+        sync: ["node", "-e", probe, join(directory, "sync-stdin.json")],
+        serve: () => ["node", serveProbe, "stay"]
+      })
+    })
+    await wait(() => run.ready.length === 1, "a ready worker")
+    await run.child.close()
+    expect(JSON.parse(readFileSync(join(directory, "serve-stdin.json"), "utf8"))).toEqual({ stdin: true, variable: "1" })
+    expect(JSON.parse(readFileSync(join(directory, "sync-stdin.json"), "utf8"))).toEqual({ stdin: false, variable: null })
+  })
 
   it("passes the models file of the data directory as KOS_MODELS_CONFIG, whatever the host's environment holds", async () => {
     const program = `process.stdout.write(${JSON.stringify(checkJson())}); require("node:fs").writeFileSync(${JSON.stringify(join(directory, "path.txt"))}, process.env.KOS_MODELS_CONFIG)`
@@ -891,6 +955,23 @@ describe("the relay of the models file's lines (SPEC-064)", () => {
     expect(relay("job=recognize_speech reason=media_not_configured units=1").dropped).toEqual([])
   })
 
+  it("relays the Docling default route's lines and its longer `docling_reason` (SPEC-090)", () => {
+    const fallback = relay("stage=convert reason=docling_held docling_reason=comparison_office_word_table_ownership duration_ms=12")
+    expect(fallback.dropped).toEqual([])
+    expect(fallback.relayed[0]).toMatchObject({
+      stage: "convert", reason: "docling_held", docling_reason: "comparison_office_word_table_ownership", duration_ms: 12
+    })
+    expect(relay("route=docling reason=qualified mode=office").dropped).toEqual([])
+    expect(relay("route=earlier fallback=unavailable outcome=done reason=- duration_ms=5").dropped).toEqual([])
+    expect(relay("outcome=unavailable reason=runtime_unavailable").dropped).toEqual([])
+    expect(relay("variable=MEMORY_OS_DOCLING_ALLOWED_SHA256").dropped).toEqual([])
+    for (const bad of ["docling_reason=Has_Upper", "docling_reason=has space", `docling_reason=${"a".repeat(73)}`, "docling_reason="]) {
+      const { relayed, dropped } = relay(bad)
+      expect(relayed, bad).toEqual([])
+      expect(dropped, bad).toEqual([{ dropped_lines: 1, dropped_block: "SOME_BLOCK" }])
+    }
+  })
+
   it("drops a line whole for a value outside the form of its key", () => {
     for (const facts of [
       "origin=somewhere", "origin=/tmp/models.toml", `config_sha256=not-a-digest`, "config_path=/etc/models.toml", "config_path=Providers.x",
@@ -898,7 +979,7 @@ describe("the relay of the models file's lines (SPEC-064)", () => {
     ]) {
       const { relayed, dropped } = relay(facts)
       expect(relayed, facts).toEqual([])
-      expect(dropped, facts).toEqual([{ dropped_lines: 1, block: "SOME_BLOCK" }])
+      expect(dropped, facts).toEqual([{ dropped_lines: 1, dropped_block: "SOME_BLOCK" }])
     }
   })
 
@@ -938,5 +1019,175 @@ describe("the relay of the note header's events (SPEC-073)", () => {
     expect(parted.dropped).toEqual([])
     expect(parted.relayed[0]).toMatchObject({ topics: 600, parts: 65, part_spans_dropped: 1 })
     expect(relay("family=not.a.family!").dropped).toHaveLength(1)
+  })
+})
+
+// SPEC-081 amendment 3, part 6 (AC-22): every block the Harness route writes reaches the host. One line of each block,
+// with the keys the module writes for it and, for each key, the sample of its form in the module's vocabulary.
+describe("the relay of the Harness route's blocks (SPEC-081 amendment 3)", () => {
+  const vocabulary = JSON.parse(readFileSync(
+    new URL("../../mdfy-pipeline/tests/fixtures/host_vocabulary.json", import.meta.url), "utf8"
+  )) as { forms: Record<string, { sample: string }>; keys: Record<string, string> }
+  const token = "a".repeat(64)
+  const operation = "0192f5a47a2b7c3d8e9f0a1b2c3d4e5f"
+  const measured = [
+    "requests_lead", "requests_child", "requests_compaction", "tool_calls_lead", "tool_calls_child", "read_calls",
+    "read_result_bytes", "read_result_largest", "reads_capped", "results_spilled", "spill_detected_by", "tool_errors",
+    "fanout_subagent", "fanout_subagent_fork", "fanout_workflow_agents", "workflow_result_bytes", "compactions_done",
+    "compactions_failed", "prunes", "retries", "failed_attempts", "largest_request_bytes", "requests_refused_permanent",
+    "requests_refused_transient", "settled_usd", "reserved_usd", "cached_share"
+  ]
+  const table: Record<string, ReadonlyArray<string>> = {
+    HARNESS_ATTEMPT_MEASURED: ["harness_attempt", ...measured],
+    HARNESS_ATTEMPT_REJECTED: ["harness_attempt", "findings", "reason", "field", "lead_output_capped", "rejected_value"],
+    HARNESS_ATTEMPT_STARTED: ["harness_attempt", "class_contract_sha256", "attempt_limit_usd", "settled_usd"],
+    // SPEC-081 amendment 6: the drops of optional items, the note's loss, the re-check and the unexplained code.
+    HARNESS_ITEM_DROPPED: ["harness_attempt", "candidate_sha256", "field", "item", "reason", "decided_by", "window", "recheck",
+      "claims"],
+    HARNESS_DROPS_APPLIED: ["harness_attempt", "items", "dropped_claims", "claims", "windows_emptied", "old_candidate_sha256",
+      "new_candidate_sha256"],
+    HARNESS_NOTE_LOSS: ["harness_attempt", "items", "dropped_claims", "earlier_dropped", "repair_deleted", "claims"],
+    HARNESS_RECHECK: ["harness_attempt", "review_call", "claims", "overturned", "confirmed", "reason"],
+    HARNESS_REASON_UNEXPLAINED: ["harness_attempt", "reason"],
+    HARNESS_BROKER_READY: ["role"],
+    HARNESS_CLASS_RELABELED: ["harness_attempt", "old_candidate_sha256", "new_candidate_sha256", "old_class", "new_class"],
+    HARNESS_CLASS_VERDICT: ["harness_attempt", "candidate_sha256", "proposed_class", "listed_classes", "verdict"],
+    HARNESS_CLEANUP: ["reason"],
+    HARNESS_FORMAT_ACCEPTED: ["harness_attempt", "candidate_sha256", "source_sha256", "claim_fields"],
+    HARNESS_HANDOFF_VERIFIED: ["source_bytes", "eligible_bytes", "namespace", "conversion_sha256", "reading_windows"],
+    HARNESS_LEAD_INPUT: ["files", "overlay_sha256", "session_id", "long_source"],
+    HARNESS_LISTED_PRICES_REFUSED: ["role"],
+    HARNESS_FRAGMENT_STARTS: ["harness_attempt", "proposed", "added", "fragments"],
+    HARNESS_LONG_SOURCE_PREPARED: ["blocks", "block_bytes", "view_sha256", "required_starts", "heading_starts",
+      "headings_skipped"],
+    HARNESS_MODEL_OUTCOME: ["role", "request", "charged_upper_usd", "reserved_usd", "status", "cost_usd", "provider",
+      "input_tokens", "cached_tokens", "total_input_tokens", "output_tokens", "max_tokens", "output_capped"],
+    HARNESS_MODEL_REFUSED: ["role", "reason", "permanent", "status", "settled_usd", "inflight_usd"],
+    HARNESS_MODEL_REQUEST: ["role", "request", "charged_upper_usd", "request_bytes", "max_tokens", "basis"],
+    HARNESS_PROGRESS: ["session_id", "steps", "tool_calls", "tool_results", "delegations", "phase", "call_id", "child_id",
+      "parent_session_id", "turn", "step", "status"],
+    HARNESS_PROPOSAL_INVALID: ["check", "proposal_bytes", "steps", "final_status"],
+    HARNESS_PROPOSAL_SHAPE: ["harness_attempt", "keys", "recognized"],
+    HARNESS_RESERVATION_SHORT: ["role", "request", "cost_usd", "reserved_usd"],
+    HARNESS_REVIEW_CHECKED: ["harness_attempt", "review_call", "refs_outside_anchors"],
+    HARNESS_REVIEW_PROTOCOL_FAILED: ["harness_attempt", "review_call", "first_reason", "second_reason", "third_reason", "tries",
+      "refs_e", "refs_l", "refs_r", "refs_quote", "refs_other", "generation_attempts"],
+    HARNESS_REVIEW_REASKED: ["harness_attempt", "review_call", "reason", "field", "try"],
+    HARNESS_REVIEW_REF_RESOLVED: ["harness_attempt", "review_call", "field", "form", "normalized_by", "matched"],
+    HARNESS_REVIEW_STARTED: ["harness_attempt", "candidate_sha256", "class_contract_sha256", "windows"],
+    HARNESS_REVIEW_UNREACHABLE: ["harness_attempt", "review_call", "first_reason", "second_reason", "generation_attempts"],
+    HARNESS_REVIEW_WINDOW_RESULT: ["harness_attempt", "window", "support", "conflict", "silent", "batches"],
+    HARNESS_SOURCE_ACCEPTED: ["harness_attempt", "candidate_sha256", "source_sha256"],
+    HARNESS_SUMMARY_DETAIL: ["harness_attempt", "kinds", "sent"],
+    HARNESS_STOP: ["reason"],
+    HARNESS_WINDOW_APPLIED: ["harness_attempt", "source_sha256", "window_edges"],
+    HARNESS_WINDOW_OBSERVED: ["harness_attempt", "harness_phase", "window_start", "window_end", "block_id", "source_sha256",
+      "view_sha256", "window_bytes"],
+    HARNESS_WINDOW_STARTED: ["harness_attempt", "harness_phase", "window_start", "window_end", "block_id", "source_sha256",
+      "view_sha256"],
+    HARNESS_WORKER_VIEW_VERIFIED: ["view_bytes", "view_sha256"],
+    // SPEC-095: the passes route's lines, and the diagnostics mode line with its owner-days reasons.
+    HARNESS_ROUTE_SELECTED: ["mode", "reason"],
+    HARNESS_PASS_STARTED: ["harness_attempt", "mode", "ceiling_left_usd", "cap_left_usd", "seconds_left", "class_contract_sha256"],
+    HARNESS_PASS_CHECKED: ["harness_attempt", "proposed", "kept", "dropped", "quotes", "quotes_found", "quotes_normalized",
+      "quotes_repeated", "evidence_not_quote", "doc_type_defaulted", "source_language", "description_language"],
+    HARNESS_CLAIM_REMARK: ["harness_attempt", "field", "reason", "kept"],
+    HARNESS_PASS_ENDED: ["harness_attempt", "outcome", "reason", "changed", "uncertain", "budget_permanent", "settled_usd"],
+    HARNESS_SECTIONS_CHECKED: ["harness_attempt", "proposed", "kept", "map", "fragments", "map_refused"],
+    HARNESS_PASSES_DECIDED: ["passes", "harness_attempt", "kept", "reason", "settled_usd", "parse_skipped", "parse_skip", "peak_rss_mib",
+      "language_remark"],
+    HARNESS_DIAGNOSTICS_MODE: ["mode", "reason", "layer"]
+  }
+
+  it("relays one line of every Harness block with its keys and none gives RELAY_DROPPED", () => {
+    expect(Object.keys(table).length).toBeGreaterThanOrEqual(39)
+    for (const [block, keys] of Object.entries(table)) {
+      const relayed: Array<Record<string, unknown>> = []
+      const dropped: Array<Record<string, unknown>> = []
+      const facts = keys.map((key) => {
+        const form = vocabulary.keys[key]
+        expect(form, `${block} ${key}`).toBeDefined()
+        return `${key}=${vocabulary.forms[form!]!.sample}`
+      })
+      pipelineStderr(token, (_fn, name, fields) => {
+        if (name === "RELAY_DROPPED") dropped.push(fields)
+        else relayed.push(fields)
+      }, new Set())(Buffer.from(`2026-12-07 00:00:00,000 [IMP:8][harness][${block}] operation_id=${operation} ${facts.join(" ")}\n`))
+      expect(dropped, block).toEqual([])
+      expect(relayed, block).toHaveLength(1)
+      for (const key of keys) expect(Object.hasOwn(relayed[0]!, key), `${block} ${key}`).toBe(true)
+    }
+  })
+
+  it("relays the progress values the module writes: a status word, an unset turn and step, a child and a call", () => {
+    const relayed: Array<Record<string, unknown>> = []
+    pipelineStderr(token, (_fn, name, fields) => { if (name !== "RELAY_DROPPED") relayed.push(fields) }, new Set())(Buffer.from(
+      `2026-12-07 00:00:00,000 [IMP:8][harness][HARNESS_PROGRESS] operation_id=${operation} phase=child_tool_call ` +
+      "call_id=call-0192f5a4-7b7c-4d8e-9f0a-1b2c3d4e5f60 child_id=session-0192f5a4-7b7c-4d8e-9f0a-1b2c3d4e5f60 " +
+      "parent_session_id=session-0192f5a4-7b7c-4d8e-9f0a-1b2c3d4e5f61 turn=None step=3 status=None\n"
+    ))
+    expect(relayed).toHaveLength(1)
+    expect(relayed[0]).toMatchObject({ turn: null, step: 3, status: null, phase: "child_tool_call" })
+  })
+
+  it("keeps the dropped block's name beside the report's own block name in the record the host writes", () => {
+    const lines: Array<Record<string, unknown>> = []
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+      for (const line of String(chunk).split("\n")) if (line.startsWith("{")) lines.push(JSON.parse(line) as Record<string, unknown>)
+      return true
+    })
+    try {
+      pipelineStderr(token, undefined, new Set(), { operationId: "host-operation" })(Buffer.from(
+        `2026-12-07 00:00:00,000 [IMP:8][harness][HARNESS_FICTIONAL_BLOCK] operation_id=${operation} unlisted_key=1\n`
+      ))
+    } finally {
+      spy.mockRestore()
+    }
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatchObject({ block: "RELAY_DROPPED", dropped_lines: 1, dropped_block: "HARNESS_FICTIONAL_BLOCK" })
+  })
+})
+
+// SPEC-010 amendment 1 (AC-12): a seam cut by time is logged with its counts, and the host relays both lines whole.
+describe("the relay of a seam cut by time (SPEC-010 amendment 1)", () => {
+  it("keeps the cut event and the completed event that carries seam_cuts, with numeric values", () => {
+    const records: Array<{ block: string; fields: Record<string, unknown> }> = []
+    const write = pipelineStderr("a".repeat(64), (_fn, block, fields) => records.push({ block, fields }))
+    const timestamp = "2026-12-09 00:00:00,000"
+    const operation = "b".repeat(32)
+    write(Buffer.from(`${timestamp} [IMP:9][convert][SPEECH_SEAM_CUT] operation=${operation} core=29 end_ms=738630 segments=12 cut_split=2 cut_kept_whole=1 suppressed=3 recovered=False\n`))
+    write(Buffer.from(`${timestamp} [IMP:9][convert][SPEECH_RECOGNITION_COMPLETED] operation=${operation} cores=60 segments=900 seam_rereads=10 seam_cuts=1\n`))
+    write(Buffer.from(`${timestamp} [IMP:9][convert][SPEECH_CHECKPOINT_RESTORED] operation=${operation} cores=2 segments=20 end_ms=50000 seam_cuts=1\n`))
+    write(Buffer.from(`${timestamp} [IMP:9][convert][SPEECH_TIMELINE_VALIDATED] operation=${operation} segments=900 seam_cuts=1\n`))
+    expect(records.map((record) => record.block)).toEqual([
+      "SPEECH_SEAM_CUT", "SPEECH_RECOGNITION_COMPLETED", "SPEECH_CHECKPOINT_RESTORED", "SPEECH_TIMELINE_VALIDATED"])
+    expect(records[0]!.fields).toMatchObject({ core: 29, end_ms: 738630, segments: 12, cut_split: 2, cut_kept_whole: 1, suppressed: 3, recovered: false })
+    expect(records[1]!.fields).toMatchObject({ seam_rereads: 10, seam_cuts: 1 })
+    expect(records[2]!.fields).toMatchObject({ seam_cuts: 1 })
+    expect(records[3]!.fields).toMatchObject({ seam_cuts: 1 })
+  })
+})
+
+// SPEC-010 amendments 2 and 3 (AC-12, AC-16): the cut's lost and repeated figures, the reply rule's counts, the view
+// ordering's counts and a failure's `check` are relayed whole.
+describe("the relay of the seam figures, the reply counts and a failure's check (SPEC-010 amendments 2 and 3)", () => {
+  it("keeps the lines that carry the new keys, with numeric values and the check as a code", () => {
+    const records: Array<{ block: string; fields: Record<string, unknown> }> = []
+    const write = pipelineStderr("a".repeat(64), (_fn, block, fields) => records.push({ block, fields }))
+    const timestamp = "2026-12-09 00:00:00,000"
+    const operation = "b".repeat(32)
+    write(Buffer.from(`${timestamp} [IMP:9][convert][SPEECH_SEAM_CUT] operation=${operation} core=29 end_ms=738630 segments=12 cut_split=2 cut_kept_whole=1 suppressed=3 suppressed_ms=1800 repeated_ms=600 recovered=False\n`))
+    write(Buffer.from(`${timestamp} [IMP:9][convert][SPEECH_RECOGNITION_COMPLETED] operation=${operation} cores=60 segments=900 clipped_ends=1 dropped_after_end=0 alignments_dropped=2 degenerate_dropped=3 dropped_before_start=1 clipped_starts=1 dropped_chars=42 self_overlap_trimmed=4 self_overlap_ms=2500 subms_dropped=1 subms_chars=7 floor_trimmed=1 floor_ms=300 floor_handed=0 floor_dropped=1 floor_chars=5\n`))
+    write(Buffer.from(`${timestamp} [IMP:10][convert][MEDIA_BOUNDARY_FAILED] operation=${operation} stage=recognizer reason=media_recognition_failed error_class=native_segment check=start_type\n`))
+    write(Buffer.from(`${timestamp} [IMP:10][convert][MEDIA_BOUNDARY_FAILED] operation=${operation} stage=assembly reason=media_recognition_failed error_class=segment_order check=overlap\n`))
+    expect(records.map((record) => record.block)).toEqual([
+      "SPEECH_SEAM_CUT", "SPEECH_RECOGNITION_COMPLETED", "MEDIA_BOUNDARY_FAILED", "MEDIA_BOUNDARY_FAILED"])
+    expect(records[0]!.fields).toMatchObject({ suppressed_ms: 1800, repeated_ms: 600, recovered: false })
+    expect(records[1]!.fields).toMatchObject({
+      degenerate_dropped: 3, dropped_before_start: 1, clipped_starts: 1, dropped_chars: 42,
+      self_overlap_trimmed: 4, self_overlap_ms: 2500, subms_dropped: 1, subms_chars: 7,
+      floor_trimmed: 1, floor_ms: 300, floor_handed: 0, floor_dropped: 1, floor_chars: 5 })
+    expect(records[2]!.fields).toMatchObject({ error_class: "native_segment", check: "start_type" })
+    expect(records[3]!.fields).toMatchObject({ error_class: "segment_order", check: "overlap" })
   })
 })

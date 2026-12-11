@@ -5,15 +5,22 @@
 // bar on top and a centred column below.
 import type { TypeId } from "./schema.ts"
 import { A, type RouteSectionProps, useLocation } from "@solidjs/router"
-import { Brain, ChevronRight, LibraryBig, Pickaxe, Search, X } from "lucide-solid"
-import { createEffect, For, type JSX, Match, on, Show, Switch } from "solid-js"
+import { Brain, ChevronRight, Cpu, Inbox, LibraryBig, Pickaxe, Search, Waypoints, X } from "lucide-solid"
+import { createEffect, For, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
+import { inboxSummary, usePendingCount } from "./inbox.ts"
 import { DismissAlert } from "./commands/screen/index.ts"
 import { lakeFailure, lakeInMemory, lakeReady, lakeReceiving, lakeStopped } from "./lake/runtime.ts"
 import { nameOf, objectById, shownTypeOf } from "./objects.ts"
 import {
+  GRAPH_VIEW_PATH,
+  INBOX_PATH,
+  isGraphViewPath,
+  isInboxPath,
   isLibraryPath,
+  isModelsPath,
   isSearchPath,
   LIBRARY_PATH,
+  MODELS_PATH,
   objectIdInPath,
   pageOfPath,
   SEARCH_PATH,
@@ -110,6 +117,33 @@ function Breadcrumb() {
             </span>
           </li>
         </Show>
+        <Show when={isModelsPath(location.pathname)}>
+          <li>
+            <Separator />
+            <span class="kos-crumb" aria-current="page">
+              <Cpu size={14} aria-hidden="true" />
+              Models
+            </span>
+          </li>
+        </Show>
+        <Show when={isGraphViewPath(location.pathname)}>
+          <li>
+            <Separator />
+            <span class="kos-crumb" aria-current="page">
+              <Waypoints size={14} aria-hidden="true" />
+              Graph
+            </span>
+          </li>
+        </Show>
+        <Show when={isInboxPath(location.pathname)}>
+          <li>
+            <Separator />
+            <span class="kos-crumb" aria-current="page">
+              <Inbox size={14} aria-hidden="true" />
+              Inbox
+            </span>
+          </li>
+        </Show>
         <Show when={isLibraryPath(location.pathname)}>
           <li>
             <Separator />
@@ -174,6 +208,9 @@ function Breadcrumb() {
 // sheet, are no new page (src/paths.ts, `pageOfPath`), so opening one leaves the page where it is.
 export function Layout(props: RouteSectionProps) {
   const location = useLocation()
+  const pending = usePendingCount()
+  // The count of pending entries beside the Inbox item (src/inbox.ts): asked while the app is open.
+  onMount(() => onCleanup(inboxSummary().open()))
   let scroller: HTMLDivElement | undefined
   createEffect(on(() => pageOfPath(location.pathname), () => scroller?.scrollTo(0, 0), { defer: true }))
   return (
@@ -198,6 +235,27 @@ export function Layout(props: RouteSectionProps) {
               <A href={LIBRARY_PATH} class="kos-item" activeClass="kos-item-current" inactiveClass="">
                 <LibraryBig size={18} aria-hidden="true" />
                 <span class="kos-item-name">Library</span>
+              </A>
+            </li>
+            <li>
+              <A href={MODELS_PATH} class="kos-item" activeClass="kos-item-current" inactiveClass="">
+                <Cpu size={18} aria-hidden="true" />
+                <span class="kos-item-name">Models</span>
+              </A>
+            </li>
+            <li>
+              <A href={GRAPH_VIEW_PATH} class="kos-item" activeClass="kos-item-current" inactiveClass="">
+                <Waypoints size={18} aria-hidden="true" />
+                <span class="kos-item-name">Graph</span>
+              </A>
+            </li>
+            <li>
+              <A href={INBOX_PATH} class="kos-item" activeClass="kos-item-current" inactiveClass="">
+                <Inbox size={18} aria-hidden="true" />
+                <span class="kos-item-name">Inbox</span>
+                <Show when={(pending() ?? 0) > 0}>
+                  <span class="kos-badge" aria-label={`${pending()} pending`}>{pending()}</span>
+                </Show>
               </A>
             </li>
           </ul>

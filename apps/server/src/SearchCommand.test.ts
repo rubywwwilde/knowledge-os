@@ -3,6 +3,7 @@
 // SearchRoutes.test.ts.
 import { assert, describe, it } from "@effect/vitest"
 import { readFileSync } from "node:fs"
+import { vi } from "vitest"
 import { Engines, SearchState } from "./Search.ts"
 import {
   type Answer, clean, downWords, engineWords, type Io, notReady, type Options, parseArguments, placeOf, render, run, stateLine, stateWords
@@ -254,6 +255,21 @@ const execute = async (script: Script, argv: Array<string>, extra: Partial<Io> =
 }
 
 describe("the console against a scripted server", () => {
+  it("waits 45 s for each request and for the names unless a test says less (AC-20)", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout")
+    try {
+      const done = await execute({ object: () => "Supply contract 2026.pdf" }, ["when", "must"])
+      assert.strictEqual(done.exit, 0)
+      assert.isAbove(timeout.mock.calls.length, 0)
+      // Every request and the names' deadline wait 45 s; only the closing of the session keeps its 5 s.
+      const asked = timeout.mock.calls.map((call) => call[0])
+      assert.isAtLeast(asked.filter((ms) => ms === 45_000).length, 2)
+      assert.deepStrictEqual(asked.filter((ms) => ms !== 45_000), [5_000])
+    } finally {
+      timeout.mockRestore()
+    }
+  })
+
   it("answers, reads one file name per note, and ends its session", async () => {
     const done = await execute({ object: () => "Supply contract 2026.pdf" }, ["when", "must"])
     assert.strictEqual(done.exit, 0)

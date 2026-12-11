@@ -21,6 +21,7 @@
 import { Events, makeSchema, State } from "@livestore/livestore"
 import { Schema } from "effect"
 import { key, Timestamp } from "./Hlc.ts"
+import { isStoredKey } from "./Order.ts"
 import { SystemTypeId } from "./SystemObjects.ts"
 
 // Every value an event can change keeps the timestamp of its last change, as a
@@ -85,6 +86,14 @@ export const places = State.SQLite.table({
 // added without changing how relations are stored. `order` is where the object
 // in this place stands among the values on the object in the other place. The
 // pair of relation and place identifies the row; joined, it is the key.
+//
+// Three columns are derived from the events for one read: the last key among the values of a
+// relation class on an object, which every new link needs (operations/internal/links.ts). They
+// let it be one indexed lookup, so a link costs the same however many links the object has
+// (SPEC-100 F2). `otherObjectId` is the object in the other place, whose values this end orders,
+// and `relationClassId` the relation's class: neither ever changes, since the relation's ID is
+// made from them. `orderValid` says whether `order` is a key the Lake reads as one
+// (Order.ts, `isStoredKey`); it always describes the `order` the row holds.
 export const relationEnds = State.SQLite.table({
   name: "relation_ends",
   columns: {
@@ -93,11 +102,18 @@ export const relationEnds = State.SQLite.table({
     place: State.SQLite.integer(),
     objectId: State.SQLite.text(),
     order: State.SQLite.text(),
-    orderAt: State.SQLite.text()
+    orderAt: State.SQLite.text(),
+    otherObjectId: State.SQLite.text(),
+    relationClassId: State.SQLite.text(),
+    orderValid: State.SQLite.boolean()
   },
   indexes: [
     { name: "relation_ends_by_relation", columns: ["relationId"] },
-    { name: "relation_ends_by_object", columns: ["objectId", "place"] }
+    { name: "relation_ends_by_object", columns: ["objectId", "place"] },
+    {
+      name: "relation_ends_by_value_order",
+      columns: ["otherObjectId", "place", "relationClassId", "orderValid", "order"]
+    }
   ]
 })
 
@@ -406,17 +422,35 @@ const addType = (objectId: string, typeId: string, order: string, at: string) =>
     { objectId, typeId, order, at }
   )
 
-// The end of a relation in `place`. Its object never changes; its order key is
-// a value like any other.
-const setEnd = (relationId: string, place: 0 | 1, objectId: string, order: string, at: string) =>
+// The end of a relation in `place`, with the relation's class and the object in the other place.
+// Its object never changes; its order key is a value like any other. A second creation of the
+// relation, as two devices make it, takes the conflict branch, where `orderValid` follows
+// `order` under the same condition.
+const setEnd = (
+  end: { readonly relationId: string; readonly place: 0 | 1; readonly relationClassId: string },
+  objectIds: readonly [string, string],
+  order: string,
+  at: string
+) =>
   statement(
     "relation_ends",
-    `INSERT INTO relation_ends (id, relationId, place, objectId, "order", orderAt)
-    VALUES ($id, $relationId, $place, $objectId, $order, $at)
+    `INSERT INTO relation_ends (id, relationId, place, objectId, "order", orderAt, otherObjectId, relationClassId, orderValid)
+    VALUES ($id, $relationId, $place, $objectId, $order, $at, $otherObjectId, $relationClassId, $orderValid)
     ON CONFLICT (id) DO UPDATE SET
       "order" = iif(excluded.orderAt > orderAt, excluded."order", "order"),
+      orderValid = iif(excluded.orderAt > orderAt, excluded.orderValid, orderValid),
       orderAt = max(orderAt, excluded.orderAt)`,
-    { id: relationEndId(relationId, place), relationId, place, objectId, order, at }
+    {
+      id: relationEndId(end.relationId, end.place),
+      relationId: end.relationId,
+      place: end.place,
+      objectId: objectIds[end.place],
+      otherObjectId: objectIds[1 - end.place]!,
+      relationClassId: end.relationClassId,
+      order,
+      orderValid: isStoredKey(order) ? 1 : 0,
+      at
+    }
   )
 
 // Which relation class and place the property names, set by its first creation.
@@ -517,8 +551,8 @@ const materializers = State.SQLite.materializers(events, {
       return [
         createObject(created.id, "", null, at),
         typed(created.id, created.typeId),
-        setEnd(created.id, 0, created.objects[0], created.order[0], at),
-        setEnd(created.id, 1, created.objects[1], created.order[1], at)
+        setEnd({ relationId: created.id, place: 0, relationClassId: created.typeId }, created.objects, created.order[0], at),
+        setEnd({ relationId: created.id, place: 1, relationClassId: created.typeId }, created.objects, created.order[1], at)
       ]
     }
     if (isValueCreated(created)) {
@@ -557,11 +591,11 @@ const materializers = State.SQLite.materializers(events, {
   "v1.ObjectTrashed": withClock(({ at, id }) => setTrashed(id, true, key(at))),
   "v1.ObjectRestored": withClock(({ at, id }) => setTrashed(id, false, key(at))),
   "v1.RelationMoved": withClock(({ at, id, order, place }) =>
-    statement("relation_ends", `UPDATE relation_ends SET "order" = $order, orderAt = $at WHERE id = $id AND $at > orderAt`, {
-      id: relationEndId(id, place),
-      order,
-      at: key(at)
-    })
+    statement(
+      "relation_ends",
+      `UPDATE relation_ends SET "order" = $order, orderValid = $orderValid, orderAt = $at WHERE id = $id AND $at > orderAt`,
+      { id: relationEndId(id, place), order, orderValid: isStoredKey(order) ? 1 : 0, at: key(at) }
+    )
   ),
   "v1.TextSet": withClock(({ at, id, text }) => setText(id, text, key(at))),
   "v1.FileVersionStarted": withClock(({ at, contentId, id, modifiedAt, size }) =>

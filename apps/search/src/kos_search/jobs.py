@@ -32,10 +32,10 @@ MAX_ANSWER_BYTES = 64 * 1024 * 1024
 @dataclass
 class Timing:
     """The constants of SPEC-063; a test shortens them."""
-    embed_hedge: float = 2.5
-    embed_deadline: float = 6.5
-    rerank_hedge: float = 3.0
-    rerank_deadline: float = 5.5
+    embed_hedge: float = 5.0
+    embed_deadline: float = 15.0
+    rerank_hedge: float = 5.0
+    rerank_deadline: float = 10.0
     batch_deadline: float = 30.0
     probe_deadline: float = 30.0
     cooldown: float = 30.0
@@ -43,6 +43,8 @@ class Timing:
     backoff_start: float = 1.0
     backoff_cap: float = 60.0
     failed_probe: float = 60.0
+    answer_hedge: float = 12.0          # SPEC-091: the answer's own figures, apart from search's
+    answer_deadline: float = 30.0
 
 
 # -- the key -------------------------------------------------------------------------------------------------------
@@ -82,6 +84,7 @@ class Job:
     routing: dict | None
     locality: str
     weights: str | None = None          # a local job's folder; never logged or stored
+    request: dict | None = None         # the answer job's chat-completions extras (SPEC-091); never logged
 
     @property
     def host(self) -> str:
@@ -181,6 +184,7 @@ class Outcome:
     elapsed_ms: int = 0
     requests: int = 0              # requests sent for the call (1, or 2 with a hedge)
     key_refused: bool = False      # the key was refused before any request: `kind` is the refusal of `resolve_key`
+    out_tokens: int | None = None  # the completion's tokens (a chat call only)
 
     @property
     def ok(self) -> bool:
@@ -267,10 +271,11 @@ class CloudJob:
     def __init__(self, role: str, job: Job, get_key: Callable[[], tuple[Secret | None, str | None]],
                  timing: Timing | None = None, max_threads: int = MAX_REQUEST_THREADS,
                  first_key: tuple[Secret | None, str | None] | None = None) -> None:
-        self.role = role                              # embed | rerank
+        self.role = role                              # embed | rerank | answer
         self.job = job
         self.timing = timing or Timing()
-        self.prefix = "MODEL" if role == "embed" else "RERANKER"
+        self.prefix = {"embed": "MODEL", "rerank": "RERANKER", "answer": "ANSWER_JOB"}[role]
+        self.function = {"embed": "model_state", "rerank": "reranker_state", "answer": "answer_state"}[role]
         self.get_key = get_key                        # `resolve_key` of the models module: (secret, None) or (None, reason)
         self.opener = make_opener()
         self.cond = threading.Condition()
@@ -310,7 +315,7 @@ class CloudJob:
     # -- state -----------------------------------------------------------------------------------------------
 
     def _fields(self) -> dict:
-        out = {"provider": self.job.provider, "model": self.job.model, "locality": "cloud"}
+        out = {"provider": self.job.provider, "model": self.job.model, "locality": self.job.locality}
         if self.role == "embed" and self.dims:
             out["dims"] = self.dims
         return out
@@ -323,12 +328,25 @@ class CloudJob:
             out: dict = {"state": self.state}
             if self.reason:
                 out["reason"] = self.reason
-            out.update(provider=self.job.provider, model=self.job.model, locality="cloud")
+            out.update(provider=self.job.provider, model=self.job.model, locality=self.job.locality)
             if self.role == "embed" and self.dims:
                 out["dims"] = self.dims
             if self.state in ("unavailable", "failed"):
                 out["retry_after_ms"] = self._retry_left_ms()
             return out
+
+    def start_without_probe(self) -> None:
+        """The answer job has no probe (a probe would be a paid generation): it is `ready` once its key is read, `failed`
+        with the key's refusal when it is not, and the first call after that tries again."""
+        op = log.new_operation_id()
+        key, reason = self.ensure_key()
+        with self.cond:
+            if key is not None:
+                self._set("ready", None, op, "key")
+            else:
+                self._set("failed", reason or "key_missing", op, "key")
+                self.cooldown_until = 0.0
+                self.next_probe_at = float("inf")
 
     def probe_due_in(self) -> float:
         with self.cond:
@@ -346,7 +364,7 @@ class CloudJob:
     def _log_state(self, block: str, importance: int, op: str, purpose: str | None, extra: dict | None = None) -> None:
         fields = self._fields()
         fields.update(extra or {})
-        log.event(importance, "model_state" if self.role == "embed" else "reranker_state", block, operation_id=op, **fields)
+        log.event(importance, self.function, block, operation_id=op, **fields)
 
     def _set(self, state: str, reason: str | None, op: str, purpose: str | None, retry_after: float | None = None) -> None:
         """Caller holds the condition."""
@@ -414,8 +432,10 @@ class CloudJob:
         started = attempt.started
         def done(kind: str, status: str, **extra) -> Outcome:
             return Outcome(kind, status, elapsed_ms=int((time.monotonic() - started) * 1000), **extra)
-        request = urllib.request.Request(self.job.base_url + path, data=body, method="POST", headers={
-            "Authorization": "Bearer " + key.reveal(), "Content-Type": "application/json", "User-Agent": USER_AGENT})
+        headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
+        if key.reveal():                              # a local answer job may have no key (SPEC-091): no header then
+            headers["Authorization"] = "Bearer " + key.reveal()
+        request = urllib.request.Request(self.job.base_url + path, data=body, method="POST", headers=headers)
         try:
             left = end - time.monotonic()
             if left <= 0:
@@ -488,15 +508,20 @@ class CloudJob:
         cost = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
         if cost is not None and not (math.isfinite(cost) and cost >= 0):
             cost = None
+        out_tokens = usage.get("completion_tokens")
         return done("ok", status, data=parsed, upstream=_sanitize_upstream(data.get("provider")),
-                    tokens=tokens if type(tokens) is int and 0 <= tokens < 10 ** 15 else None, cost=cost)
+                    tokens=tokens if type(tokens) is int and 0 <= tokens < 10 ** 15 else None, cost=cost,
+                    out_tokens=out_tokens if type(out_tokens) is int and 0 <= out_tokens < 10 ** 15 else None)
 
     def _log_call(self, op: str, purpose: str, number: int, outcome: Outcome, documents: int) -> None:
+        extra = {}
+        if self.role == "answer":
+            extra["out_tokens"] = outcome.out_tokens if outcome.out_tokens is not None else "-"
         log.event(8 if outcome.kind == "ok" or outcome.status == "abandoned" else 10, "provider_call", "PROVIDER_CALL",
                   operation_id=op, job=self.role, purpose=purpose, provider=self.job.provider, model=self.job.model,
                   host=self.job.host, upstream=outcome.upstream, status=outcome.status, attempt=number, documents=documents,
                   tokens=outcome.tokens if outcome.tokens is not None else "-",
-                  cost=format_number(outcome.cost) if outcome.cost is not None else "-", elapsed_ms=outcome.elapsed_ms)
+                  cost=format_number(outcome.cost) if outcome.cost is not None else "-", elapsed_ms=outcome.elapsed_ms, **extra)
 
     def call(self, op: str, purpose: str, path: str, payload: dict, validate, documents: int, *, hedge_after: float | None,
              deadline: float) -> Outcome:

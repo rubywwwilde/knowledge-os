@@ -10,6 +10,7 @@ weights path or a base URL in anything it renders.
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import stat
@@ -20,20 +21,41 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger("memory_os.model_config")
 
-JOBS = ("read_pages", "enrich_text", "summarize_speech", "direct_summary", "recognize_speech", "embed", "rerank")
-RESERVED_JOBS = ("extract_graph",)
+HARNESS_JOBS = ("harness_generate", "harness_review")
+JOBS = ("read_pages", "recognize_speech", "embed", "rerank", "extract_graph", "extract_graph_harness",
+        *HARNESS_JOBS, "answer")
+# Jobs of the earlier Enrich, retired by SPEC-099: a file may still declare them; their tables are skipped and named.
+RETIRED_JOBS = ("enrich_text", "summarize_speech", "direct_summary")
+# The variables of the retired jobs, by job: ignored and named at start (SPEC-099, B4). `MEMORY_OS_TEXT_*` is ignored
+# with or without a file; the others are refused with a file (`VARIABLES_REPLACED_BY_FILE`) and ignored without one.
+RETIRED_TEXT_VARIABLES = ("MEMORY_OS_TEXT_MODEL", "MEMORY_OS_TEXT_ENDPOINT")
+RETIRED_FILELESS_VARIABLES = (
+    ("summarize_speech", "MEMORY_OS_SPEECH_TEXT_MODEL"), ("summarize_speech", "MEMORY_OS_SPEECH_TEXT_ENDPOINT"),
+    ("summarize_speech", "MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256"), ("summarize_speech", "MEMORY_OS_SPEECH_TEXT_AUTO"),
+    ("direct_summary", "MEMORY_OS_DIRECT_TERRA_SUMMARY"))
+RESERVED_JOBS = ()   # names the file may not declare yet (`job_not_built`); `extract_graph` was lifted by SPEC-069
 SEARCH_MATERIAL = ("text", "transcripts", "queries")   # what a search job sends: every passage and every query
-MATERIAL_OF = {"read_pages": "pages", "enrich_text": "text", "direct_summary": "text", "summarize_speech": "transcripts",
-               "embed": SEARCH_MATERIAL, "rerank": SEARCH_MATERIAL}
+MATERIAL_OF = {"read_pages": "pages",
+               "embed": SEARCH_MATERIAL, "rerank": SEARCH_MATERIAL, "extract_graph": "text",
+               "extract_graph_harness": "text", "harness_generate": "text", "harness_review": "text",
+               "answer": SEARCH_MATERIAL}
 SEARCH_JOBS = ("embed", "rerank")
+GRAPH_JOBS = ("extract_graph", "extract_graph_harness")   # the graph module's jobs: the pipeline neither runs them nor resolves their keys (SPEC-069, SPEC-089)
+ANSWER_JOB = "answer"   # the search child's short answer written from the found passages (SPEC-091): a chat job that module runs
+ANSWER_CAPS = {"spend_cap_per_answer": (0.02, 0.10), "spend_cap_per_day": (1.00, 10)}   # key: (default, highest) in USD
+OTHER_MODULE_JOBS = SEARCH_JOBS + GRAPH_JOBS + (ANSWER_JOB,)
 RESERVED_PROVIDERS = frozenset({"env_embed", "env_rerank", "env_whisper"})
-CHAT_JOBS = ("read_pages", "enrich_text", "summarize_speech", "direct_summary")
+# The cloud keys the launcher and `clean_environment` know. A floor for a file with no cloud provider to compare
+# against, not the rule: the rule is comparing references across kinds by variable name (`{ env = N }` equals
+# `{ file, var = N }`), see `_key_clash`. SPEC-064, fifth amendment of 2026-12-04.
+CLOUD_KEY_NAMES = frozenset({"OPENAI_API_KEY", "OPENROUTER_API_KEY"})
+CHAT_JOBS = ("read_pages", "extract_graph", "extract_graph_harness", *HARNESS_JOBS, ANSWER_JOB)
 HTTP_PROTOCOLS = ("chat-completions", "embeddings", "rerank")
 RUNTIMES = ("whisper-cpp", "sentence-transformers")
 PROTOCOLS = HTTP_PROTOCOLS + RUNTIMES
 SEARCH_PROTOCOL = {"embed": "embeddings", "rerank": "rerank"}
 # The closed request parameters, per protocol of the job's request, and the keys the caller sets itself.
-REQUEST_KEYS = {"chat-completions": ("reasoning", "reasoning_effort", "provider", "chat_template_kwargs"),
+REQUEST_KEYS = {"chat-completions": ("reasoning", "reasoning_effort", "provider", "chat_template_kwargs", "temperature"),
                 "embeddings": ("provider", "dimensions"), "rerank": ("provider",)}
 REQUEST_RESERVED = {"chat-completions": ("model", "messages", "response_format"), "embeddings": ("model", "input"),
                     "rerank": ("model", "query", "documents", "top_n", "return_documents")}
@@ -77,9 +99,9 @@ REASONS = (
     "egress_rule_invalid", "local_provider_not_loopback", "proxy_without_forwards_to", "forwards_to_invalid",
     "key_on_local_provider", "customer_layer_cloud", "job_provider_unknown", "job_protocol_mismatch",
     "job_must_be_local", "fallback_crosses_locality", "fallback_not_built", "same_as_invalid",
-    "direct_summary_needs_text_job", "job_without_egress", "legacy_variable_with_file", "override_invalid",
+    "job_without_egress", "legacy_variable_with_file", "override_invalid",
     "override_provider_unknown", "override_provider_mismatch", "job_layer_not_allowed", "search_rule_invalid",
-    "key_missing", "key_file_unsafe")
+    "key_missing", "key_file_unsafe", "answer_cap_invalid", "job_retired")
 
 
 @dataclass(frozen=True)
@@ -137,6 +159,9 @@ class Job:
     reason: str | None = None     # why not configured
     uses: tuple = ()              # every entry of `use`, as (provider, model)
     bad: bool = False
+    listed_prices: tuple = ()     # harness_generate only: ((provider, input, output, listed_on), ...) in USD per million
+    app_spend_cap: float | int | None = None   # `extract_graph_harness` only: the USD cap of one Update graph run (SPEC-089 Amendment 1)
+    answer_caps: tuple | None = None           # `answer` only: (USD per answer, USD per day) (SPEC-091)
 
 
 @dataclass(frozen=True)
@@ -168,6 +193,8 @@ class Effective:
     keys: dict = field(default_factory=dict, repr=False)  # provider -> key value (resolve mode only)
     key_state: dict = field(default_factory=dict)         # provider -> (source, state)
     legacy: dict | None = None
+    retired: list = field(default_factory=list)            # retired jobs a file declared (SPEC-099, B4)
+    retired_variables: list = field(default_factory=list)  # (job, variable) of retired variables that are set
     weights_state: dict = field(default_factory=dict)
 
     @property
@@ -185,11 +212,11 @@ class Effective:
         return self.providers.get(job.provider) if job.provider else None
 
     def used_providers(self, *, pipeline_only=False):
-        """The providers configured jobs use; `pipeline_only` leaves out search's (`embed`, `rerank`), whose keys the
-        search child resolves itself."""
+        """The providers configured jobs use; `pipeline_only` leaves out the jobs of other modules (search's `embed` and
+        `rerank`, the graph module's `extract_graph`), whose keys those modules resolve themselves."""
         found = {}
         for job in self.configured():
-            if pipeline_only and job.name in SEARCH_JOBS:
+            if pipeline_only and job.name in OTHER_MODULE_JOBS:
                 continue
             if job.provider in self.providers:
                 found[job.provider] = self.providers[job.provider]
@@ -310,6 +337,7 @@ class _Shape:
         self.layer = None
         self.version = None
         self.raw_jobs = {}
+        self.retired = []
 
     def err(self, reason, *path):
         self.errors.append(Reason(reason, render_path(*path) if path else None))
@@ -452,6 +480,8 @@ def _request_param_ok(key, value):
         return type(value) is int and 1 <= value <= 8192
     if key == "reasoning_effort":
         return isinstance(value, str) and value in _REASONING_EFFORT
+    if key == "temperature":
+        return type(value) is int and 0 <= value <= 2   # integers only: a float would make `request_sha256` unstable
     if key == "provider":
         if not _is_table(value) or not value or set(value) - {"order", "allow_fallbacks", "require_parameters",
                                                               "quantizations"}:
@@ -479,6 +509,59 @@ def _request_param_ok(key, value):
     return False
 
 
+PRICE_CEILING = {"input": 0.30, "output": 1.20}     # the broker's `max_price` (USD per million), the hard stop
+_DATE_FORM = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _pinned_providers(request):
+    route = (request or {}).get("provider")
+    order = route.get("order") if isinstance(route, dict) else None
+    return tuple(str(name).lower() for name in order) if isinstance(order, list) else ()
+
+
+def _shape_listed_prices(shape, body, request, path):
+    """`listed_prices` of `harness_generate`: one row per pinned provider, `input` and `output` positive, finite and not
+    above the `max_price` ceiling, and `listed_on` a date. Returns the rows or None when the table is absent or bad."""
+    table = body["listed_prices"]
+    if not _is_table(table) or not table:
+        shape.err("field_type_invalid", *path, "listed_prices")
+        return None
+    pinned = _pinned_providers(request)
+    before = len(shape.errors)
+    rows = []
+    for name in table:
+        if name not in pinned:
+            shape.err("unknown_key", *path, "listed_prices", name)
+    for name in pinned:
+        row = table.get(name)
+        if row is None:
+            shape.err("field_missing", *path, "listed_prices", name)
+            continue
+        if not _is_table(row):
+            shape.err("field_type_invalid", *path, "listed_prices", name)
+            continue
+        _unknown_keys(shape, row, {"input", "output", "listed_on"}, *path, "listed_prices", name)
+        values = []
+        for key in ("input", "output"):
+            value = row.get(key)
+            if key not in row:
+                shape.err("field_missing", *path, "listed_prices", name, key)
+            elif type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                shape.err("field_type_invalid", *path, "listed_prices", name, key)
+            elif value > PRICE_CEILING[key]:
+                shape.err("field_type_invalid", *path, "listed_prices", name, key)   # above the ceiling
+            else:
+                values.append(float(value))
+        listed_on = row.get("listed_on")
+        if "listed_on" not in row:
+            shape.err("field_missing", *path, "listed_prices", name, "listed_on")
+        elif not isinstance(listed_on, str) or not _DATE_FORM.fullmatch(listed_on):
+            shape.err("field_type_invalid", *path, "listed_prices", name, "listed_on")
+        elif len(values) == 2:
+            rows.append((name, values[0], values[1], listed_on))
+    return tuple(rows) if len(shape.errors) == before else None
+
+
 def _job_request_protocol(name, uses, providers):
     """The protocol a job's request body follows, or None for a local runtime (which takes no request)."""
     if name in CHAT_JOBS:
@@ -500,6 +583,9 @@ def _shape_jobs(shape, section):
         if name in RESERVED_JOBS:
             shape.err("job_not_built", "jobs", name)
             continue
+        if name in RETIRED_JOBS:
+            shape.retired.append(name)   # skipped, not an error: the file stays valid (SPEC-099, B4)
+            continue
         if name not in JOBS:
             shape.err("job_unknown", "jobs", name)
             continue
@@ -509,7 +595,28 @@ def _shape_jobs(shape, section):
             continue
         before = len(shape.errors)
         _unknown_keys(shape, body, {"use", "same_as", "language", "request"}
-                      if name == "read_pages" else {"use", "same_as", "request"}, *path)
+                      if name == "read_pages" else {"use", "same_as", "request", "listed_prices"}
+                      if name == "harness_generate" else {"use", "same_as", "request", "app_spend_cap"}
+                      if name == "extract_graph_harness" else {"use", "same_as", "request", "spend_cap_per_answer",
+                                                               "spend_cap_per_day"}
+                      if name == ANSWER_JOB else {"use", "same_as", "request"}, *path)
+        cap = body.get("app_spend_cap")
+        if "app_spend_cap" in body and name == "extract_graph_harness":
+            if (isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap)
+                    or not 0 < cap <= 1):
+                shape.err("field_type_invalid", *path, "app_spend_cap")   # the CLI's range (0, 1.00]; no new reason
+                cap = None
+        caps = None
+        if name == ANSWER_JOB:
+            caps = []
+            for key, (default, highest) in ANSWER_CAPS.items():
+                value = body.get(key, default)
+                if key in body and (isinstance(value, bool) or not isinstance(value, (int, float))):
+                    shape.err("field_type_invalid", *path, key)
+                elif not (math.isfinite(value) and 0 < value <= highest):
+                    shape.err("answer_cap_invalid", *path, key)
+                caps.append(value)
+            caps = tuple(caps)
         uses = []
         if "use" in body:
             value = body["use"]
@@ -551,13 +658,19 @@ def _shape_jobs(shape, section):
                         shape.err("field_not_for_protocol", *path, "request", key)   # a key of another protocol
                     else:
                         shape.err("request_param_unknown", *path, "request", key)
+        prices = None
+        if name == "harness_generate" and "listed_prices" in body:
+            prices = _shape_listed_prices(shape, body, request, path)
         bad = len(shape.errors) > before
         shape.raw_jobs[name] = body
         shape.jobs[name] = {"uses": tuple(uses), "use_given": "use" in body and isinstance(body.get("use"), list),
                             "same_as": body.get("same_as") if isinstance(body.get("same_as"), str) else
                             (None if "same_as" not in body else "?"),
                             "request": dict(request) if request and not bad else None,
-                            "language": language if language in LANGUAGE_CODES else None, "bad": bad}
+                            "language": language if language in LANGUAGE_CODES else None, "bad": bad,
+                            "listed_prices": prices or (),
+                            "app_spend_cap": cap if name == "extract_graph_harness" else None,
+                            "answer_caps": caps if name == ANSWER_JOB and not bad else None}
 
 
 def _shape_rules(shape, section):
@@ -631,6 +744,8 @@ def _shape_rules(shape, section):
                 shape.err("field_type_invalid", *path, "recorded")
             elif len(recorded) > 200:
                 shape.err("egress_rule_invalid", *path, "recorded")
+            elif owner and not recorded.strip():
+                shape.err("field_missing", *path, "recorded")   # the owner's consent must say where it is written
         if len(shape.errors) > before:
             shape.rules.append(Rule(index, to if isinstance(to, str) else "", (), (), None, "all", None, None, True))
             continue
@@ -693,6 +808,25 @@ def _rule_could_match(rule, providers, provider_name, layer, material, model):
             and (rule.models is None or model in rule.models))
 
 
+def _answer_rule_matches(rule, job, providers=None, layer=None):
+    """Whether a rule is an answer rule for `job`, the `answer` job (SPEC-091): it names the job's model explicitly (a rule
+    without `models` never matches), holds `text`, `transcripts` and `queries`, says `sources = "all"`, goes to the job's
+    provider (after `forwards_to`) and names the instance's layer. A rule without `queries` is not an answer rule."""
+    return (not rule.bad and rule.models is not None and job.model in rule.models
+            and all(item in rule.material for item in SEARCH_MATERIAL) and rule.sources == "all"
+            and rule.to == _target(providers or {}, job.provider) and (layer is None or layer in rule.layers))
+
+
+def _owner_search_consent(rules, providers, provider_name, model):
+    """The owner's declared consent for one search job on a cloud provider (SPEC-064, third amendment of 2026-12-02,
+    DEC-336): a valid rule for search to that provider (after `forwards_to`) naming the layer `owner`, listing the job's
+    model and saying in `recorded` which consent covers it. Judged per job; a chat job never reaches this check."""
+    return any(not rule.bad and "queries" in rule.material and "text" in rule.material
+               and "transcripts" in rule.material and rule.sources == "all" and "owner" in rule.layers
+               and rule.models is not None and model in rule.models and bool((rule.recorded or "").strip())
+               and rule.to == _target(providers, provider_name) for rule in rules)
+
+
 def _is_cloud(provider):
     return provider.locality in ("cloud", "undeclared")
 
@@ -706,6 +840,35 @@ def _fits(name, provider, model):
             return provider.protocol == "sentence-transformers" and model is None
         return provider.speaks(SEARCH_PROTOCOL[name]) and model is not None
     return provider.speaks("chat-completions") and model is not None
+
+
+def _key_identity(reference):
+    """What makes two key references the same: text only, no file-system access."""
+    if "env" in reference:
+        return ("env", reference["env"])
+    if "file" in reference:
+        return ("file", os.path.normpath(reference["file"]).casefold(), reference["var"])
+    inner = reference["keychain"]
+    return ("keychain", inner["service"], inner["account"])
+
+
+def _key_var(reference):
+    return reference.get("env") or reference.get("var")
+
+
+def _key_clash(reference, cloud_refs):
+    """True when a local provider's key reference equals a cloud provider's, or names a launcher's cloud key."""
+    if _key_var(reference) in CLOUD_KEY_NAMES:
+        return True
+    mine = _key_identity(reference)
+    for other in cloud_refs:
+        if _key_identity(other) == mine:
+            return True
+        # `{ env = N }` equals `{ file, var = N }` (either side; the stricter reading, refusing too much is harmless)
+        if "keychain" not in reference and "keychain" not in other and \
+                ("env" in reference) != ("env" in other) and _key_var(reference) == _key_var(other):
+            return True
+    return False
 
 
 def _build_jobs(shape, errors):
@@ -733,11 +896,13 @@ def _build_jobs(shape, errors):
                     or not target.http or target.loopback or target.name == name):
                 errors.append(Reason("forwards_to_invalid", render_path("providers", name, "forwards_to")))
                 bad_providers.add(name)
-    # key_on_local_provider
+    # key_on_local_provider: a key on a local provider only on loopback and not one a cloud provider references
+    cloud_refs = [p.key_ref for p in providers.values() if not p.bad and p.locality == "cloud" and p.key_ref]
     for name, provider in providers.items():
         if not provider.bad and provider.locality == "local" and provider.key_ref is not None:
-            errors.append(Reason("key_on_local_provider", render_path("providers", name, "key")))
-            bad_providers.add(name)
+            if not (provider.http and provider.loopback) or _key_clash(provider.key_ref, cloud_refs):
+                errors.append(Reason("key_on_local_provider", render_path("providers", name, "key")))
+                bad_providers.add(name)
     # customer_layer_cloud
     layer = shape.layer
     customer_bad = set()
@@ -771,8 +936,9 @@ def _build_jobs(shape, errors):
             elif not _fits(name, provider, model):
                 errors.append(Reason("job_protocol_mismatch", path))
                 bad_jobs.add(name)
-            elif name in SEARCH_JOBS and provider.locality == "cloud" and shape.layer == "owner":
-                errors.append(Reason("job_layer_not_allowed", path))   # search's material never goes to the cloud off synthetic
+            elif (name in SEARCH_JOBS and provider.locality == "cloud" and shape.layer == "owner"
+                  and not _owner_search_consent(shape.rules, providers, pname, model)):
+                errors.append(Reason("job_layer_not_allowed", path))   # off synthetic only by the owner's declared consent
                 bad_jobs.add(name)
             if pname in bad_providers or pname in customer_bad:
                 bad_jobs.add(name)
@@ -789,12 +955,9 @@ def _build_jobs(shape, errors):
         else:
             errors.append(Reason("fallback_not_built", path))
         bad_jobs.add(name)
-    # same_as_invalid
+    # same_as_invalid: no remaining job follows another
     for name, job in raw.items():
-        if job["bad"] or job["same_as"] is None:
-            continue
-        if (name not in ("summarize_speech", "direct_summary") or job["same_as"] != "enrich_text"
-                or job["use_given"] or job["request"] is not None or "request" in shape.raw_jobs[name]):
+        if not job["bad"] and job["same_as"] is not None:
             errors.append(Reason("same_as_invalid", render_path("jobs", name)))
             bad_jobs.add(name)
     # build the job objects
@@ -802,68 +965,42 @@ def _build_jobs(shape, errors):
     for name in JOBS:
         job = raw.get(name)
         if job is None:
-            if name == "summarize_speech":
-                jobs[name] = Job(name, "not_configured", same_as="enrich_text", origin="file")  # resolved below
-            elif name == "direct_summary":
-                jobs[name] = Job(name, "off", origin="built_in", reason="off")
-            else:
-                jobs[name] = Job(name, "not_configured", origin="built_in", reason="model_not_configured")
+            jobs[name] = Job(name, "not_configured", origin="built_in", reason="model_not_configured")
             continue
         if name in bad_jobs:
             jobs[name] = Job(name, "not_configured", origin="file", reason="model_not_configured", bad=True)
             continue
-        if job["same_as"] is not None:
-            jobs[name] = Job(name, "not_configured", same_as="enrich_text", origin="file")
-        elif job["use_given"] and not job["uses"]:
+        if job["use_given"] and not job["uses"]:
             jobs[name] = Job(name, "off", origin="file", reason="off", language=job["language"])
         elif job["uses"]:
             pname, model = job["uses"][0]
             jobs[name] = Job(name, "configured", pname, model, None, job["request"], job["language"], "file",
-                             uses=tuple(job["uses"]))
+                             uses=tuple(job["uses"]), listed_prices=job["listed_prices"])
         else:
             jobs[name] = Job(name, "not_configured", origin="file", reason="model_not_configured",
                              language=job["language"])
-    jobs = _resolve_same_as(jobs, raw)
+    cap = (raw.get("extract_graph_harness") or {}).get("app_spend_cap")
+    if cap is not None:   # the Update graph button's switch, carried in every state of the job (SPEC-089 Amendment 1)
+        jobs["extract_graph_harness"] = replace(jobs["extract_graph_harness"], app_spend_cap=cap)
+    answer = raw.get(ANSWER_JOB)
+    if answer is not None and answer["answer_caps"] is not None and jobs[ANSWER_JOB].state == "configured":
+        jobs[ANSWER_JOB] = replace(jobs[ANSWER_JOB], answer_caps=answer["answer_caps"])   # SPEC-091: checked at the shape
+    elif jobs[ANSWER_JOB].state == "configured":
+        jobs[ANSWER_JOB] = replace(jobs[ANSWER_JOB], answer_caps=tuple(default for default, _ in ANSWER_CAPS.values()))
     # the key of a provider a configured job uses: an https provider has one, and search's by file or Keychain
     flagged = set()
     for name, job in jobs.items():
         provider = providers.get(job.provider) if job.state == "configured" and not job.bad else None
         if provider is None or provider.bad or not provider.http or provider.name in flagged:
             continue
-        if name in SEARCH_JOBS and provider.key_ref is not None and "env" in provider.key_ref:
+        if name in SEARCH_JOBS + (ANSWER_JOB,) and provider.key_ref is not None and "env" in provider.key_ref:
             # The search child resolves its key itself and receives nothing from the server.
             errors.append(Reason("key_reference_invalid", render_path("providers", provider.name, "key")))
             flagged.add(provider.name)
         elif provider.locality == "cloud" and not provider.loopback and provider.key_ref is None:
             errors.append(Reason("field_missing", render_path("providers", provider.name, "key")))
             flagged.add(provider.name)
-    # direct_summary_needs_text_job
-    direct = jobs["direct_summary"]
-    if (direct.state == "configured" or (direct.same_as and "direct_summary" in raw and not raw["direct_summary"]["bad"])) \
-            and jobs["enrich_text"].state != "configured" and "direct_summary" not in bad_jobs \
-            and "enrich_text" not in bad_jobs:
-        errors.append(Reason("direct_summary_needs_text_job", render_path("jobs", "direct_summary")))
-        bad_jobs.add("direct_summary")
     return jobs, bad_jobs
-
-
-def _resolve_same_as(jobs, raw):
-    text = jobs["enrich_text"]
-    result = dict(jobs)
-    for name in ("summarize_speech", "direct_summary"):
-        job = result[name]
-        explicit = name in raw and raw[name]["same_as"] is not None
-        implicit = name == "summarize_speech" and name not in raw
-        if not (explicit or implicit) or job.bad:
-            continue
-        if text.state == "configured":
-            result[name] = replace(job, state="configured", provider=text.provider, model=text.model,
-                                   request=text.request, same_as="enrich_text",
-                                   origin="file", reason=None)
-        else:
-            result[name] = replace(job, state="not_configured", provider=None, model=None, request=None,
-                                   same_as="enrich_text", reason="model_not_configured")
-    return result
 
 
 def _egress_rule_errors(shape, providers, errors):
@@ -894,8 +1031,8 @@ def _job_egress_errors(jobs, providers, rules, layer, bad_jobs, errors, *, only=
     for name, job in jobs.items():
         if only is not None and name not in only:
             continue
-        if (job.state != "configured" or name in ("summarize_speech",) or name in bad_jobs or name == "recognize_speech"
-                or job.same_as or job.provider in bad_providers):
+        if (job.state != "configured" or name in bad_jobs or name == "recognize_speech"
+                or job.provider in bad_providers):
             continue
         provider = providers.get(job.provider)
         if provider is None or provider.bad or not _is_cloud(provider):
@@ -904,7 +1041,11 @@ def _job_egress_errors(jobs, providers, rules, layer, bad_jobs, errors, *, only=
         if any(rule.bad and rule.to == _target(providers, job.provider) for rule in rules):
             continue
         material = MATERIAL_OF[name]
-        if not any(_rule_could_match(rule, providers, job.provider, layer, material, job.model) for rule in rules):
+        if name == ANSWER_JOB:
+            matched = any(_answer_rule_matches(rule, job, providers, layer) for rule in rules)
+        else:
+            matched = any(_rule_could_match(rule, providers, job.provider, layer, material, job.model) for rule in rules)
+        if not matched:
             errors.append(Reason("job_without_egress", render_path("jobs", name, "use")))
 
 
@@ -919,7 +1060,7 @@ def _apply_environment(environ, eff, bad_jobs, errors):
     providers = eff.providers
     changed = {}
     overridden = []
-    for name, prefix in (("enrich_text", "TEXT"), ("read_pages", "PAGE")):
+    for name, prefix in (("read_pages", "PAGE"),):
         model_var, endpoint_var = f"MEMORY_OS_{prefix}_MODEL", f"MEMORY_OS_{prefix}_ENDPOINT"
         model, endpoint = environ.get(model_var), environ.get(endpoint_var)
         if not model and not endpoint:
@@ -980,26 +1121,10 @@ def _apply_environment(environ, eff, bad_jobs, errors):
     if changed:
         jobs = dict(eff.jobs)
         jobs.update(changed)
-        raw = {n: {"same_as": j.same_as, "bad": j.bad} for n, j in jobs.items()}
-        eff.jobs = _resolve_same_as_after(jobs)
+        eff.jobs = jobs
         _job_egress_errors(eff.jobs, providers, eff.rules, eff.layer, bad_jobs, errors, only=set(changed))
     eff.overrides = overridden
     eff.override_jobs = len(changed)
-
-
-def _resolve_same_as_after(jobs):
-    """After an override of `enrich_text`, a `same_as` job follows it."""
-    text = jobs["enrich_text"]
-    result = dict(jobs)
-    for name in ("summarize_speech", "direct_summary"):
-        job = result[name]
-        if job.same_as and text.state == "configured":
-            result[name] = replace(job, state="configured", provider=text.provider, model=text.model,
-                                   request=text.request, reason=None)
-        elif job.same_as:
-            result[name] = replace(job, state="not_configured", provider=None, model=None, request=None,
-                                   reason="model_not_configured")
-    return result
 
 
 # ---- keys -------------------------------------------------------------------------------------------------------
@@ -1082,7 +1207,7 @@ def _resolve_keys(eff, environ, mode, errors):
     pipeline = set(eff.used_providers(pipeline_only=True))
     for name, provider in eff.used_providers().items():
         reference = provider.key_ref
-        if not provider.http or provider.locality == "local" or reference is None:
+        if not provider.http or reference is None:
             eff.key_state[name] = ("none", "none")   # (a missing key of an https provider was refused earlier)
             continue
         if name not in pipeline:
@@ -1122,7 +1247,7 @@ def legacy_settings(environ, *, defer_key=False):
     """Today's variables, validated as today: a plain dict, or `LegacyInvalid` naming the variable."""
     key = environ.get("OPENAI_API_KEY", "") or ("deferred" if defer_key else "")
     pairs = {}
-    for prefix in ("PAGE", "TEXT"):
+    for prefix in ("PAGE",):
         model, url = environ.get(f"MEMORY_OS_{prefix}_MODEL"), environ.get(f"MEMORY_OS_{prefix}_ENDPOINT")
         if not model and not url:
             pairs[prefix] = None
@@ -1132,15 +1257,6 @@ def legacy_settings(environ, *, defer_key=False):
         except ValueError:
             raise LegacyInvalid(f"MEMORY_OS_{prefix}_MODEL" if not model or not MODEL_FORM.fullmatch(model)
                                 else f"MEMORY_OS_{prefix}_ENDPOINT") from None
-    speech = {attribute: environ[variable] for attribute, variable in (
-        ("allowlist", "MEMORY_OS_SPEECH_TEXT_ALLOWED_SHA256"), ("endpoint", "MEMORY_OS_SPEECH_TEXT_ENDPOINT"),
-        ("model", "MEMORY_OS_SPEECH_TEXT_MODEL")) if variable in environ}
-    auto = environ.get("MEMORY_OS_SPEECH_TEXT_AUTO", "0")
-    if auto not in ("0", "1") or (auto == "1" and speech.get("allowlist")):
-        raise LegacyInvalid("MEMORY_OS_SPEECH_TEXT_AUTO")
-    direct = environ.get("MEMORY_OS_DIRECT_TERRA_SUMMARY", "0")
-    if direct not in ("0", "1"):
-        raise LegacyInvalid("MEMORY_OS_DIRECT_TERRA_SUMMARY")
     language = environ.get("MEMORY_OS_VISUAL_LANGUAGE")
     if language is not None and language not in LANGUAGE_CODES:
         raise LegacyInvalid("MEMORY_OS_VISUAL_LANGUAGE")
@@ -1158,14 +1274,23 @@ def legacy_settings(environ, *, defer_key=False):
             raise LegacyInvalid("MEMORY_OS_ALLOWED_MODEL")
         restriction = {"digest": digest, "pages": frozenset(map(int, numbers.split(","))) if numbers else frozenset(),
                        "model": approved}
-    return {"page": pairs["PAGE"], "text": pairs["TEXT"], "speech": speech, "automatic": auto == "1",
-            "direct": direct == "1", "language": language, "restriction": restriction, "key_present": bool(key)}
+    return {"page": pairs["PAGE"], "language": language, "restriction": restriction, "key_present": bool(key)}
+
+
+def retired_variables(environ, *, file_mode):
+    """The retired variables that are set, as `(job, variable)` (SPEC-099, B4): they are ignored and named at start.
+    With a file only `MEMORY_OS_TEXT_*` is ignored; the others are refused (`legacy_variable_with_file`)."""
+    found = [("enrich_text", name) for name in RETIRED_TEXT_VARIABLES if environ.get(name)]
+    if not file_mode:
+        found += [(job, name) for job, name in RETIRED_FILELESS_VARIABLES
+                  if name in environ and not (name in ZERO_IS_UNSET and environ[name] == "0")]
+    return found
 
 
 def _legacy_effective(environ, defer_key=False):
     settings = legacy_settings(environ, defer_key=defer_key)
     eff = Effective(legacy=settings)
-    page, text = settings["page"], settings["text"]
+    page = settings["page"]
     providers, jobs = {}, {}
 
     def add(provider_name, pair):
@@ -1174,30 +1299,9 @@ def _legacy_effective(environ, defer_key=False):
                                             key_ref={"env": "OPENAI_API_KEY"} if https else None)
         return Job(provider_name, "configured", provider_name, pair[0], origin="env")
 
-    for name, pair, provider_name in (("read_pages", page, "legacy_page"), ("enrich_text", text, "legacy_text")):
-        jobs[name] = (replace(add(provider_name, pair), name=name, language=settings["language"]
-                              if name == "read_pages" else None) if pair else
-                      Job(name, "not_configured", origin="built_in", reason="model_not_configured",
-                          language=settings["language"] if name == "read_pages" else None))
-    speech = settings["speech"]
-    if text is None:
-        jobs["summarize_speech"] = Job("summarize_speech", "not_configured", reason="model_not_configured")
-    elif not (settings["automatic"] or speech.get("allowlist")):
-        jobs["summarize_speech"] = Job("summarize_speech", "not_configured", reason="speech_text_not_authorized")
-    else:
-        recipient = speech.get("endpoint")
-        providers["legacy_speech"] = Provider("legacy_speech", "chat-completions", "undeclared",
-                                              base_url=(recipient or text[1]).rstrip("/"),
-                                              key_ref={"env": "OPENAI_API_KEY"} if text[2] else None)
-        jobs["summarize_speech"] = Job("summarize_speech", "configured", "legacy_speech",
-                                       speech.get("model") or text[0], origin="env")
-    if settings["direct"]:
-        if text and (text[0], text[1]) == ("gpt-6.1-terra", OPENAI_BASE):
-            jobs["direct_summary"] = Job("direct_summary", "configured", "legacy_text", text[0], origin="env")
-        else:
-            jobs["direct_summary"] = Job("direct_summary", "not_configured", reason="legacy_pair_mismatch")
-    else:
-        jobs["direct_summary"] = Job("direct_summary", "off", reason="off")
+    jobs["read_pages"] = (replace(add("legacy_page", page), name="read_pages", language=settings["language"])
+                          if page else Job("read_pages", "not_configured", origin="built_in",
+                                           reason="model_not_configured", language=settings["language"]))
     whisper = environ.get("MEMORY_OS_WHISPER_MODEL")
     if whisper:
         providers["env_whisper"] = Provider("env_whisper", "whisper-cpp", "local", weights=whisper,
@@ -1207,7 +1311,12 @@ def _legacy_effective(environ, defer_key=False):
         jobs["recognize_speech"] = Job("recognize_speech", "not_configured", reason="model_not_configured")
     jobs["embed"] = Job("embed", "not_configured", reason="model_not_configured")
     jobs["rerank"] = Job("rerank", "not_configured", reason="model_not_configured")
+    jobs.update({name: Job(name, "not_configured", reason="model_not_configured") for name in HARNESS_JOBS})
+    jobs["extract_graph"] = Job("extract_graph", "not_configured", reason="model_not_configured")
+    jobs["extract_graph_harness"] = Job("extract_graph_harness", "not_configured", reason="model_not_configured")
+    jobs[ANSWER_JOB] = Job(ANSWER_JOB, "not_configured", reason="model_not_configured")
     eff.providers, eff.jobs = providers, {name: jobs[name] for name in JOBS}
+    eff.retired_variables = retired_variables(environ, file_mode=False)
     touched = any(j.state == "configured" for j in jobs.values()) or any(
         name in environ for name in VARIABLES_REPLACED_BY_FILE + ("MEMORY_OS_VISUAL_LANGUAGE",))
     eff.origin = "env" if touched else "built_in"
@@ -1274,11 +1383,10 @@ def load(environ, *, config_path=None, keys="resolve", embed_only=False):
                                                       if e.reason == "customer_layer_cloud" and e.config_path
                                                       and e.config_path.startswith("providers.")
                                                       and len(e.config_path.split(".")) == 2})
-    _speech_consent(jobs, shape, bad_jobs)
     eff = Effective(origin="file", file_name=name, config_sha256=sha, layer=shape.layer, version=shape.version,
-                    providers=dict(shape.providers), jobs=jobs, rules=shape.rules)
+                    providers=dict(shape.providers), jobs=jobs, rules=shape.rules, retired=list(shape.retired),
+                    retired_variables=retired_variables(environ, file_mode=True))
     _apply_environment(environ, eff, bad_jobs, errors)
-    _speech_consent(eff.jobs, shape, bad_jobs, eff=eff)
     eff.errors = errors
     if not errors:
         _apply_embed(eff, environ)
@@ -1324,19 +1432,6 @@ def _resolve_keys_legacy(eff, environ, mode):
                 eff.keys[name] = value
         else:
             eff.key_state[name] = ("none", "none")
-
-
-def _speech_consent(jobs, shape, bad_jobs, eff=None):
-    """`summarize_speech` with no rule that could ever match its transcripts is not configured."""
-    job = jobs["summarize_speech"]
-    target_jobs = eff.jobs if eff is not None else jobs
-    if job.state != "configured" or job.bad:
-        return
-    providers = eff.providers if eff is not None else shape.providers
-    layer = eff.layer if eff is not None else shape.layer
-    rules = eff.rules if eff is not None else shape.rules
-    if not any(_rule_could_match(rule, providers, job.provider, layer, "transcripts", job.model) for rule in rules):
-        target_jobs["summarize_speech"] = replace(job, state="not_configured", reason="speech_text_not_authorized")
 
 
 # ---- run-time policy --------------------------------------------------------------------------------------------
@@ -1389,20 +1484,26 @@ class Policy:
         return False
 
 
+def _job_rule_matches(eff, rule, job, material):
+    """Whether `rule` could let the material of `job` go to its provider: the answer job's own matcher, else the common one."""
+    if job.name == ANSWER_JOB:
+        return _answer_rule_matches(rule, job, eff.providers, eff.layer)
+    return not rule.bad and _rule_could_match(rule, eff.providers, job.provider, eff.layer, material, job.model)
+
+
 def egress_summary(eff, job):
     """`(egress, listed)` of a configured job: `all`, `listed`, `local`, `none` or `unrestricted`."""
     provider = eff.provider_of(job)
     if provider is None:
         return None, None
     if not eff.file_mode:
-        if eff.legacy and eff.legacy["restriction"] is not None and job.name in ("read_pages", "enrich_text"):
+        if eff.legacy and eff.legacy["restriction"] is not None and job.name == "read_pages":
             return "listed", 1
         return "unrestricted", None
     if not _is_cloud(provider):
         return "local", None
     material = MATERIAL_OF.get(job.name)
-    rules = [r for r in eff.rules if not r.bad and _rule_could_match(r, eff.providers, job.provider, eff.layer,
-                                                                    material, job.model)]
+    rules = [r for r in eff.rules if _job_rule_matches(eff, r, job, material)]
     if not rules:
         return "none", None
     if any(r.sources == "all" for r in rules):
@@ -1440,11 +1541,32 @@ def job_protocol(name, provider):
     return "whisper-cpp" if name == "recognize_speech" else "chat-completions"
 
 
-def _job_row(eff, job):
+def _material_list(name):
+    """What a job sends, as a list: `[]` for the job that sends nothing out (`recognize_speech`)."""
+    material = MATERIAL_OF.get(name)
+    return [] if material is None else [material] if isinstance(material, str) else list(material)
+
+
+def _job_rules(eff, job, provider, leaf_at):
+    """Positions in the check's `leaves` of the egress rules that could match a configured cloud job (SPEC-092)."""
+    if not eff.file_mode or not leaf_at or provider is None or not _is_cloud(provider):
+        return []
+    material = MATERIAL_OF.get(job.name)
+    if material is None:
+        return []
+    return [leaf_at[id(rule)] for rule in eff.rules if id(rule) in leaf_at and _job_rule_matches(eff, rule, job, material)]
+
+
+def _job_row(eff, job, leaf_at=None):
     row = {"job": job.name, "state": job.state, "provider": None, "model": None, "protocol": None,
            "locality": None, "key_source": None, "key": None, "weights": None, "request": None,
            "request_sha256": None, "egress": None, "listed": None, "same_as": job.same_as, "origin": job.origin,
-           "reason": None}
+           "reason": None, "material": _material_list(job.name), "rules": []}
+    if job.name == "extract_graph_harness":
+        row["app_spend_cap"] = job.app_spend_cap   # the number the file gives, whatever the job's state, else null
+    if job.name == ANSWER_JOB:
+        caps = job.answer_caps if job.state == "configured" and job.answer_caps else (None, None)
+        row["cap_answer"], row["cap_day"] = caps   # USD per answer and per day (SPEC-091), null when the job is not configured
     if job.state != "configured":
         row["reason"] = job.reason or ("off" if job.state == "off" else "model_not_configured")
         return row
@@ -1459,25 +1581,30 @@ def _job_row(eff, job):
     row["request"], row["request_sha256"] = job.request, request_digest(job.request)
     row["egress"], row["listed"] = (("local", None) if provider.locality == "local"
                                     else egress_summary(eff, job))
-    if job.name == "summarize_speech" and eff.file_mode and provider.locality != "local":
-        row["egress"], row["listed"] = _consent_summary(eff, job)
+    row["rules"] = _job_rules(eff, job, provider, leaf_at)
     return row
 
 
-def _consent_summary(eff, job):
-    rules = [r for r in eff.rules if not r.bad and _rule_could_match(r, eff.providers, job.provider, eff.layer,
-                                                                   "transcripts", job.model)]
-    if not rules:
-        return "none", None
-    if any(r.sources == "all" for r in rules):
-        return "all", None
-    return "listed", sum(len(r.listed or {}) for r in rules)
+def harness_media_allowed(eff, profile=None):
+    """Whether media may go to the Harness (SPEC-081, amendments 10 and 11). The one place of this test: `describe_routes`
+    calls it, and so does the worker's `_harness_media` (without a profile). It answers yes for a file-mode instance of
+    layer `synthetic`, whatever the profile, and for one of layer `owner` only when the profile is exactly `owner`."""
+    if eff is None or not eff.file_mode:
+        return False
+    return eff.layer == "synthetic" or (eff.layer == "owner" and profile == "owner")
 
 
-def report(eff, *, defer_env_keys=False):
+def describe_routes(eff, environ):
+    """The routes `door_steps.describe` takes (SPEC-099, B2): text `harness` | `none`, media `harness` | `none`. The Harness
+    whenever the profile variable is present (media: and the layer admits it), whatever its jobs' state."""
+    profile = environ.get("MEMORY_OS_DSH_PROFILE")
+    return {"text": "harness" if profile is not None else "none",
+            "media": "harness" if profile is not None and harness_media_allowed(eff, profile) else "none"}
+
+
+def report(eff, *, defer_env_keys=False, environ=None):
     """The `--json` object of `config check`."""
-    jobs = [_job_row(eff, eff.jobs[name]) for name in JOBS] if eff.jobs else []
-    leaves, consents = [], []
+    leaves, consents, leaf_at = [], [], {}
     for rule in eff.rules:
         target = eff.providers.get(rule.to)
         if rule.bad or target is None or target.bad:
@@ -1486,17 +1613,21 @@ def report(eff, *, defer_env_keys=False):
                  "sources": rule.sources, "listed": len(rule.listed) if rule.listed else None,
                  "recorded": rule.recorded}
         if target.locality == "cloud" and not target.loopback:
+            leaf_at[id(rule)] = len(leaves)
             leaves.append({**entry, "material": list(rule.material)})
         elif target.locality == "local":
             consents.append(entry)
+    jobs = [_job_row(eff, eff.jobs[name], leaf_at) for name in JOBS] if eff.jobs else []
     leaving = any(j.state == "configured" and eff.providers.get(j.provider) is not None
                   and _is_cloud(eff.providers[j.provider]) for j in eff.jobs.values())
     return {
         "version": 1, "valid": eff.valid, "origin": eff.origin, "config_sha256": eff.config_sha256,
-        "layer": eff.layer, "jobs": jobs, "leaves": leaves, "consents": consents, "nothing_leaves": eff.valid and not leaving,
+        "layer": eff.layer, "routes": describe_routes(eff, os.environ if environ is None else environ),
+        "jobs": jobs, "leaves": leaves, "consents": consents, "nothing_leaves": eff.valid and not leaving,
         "env_overrides": list(eff.overrides), "env_names": env_names(eff) if eff.valid else [],
         "models": models_of(eff) if eff.valid else [],
-        "models_configured": any(eff.jobs[n].state == "configured" for n in ("read_pages", "enrich_text"))
+        "models_configured": (eff.jobs["read_pages"].state == "configured"
+                              or all(eff.jobs[n].state == "configured" for n in HARNESS_JOBS))
         if eff.valid and eff.jobs else False,
         "errors": [error.as_json() for error in eff.errors]}
 
@@ -1504,9 +1635,9 @@ def report(eff, *, defer_env_keys=False):
 REASON_WORDS = {
     "model_not_configured": "no model is set",
     "speech_text_not_authorized": "no rule names transcripts",
-    "legacy_pair_mismatch": "the direct summary needs gpt-6.1-terra at OpenAI",
     "egress_not_allowed": "no rule lets the material go",
     "off": "switched off",
+    "job_retired": "the earlier Enrich was removed; Harness passes is the only Enrich",
 }
 
 
@@ -1540,6 +1671,10 @@ def render_words(eff, answer):
                      f" (origin {eff.origin})")
     if eff.overrides:
         lines.append("Overridden by variables: " + ", ".join(eff.overrides))
+    for name in eff.retired:
+        lines.append(f"  {name}: retired and ignored ({REASON_WORDS['job_retired']})")
+    for job, variable in eff.retired_variables:
+        lines.append(f"  {job}: retired and ignored, variable {variable} has no effect ({REASON_WORDS['job_retired']})")
     for row in answer["jobs"]:
         name = row["job"]
         if row["state"] == "off":
@@ -1558,6 +1693,8 @@ def render_words(eff, answer):
                 parts.append(f"weights: {row['weights']}")
             if row["request"]:
                 parts.append("request " + request_words(row["request"]))
+            if name == ANSWER_JOB and row.get("cap_answer") is not None:
+                parts.append(f"caps {row['cap_answer']} per answer, {row['cap_day']} per day")
             if row["same_as"]:
                 parts.append(f"same as {row['same_as']}")
             egress = row["egress"] + (f" {row['listed']}" if row["listed"] else "")
@@ -1604,15 +1741,18 @@ def log_loaded(eff, operation, function="config"):
 
 
 def log_jobs(eff, operation, function="start"):
+    for name in eff.retired:
+        _trace(8, function, "MODEL_JOB_NOT_CONFIGURED", operation, job=name, reason="job_retired")
+    for job, variable in eff.retired_variables:
+        _trace(8, function, "MODEL_JOB_NOT_CONFIGURED", operation, job=job, variable=variable,
+               reason="job_retired", origin="env")
     for job in eff.jobs.values():
-        if job.name in SEARCH_JOBS and not eff.file_mode:
+        if job.name in OTHER_MODULE_JOBS and not eff.file_mode:
             continue   # search's jobs are reported from the file only
         if job.state == "configured":
             provider = eff.provider_of(job)
             source = (eff.key_state.get(job.provider, ("none", "none"))[0] if provider.key_ref else "none")
             egress, _ = (("local", None) if provider.locality == "local" else egress_summary(eff, job))
-            if job.name == "summarize_speech" and eff.file_mode and provider.locality != "local":
-                egress, _ = _consent_summary(eff, job)
             _trace(8, function, "MODEL_JOB_CONFIGURED", operation, job=job.name, provider=job.provider,
                    model=job.model or "-", locality=provider.locality, key_source=source, egress=egress,
                    same_as=job.same_as or "-", request_params=len(job.request or {}),
@@ -1681,6 +1821,123 @@ def _search_job(environ, name):
         return {"refused": "config_unreadable"}
 
 
+def extract_graph_job(environ, name="extract_graph"):
+    """The `extract_graph` job (or, by `name`, `extract_graph_harness`, SPEC-089) for the graph module (SPEC-069), or `{"refused": REASON}`; never raises.
+
+    A chat job on the `chat-completions` protocol, material `text`. It is judged like every chat job: a cloud provider
+    needs an egress rule for `text`, and a customer instance refuses every cloud provider (`customer_layer_cloud`).
+    """
+    try:
+        eff = load(environ, keys="skip", embed_only=True)
+        if eff.errors:
+            return {"refused": eff.errors[0].reason}
+        if name not in GRAPH_JOBS:
+            return {"refused": "model_not_configured"}
+        job = eff.jobs.get(name)
+        if job is None or job.state != "configured":
+            return {"refused": "model_not_configured"}
+        provider = eff.providers[job.provider]
+        if eff.layer == "customer" and _is_cloud(provider):
+            return {"refused": "customer_layer_cloud"}   # the same rule as at load, kept here as a second check
+        reference = provider.key_ref or {}
+        return {"provider": job.provider, "protocol": "chat-completions", "base_url": provider.base_url,
+                "model": job.model, "request": dict(job.request) if job.request else None,
+                "locality": provider.locality, "origin": job.origin, "layer": eff.layer,
+                "key_env": reference.get("env")}
+    except Exception:
+        return {"refused": "config_unreadable"}
+
+
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def extract_graph_allows(job, source_digest, environ, material, also=(), name="extract_graph"):
+    """Whether the file's egress rule lets one source go to the `extract_graph` job's provider (SPEC-069 amendment 27).
+
+    `job` is what `extract_graph_job` returned; `source_digest` is the raw lowercase SHA-256 hex of the source (anything else is refused
+    `field_type_invalid`); `material` is `text` or `transcripts` (anything else is refused
+    `field_type_invalid`). Text is judged by `Policy.decide(..., "text", ...)` and allowed only with no page limit; transcripts by
+    `Policy.transcript_consent`, which gives a local provider no free pass. `also` is a dict digest -> material, or pairs of
+    `(digest, material)`, each judged by its own material in the same load; a malformed one is judged `False`. The answer is
+    `{"allowed": True, "scope": "all"|"listed", "also": {digest: bool}}`, `{"allowed": False, "reason": "egress_not_allowed"}` or
+    `{"refused": REASON}`; never raises, never logs.
+    """
+    try:
+        if material not in ("text", "transcripts"):
+            return {"refused": "field_type_invalid"}
+        if not isinstance(source_digest, str) or not _DIGEST.fullmatch(source_digest):
+            return {"refused": "field_type_invalid"}
+        eff = load(environ, keys="skip", embed_only=True)
+        if eff.errors:
+            return {"refused": eff.errors[0].reason}
+        configured = eff.jobs.get(name) if name in GRAPH_JOBS else None
+        if (configured is None or configured.state != "configured" or not isinstance(job, dict)
+                or configured.provider != job.get("provider") or configured.model != job.get("model")):
+            return {"refused": "model_not_configured"}
+        provider = eff.providers[configured.provider]
+        if eff.layer == "customer" and _is_cloud(provider):
+            return {"refused": "customer_layer_cloud"}     # the second check extract_graph_job keeps
+        policy = Policy(eff)
+
+        def whole(digest, kind):
+            if kind not in ("text", "transcripts") or not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+                return False
+            if kind == "transcripts":
+                return bool(policy.transcript_consent(configured.provider, configured.model, digest))
+            decision = policy.decide(configured.provider, "text", configured.model, digest)
+            return decision.allowed and decision.pages is None
+
+        if not whole(source_digest, material):
+            return {"allowed": False, "reason": "egress_not_allowed"}
+        every = any(r.sources == "all" for r in policy.rules
+                    if _rule_could_match(r, eff.providers, configured.provider, eff.layer, material, configured.model))
+        if material == "text" and not _is_cloud(provider):
+            every = True
+        pairs = also.items() if isinstance(also, dict) else (also or ())
+        return {"allowed": True, "scope": "all" if every else "listed",
+                "also": {str(d): whole(d, k) for d, k in pairs}}
+    except Exception:
+        return {"refused": "config_unreadable"}
+
+
+def _answer_transcripts(eff, job, provider):
+    """Whether speech passages may go to the answer job's provider: a cloud one by its answer rule, which names `transcripts`
+    (`search_rule_invalid` otherwise); a local one only by a rule of the file naming `transcripts` to it for this layer, every
+    source, and this model or any."""
+    if _is_cloud(provider):
+        return any(_answer_rule_matches(rule, job, eff.providers, eff.layer) for rule in eff.rules)
+    return any(not rule.bad and rule.to == job.provider and "transcripts" in rule.material and eff.layer in rule.layers
+               and rule.sources == "all" and (rule.models is None or job.model in rule.models) for rule in eff.rules)
+
+
+def answer_job(environ):
+    """The `answer` job for the search child (SPEC-091), or `{"refused": REASON}`; never raises.
+
+    A chat job on the `chat-completions` protocol over `text`, `transcripts` and `queries`. It is judged at load like every chat
+    job, and its cloud provider needs an answer rule (`_answer_rule_matches`). The answer holds the provider, the protocol, the
+    address, the model, the job's request extras, the locality, where the job came from, whether speech passages may go
+    (`transcripts`) and the two caps in USD (`capPerAnswer`, `capPerDay`); no key.
+    """
+    try:
+        eff = load(environ, keys="skip", embed_only=True)
+        if eff.errors:
+            return {"refused": eff.errors[0].reason}
+        job = eff.jobs.get(ANSWER_JOB)
+        if job is None or job.state != "configured":
+            return {"refused": "model_not_configured"}
+        provider = eff.providers[job.provider]
+        if eff.layer == "customer" and _is_cloud(provider):
+            return {"refused": "customer_layer_cloud"}
+        reference = provider.key_ref or {}
+        per_answer, per_day = job.answer_caps or tuple(default for default, _ in ANSWER_CAPS.values())
+        return {"provider": job.provider, "protocol": "chat-completions", "base_url": provider.base_url,
+                "model": job.model, "request": dict(job.request) if job.request else None,
+                "locality": provider.locality, "origin": job.origin, "layer": eff.layer, "key_env": reference.get("env"),
+                "transcripts": _answer_transcripts(eff, job, provider), "capPerAnswer": per_answer, "capPerDay": per_day}
+    except Exception:
+        return {"refused": "config_unreadable"}
+
+
 def embed_job(environ):
     """The embed job for search, or `{"refused": REASON}`; never raises."""
     return _search_job(environ, "embed")
@@ -1694,7 +1951,8 @@ def rerank_job(environ):
 def resolve_key(job, environ):
     """The key of a job's provider as a `ResolvedKey`, or `{"refused": REASON}`; never raises, never logs.
 
-    `job` is what `embed_job` or `rerank_job` returned. The job must still be configured on that provider and model.
+    `job` is what `embed_job`, `rerank_job`, `answer_job` or `extract_graph_job` returned. The job must still be configured on that
+    provider and model.
     """
     try:
         eff = load(environ, keys="skip", embed_only=True)
@@ -1702,17 +1960,20 @@ def resolve_key(job, environ):
             return {"refused": eff.errors[0].reason}
         names = [name for name in SEARCH_JOBS if (job.get("protocol") == SEARCH_PROTOCOL[name]
                                                   or job.get("protocol") == "sentence-transformers")]
+        if job.get("protocol") == "chat-completions":
+            names = [ANSWER_JOB] if "capPerAnswer" in job else list(GRAPH_JOBS)
         for name in names:
             candidate = eff.jobs.get(name)
-            current = _search_job(environ, name)
+            current = (answer_job(environ) if name == ANSWER_JOB else extract_graph_job(environ, name)
+                       if name in GRAPH_JOBS else _search_job(environ, name))
             # The job given must be the job configured now: same provider, model, address, protocol, locality and
             # request. A job from before an edit never gets the key of what the provider became.
             if (candidate is None or candidate.state != "configured" or "refused" in current
                     or any(job.get(key) != current.get(key) for key in (
-                        "provider", "protocol", "base_url", "model", "locality", "request"))):
+                        "provider", "protocol", "base_url", "model", "locality", "request", "layer", "key_env"))):
                 continue
             provider = eff.providers[candidate.provider]
-            if provider.key_ref is None or provider.locality == "local" or not provider.http:
+            if provider.key_ref is None or not provider.http:
                 return {"refused": "key_not_referenced"}
             _, state, value = _key_status(provider.key_ref, environ, "resolve")
             if state == "unsafe":

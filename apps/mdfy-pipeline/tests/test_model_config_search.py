@@ -111,16 +111,101 @@ def test_an_https_provider_a_job_uses_needs_a_key(tmp_path):
     assert ("field_missing", "providers.openrouter.key", None) in reasons(load(tmp_path, text))
 
 
-def test_the_owner_layer_never_sends_search_to_the_cloud(tmp_path):
-    rule = ('[[egress]]\nto = "openrouter"\nlayers = ["owner"]\nmaterial = ["text", "transcripts", "queries"]\n'
-            'models = ["qwen/qwen3-embedding-8b", "qwen/qwen3-reranker-8b"]\nsources = "all"\nrecorded = "a note"\n')
-    text = cloud_search(tmp_path, layer="owner", rule=rule)
+OWNER_SEARCH_RULE = ('[[egress]]\nto = "openrouter"\nlayers = ["owner"]\nmaterial = ["text", "transcripts", "queries"]\n'
+                     'models = ["qwen/qwen3-embedding-8b", "qwen/qwen3-reranker-8b"]\nsources = "all"\n'
+                     'recorded = "an invented consent, 2026-12-02"\n')
+SYNTHETIC_SEARCH_RULE = ('[[egress]]\nto = "openrouter"\nlayers = ["synthetic"]\n'
+                         'material = ["text", "transcripts", "queries"]\nsources = "all"\n')
+
+
+# ---- the owner's layer: refused unless the file declares his consent (third amendment of 2026-12-02) ---------------
+
+
+def test_the_owner_layer_without_a_search_rule_is_refused(tmp_path):
+    text = cloud_search(tmp_path, layer="owner", rule="")
     errors = reasons(load(tmp_path, text))
-    assert [("job_layer_not_allowed", "jobs.embed.use[0]", None),
-            ("job_layer_not_allowed", "jobs.rerank.use[0]", None)] == errors
+    assert ("job_layer_not_allowed", "jobs.embed.use[0]", None) in errors
+    assert ("job_layer_not_allowed", "jobs.rerank.use[0]", None) in errors
     assert embed_job(environ_for(tmp_path, text)) == {"refused": "job_layer_not_allowed"}
+    assert rerank_job(environ_for(tmp_path, text)) == {"refused": "job_layer_not_allowed"}
+
+
+def test_the_owner_layer_with_a_synthetic_only_search_rule_is_refused(tmp_path):
+    text = cloud_search(tmp_path, layer="owner", rule=SYNTHETIC_SEARCH_RULE)
+    assert [("job_layer_not_allowed", "jobs.embed.use[0]", None),
+            ("job_layer_not_allowed", "jobs.rerank.use[0]", None)] == reasons(load(tmp_path, text))
+    assert embed_job(environ_for(tmp_path, text)) == {"refused": "job_layer_not_allowed"}
+
+
+def test_the_owner_layer_with_a_rule_that_lists_neither_model_is_refused(tmp_path):
+    rule = OWNER_SEARCH_RULE.replace('"qwen/qwen3-embedding-8b", "qwen/qwen3-reranker-8b"', '"qwen/another-model"')
+    text = cloud_search(tmp_path, layer="owner", rule=rule)
+    assert [("job_layer_not_allowed", "jobs.embed.use[0]", None),
+            ("job_layer_not_allowed", "jobs.rerank.use[0]", None)] == reasons(load(tmp_path, text))
+
+
+def test_the_owner_layer_with_a_rule_to_another_provider_is_refused(tmp_path):
+    other = ('[providers.other]\nprotocol = ["embeddings", "rerank"]\nlocality = "cloud"\n'
+             'base_url = "https://other.invalid/v1"\n')
+    text = cloud_search(tmp_path, layer="owner", rule=other + OWNER_SEARCH_RULE.replace('to = "openrouter"', 'to = "other"'))
+    errors = [e[0] for e in reasons(load(tmp_path, text))]
+    assert errors.count("job_layer_not_allowed") == 2
+
+
+def test_the_owner_layer_with_his_declared_consent_gets_both_jobs_and_their_key(tmp_path):
+    text = cloud_search(tmp_path, layer="owner", rule=OWNER_SEARCH_RULE)
+    eff = load(tmp_path, text)
+    assert eff.valid and reasons(eff) == []
+    environ = environ_for(tmp_path, text)
+    embed, rerank = embed_job(environ), rerank_job(environ)
+    assert embed["locality"] == "cloud" and embed["model"] == "qwen/qwen3-embedding-8b" and embed["origin"] == "file"
+    assert rerank["locality"] == "cloud" and rerank["model"] == "qwen/qwen3-reranker-8b"
+    assert resolve_key(embed, environ).value() == "invented-or"
+    assert resolve_key(rerank, environ).value() == "invented-or"
+
+
+def test_the_owner_consent_is_judged_per_job(tmp_path):
+    rule = OWNER_SEARCH_RULE.replace(', "qwen/qwen3-reranker-8b"', "")
+    text = cloud_search(tmp_path, layer="owner", rule=rule)
+    assert reasons(load(tmp_path, text)) == [("job_layer_not_allowed", "jobs.rerank.use[0]", None)]
+    environ = environ_for(tmp_path, text)
+    # the whole file must be valid for either call (SPEC-064's search call), so both report the one reason
+    assert embed_job(environ) == {"refused": "job_layer_not_allowed"}
+    assert rerank_job(environ) == {"refused": "job_layer_not_allowed"}
+    alone = text.replace('[jobs.rerank]\nuse = ["openrouter:qwen/qwen3-reranker-8b"]\n', "")
+    assert load(tmp_path, alone).valid
+    assert embed_job(environ_for(tmp_path, alone))["model"] == "qwen/qwen3-embedding-8b"
+    assert rerank_job(environ_for(tmp_path, alone)) == {"refused": "model_not_configured"}
+
+
+def test_the_owner_search_rule_widens_no_chat_job(tmp_path):
+    text = cloud_search(tmp_path, layer="owner", rule=OWNER_SEARCH_RULE) + '[jobs.harness_generate]\nuse = ["openrouter:some/chat-model"]\n'
+    assert reasons(load(tmp_path, text)) == [("job_without_egress", "jobs.harness_generate.use", None)]
+    # with a text rule for the chat job, the transcript still has no consent: a transcript needs a rule naming `transcripts`
+    text_rule = ('[[egress]]\nto = "openrouter"\nlayers = ["owner"]\nmaterial = ["text"]\nmodels = ["some/chat-model"]\n'
+                 'sources = "all"\nrecorded = "an invented consent"\n')
+    eff = load(tmp_path, text + text_rule)
+    assert eff.valid
+    policy = model_config.Policy(eff)
+    assert policy.decide("openrouter", "text", "some/chat-model", DIGEST).allowed
+    assert not policy.decide("openrouter", "transcripts", "some/chat-model", DIGEST).allowed
+    assert not policy.transcript_consent("openrouter", "some/chat-model", DIGEST)
+    assert not policy.transcript_consent("openrouter", "qwen/qwen3-embedding-8b", DIGEST)
+    assert not policy.decide("openrouter", "text", "qwen/qwen3-embedding-8b", DIGEST).allowed
+
+
+def test_the_owner_search_rule_shows_its_consent_in_config_check(tmp_path):
+    text = cloud_search(tmp_path, layer="owner", rule=OWNER_SEARCH_RULE)
+    leaves = model_config.report(load(tmp_path, text))["leaves"]
+    assert [entry["recorded"] for entry in leaves if entry["to"] == "openrouter"] == ["an invented consent, 2026-12-02"]
+
+
+def test_the_customer_layer_still_refuses_cloud_search(tmp_path):
     customer = cloud_search(tmp_path, layer="customer")
     assert "customer_layer_cloud" in [e.reason for e in load(tmp_path, customer).errors]
+    with_consent = cloud_search(tmp_path, layer="customer", rule=OWNER_SEARCH_RULE.replace('"owner"', '"customer"'))
+    assert "customer_layer_cloud" in [e.reason for e in load(tmp_path, with_consent).errors]
+    assert embed_job(environ_for(tmp_path, with_consent)) == {"refused": "customer_layer_cloud"}
 
 
 def test_a_local_http_provider_may_serve_search_on_any_layer(tmp_path):
@@ -178,7 +263,7 @@ def test_request_parameters_follow_the_protocol_of_the_job(tmp_path):
             ("[jobs.rerank.request]\ndimensions = 8\n", [("field_not_for_protocol", "jobs.rerank.request.dimensions", None)]),
             ("[jobs.rerank.request]\nreasoning = { enabled = false }\n",
              [("field_not_for_protocol", "jobs.rerank.request.reasoning", None)]),
-            ("[jobs.rerank.request]\ntemperature = 0\n", [("request_param_unknown", "jobs.rerank.request.temperature", None)]),
+            ("[jobs.rerank.request]\ntemperature = 0\n", [("field_not_for_protocol", "jobs.rerank.request.temperature", None)]),
             ("[jobs.rerank.request]\nprovider = { order = [\"x\"] }\n", [])):
         assert reasons(load(tmp_path, with_request("rerank", body))) == expected
     text = cloud_search(tmp_path).replace("dimensions = 1024", "dimensions = 0")
@@ -246,3 +331,16 @@ def test_the_embed_and_rerank_calls_never_raise(tmp_path):
     for hostile in (None, 7, {"KOS_MODELS_CONFIG": "\x00"}, {"KOS_MODELS_CONFIG": str(tmp_path)}):
         assert set(embed_job(hostile)) == {"refused"} and set(rerank_job(hostile)) == {"refused"}
         assert set(resolve_key({}, hostile)) == {"refused"}
+
+
+def test_a_blank_consent_text_opens_nothing(tmp_path):
+    # finding F1 of the DEC-336 acceptance: `recorded` must say where the consent is written
+    for blank in ('""', '"   "'):
+        rule = OWNER_SEARCH_RULE.replace('"an invented consent, 2026-12-02"', blank)
+        text = cloud_search(tmp_path, layer="owner", rule=rule)
+        assert ("field_missing", "egress[0].recorded", None) in reasons(load(tmp_path, text))
+        assert embed_job(environ_for(tmp_path, text)) == {"refused": "field_missing"}
+    chat = HEAD.replace("synthetic", "owner") + OPENAI + TEXT_JOB + (
+        '[[egress]]\nto = "openai"\nlayers = ["owner"]\nmaterial = ["text"]\nmodels = ["gpt-6.1-terra"]\n'
+        'sources = "all"\nrecorded = " "\n')
+    assert ("field_missing", "egress[0].recorded", None) in reasons(load(tmp_path, chat))

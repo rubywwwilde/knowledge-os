@@ -7,6 +7,8 @@ import json
 import logging
 import os
 import signal
+import sys
+import threading
 from pathlib import Path
 from uuid import uuid7
 
@@ -65,6 +67,27 @@ def _instance_lock(instance: Path) -> int:
     return descriptor
 
 
+def _watch_host(stop) -> None:
+    """With `MEMORY_OS_EXIT_WITH_HOST=1`, end the service when its stdin closes, as the host's death closes it.
+
+    The host keeps a pipe on this stdin, never writes to it and never closes it while it lives; the end of that pipe is the
+    same request to stop as SIGTERM. Without the variable nothing is read, so a run from a terminal is not affected.
+    """
+    if os.environ.get("MEMORY_OS_EXIT_WITH_HOST") != "1":
+        return
+
+    def wait() -> None:
+        try:
+            while sys.stdin.buffer.read(4096):
+                pass
+        except (OSError, ValueError, AttributeError):
+            pass
+        logger.info("[IMP:9][serve][HOST_GONE]")
+        stop(None, None)
+
+    threading.Thread(target=wait, name="host-watch", daemon=True).start()
+
+
 def serve(instance: Path, port: int, operation: str, *, hooks: DoorHooks | None = None) -> int:
     """Serve until a signal or an abort of the worker; the return value is the process status.
 
@@ -100,6 +123,7 @@ def serve(instance: Path, port: int, operation: str, *, hooks: DoorHooks | None 
     try:
         for signum in (signal.SIGINT, signal.SIGTERM):
             previous_signals[signum] = signal.signal(signum, request_stop)
+        _watch_host(request_stop)
         if not (instance / DATABASE_NAME).is_file() and any(instance.iterdir()):
             raise StartupRefused(2, "invalid_instance")
         door = Door(instance, hooks, roles=roles, fault=fault)
@@ -168,7 +192,7 @@ def config_check(arguments, operation: str) -> int:
     environment = dict(os.environ)
     mode = "defer" if arguments.defer_env_keys else "check"
     effective = model_config.load(environment, config_path=arguments.config, keys=mode)
-    answer = model_config.report(effective)
+    answer = model_config.report(effective, environ=environment)
     if effective.errors:
         model_config.log_refused(effective.errors, operation, "config")
     else:

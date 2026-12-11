@@ -123,7 +123,7 @@ it("forwards vetted Python reader events and drops launcher output", () => {
   write(Buffer.from(`${timestamp} [IMP:8][convert][SPEECH_CHECKPOINT_COMMITTED] operation=${operation} core=0 segments=2\n`))
   write(Buffer.from(`${timestamp} [IMP:9][convert][SPEECH_CHECKPOINT_RESTORED] operation=${operation} cores=1 segments=2 end_ms=22000\n`))
   write(Buffer.from(`${timestamp} [IMP:9][convert][SPEECH_RECOGNITION_COMPLETED] operation=${operation} cores=3 segments=4 recognition_calls=4 seam_rereads=1\n`))
-  assert.deepEqual(counted().map((record) => (record as { fields: unknown }).fields), [{ dropped_lines: 1, block: "LEAK" }])
+  assert.deepEqual(counted().map((record) => (record as { fields: unknown }).fields), [{ dropped_lines: 1, dropped_block: "LEAK" }])
   records.splice(0, records.length, ...records.filter((record) => (record as { block: string }).block !== "RELAY_DROPPED"))
   assert.deepEqual(records, [{
     fn: "read_host_pdf", block: "FAILED", fields: {

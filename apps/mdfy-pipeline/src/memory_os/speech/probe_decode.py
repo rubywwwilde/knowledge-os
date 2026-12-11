@@ -28,11 +28,12 @@ JITTER = Fraction(1, RATE)
 
 
 class MediaFailure(Exception):
-    def __init__(self, reason: str, stage: str, diagnostic: str):
+    def __init__(self, reason: str, stage: str, diagnostic: str, check: str | None = None):
         super().__init__(reason)
         self.reason = reason
         self.stage = stage
         self.diagnostic = diagnostic
+        self.check = check      # which test of the diagnostic failed (SPEC-010 amendment 3); None for most failures
 
 
 @dataclass(frozen=True)

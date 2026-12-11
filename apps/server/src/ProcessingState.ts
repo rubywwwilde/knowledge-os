@@ -146,7 +146,12 @@ const fromService = (id: string, s: Known): Processing => {
   if (convert.state !== "done") return unexpected(id)
   const describe = s.describe
   // 15-19
-  if (describe.state === "done") return of(id, "ready", s.final, undefined, s)
+  // SPEC-095: a description whose later reviews the spend cap cut short is still ready; the page says so.
+  if (describe.state === "done") {
+    // SPEC-095 part I-3: a description that may not be in the file's language is ready too, and the page says so.
+    const why = describe.reason === "described_capped" || describe.reason === "described_language_remark" ? describe.reason : undefined
+    return of(id, "ready", s.final, why, s)
+  }
   if (describe.state === "skipped" || describe.state === "failed") {
     return of(id, "ready_base", s.final, describe.reason, s)
   }

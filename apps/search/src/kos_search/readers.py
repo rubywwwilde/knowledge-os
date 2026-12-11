@@ -1,4 +1,4 @@
-"""Loads the pipeline's three offline note readers by path (DEC-063). They are never copied or edited here.
+"""Load the pipeline's offline note readers by path. They are never copied or edited here.
 
 The folder is `apps/mdfy-pipeline/scenarios` of the same repository, found from this file; `KOS_SEARCH_READERS_DIR` names
 another one (tests only). The readers import `literal_rule` from their own folder, so the folder is on `sys.path` while they
@@ -12,7 +12,8 @@ import os
 import sys
 from pathlib import Path
 
-_NAMES = {"compact": "compact_note_reader", "pdf": "pdf_note_reader", "speech": "speech_note_reader"}
+_NAMES = {"compact": "compact_note_reader", "pdf": "pdf_note_reader", "speech": "speech_note_reader",
+          "harness": "harness_note_reader"}
 _LOADED: dict[str, object] = {}
 
 
@@ -24,7 +25,7 @@ def readers_dir() -> Path:
 
 
 def load(name: str):
-    """The reader module `compact`, `pdf` or `speech`; raises ImportError or FileNotFoundError when it cannot be loaded."""
+    """Load a pipeline note reader by name, raising ImportError or FileNotFoundError if unavailable."""
     if name in _LOADED:
         return _LOADED[name]
     folder = readers_dir()

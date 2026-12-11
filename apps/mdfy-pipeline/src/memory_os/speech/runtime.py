@@ -13,8 +13,8 @@ import time
 from .probe_decode import Clock, Decode, MAX_SOURCE, MediaFailure, RATE, probe, tool_prefix
 from .recognizer import COUNTS, MODEL_SHA256, WHISPER_VERSION, check_model, identity, start_recognition, use_gpu
 from .windows import (
-    CONTEXT, CORE, FRAME, MAX_WINDOWS, Partition, View, active_span, ms, overlaps, reconcile,
-    reconcile_bridge, stamp, voice_frames,
+    CONTEXT, CORE, FRAME, FLOOR_COUNTS, MAX_WINDOWS, ORDER_COUNTS, Partition, View, above_floor, active_span, cut_seam,
+    ms, order_view, overlaps, reconcile, reconcile_bridge, stamp, voice_frames,
 )
 
 MAX_SEGMENTS = 10_000
@@ -28,6 +28,7 @@ class MediaInfo:
     container: str
     audio_stream: int
     duration_ms: int
+    seam_cuts: tuple = ()      # the cut seams, in milliseconds (SPEC-010 amendment 1)
 
 
 @dataclass(frozen=True)
@@ -46,12 +47,14 @@ def canonical_hash(payload):
                              sort_keys=True).encode("ascii")).hexdigest()
 
 
-def make_row(window, recipe, segments):
+def make_row(window, recipe, segments, seam_cut=False):
     row = {
         "core": window.number, "start": str(window.start), "end": str(window.end),
         "pcm_sha256": window.digest, "recipe": recipe,
         "segments": [[str(a), str(b), text] for a, b, text in segments],
     }
+    if seam_cut:
+        row["seam_cut"] = True
     row["row_sha256"] = canonical_hash(row)
     return row
 
@@ -72,7 +75,7 @@ def stored_segments(row, window, recipe):
             if not window.pcm or not (window.start <= start < window.end and start < end <= limit):
                 raise ValueError
             result.append((start, end, text))
-        if row != make_row(window, recipe, result):
+        if row != make_row(window, recipe, result, seam_cut=row.get("seam_cut") is True):
             raise ValueError
         return result
     except (AttributeError, KeyError, TypeError, ValueError, ZeroDivisionError) as error:
@@ -87,10 +90,12 @@ class Accumulator:
 
     def add(self, segments, *, from_prefix=False):
         for start, end, text in segments:
+            # The last guard on what the seam code publishes. `check` names which test failed (SPEC-010 amendment 3).
             if start < self.end or ms(start) >= ms(end):
                 if from_prefix:
                     raise InvalidPrefix("checkpoint_segments")
-                raise MediaFailure("media_recognition_failed", "assembly", "segment_order")
+                raise MediaFailure("media_recognition_failed", "assembly", "segment_order",
+                                   "overlap" if start < self.end else "zero_ms")
             try:
                 self.nbytes += len(text.encode("utf-8")) + bool(self.segments)
             except UnicodeEncodeError as error:
@@ -175,7 +180,7 @@ def recognize(window, get_child, counts):
         if any(overlaps(segment, region) for region in window.voiced)
     ]
     counts["vad_suppressed"] += len(result) - len(valid)
-    return View(window.start, window.end, (a, b), valid)
+    return View(window.start, window.end, (a, b), order_view(valid, counts))
 
 
 def left_seam_pcm(window):
@@ -187,7 +192,7 @@ def left_seam_pcm(window):
 def bridge_view(window, left_pcm, get_child, counts):
     start, leading = left_pcm
     if not leading or not window.pcm or start + Fraction(len(leading), 2 * RATE) != window.start:
-        raise MediaFailure("media_recognition_failed", "windows", "seam_conflict")
+        raise MediaFailure("media_recognition_failed", "windows", "seam_geometry")
     first = int((window.start - window.origin) * RATE)
     with window.pcm[2 * first:2 * (first + SEAM_CONTEXT)] as trailing:
         pcm = leading + trailing
@@ -201,7 +206,7 @@ def bridge_view(window, left_pcm, get_child, counts):
     tally(counts, result)
     segments = [s for s in result if any(overlaps(s, region) for region in voiced)]
     counts["vad_suppressed"] += len(result) - len(segments)
-    return View(window.start, window.end, bounds, segments, voiced=voiced)
+    return View(window.start, window.end, bounds, order_view(segments, counts), voiced=voiced)
 
 
 def run(source, parsed, ffmpeg, clock, model, gpu, recipe, checkpoints, prefix, trace):
@@ -211,13 +216,17 @@ def run(source, parsed, ffmpeg, clock, model, gpu, recipe, checkpoints, prefix, 
     partition = Partition()
     result = Accumulator()
     counts = {"silent_cores": 0, "recognition_calls": 0, "vad_suppressed": 0,
-              "max_asr_input_bytes": 0, "seam_rereads": 0, **dict.fromkeys(COUNTS, 0)}
+              "max_asr_input_bytes": 0, "seam_rereads": 0, "seam_cuts": 0, **dict.fromkeys(COUNTS, 0),
+              **dict.fromkeys(ORDER_COUNTS, 0), **dict.fromkeys(FLOOR_COUNTS, 0)}
     child = None
     pending = None
     last_window = None
     seam_pcm = None
     peak_seam_bytes = 0
     resume_fresh = None
+    resume_cut = False
+    restore_floor = Fraction(0)
+    cuts = []
     unchecked_crossings = []
     started = time.monotonic()
 
@@ -232,17 +241,23 @@ def run(source, parsed, ffmpeg, clock, model, gpu, recipe, checkpoints, prefix, 
         blocks = exits.enter_context(closing(decoded.blocks(source, ffmpeg, clock)))
         windows = exits.enter_context(closing(partition.windows(blocks, decoded)))
 
-        def commit(view, window, segments, suppressed=0):
+        def commit(view, window, segments, suppressed=0, cut=False, right=None):
+            # Step F (SPEC-010 amendment 4): nothing is published before the previous core's end. A segment moved to
+            # the core's end or later belongs to the next core, and goes into its view. With no next core, it is dropped.
+            segments, handed = above_floor(segments, result.end, window.end, counts, final=right is None)
+            if handed:
+                right.segments = sorted([*right.segments, *handed], key=lambda s: (s[0], s[1]))
             result.add(segments)
             observe(view, window, segments, trace, suppressed=suppressed)
             if checkpoints is not None:
-                checkpoints.commit(make_row(window, recipe, segments))
+                checkpoints.commit(make_row(window, recipe, segments, cut))
                 trace(8, "SPEECH_CHECKPOINT_COMMITTED", core=window.number, segments=len(segments))
 
-        def resolve(left, right, window):
+        def resolve(left, right, window, recovered=False):
+            """Resolve one seam: `(owned, suppressed, cut)`, `cut` being None unless the seam was cut by time."""
             nonlocal peak_seam_bytes
             try:
-                return reconcile(left, right)
+                return (*reconcile(left, right), None)
             except MediaFailure:
                 leading_bytes = len(seam_pcm[1])
                 peak_seam_bytes = max(peak_seam_bytes, 2 * leading_bytes + 2 * SEAM_CONTEXT)
@@ -251,7 +266,19 @@ def run(source, parsed, ffmpeg, clock, model, gpu, recipe, checkpoints, prefix, 
                 trace(9, "SPEECH_SEAM_REREAD", core=last_window.number,
                       start_ms=ms(bridge.bounds[0]), end_ms=ms(bridge.bounds[1]),
                       segments=len(bridge.segments))
-                return reconcile_bridge(left, right, bridge)
+                try:
+                    return (*reconcile_bridge(left, right, bridge), None)
+                except MediaFailure as error:
+                    # Only a seam that the views and the independent re-read both failed to reconcile is cut.
+                    if (str(error), error.stage, error.diagnostic) != (
+                            "media_recognition_failed", "windows", "seam_conflict"):
+                        raise
+                cut = cut_seam(left, right)
+                trace(9, "SPEECH_SEAM_CUT", core=last_window.number, end_ms=ms(left.end),
+                      segments=len(cut.owned), cut_split=cut.split, cut_kept_whole=cut.whole,
+                      suppressed=cut.suppressed, suppressed_ms=cut.suppressed_ms,
+                      repeated_ms=cut.repeated_ms, recovered=recovered)
+                return cut.owned, cut.suppressed, cut
 
         def retain_seam(window):
             nonlocal peak_seam_bytes, seam_pcm
@@ -271,6 +298,12 @@ def run(source, parsed, ffmpeg, clock, model, gpu, recipe, checkpoints, prefix, 
                 unchecked_crossings = []
             if window.number < len(prefix):
                 saved = stored_segments(prefix[window.number], window, recipe)
+                seam_cut = prefix[window.number].get("seam_cut") is True
+                if seam_cut:
+                    if decoded.duration is not None and window.end == decoded.duration:
+                        raise InvalidPrefix("checkpoint_row")      # the last core has no right seam
+                    cuts.append(ms(window.end))
+                restore_floor = result.end          # the floor core `window.number` was committed at
                 result.add(saved, from_prefix=True)
                 unchecked_crossings = [(a, b) for a, b, _ in saved if b > pcm_end]
                 bounds = (window.origin, pcm_end)
@@ -278,7 +311,7 @@ def run(source, parsed, ffmpeg, clock, model, gpu, recipe, checkpoints, prefix, 
                 observe(durable, window, saved, trace, recovered=True)
                 if window.number + 1 == len(prefix):
                     trace(9, "SPEECH_CHECKPOINT_RESTORED", cores=len(prefix),
-                          segments=len(result.segments), end_ms=ms(window.end))
+                          segments=len(result.segments), end_ms=ms(window.end), seam_cuts=len(cuts))
                     if window.end != decoded.duration:
                         # Recompute precisely the resume view. The committed
                         # interpretation remains authoritative at its right seam.
@@ -288,6 +321,7 @@ def run(source, parsed, ffmpeg, clock, model, gpu, recipe, checkpoints, prefix, 
                               start_ms=ms(window.start), end_ms=ms(window.end),
                               recognition_calls=counts["recognition_calls"] - previous_calls)
                         pending = durable
+                        resume_cut = seam_cut
                         retain_seam(window)
                 last_window = window
                 continue
@@ -295,9 +329,17 @@ def run(source, parsed, ffmpeg, clock, model, gpu, recipe, checkpoints, prefix, 
             if pending is not None:
                 if pending.durable:
                     try:
-                        owned, _ = resolve(resume_fresh, view, window)
+                        owned, _, cut = resolve(resume_fresh, view, window, recovered=True)
                     except MediaFailure as error:
                         raise InvalidPrefix("checkpoint_seam") from error
+                    if (cut is not None) != resume_cut:
+                        raise InvalidPrefix("checkpoint_seam")
+                    # Core k's row was committed after step F: apply it to the recomputed segments, at the floor
+                    # recorded when the row was restored. The counts of this repeat are not added.
+                    owned, handed = above_floor(owned, restore_floor, pending.end,
+                                                dict.fromkeys((*FLOOR_COUNTS, "alignments_dropped"), 0))
+                    if handed:
+                        view.segments = sorted([*view.segments, *handed], key=lambda s: (s[0], s[1]))
                     # The prior (left) join is already durable and may have
                     # changed earlier portions of the recomputed view.
                     comparable_start = max(pending.start + Fraction(2 * CONTEXT, RATE),
@@ -307,8 +349,10 @@ def run(source, parsed, ffmpeg, clock, model, gpu, recipe, checkpoints, prefix, 
                             or any(s[0] < result.end for s in view.segments if s[0] >= window.start)):
                         raise InvalidPrefix("checkpoint_seam")
                 else:
-                    owned, suppressed = resolve(pending, view, window)
-                    commit(pending, last_window, owned, suppressed)
+                    owned, suppressed, cut = resolve(pending, view, window)
+                    if cut is not None:
+                        cuts.append(ms(last_window.end))
+                    commit(pending, last_window, owned, suppressed, cut is not None, view)
             pending, last_window = view, window
             retain_seam(window)
 
@@ -324,12 +368,13 @@ def run(source, parsed, ffmpeg, clock, model, gpu, recipe, checkpoints, prefix, 
           tail_ms=ms(decoded.duration - decoded.end),
           pcm_buffer_bytes=partition.peak_pcm_bytes + peak_seam_bytes,
           elapsed_ms=round((time.monotonic() - started) * 1000))
+    counts["seam_cuts"] = len(cuts)
     trace(9, "SPEECH_RECOGNITION_COMPLETED", cores=partition.core_count,
           segments=len(result.segments), transcript_bytes=result.nbytes, **counts)
     if not result.segments:
         raise MediaFailure("no_speech", "recognizer", "no_segments" if counts["recognition_calls"]
                            else "vad_silence")
-    return MediaInfo(parsed.media_kind, parsed.container, parsed.stream, decoded.duration_ms()), result.segments
+    return MediaInfo(parsed.media_kind, parsed.container, parsed.stream, decoded.duration_ms(), tuple(cuts)), result.segments
 
 
 def transcribe(source_path, digest, checkpoints, trace, *, deadline=None, cancelled=None):
@@ -345,7 +390,7 @@ def transcribe(source_path, digest, checkpoints, trace, *, deadline=None, cancel
               duration_ms=None if parsed.duration is None else ms(parsed.duration),
               ffprobe_version=parsed.versions[0], ffmpeg_version=parsed.versions[1])
         recipe = canonical_hash({
-            "adapter": "timed-ffmpeg-ashowinfo-v1", "window": "continuous-vad-dtw-seam-v5",
+            "adapter": "timed-ffmpeg-ashowinfo-v1", "window": "continuous-vad-dtw-seam-v6",
             "tools": parsed.versions, "stream": parsed.stream, "origin": str(parsed.origin),
             "source": digest, "binding": WHISPER_VERSION, "weights": MODEL_SHA256,
             "vad": version("webrtcvad-wheels"), "gpu": gpu,

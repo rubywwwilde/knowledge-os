@@ -1,0 +1,259 @@
+// The words the web app uses for the graph run (SPEC-069, amendment 32): what the server answers at `GET /graph/run` is codes and
+// counts only, and this file turns them into the panel's sentences. A code the tables don't know is shown as the code itself, never
+// dropped.
+import { Schema } from "effect"
+import { applyOutcomeWords, applyPhaseWords, applyResultLines } from "./inboxWords.ts"
+
+const Counts = Schema.Record(Schema.String, Schema.Finite)
+
+// The route and the Harness figures (SPEC-089, Amendment 1; SPEC-096 part 12). Optional: an answer of a server that has no check row says no route.
+const Harness = Schema.Struct({
+  notes: Schema.Finite,
+  published: Schema.Finite,
+  passes: Schema.Finite,
+  drafts: Schema.Finite,
+  described: Schema.Finite,
+  unchanged: Schema.Finite,
+  noOutput: Schema.Finite,
+  costUsd: Schema.Finite,
+  costFrom: Schema.String,
+  refused: Counts
+})
+
+const Running = Schema.Struct({
+  operationId: Schema.String,
+  // The job in hand: the button's `process`, or the Inbox's `apply` (SPEC-101). Absent from a server that has no apply.
+  job: Schema.optionalKey(Schema.String),
+  route: Schema.optionalKey(Schema.String),
+  startedAt: Schema.String,
+  phase: Schema.String,
+  notes: Schema.Struct({ done: Schema.Finite, unchanged: Schema.Finite, skipped: Schema.Finite, notDone: Schema.Finite }),
+  ms: Schema.Finite
+})
+
+const Last = Schema.Struct({
+  operationId: Schema.String,
+  job: Schema.optionalKey(Schema.String),
+  // An apply's way and, when it stopped early, why; its figures are in `counts` (SPEC-101, section 4).
+  way: Schema.optionalKey(Schema.String),
+  stopped: Schema.optionalKey(Schema.String),
+  route: Schema.optionalKey(Schema.String),
+  harness: Schema.optionalKey(Harness),
+  startedAt: Schema.String,
+  finishedAt: Schema.String,
+  outcome: Schema.String,
+  reason: Schema.optionalKey(Schema.String),
+  exitCode: Schema.NullOr(Schema.Finite),
+  counts: Schema.optionalKey(Counts),
+  countsFrom: Schema.optionalKey(Schema.String),
+  notDoneReasons: Schema.optionalKey(Counts)
+})
+
+/** The body of `GET /graph/run`. */
+export const GraphRunAnswer = Schema.Struct({
+  available: Schema.Boolean,
+  reason: Schema.optionalKey(Schema.String),
+  route: Schema.optionalKey(Schema.String),
+  spendCap: Schema.optionalKey(Schema.Finite),
+  running: Schema.optionalKey(Running),
+  last: Schema.optionalKey(Last)
+})
+export type GraphRunAnswer = typeof GraphRunAnswer.Type
+export type LastRun = typeof Last.Type
+export type RunningRun = typeof Running.Type
+export type HarnessFigures = typeof Harness.Type
+
+/** The body of `POST /graph/run`: `202` has the operation ID; `409` has the reason (and the run in hand's ID). */
+export const StartedAnswer = Schema.Struct({ operationId: Schema.String })
+export const RefusedAnswer = Schema.Struct({ reason: Schema.String, operationId: Schema.optionalKey(Schema.String) })
+
+// The Harness route's reasons (SPEC-089, Amendment 1): the server's refusals of the button, and the module's reasons of a note run.
+// Both tables below fall back to this one.
+const harnessReasons: Readonly<Record<string, string>> = {
+  harness_not_configured: "The Harness route is chosen for the graph, but its job isn't set up.",
+  harness_key_by_variable: "The Harness job's key is set by a variable; it must be named in a file or the Keychain.",
+  harness_key_missing: "The Harness job's key isn't found.",
+  harness_egress_none: "No rule lets notes go to the Harness job's model.",
+  harness_profile_refused: "The Harness runs only on an instance of invented data.",
+  spend_cap_invalid: "The Harness spend cap for one run is out of range.",
+  harness_runtime_unavailable: "Docker or the pinned image isn't available",
+  harness_budget: "the run's spend cap was reached",
+  harness_route_refused: "the Harness job doesn't name the model and the providers the route allows",
+  harness_material_refused: "the note's material can't go to the Harness",
+  harness_sandbox_setup: "the Harness's sandbox couldn't be set up",
+  harness_broker_unavailable: "the Harness's broker didn't start",
+  harness_failed: "the Harness gave no answer",
+  schema_failed: "the answers didn't fit the graph's schema",
+  harness_cancelled: "the run was stopped during a pass",
+  harness_request_limit: "the note is too large for one Harness reading",
+  harness_input_limit: "the note's files are too large for the Harness",
+  harness_staged_only: "the Harness route runs the staged passes only",
+  check_failed: "the Harness's answer could not be checked",
+  none_kept: "no pass gave an answer to keep",
+  nothing_kept: "a review kept no item, so the earlier answer stands",
+  answer_cut: "a reply was cut before the answer was finished",
+  part_invalid: "a part of the answer could not be read"
+}
+
+// Why the button is not offered, and why a press was refused.
+const unavailable: Readonly<Record<string, string>> = {
+  module_missing: "The graph module isn't installed with this server.",
+  graph_data_dir_not_absolute: "The graph folder's setting must be a full path.",
+  pipeline_disabled: "The server runs without its pipeline, which the graph needs.",
+  pipeline_not_ready: "The pipeline isn't ready yet, and the graph reads every note through it.",
+  model_not_configured: "No model is set for the graph.",
+  off: "The graph's model is switched off.",
+  job_without_egress: "The graph's model has no rule that lets notes go to it.",
+  key_by_variable: "The graph's key is set by a variable; it must be named in a file or the Keychain.",
+  key_missing: "The graph's key isn't found.",
+  egress_none: "No rule lets notes go to the graph's model.",
+  graph_not_set_up: "The graph isn't set up for this server yet.",
+  already_running: "A graph run is in progress.",
+  host_shutdown: "The server is stopping."
+}
+
+// Why a finished run ended as it did, or a note was not done: the module's own reasons and the server's.
+const ended: Readonly<Record<string, string>> = {
+  owner_missing: "no owner is recorded for this graph yet",
+  store_in_use: "another graph run is using the store",
+  no_marker: "the Lake isn't marked as a test Lake",
+  store_not_bound: "the graph's store isn't bound to this Lake",
+  marker_mismatch: "the graph's store belongs to another Lake",
+  flag_missing: "the run wasn't allowed to write",
+  quota_exhausted: "the model's account has no credit",
+  host_shutdown: "the server stopped during the run",
+  time_limit: "the run took longer than two hours and was stopped; press again to go on where it stopped",
+  spawn_failed: "the run couldn't start",
+  exited: "the run ended without an answer",
+  unforeseen: "an error nobody foresaw",
+  unreadable: "the graph's store couldn't be read",
+  too_new: "the graph's store is from a newer version",
+  bad_format: "a file the run needs isn't in the right form",
+  registry_file_missing: "a type file the graph recorded is gone",
+  registry_file_changed: "a type file the graph recorded has changed",
+  unknown: "no reason was given",
+  egress_not_allowed: "no rule lets the note go to the model",
+  model_not_configured: "no model is set",
+  preview_stale: "something changed since the prices were shown",
+  backfill_over_limit: "more notes need reading than the price shown",
+  nothing_to_apply: "there was nothing to apply",
+  stopped: "the run stopped first",
+  provider_refused: "the model's provider refused",
+  model_unreachable: "the model couldn't be reached"
+}
+
+/** The words for a reason the button is not offered or a press was refused; a code the table doesn't know is the code itself. */
+export const unavailableWords = (code: string): string => unavailable[code] ?? harnessReasons[code] ?? code
+
+/** The words for the reason a run ended or a note was not done; a code the table doesn't know is the code itself. */
+export const endedWords = (code: string, route?: string): string =>
+  code === "time_limit" && route === "harness"
+    ? "the run took longer than four hours and was stopped; press again to go on where it stopped"
+    : ended[code] ?? harnessReasons[code] ?? code
+
+/** The reason an apply stopped or ended, always in words: the table's words, else one general sentence. A raw code never reaches the person. */
+export const reasonWords = (code: string, route?: string): string => {
+  const known = endedWords(code, route)
+  return known !== code ? known : "the graph gave a reason this page has no words for"
+}
+
+const phaseTable: Readonly<Record<string, string>> = {
+  starting: "Starting",
+  checking: "Checking the Lake",
+  listing: "Listing the notes",
+  processing: "Reading notes"
+}
+export const phaseWords = (phase: string): string => phaseTable[phase] ?? phase
+
+const outcomeTable: Readonly<Record<string, string>> = {
+  done: "Done",
+  done_with_refusals: "Done, some claims refused",
+  not_done: "Some notes were not done",
+  stopped: "Stopped",
+  refused: "Refused",
+  failed: "Failed"
+}
+export const outcomeWords = (outcome: string): string => outcomeTable[outcome] ?? outcome
+
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
+
+/** The line while a run is in hand: its phase and, once notes are being read, how many so far (the total isn't known). */
+export const runningLine = (run: Pick<RunningRun, "phase" | "notes" | "job">): string => {
+  if (run.job === "apply") return applyPhaseWords(run.phase)
+  const soFar = run.notes.done + run.notes.unchanged + run.notes.skipped + run.notes.notDone
+  return run.phase === "processing" ? `${phaseWords(run.phase)}: ${plural(soFar, "note", "notes")} so far` : phaseWords(run.phase)
+}
+
+/** The line after a run: its outcome and, when there is one, the reason in words. */
+export const lastLine = (last: LastRun): string => {
+  const outcome = last.job === "apply" ? applyOutcomeWords(last.outcome) : outcomeWords(last.outcome)
+  return last.reason === undefined ? outcome
+    : `${outcome}: ${last.job === "apply" ? reasonWords(last.reason, last.route) : endedWords(last.reason, last.route)}`
+}
+
+/** The route the button runs, under the button: "Route: direct", or the Harness with its cap. Nothing while the server names none. */
+export const routeLine = (answer: Pick<GraphRunAnswer, "route" | "spendCap">): string | undefined => {
+  if (answer.route === "harness") {
+    const cap = answer.spendCap
+    return cap === undefined ? "Route: Harness" : `Route: Harness, spend cap $${cap >= 0.01 ? cap.toFixed(2) : String(cap)}`
+  }
+  return answer.route === "direct" ? "Route: direct" : undefined
+}
+
+/** What a Harness run says of its passes, cost and refusals, in words, one per line. */
+export const harnessLines = (harness: HarnessFigures): ReadonlyArray<string> => {
+  const lines: Array<string> = []
+  if (harness.passes > 0) {
+    lines.push(
+      `${plural(harness.passes, "pass", "passes")} over ${plural(harness.notes, "note", "notes")}: ` +
+      `${plural(harness.drafts, "draft", "drafts")}, ${harness.described - harness.drafts} reviews changed, ` +
+      `${harness.unchanged} unchanged, ${harness.noOutput} without output; ` +
+      `${plural(harness.published, "note", "notes")} published`
+    )
+  }
+  lines.push(`Harness cost $${harness.costUsd.toFixed(4)}${harness.costFrom === "log" ? " (from the log)" : ""}`)
+  const refused = Object.entries(harness.refused).map(([reason, total]) => `${endedWords(reason)}: ${total}`)
+  if (refused.length > 0) lines.push(`Harness refused: ${refused.join("; ")}`)
+  return lines
+}
+
+/** The counts a finished run shows, in words, one per line; a count the run didn't give is left out. */
+export const countLines = (last: LastRun): ReadonlyArray<string> => {
+  if (last.job === "apply") return applyResultLines(last.counts, last.stopped)
+  const counts = last.counts
+  if (counts === undefined) return []
+  const lines: Array<string> = []
+  const n = (name: string): number | undefined => counts[name]
+  const done = n("done")
+  if (done !== undefined) lines.push(`${plural(done, "note", "notes")} processed`)
+  const unchanged = n("unchanged")
+  if (unchanged !== undefined) lines.push(`${unchanged} already up to date`)
+  const skipped = n("skipped")
+  if (skipped !== undefined) lines.push(`${skipped} skipped`)
+  const notDone = n("notDone")
+  if (notDone !== undefined) {
+    const reasons = Object.entries(last.notDoneReasons ?? {}).map(([reason, total]) => `${endedWords(reason, last.route)}: ${total}`)
+    lines.push(`${notDone} not done${reasons.length === 0 ? "" : ` (${reasons.join("; ")})`}`)
+  }
+  const created = n("objectsCreated")
+  if (created !== undefined) lines.push(`${plural(created, "object", "objects")} created`)
+  const enriched = n("enriched")
+  if (enriched !== undefined) lines.push(`${plural(enriched, "known object", "known objects")} enriched`)
+  const claims = n("claims")
+  if (claims !== undefined) {
+    const refused = n("refused") ?? 0
+    lines.push(`${claims - refused} links and values accepted, new or already known`)
+    lines.push(`${refused} refused`)
+  }
+  const written = n("assertionsWritten")
+  if (written !== undefined) lines.push(`${plural(written, "new assertion", "new assertions")}`)
+  const proposals = n("proposals")
+  if (proposals !== undefined) lines.push(`${plural(proposals, "type proposal", "type proposals")} touched, ${n("proposalsNew") ?? 0} new`)
+  const cost = n("costUsd")
+  if (cost !== undefined) {
+    const unknown = n("costUnknown") ?? 0
+    lines.push(`Cost $${cost.toFixed(4)}${unknown > 0 ? `, unknown for ${plural(unknown, "call", "calls")}` : ""}`)
+  } else if (last.countsFrom === "log") lines.push("Cost unknown")
+  if (last.harness !== undefined) lines.push(...harnessLines(last.harness))
+  return lines
+}

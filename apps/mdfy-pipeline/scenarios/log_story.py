@@ -9,12 +9,31 @@ import json
 from pathlib import Path
 import sys
 
-from check_speech_guide import parse_log_line
+import re
 
 STAGES = ("MEDIA_STREAM_SELECTED", "SPEECH_CORE_READY", "SPEECH_TIMELINE_VALIDATED", "DESCRIPTION_DECIDED",
           "SPEECH_DESCRIPTION_AUTHORIZED", "SECTION_MODEL_REQUEST", "SECTION_MODEL_RETURNED",
           "TEXT_SYNTHESIS_VALIDATED", "TEXT_SOURCE_REVIEW_VALIDATED", "SPEECH_REFERENCES_SELECTED",
           "SPEECH_GUIDE_VALIDATED", "RESULT_COMMITTED")
+
+
+
+def parse_log_line(line):
+    """One event of a log line: the host's JSON form or the service's raw `[IMP:n][function][BLOCK] k=v` form."""
+    if line.startswith("{"):
+        try:
+            return json.loads(line)
+        except ValueError:
+            return None
+    m = re.search(r"\[IMP:(\d+)\]\[([a-z_]+)\]\[([A-Z_]+)\] (.*)$", line)
+    if not m:
+        return None
+    event = {"importance": int(m[1]), "function": m[2], "block": m[3]}
+    for fact in m[4].split(" "):
+        key, _, value = fact.partition("=")
+        if key:
+            event[key] = int(value) if value.isdigit() else value
+    return event
 
 
 def story(path):

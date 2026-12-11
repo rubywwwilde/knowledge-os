@@ -26,6 +26,7 @@ import {
   startPipelineProcess, type TraceFields
 } from "./PipelineProcess.ts"
 import { baseEnvironment, stepEnvironment } from "./PipelineEnvironment.ts"
+import { contentIdForm, holdersByContent } from "./FileTrash.ts"
 import { PipelineView } from "./PipelineView.ts"
 
 export const contract = "kos-search/1"
@@ -84,6 +85,35 @@ const ChildAnswer = Schema.Struct({
 })
 export type ChildAnswer = typeof ChildAnswer.Type
 
+/** A question for the child's answer: a search request and, when the page shows one, the search it came from (SPEC-091). */
+export interface AnswerRequest extends SearchRequest {
+  readonly searchOperationId?: string | undefined
+}
+
+/** What the child answers to `POST /v1/answer`, whatever the answer's state; `answer` is shaped by McpAnswer.ts. */
+const ChildAnswerBody = Schema.Struct({
+  operationId: Schema.String,
+  searchOperationId: Schema.String,
+  searchReused: Schema.Boolean,
+  engines: Schema.optionalKey(Engines),
+  index: Schema.optionalKey(Schema.Struct({ notes: Schema.Int, units: Schema.Int, pendingVectors: Schema.Int })),
+  answer: Schema.Unknown
+})
+export type ChildAnswerBody = typeof ChildAnswerBody.Type
+
+/** Whether an answer can be asked on this instance, for the page: `starting` when the child is not up. */
+export interface AnswerStatus {
+  readonly state: "configured" | "not_configured" | "refused" | "starting"
+  readonly reason?: string | undefined
+}
+
+const ChildAnswerStatus = Schema.Struct({
+  answer: Schema.optionalKey(Schema.Struct({
+    state: Schema.Literals(["configured", "not_configured", "refused"]),
+    reason: Schema.optionalKey(Schema.String)
+  }))
+})
+
 export class SearchUnavailable extends Schema.TaggedError<SearchUnavailable>()("Search/Unavailable", {
   state: SearchState
 }) {}
@@ -98,6 +128,10 @@ export interface SearchApi {
   readonly progress: Effect.Effect<IndexProgress>
   /** One question to the child under the call's operation ID. */
   readonly query: (operationId: string, request: SearchRequest) => Effect.Effect<ChildAnswer, SearchUnavailable | SearchQueryFailed>
+  /** One answer written from the found passages (SPEC-091). A search that has none says it is down. */
+  readonly answer?: (operationId: string, request: AnswerRequest) => Effect.Effect<ChildAnswerBody, SearchUnavailable | SearchQueryFailed>
+  /** Whether the child has an answer job: from its status. */
+  readonly answerStatus?: Effect.Effect<AnswerStatus>
 }
 
 const nothing: IndexProgress = { notes: 0, units: 0, pendingVectors: 0, pendingNotes: 0, complete: false }
@@ -118,6 +152,7 @@ const statusBody = Schema.decodeUnknownSync(Schema.Struct({
   started_at: Schema.optionalKey(Schema.String),
   index_version: Schema.Int,
   cut_version: Schema.Int,
+  capabilities: Schema.optionalKey(Schema.Unknown),
   index: Schema.Struct({ notes: Schema.Int, units: Schema.Int, cards: Schema.Int, pending_vectors: Schema.Int }),
   vectors: Schema.Struct({
     state: Schema.Literals(["not_configured", "loading", "ready", "unavailable", "failed"]),
@@ -140,25 +175,52 @@ const statusBody = Schema.decodeUnknownSync(Schema.Struct({
   }))
 }))
 
+const ChildCapabilities = Schema.Struct({
+  ordered_publication: Schema.Literal(true),
+  fragment_metadata_versions: Schema.Array(Schema.Int),
+  max_note_request_bytes: Schema.Int.check(Schema.isGreaterThan(0)),
+  reader_version: Schema.optionalKey(Schema.Int)
+})
+type ChildCapabilities = typeof ChildCapabilities.Type
+const detectCapabilities = (value: unknown): ChildCapabilities | undefined => {
+  const decoded = Schema.decodeUnknownOption(ChildCapabilities)(value)
+  return decoded._tag === "Some" && decoded.value.fragment_metadata_versions.includes(1) ? decoded.value : undefined
+}
+
+const executableCapabilities = (output: string | undefined): ChildCapabilities | undefined => {
+  if (output === undefined) return undefined
+  try { return detectCapabilities(JSON.parse(output)) } catch { return undefined }
+}
+
 const operationForm = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/
 const searchCounters = new Set([
   "port", "index_notes", "index_units", "index_version", "cut_version", "dims", "load_ms", "count", "pending", "elapsed_ms",
-  "units", "cards", "epoch", "from_epoch", "query_chars", "query_terms", "allowed_contents", "words", "exact", "vector",
+  "units", "cards", "dropped_units", "moved_cards", "epoch", "from_epoch", "query_chars", "query_terms", "allowed_contents", "words", "exact", "vector",
   "notes", "vector_ms", "contents", "files", "tokens", "documents", "attempt", "retry_after_ms", "embed_ms", "rerank_ms",
   "embed_requests", "rerank_requests", "rerank_documents", "requests", "retries", "reranked", "pending_notes", "sent", "removed", "failed",
+  // The answer (SPEC-091): what it was written from, what the check kept and removed by reason, and how long it took.
+  "statements", "kept", "removed_uncited", "removed_passage", "removed_quote", "removed_markup", "removed_long", "quotes",
+  "quotes_found", "answer_chars", "answer_ms", "passages_sent", "passages_withheld", "passage_chars", "answers",
+  // SPEC-091 Amendment 1: the answer call's output tokens, what the model text was (bytes, cut, stale, over the budget) and
+  // what the check made of `missing` (counts only).
+  "out_tokens", "passage_bytes", "passages_cut", "passages_stale", "passages_over_budget", "missing_parts", "parts_covered",
+  "parts_foreign",
   // FILL_STOPPED: how many times one batch was refused before the filler stopped.
-  "attempts"
+  "attempts", "publication_seq", "metadata_version", "reader_version"
 ])
 const searchCodes = new Set([
   "action", "reason", "offline_flags", "reader", "device", "error_class", "state", "outcome", "trigger",
+  "publication_outcome", "metadata_outcome", "metadata_reason",
   // The jobs: their states, who serves them and for what (never where the key is, nor its name's value).
   "job", "purpose", "provider", "locality", "vectors", "reranker", "embed", "rerank", "embed_provider", "embed_locality",
   "rerank_provider", "rerank_locality", "embedding_model",
   // Where the jobs came from (SPEC-067): the models file given or absent, each job's origin (`file`, `env`, `none`, `-`), and
   // each key's state (`found`, the refusal's code, `-`). Never the file's path, the key's source or any name of a key.
-  "models_config", "embed_origin", "rerank_origin", "embed_key", "rerank_key"
+  "models_config", "embed_origin", "rerank_origin", "embed_key", "rerank_key",
+  // The answer job (SPEC-091): its state, where its key stands (`readable`, `missing`, `none`) and the prompt's version.
+  "answer", "answer_key", "prompt_version", "missing_outcome"
 ])
-const searchFlags = new Set(["replaced", "timed_out", "retryable"])
+const searchFlags = new Set(["replaced", "timed_out", "retryable", "search_reused", "transcripts"])
 // A model's name as a provider gives it: `qwen/qwen3-embedding-8b`, one slash at most, no path, no URL.
 // A variant after a colon (`qwen/qwen3-embedding-8b:nitro`) is part of the name.
 const modelName = /^(?:-|[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(?:\/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?)$/
@@ -173,11 +235,14 @@ const costForm = /^(?:-|(?=.{1,24}$)\d{1,3}(?:\.\d{1,22})?(?:e[+-]?\d{1,3})?)$/
  * model's identity. A line with any other key, or a value of another form, is dropped whole.
  */
 export const searchFields: FieldClassifier = (key, value) => {
-  if (key === "operation_id") return operationForm.test(value) ? value : rejected
-  if ((key === "digest" || key === "note_sha256") && /^(?:(?:sha256:)?[a-f0-9]{64}|-)$/.test(value)) return value
+  if (key === "operation_id" || key === "search_operation_id") return operationForm.test(value) ? value : rejected
+  if (key === "semantic_units" && value.length <= 16_384 &&
+      value.split(",").every((id) => /^mdfy-v3-\d{1,12}-f[1-9]\d{0,8}(?:\.\d{1,8})?$/.test(id))) return value
+  if (["digest", "note_sha256", "offered_sha256", "accepted_sha256", "source_sha256", "metadata_sha256"].includes(key) &&
+      /^(?:(?:sha256:)?[a-f0-9]{64}|-)$/.test(value)) return value
   if (searchCounters.has(key) && /^\d{1,15}$/.test(value)) return Number(value)
   // The tokens of a call that got no usage in its answer (a failure, a timeout, a hedge's loser) are `-`.
-  if (key === "tokens" && value === "-") return value
+  if ((key === "tokens" || key === "out_tokens") && value === "-") return value
   if (key === "per_second" && /^\d{1,12}(?:\.\d{1,6})?$/.test(value)) return Number(value)
   // What the query's rerank call held (SPEC-068): the SHA-256 of the candidates' identifiers and of their scores, or `-`.
   if ((key === "rerank_digest" || key === "rerank_score_digest") && /^(?:[a-f0-9]{64}|-)$/.test(value)) return value
@@ -187,7 +252,7 @@ export const searchFields: FieldClassifier = (key, value) => {
   if ((key === "model" || key === "embed_model" || key === "rerank_model") && modelName.test(value)) return value
   if (key === "host" && hostName.test(value)) return value
   if (key === "upstream" && /^(?:[A-Za-z0-9_]{1,32}|-)$/.test(value)) return value
-  if (key === "cost" && costForm.test(value)) return value
+  if ((key === "cost" || key === "day_cost" || key === "cap_answer" || key === "cap_day") && costForm.test(value)) return value
   // The HTTP status of a provider call, or what stands for none (`timeout`, `unreachable`, `abandoned`).
   if (key === "status" && /^(?:\d{3}|[a-z_]{1,32}|-)$/.test(value)) return value
   if (searchFlags.has(key) && /^(?:True|False|true|false)$/.test(value)) return value === "True" || value === "true"
@@ -237,10 +302,13 @@ export const searchChild: ChildKind = {
   directory: "search",
   contract,
   tokenVariable: "KOS_SEARCH_TOKEN",
+  exitWithHostVariable: "KOS_SEARCH_EXIT_WITH_HOST",
   status: (body) => {
     const status = statusBody(body)
+    const capabilities = detectCapabilities(status.capabilities)
     return {
       startedAt: status.started_at,
+      capabilities: capabilities === undefined ? undefined : { ...capabilities, reader_version: capabilities.reader_version ?? status.cut_version },
       // The child has no model roles of the pipeline's kind.
       models: { text: false, page: false, flag: false },
       trace: {
@@ -285,9 +353,12 @@ const moduleDir = fileURLToPath(new URL("../../search/", import.meta.url))
 export const searchLaunch: ChildLaunch = {
   cwd: moduleDir,
   sync: ["uv", "sync", "--locked"],
+  capabilities: ["uv", "run", "--locked", "--no-sync", "--no-env-file", "kos-search", "capabilities"],
   // `prepare` takes the place of the pipeline's migration: it creates or opens the index (exit 3: in use).
-  migrate: (index) => ["uv", "run", "--locked", "--no-sync", "kos-search", "prepare", "--index", index],
-  serve: (index) => ["uv", "run", "--locked", "--no-sync", "kos-search", "serve", "--index", index, "--port", "0"],
+  // No `uv run` reads an env file (`--no-env-file`), and no run step gets a `UV_*` (DEC-082): the child gets its step
+  // environment plus what uv itself adds (`UV`, `VIRTUAL_ENV`, `UV_RUN_RECURSION_DEPTH`); uv still reads its own config files.
+  migrate: (index) => ["uv", "run", "--locked", "--no-sync", "--no-env-file", "kos-search", "prepare", "--index", index],
+  serve: (index) => ["uv", "run", "--locked", "--no-sync", "--no-env-file", "kos-search", "serve", "--index", index, "--port", "0"],
   // The first sync of this environment downloads torch.
   syncLimitMs: 30 * 60_000,
   migrateLimitMs: 5 * 60_000,
@@ -316,14 +387,32 @@ interface Child {
   readonly origin: string
   readonly token: string
   readonly generation: number
+  readonly publisherId: string | undefined
+  readonly capabilities: ChildCapabilities | undefined
 }
 
 const Outcome = Schema.Literals(["indexed", "unchanged", "epoch_updated"])
-const Put = Schema.Struct({ outcome: Outcome })
+const Publication = Schema.Struct({ publisher_id: Schema.String, seq: Schema.Int })
+const Put = Schema.Struct({
+  outcome: Outcome,
+  publication_outcome: Schema.optionalKey(Schema.Literals(["applied", "unchanged", "stale"])),
+  metadata: Schema.optionalKey(Schema.Struct({
+    outcome: Schema.Literals(["accepted", "unchanged", "refused", "conflict"]),
+    accepted_sha256: Schema.optionalKey(Schema.String), offered_sha256: Schema.optionalKey(Schema.String),
+    reason: Schema.optionalKey(Schema.String)
+  }))
+})
+const MetadataRefusal = Schema.Struct({ offered_sha256: Schema.String, reason: Schema.String, reader_version: Schema.Int })
 const Listed = Schema.Struct({
-  notes: Schema.Array(Schema.Struct({ content_id: Schema.String, note_content_id: Schema.String, epoch: Schema.Int })),
+  notes: Schema.Array(Schema.Struct({
+    content_id: Schema.String, note_content_id: Schema.String, epoch: Schema.Int,
+    publication: Schema.optionalKey(Publication),
+    fragment_metadata_sha256: Schema.optionalKey(Schema.String),
+    fragment_metadata_refusal: Schema.optionalKey(MetadataRefusal)
+  })),
   next: Schema.NullOr(Schema.String)
 })
+type IndexedNote = typeof Listed.Type.notes[number]
 const systemNow = () => Date.now()
 
 // One request to the child, loopback and bearer token, the operation in its header. The body, when there is one, is JSON.
@@ -349,8 +438,14 @@ async function fetchChild(on: Child, method: string, path: string, operationId: 
   return { status: response.status, json }
 }
 
-const contentIdForm = /^sha256:[0-9a-f]{64}$/
 const hexOf = (contentId: string) => contentId.slice("sha256:".length)
+/** What the child is told of a content: the files outside the trash that hold it, and whether every holder is in the trash. */
+interface Held {
+  readonly files: ReadonlyArray<string>
+  readonly inTrash: boolean
+}
+const noHolders: Held = { files: [], inTrash: false }
+
 const sameList = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) => a.length === b.length && a.every((value, index) => value === b[index])
 
 const childFilters = (filters: SearchRequest["filters"]) => ({
@@ -366,7 +461,7 @@ const childFilters = (filters: SearchRequest["filters"]) => ({
 
 /** What the search layer needs, so that a test can give it a fake pipeline and its own child. */
 export interface SearchDeps {
-  readonly view: Pick<PipelineView["Service"], "availability" | "health" | "items" | "changes" | "note">
+  readonly view: Pick<PipelineView["Service"], "availability" | "health" | "items" | "changes" | "note" | "searchPublisher" | "searchChanges">
   readonly store: LakeStore["Service"]
   readonly dataDir: string
   readonly blobDir: string
@@ -401,8 +496,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
 
   // What the server wants indexed and has not sent yet, with when the retry loop may try it (a send in hand removes it).
   const pending = new Map<string, { attempts: number; due: number }>()
-  // The Lake's holders as the child last had them from this server.
-  const sentHolders = new Map<string, ReadonlyArray<string>>()
+  // The Lake's holders as the child last had them from this server: the files and the trash mark of each content.
+  const sentHolders = new Map<string, Held>()
   const holdersLock = Semaphore.makeUnsafe(1)
   let baselined = 0
   let holdersFailing = false
@@ -420,24 +515,50 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   const itemContents = new Map<string, string>()
   let itemsCursor = 0
   let nextFollow = 0
+  let nextPublisherCheck = 0
   let holdersDirty = true
   let holdersAt = 0
 
-  const supervisor = deps.disabled ? disabledSearchProcess() : startPipelineProcess({
-    dataDir: deps.dataDir,
-    blobDir: deps.blobDir,
-    child: searchChild,
-    launch: deps.launch ?? searchLaunch,
-    ...(deps.backoff === undefined ? {} : { backoff: deps.backoff }),
-    ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
-    ...(deps.env === undefined ? {} : { env: deps.env }),
-    ready: (ready) => {
-      generation += 1
-      child = { origin: ready.origin, token: ready.token, generation }
-    },
-    exited: () => { child = undefined }
-  })
-  const stop = () => supervisor.close()
+  const launch = deps.launch ?? searchLaunch
+  const publisher = deps.view.searchPublisher?.pipe(Effect.option)
+  const runPromise = Effect.runPromiseWith(yield* Effect.context<never>())
+  let executableSupportsOrdered = false
+  let closing = false
+  const start = () => {
+    let preparedPublisherId: string | undefined
+    return startPipelineProcess({
+      dataDir: deps.dataDir,
+      blobDir: deps.blobDir,
+      child: searchChild,
+      launch,
+      ...(deps.backoff === undefined ? {} : { backoff: deps.backoff }),
+      ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
+      ...(deps.env === undefined ? {} : { env: deps.env }),
+      migration: async (instance, capabilities) => {
+        executableSupportsOrdered = executableCapabilities(capabilities) !== undefined
+        preparedPublisherId = undefined
+        if (executableSupportsOrdered && publisher !== undefined) {
+          const observed = await runPromise(publisher)
+          if (observed._tag === "Some") preparedPublisherId = observed.value ?? undefined
+        }
+        const command = launch.migrate(instance)
+        return preparedPublisherId === undefined ? command : [...command, "--publisher-id", preparedPublisherId]
+      },
+      ready: (ready) => {
+        if (closing) return
+        generation += 1
+        child = { origin: ready.origin, token: ready.token, generation, publisherId: preparedPublisherId,
+          capabilities: detectCapabilities(ready.capabilities) }
+      },
+      exited: () => { child = undefined }
+    })
+  }
+  let supervisor = deps.disabled ? disabledSearchProcess() : start()
+  const stop = () => {
+    closing = true
+    child = undefined
+    return supervisor.close()
+  }
   const onSignal = () => { void stop() }
   globalThis.process.once("SIGINT", onSignal)
   globalThis.process.once("SIGTERM", onSignal)
@@ -463,7 +584,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
 
   // The notes the child indexes, by content ID.
   const listIndexed = Effect.fnUntraced(function*(on: Child) {
-    const held = new Map<string, { readonly noteContentId: string; readonly epoch: number }>()
+    const held = new Map<string, IndexedNote>()
     let after: string | null = null
     while (true) {
       const path: string = after === null ? "/v1/notes?limit=1000" : `/v1/notes?limit=1000&after=${encodeURIComponent(after)}`
@@ -472,7 +593,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
       const page = yield* Schema.decodeUnknownEffect(Listed)(answer.json).pipe(
         Effect.mapError(() => new ChildUnreachable({ errorClass: "invalid_answer" }))
       )
-      for (const entry of page.notes) held.set(entry.content_id, { noteContentId: entry.note_content_id, epoch: entry.epoch })
+      for (const entry of page.notes) held.set(entry.content_id, entry)
       if (page.next === null || page.next === after) return held
       after = page.next
     }
@@ -480,24 +601,21 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
 
   // ---- the Lake's holders ----------------------------------------------------------------------------------------
 
-  // Every content that has a holder, with its holders' file IDs sorted: files that have it as their current version
-  // and are neither gone nor in the trash.
+  // Every content that has a holder or is in the trash, with its holders' file IDs sorted: files that have it as their
+  // current version and are neither gone nor in the trash. A content whose every holding file is in the trash has no
+  // holder and carries the mark. The split is FileTrash.ts's, the one every path asks (SPEC-094).
   const desiredHolders = () => {
-    const found = new Map<string, Array<string>>()
+    const found = new Map<string, Held>()
+    for (const [contentId, holders] of holdersByContent(deps.store)) {
+      const files = holders.open.filter((file) => !file.gone).map((file) => file.id)
+      const inTrash = holders.open.length === 0 && holders.trashed.length > 0
+      if (files.length > 0 || inTrash) found.set(contentId, { files, inTrash })
+    }
+    // The Lake takes any string as a content ID; the child refuses a whole batch for one that is not the app's form.
     let skipped = 0
     for (const file of deps.store.run(Queries.allFiles)) {
-      if (file.version === null || file.gone) continue
-      // The Lake takes any string as a content ID; the child refuses a whole batch for one that is not the app's form.
-      if (!contentIdForm.test(file.version.contentId)) {
-        skipped += 1
-        continue
-      }
-      if (deps.store.run(Queries.object, file.id)?.trashed !== false) continue
-      const held = found.get(file.version.contentId)
-      if (held === undefined) found.set(file.version.contentId, [file.id])
-      else held.push(file.id)
+      if (file.version !== null && !file.gone && !contentIdForm.test(file.version.contentId)) skipped += 1
     }
-    for (const files of found.values()) files.sort()
     if (skipped !== skippedHolders) {
       skippedHolders = skipped
       if (skipped > 0) trace("HOLDERS_SKIPPED", { operation_id: randomUUID(), files: skipped, reason: "invalid_content_id" }, 10)
@@ -506,13 +624,16 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   }
 
   // Sends the holders of these contents, a thousand at a time. Gives whether every batch was taken.
-  const putHolders = Effect.fnUntraced(function*(on: Child, contents: ReadonlyArray<readonly [string, ReadonlyArray<string>]>) {
+  const putHolders = Effect.fnUntraced(function*(on: Child, contents: ReadonlyArray<readonly [string, Held]>) {
     for (let from = 0; from < contents.length; from += 1000) {
       const batch = contents.slice(from, from + 1000)
       const operationId = randomUUID()
       const started = performance.now()
       const answer = yield* call(on, "PUT", "/v1/holders", operationId, {
-        contents: batch.map(([contentId, fileIds]) => ({ content_id: contentId, file_ids: fileIds }))
+        // The mark is sent only when it is true, so with no file in the trash the body is as it was.
+        contents: batch.map(([contentId, held]) => ({
+          content_id: contentId, file_ids: held.files, ...(held.inTrash ? { in_trash: true } : {})
+        }))
       }).pipe(Effect.result)
       if (answer._tag === "Failure" || answer.success.status !== 200) {
         if (!holdersFailing) {
@@ -529,13 +650,15 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
       }
       holdersFailing = false
       holdersDelay = 2_000
-      for (const [contentId, fileIds] of batch) {
-        if (fileIds.length === 0) sentHolders.delete(contentId)
-        else sentHolders.set(contentId, fileIds)
+      for (const [contentId, held] of batch) {
+        // A content in the trash stays remembered with its mark, so that a restore sends it again without it.
+        if (held.files.length === 0 && !held.inTrash) sentHolders.delete(contentId)
+        else sentHolders.set(contentId, held)
       }
       trace("HOLDERS_SENT", {
         operation_id: operationId, contents: batch.length,
-        files: batch.reduce((total, [, fileIds]) => total + fileIds.length, 0),
+        files: batch.reduce((total, [, held]) => total + held.files.length, 0),
+        in_trash: batch.reduce((total, [, held]) => total + (held.inTrash ? 1 : 0), 0),
         elapsed_ms: Math.round(performance.now() - started)
       })
     }
@@ -551,14 +674,16 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
         holdersDelay = Math.min(holdersDelay * 2, 30_000)
         return { ok: false, sent: 0 }
       }
+      // Cleared before the Lake is read, not after the send: a trash or a change that lands while the batches go out
+      // marks the holders dirty again and is sent at the next look, instead of being forgotten until the fallback.
+      holdersDirty = false
       const desired = desiredHolders()
       const targets = new Set<string>([...desired.keys(), ...sentHolders.keys()])
       for (const contentId of indexed ?? (known !== undefined && known._tag === "Success" ? known.success.keys() : [])) targets.add(contentId)
-      const all = [...targets].sort().map((contentId) => [contentId, desired.get(contentId) ?? []] as const)
+      const all = [...targets].sort().map((contentId) => [contentId, desired.get(contentId) ?? noHolders] as const)
       sentHolders.clear()
       const ok = yield* putHolders(on, all)
       if (ok && child !== undefined && child.generation === on.generation) baselined = on.generation
-      holdersDirty = false
       holdersAt = clock()
       return { ok, sent: ok ? all.length : 0 }
     }))
@@ -573,12 +698,12 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
       holdersDirty = false
       holdersAt = now
       const desired = desiredHolders()
-      const changed: Array<readonly [string, ReadonlyArray<string>]> = []
-      for (const [contentId, fileIds] of desired) {
+      const changed: Array<readonly [string, Held]> = []
+      for (const [contentId, held] of desired) {
         const before = sentHolders.get(contentId)
-        if (before === undefined || !sameList(before, fileIds)) changed.push([contentId, fileIds])
+        if (before === undefined || before.inTrash !== held.inTrash || !sameList(before.files, held.files)) changed.push([contentId, held])
       }
-      for (const contentId of sentHolders.keys()) if (!desired.has(contentId)) changed.push([contentId, []])
+      for (const contentId of sentHolders.keys()) if (!desired.has(contentId)) changed.push([contentId, noHolders])
       if (changed.length === 0) return
       const ok = yield* putHolders(on, changed)
       // A failed send is seen again at the next look.
@@ -597,7 +722,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     | { readonly kind: "none" }
 
   // One content's note, read from the pipeline and put to the child under an operation of its own.
-  const sendNote = Effect.fnUntraced(function*(on: Child, contentId: string): Effect.fn.Return<Sent> {
+  const sendNote = Effect.fnUntraced(function*(on: Child, contentId: string, indexed?: IndexedNote): Effect.fn.Return<Sent> {
     const operationId = randomUUID()
     const digest = hexOf(contentId)
     const started = performance.now()
@@ -605,7 +730,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
       trace("NOTE_SEND_FAILED", { operation_id: operationId, digest, reason, retryable }, 10)
       return { kind: "failed", retryable, unreachable }
     }
-    const read = yield* deps.view.note(contentId).pipe(Effect.result)
+    const ordered = on.publisherId !== undefined
+    const read = yield* deps.view.note(contentId, ordered).pipe(Effect.result)
     if (read._tag === "Failure") {
       const error = read.failure
       return error.reason === "note_digest_mismatch" ? failed("note_digest_mismatch", false) : failed("note_unavailable", error.retryable)
@@ -614,18 +740,55 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     // The pipeline has no note for it now: nothing to index.
     if (!note.found) return { kind: "none" }
     const noteContentId = `sha256:${note.sha256}`
-    const answer = yield* call(on, "PUT", `/v1/notes/${encodeURIComponent(contentId)}`, operationId, {
-      note_content_id: noteContentId, epoch: note.epoch, markdown: note.markdown
-    }).pipe(Effect.result)
+    if (ordered && (note.publisherId !== on.publisherId || note.publicationSeq === undefined || on.capabilities === undefined)) {
+      return failed("publication_unavailable", true)
+    }
+    const body = {
+      note_content_id: noteContentId, epoch: note.epoch, markdown: note.markdown,
+      ...(ordered ? { publication: { publisher_id: on.publisherId, seq: note.publicationSeq } } : {})
+    }
+    const offer = ordered ? note.fragmentMetadata : undefined
+    const sizeLimit = on.capabilities?.max_note_request_bytes ?? 0
+    const fits = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) <= sizeLimit
+    const full = offer === undefined ? undefined : { ...body, fragment_metadata: offer }
+    const compact = offer === undefined ? undefined : {
+      ...body, fragment_metadata: { version: offer.version, sha256: offer.sha256, omitted: "too_large" }
+    }
+    const fallback = compact !== undefined && fits(compact) ? compact : body
+    const target = `/v1/notes/${encodeURIComponent(contentId)}`
+    const putNote = (payload: unknown) => call(on, "PUT", target, operationId, payload).pipe(Effect.result)
+    let payload = full !== undefined && fits(full) ? full : fallback
+    if (offer !== undefined && payload === body && indexed?.note_content_id === noteContentId &&
+        indexed.epoch === note.epoch && indexed.publication?.publisher_id === note.publisherId &&
+        indexed.publication?.seq === note.publicationSeq) {
+      trace("NOTE_METADATA_OMITTED", { operation_id: operationId, digest, epoch: note.epoch, reason: "metadata_request_too_large",
+        offered_sha256: offer.sha256 })
+      return { kind: "sent", outcome: "unchanged" }
+    }
+    let answer = yield* putNote(payload)
+    if (answer._tag === "Success" && answer.success.status === 413 && payload === full) {
+      payload = fallback
+      answer = yield* putNote(payload)
+    }
+    if (answer._tag === "Success" && answer.success.status === 413 && payload === compact) {
+      answer = yield* putNote(body)
+    }
     if (answer._tag === "Failure") return failed("search_unavailable", true, true)
     const { status, json } = answer.success
     if (status === 503) return failed("search_unavailable", true, true)
-    if (status === 409) return failed("note_digest_mismatch", false)
+    if (status === 409) {
+      const reason = (json as { error?: string } | undefined)?.error
+      return failed(reason === "source_content_mismatch" || reason === "publication_conflict" || reason === "publisher_mismatch"
+        ? reason : "note_digest_mismatch", false)
+    }
     if (status !== 200) return failed("refused", status >= 500)
     const put = yield* Schema.decodeUnknownEffect(Put)(json).pipe(Effect.result)
     if (put._tag === "Failure") return failed("refused", false)
     trace("NOTE_SENT", {
       operation_id: operationId, digest, epoch: note.epoch, note_sha256: note.sha256, outcome: put.success.outcome,
+      publication_outcome: put.success.publication_outcome, metadata_outcome: put.success.metadata?.outcome,
+      accepted_sha256: put.success.metadata?.accepted_sha256, offered_sha256: put.success.metadata?.offered_sha256,
+      metadata_reason: put.success.metadata?.reason,
       elapsed_ms: Math.round(performance.now() - started)
     })
     return { kind: "sent", outcome: put.success.outcome }
@@ -634,8 +797,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   const later = (attempts: number) => clock() + Math.min(retryMs * 2 ** (attempts - 1), 60_000)
 
   // A send and what it means for the pending set. Gives the result.
-  const deliver = Effect.fnUntraced(function*(on: Child, contentId: string) {
-    const result = yield* sendNote(on, contentId)
+  const deliver = Effect.fnUntraced(function*(on: Child, contentId: string, indexed?: IndexedNote) {
+    const result = yield* sendNote(on, contentId, indexed)
     if (result.kind === "failed" && result.retryable) {
       const before = pending.get(contentId)
       const attempts = (before?.attempts ?? 0) + 1
@@ -649,17 +812,23 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   // ---- reconciliation ---------------------------------------------------------------------------------------------
 
   // Every item the pipeline has, by receipt: the contents with a note, and the item IDs of all.
-  const walkItems = Effect.fnUntraced(function*() {
-    const notes = new Map<string, { readonly epoch: number; readonly noteContentId: string }>()
+  const walkItems = Effect.fnUntraced(function*(on: Child) {
+    const notes = new Map<string, { readonly epoch: number; readonly noteContentId: string;
+      readonly publicationSeq: number | undefined; readonly fragmentMetadataSha256: string | undefined }>()
     const items = new Map<string, string>()
     let after = 0
     let head: number | undefined
     while (true) {
-      const page = yield* deps.view.items({ after, limit: 1000 })
+      const page = yield* deps.view.items({ after, limit: 1000,
+        ...(on.publisherId === undefined ? {} : { includeFragmentMetadata: true }) })
+      if (on.publisherId !== undefined && page.publisherId !== on.publisherId) {
+        return yield* new ChildUnreachable({ errorClass: "publisher_changed" })
+      }
       head ??= page.head
       for (const row of page.rows) {
         if (row.itemId !== null) items.set(row.itemId, row.contentId)
-        if (row.note !== null) notes.set(row.contentId, { epoch: row.epoch, noteContentId: `sha256:${row.note.sha256}` })
+        if (row.note !== null) notes.set(row.contentId, { epoch: row.epoch, noteContentId: `sha256:${row.note.sha256}`,
+          publicationSeq: row.publicationSeq, fragmentMetadataSha256: row.fragmentMetadataSha256 })
       }
       if (!page.more) return { notes, items, head, cursor: page.next }
       if (page.next <= after) return yield* new ChildUnreachable({ errorClass: "items_not_advancing" })
@@ -680,7 +849,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
       return reason === undefined
     }
 
-    const walk = yield* walkItems().pipe(Effect.result)
+    const walk = yield* walkItems(on).pipe(Effect.result)
     const indexed = yield* listIndexed(on).pipe(Effect.result)
     if (indexed._tag === "Failure") {
       stats.failed += 1
@@ -710,14 +879,23 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     pending.clear()
     for (const [contentId, note] of [...notes].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)) {
       const have = held.get(contentId)
-      // An index that holds another note, or the same note of another run, is sent the note.
-      if (have === undefined || have.epoch !== note.epoch || have.noteContentId !== note.noteContentId) wanted.push(contentId)
+      // A fill is tied to the held version. Replaying the same bytes without an offer cannot erase accepted metadata.
+      if (have === undefined || have.epoch !== note.epoch || have.note_content_id !== note.noteContentId) {
+        wanted.push(contentId)
+      } else if (on.publisherId !== undefined) {
+        const samePublication = have.publication?.publisher_id === on.publisherId && have.publication.seq === note.publicationSeq
+        const sha = note.fragmentMetadataSha256
+        const seenOffer = sha === undefined || have.fragment_metadata_sha256 === sha ||
+          (have.fragment_metadata_refusal?.offered_sha256 === sha &&
+            have.fragment_metadata_refusal.reader_version === on.capabilities?.reader_version)
+        if (!samePublication || !seenOffer) wanted.push(contentId)
+      }
     }
     for (const contentId of wanted) pending.set(contentId, { attempts: 0, due: clock() })
     let aborted = false
     for (const contentId of wanted) {
       if (aborted) break
-      const result = yield* deliver(on, contentId)
+      const result = yield* deliver(on, contentId, held.get(contentId))
       if (result.kind === "sent") {
         stats.sent += 1
         if (result.outcome === "epoch_updated") stats.epoch_updated += 1
@@ -749,9 +927,11 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   // ---- following the feed ---------------------------------------------------------------------------------------
 
   // Reads the item pages after the last one seen, for an item the map does not know.
-  const refreshItems = Effect.fnUntraced(function*() {
+  const refreshItems = Effect.fnUntraced(function*(on: Child) {
     while (true) {
-      const page = yield* deps.view.items({ after: itemsCursor, limit: 1000 })
+      const page = yield* deps.view.items({ after: itemsCursor, limit: 1000,
+        ...(on.publisherId === undefined ? {} : { includeFragmentMetadata: true }) })
+      if (on.publisherId !== undefined && page.publisherId !== on.publisherId) return
       for (const row of page.rows) if (row.itemId !== null) itemContents.set(row.itemId, row.contentId)
       if (page.next <= itemsCursor) return
       itemsCursor = page.next
@@ -761,7 +941,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
 
   const follow = Effect.fnUntraced(function*(on: Child) {
     while (true) {
-      const feed = yield* deps.view.changes(feedPosition, 200).pipe(Effect.result)
+      const changes = on.publisherId !== undefined && deps.view.searchChanges !== undefined ? deps.view.searchChanges : deps.view.changes
+      const feed = yield* changes(feedPosition, 200).pipe(Effect.result)
       if (feed._tag === "Failure") return
       const page = feed.success
       // A position that went back is a new store: everything is looked at again.
@@ -770,8 +951,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
         return
       }
       const written = new Set<string>()
-      for (const event of page.items) if (event.change === "note_written") written.add(event.item_id)
-      if ([...written].some((itemId) => !itemContents.has(itemId))) yield* refreshItems().pipe(Effect.ignore)
+      for (const event of page.items) if (event.change === "note_written" || event.change === "fragment_metadata_written") written.add(event.item_id)
+      if ([...written].some((itemId) => !itemContents.has(itemId))) yield* refreshItems(on).pipe(Effect.ignore)
       const contents = new Set<string>()
       for (const itemId of written) {
         const contentId = itemContents.get(itemId)
@@ -807,6 +988,20 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     currentKey = key
     if (availability.state !== "ready") return
     const now = clock()
+    if (executableSupportsOrdered && publisher !== undefined && now >= nextPublisherCheck) {
+      nextPublisherCheck = now + followMs
+      const observed = yield* publisher
+      if (observed._tag === "Some" && (observed.value ?? undefined) !== on.publisherId) {
+        // The index belongs to the prepared SQLite stream. Close its child before preparing a different stream.
+        child = undefined
+        currentKey = undefined
+        yield* Effect.promise(async () => {
+          await supervisor.close()
+          if (!closing) supervisor = start()
+        })
+        return
+      }
+    }
     if (reconciledKey !== key || feedReset) {
       if (now < retryAt) return
       const trigger = feedReset ? "feed_reset" : reconciledKey === undefined || !reconciledKey.startsWith(`${on.generation}:`)
@@ -858,13 +1053,47 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     complete: child !== undefined && reconciledKey !== undefined && reconciledKey === currentKey && pending.size === 0
   }))
 
+  // The answer (SPEC-091): the child searches itself when it holds no search of the one the page shows, then writes the answer;
+  // the limit is the child's own 30 s for the model and its search of about 25 s, with margin.
+  const answer: NonNullable<SearchApi["answer"]> = Effect.fnUntraced(function*(operationId, request) {
+    const on = child
+    if (on === undefined) return yield* new SearchUnavailable({ state: stateNow() })
+    const reply = yield* call(on, "POST", "/v1/answer", operationId, {
+      ...(request.searchOperationId === undefined ? {} : { search_operation_id: request.searchOperationId }),
+      query: request.query, limit: request.limit, units_per_note: request.unitsPerNote, versions: request.versions,
+      filters: childFilters(request.filters)
+    }, 70_000).pipe(Effect.result)
+    if (reply._tag === "Failure") {
+      return yield* new SearchUnavailable({ state: { state: "down", reason: "unreachable" } })
+    }
+    const { status, json } = reply.success
+    if (status === 503) return yield* new SearchUnavailable({ state: { state: "stopping" } })
+    if (status !== 200) return yield* new SearchQueryFailed({ reason: `child_status_${status}`, errorClass: "ChildStatus" })
+    const decoded = yield* Schema.decodeUnknownEffect(ChildAnswerBody)(json).pipe(
+      Effect.mapError(() => new SearchQueryFailed({ reason: "invalid_answer", errorClass: "ChildAnswer" }))
+    )
+    if (decoded.index !== undefined) lastCounts = decoded.index
+    return decoded
+  })
+
+  const answerStatus: Effect.Effect<AnswerStatus> = Effect.gen(function*() {
+    const on = child
+    if (on === undefined) return { state: "starting" } as const
+    const reply = yield* call(on, "GET", "/v1/status", randomUUID(), undefined, 10_000).pipe(Effect.result)
+    if (reply._tag === "Failure" || reply.success.status !== 200) return { state: "starting" } as const
+    const decoded = Schema.decodeUnknownOption(ChildAnswerStatus)(reply.success.json)
+    if (decoded._tag === "None" || decoded.value.answer === undefined) return { state: "not_configured" } as const
+    const { state, reason } = decoded.value.answer
+    return reason === undefined ? { state } : { state, reason }
+  })
+
   const query: SearchApi["query"] = Effect.fnUntraced(function*(operationId, request) {
     const on = child
     if (on === undefined) return yield* new SearchUnavailable({ state: stateNow() })
     const answer = yield* call(on, "POST", "/v1/search", operationId, {
       query: request.query, limit: request.limit, units_per_note: request.unitsPerNote, versions: request.versions,
       filters: childFilters(request.filters)
-    }, 60_000).pipe(Effect.result)
+    }, 40_000).pipe(Effect.result)
     if (answer._tag === "Failure") {
       return yield* new SearchUnavailable({ state: { state: "down", reason: "unreachable" } })
     }
@@ -878,7 +1107,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     return decoded
   })
 
-  return { state: Effect.sync(stateNow), progress, query }
+  return { state: Effect.sync(stateNow), progress, query, answer, answerStatus }
 })
 
 /**

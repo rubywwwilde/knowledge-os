@@ -277,7 +277,6 @@ if (preload) {
     cwd: serverDir,
     env: {
       ...clean, PORT: String(port), DATA_DIR: join(dir, "data"), BLOB_DIR: join(dir, "blobs"),
-      MEMORY_OS_TEXT_MODEL: "stub-model", MEMORY_OS_TEXT_ENDPOINT: stubReady.base_url,
       MEMORY_OS_FAULT: `raise:${sha(POISON)}:convert`,
       KOS_VIEW_BUDGET: String(60 + 45 * delaySeconds + 400),
       KOS_VIEW_CHECK: "preload", KOS_VIEW_WORK: dir, KOS_VIEW_LOG: out

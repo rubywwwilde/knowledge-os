@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util"
 import { Schema } from "effect"
 import {
   checkedSnapshot, Feed, isKnownKind, isLookupRefusal, ItemRow, ItemsReply, LogReply, LookupReply, QueueReply, ItemHistory,
+  PublisherStatus, SearchFeed,
   Operation, PipelineFailure, serviceReason, Snapshot, verifyNote,
   type Receipt, type VerifiedNote
 } from "./PipelineResult.ts"
@@ -155,11 +156,13 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
     }
   }
 
-  async function read(ctx: PipelineClientContext, wait: boolean, itemId?: string, submissionId?: string, ref = ctx.digest) {
+  async function read(ctx: PipelineClientContext, wait: boolean, itemId?: string, submissionId?: string, ref = ctx.digest,
+    includeFragmentMetadata = false) {
     const waitSeconds = wait && remaining(ctx) >= 2_000 ? 1 : 0
     const reply = validateSnapshot(
       await request(ctx, "/v1/notes/" + ref + "?wait_seconds=" + waitSeconds +
-        (submissionId === undefined ? "" : "&submission_id=" + submissionId), submissionId === undefined ? "read" : "receipt"),
+        (submissionId === undefined ? "" : "&submission_id=" + submissionId) +
+        (includeFragmentMetadata ? "&include_fragment_metadata=1" : ""), submissionId === undefined ? "read" : "receipt"),
       ctx, itemId
     )
     log(ctx, "pipelineObserve", "ITEM_READ", {itemId: reply.item_id, epoch: reply.epoch, final: reply.final, submissionId})
@@ -395,9 +398,9 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
   }
 
   /** The item's state now, or undefined when the service has no item for the digest. */
-  async function lookup(ctx: PipelineClientContext, retryRefusedIntake: boolean): Promise<Snapshot | undefined> {
+  async function lookup(ctx: PipelineClientContext, retryRefusedIntake: boolean, includeFragmentMetadata = false): Promise<Snapshot | undefined> {
     try {
-      return await read(ctx, false)
+      return await read(ctx, false, undefined, undefined, ctx.digest, includeFragmentMetadata)
     } catch (error) {
       if (error instanceof PipelineFailure) {
         if (error.status === 404 && error.reason === "item_not_found") return undefined
@@ -495,8 +498,8 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
     again: (ctx: PipelineClientContext, step: "full" | "describe" = "full") =>
       prepare(ctx, async (tracked) => restart(tracked, await read(tracked, false), step)),
     // ---- The body-less reads of a status screen (SPEC-031): one request each, decoded or a failure with a code.
-    listItems: (ctx: PipelineClientContext, after: number, limit: number) =>
-      statusRead(ctx, `/v1/items?after=${after}&limit=${limit}`, "items", ItemsReply),
+    listItems: (ctx: PipelineClientContext, after: number, limit: number, includeFragmentMetadata = false) =>
+      statusRead(ctx, `/v1/items?after=${after}&limit=${limit}${includeFragmentMetadata ? "&include_fragment_metadata=1" : ""}`, "items", ItemsReply),
     lookupMany: (ctx: PipelineClientContext, digests: ReadonlyArray<string>) =>
       statusRead(ctx, "/v1/items/lookup", "lookup", LookupReply, {sha256: digests}),
     serviceQueue: (ctx: PipelineClientContext, limit: number) => statusRead(ctx, `/v1/queue?limit=${limit}`, "queue", QueueReply),
@@ -504,10 +507,13 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
       statusRead(ctx, `/v1/notes/${ctx.digest}/log?after_event=${after}&limit=${limit}`, "log", LogReply),
     feed: (ctx: PipelineClientContext, after: number, limit: number) =>
       statusRead(ctx, `/v1/changes?after_event=${after}&limit=${limit}`, "feed", Feed),
+    searchFeed: (ctx: PipelineClientContext, after: number, limit: number) =>
+      statusRead(ctx, `/v1/changes?after_event=${after}&limit=${limit}&include_fragment_metadata=1`, "feed", SearchFeed),
+    publisherStatus: (ctx: PipelineClientContext) => statusRead(ctx, "/v1/status", "status", PublisherStatus),
     /** Look the digest up: its snapshot, or undefined for a digest the service has no item for. Throws a failure with a code. */
-    lookup: async (ctx: PipelineClientContext, retryRefusedIntake = false): Promise<Snapshot | undefined> => {
+    lookup: async (ctx: PipelineClientContext, retryRefusedIntake = false, includeFragmentMetadata = false): Promise<Snapshot | undefined> => {
       try {
-        return await lookup(ctx, retryRefusedIntake)
+        return await lookup(ctx, retryRefusedIntake, includeFragmentMetadata)
       } catch (error) {
         throw error instanceof PipelineFailure ? error : PipelineFailure.withReason("unexpected")
       }

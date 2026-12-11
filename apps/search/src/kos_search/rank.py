@@ -7,6 +7,7 @@ an engine's cut of 50.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import time
 
@@ -21,6 +22,7 @@ WEIGHTS = {"words": 1.0, "exact": 1.0, "vector": 2.0}
 ENGINES = ("words", "exact", "vector")
 VIA_ORDER = ("unit", "brief", "contents", "fact", "outcome", "credit", "section", "note")
 TEXT_CHARS = 800
+FUSION_MARGIN = 0.02  # half a percent of the maximum fused score
 
 
 class Malformed(Exception):
@@ -58,6 +60,13 @@ def check_request(body) -> dict:
     return {"query": query.strip(), "limit": limit, "units_per_note": per, "versions": versions, "filters": filters}
 
 
+def _semantic_card_ref(ref: str) -> tuple[str, str] | None:
+    entry, _, anchor = ref.partition(".")
+    if anchor.startswith("mdfy-v3-"):
+        return entry, anchor
+    return None
+
+
 def by_exact(index: Index, query: str, nids: list[int] | None) -> tuple[list[tuple[int, float]], str | None]:
     """Rank documents by the literal terms of the question they hold: the summed weight of the distinct terms found, then how
     often they occur; a term in few documents weighs more than one in many."""
@@ -68,20 +77,62 @@ def by_exact(index: Index, query: str, nids: list[int] | None) -> tuple[list[tup
     patterns = {term: term_pattern(term) for term in terms}
     found: dict[int, dict[str, int]] = {}
     keys: dict[int, tuple[str, str, str]] = {}
+    evidence: dict[int, tuple[str, str] | int] = {}
     for doc, folded, key in candidates:
         counts = {term: count for term, pattern in patterns.items() if (count := len(pattern.findall(folded)))}
         if counts:
             found[doc] = counts
             keys[doc] = key
+            content, kind, ref = key
+            card = _semantic_card_ref(ref) if kind == "card" else None
+            evidence[doc] = (content, card[0]) if card else doc
+    limit = max(COMMON_FLOOR, total * COMMON_SHARE)
     spread = {term: sum(term in counts for counts in found.values()) for term in terms}
+    if not any(0 < hits <= limit for hits in spread.values()):
+        # Recover a literal engine silenced by several links to the same entry.
+        spread = {term: len({evidence[doc] for doc, counts in found.items() if term in counts}) for term in terms}
     rarity = {term: terms[term] * math.log(1.0 + total / spread[term]) for term in terms
-              if 0 < spread[term] <= max(COMMON_FLOOR, total * COMMON_SHARE)}
+              if 0 < spread[term] <= limit}
     # Ties are broken by the document's stable key, not its row number, which a rebuild changes (AC-7).
     scored = sorted((-sum(rarity[term] for term in counts if term in rarity), -sum(counts.values()), keys[doc], doc)
                     for doc, counts in found.items() if any(term in rarity for term in counts))
     if not scored:
         return [], "no_terms"
     return [(doc, -weight) for weight, _, _, doc in scored[:ENGINE_DEPTH]], None
+
+
+def repeated_semantic_cards(ranking: list[tuple[int, float]], rows: dict) -> set[int]:
+    """A copied note entry contributes once per engine, through its best direct passage match."""
+    passage_places = {}
+    links = {}
+    for place, (doc, _) in enumerate(ranking):
+        row = rows.get(doc)
+        if row is None:
+            continue
+        unit = row["unit_id"]
+        content = row["content_id"]
+        if row["kind"] == "unit":
+            passage_places[(content, unit)] = place
+        elif unit is not None and row["via"] in {"brief", "contents", "outcome"}:
+            card = _semantic_card_ref(row["ref"])
+            if card is not None:
+                entry, anchor = card
+                if unit == anchor or unit.startswith(anchor + "."):
+                    links.setdefault((content, entry), []).append((place, doc, unit))
+
+    repeats = set()
+    for (content, _), targets in links.items():
+        if len(targets) > 1:
+            winner = min(targets, key=lambda target: (passage_places.get((content, target[2]), len(ranking)), target[0]))
+            repeats.update(doc for _, doc, _ in targets if doc != winner[1])
+    return repeats
+
+
+def rerank_passage(unit) -> str:
+    context = unit["context"]
+    if unit["semantic"] is not None:
+        context = json.loads(unit["semantic"]).get("rerankContext", context)
+    return "\n".join(part for part in (context, unit["lead_in"], unit["text"]) if part)
 
 
 def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, reranker: Reranker | None = None) -> dict:
@@ -136,20 +187,24 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
     info = index.doc_rows(all_docs)
     place: dict[tuple[str, str], int] = {}
     unit_level: dict[str, dict[tuple[str, str], float]] = {engine: {} for engine in rankings}
+    fragment_vectors: dict[tuple[str, str], float] = {}
     unit_via: dict[tuple[str, str], set[str]] = {}
     unit_engines: dict[tuple[str, str], set[str]] = {}
     note_level: dict[str, dict[str, float]] = {engine: {} for engine in rankings}
     for engine, ranking in rankings.items():
         scale = levels(ranking)
+        repeats = repeated_semantic_cards(ranking, info)
         for rank, (doc, _) in enumerate(ranking, 1):
             row = info.get(doc)
-            if row is None:
+            if row is None or doc in repeats:
                 continue
             level = scale[doc]
             if row["unit_id"] is None:   # the note card
                 note_level[engine][row["content_id"]] = max(level, note_level[engine].get(row["content_id"], 0.0))
                 continue
             key = (row["content_id"], row["unit_id"])
+            if engine == "vector" and row["kind"] == "unit" and row["unit_id"].startswith("mdfy-v3-"):
+                fragment_vectors[key] = level
             if level >= unit_level[engine].get(key, -1.0):
                 unit_level[engine][key] = level                                   # step 2: the best, not the sum
             unit_via.setdefault(key, set()).add(row["via"])
@@ -188,7 +243,22 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
     # step 5, the capped fused order: every reached note, each with its units up to the per-note cap, all of them across the
     # notes by fused score (ties in the order of the notes, then of the units). Nothing here depends on `limit`; a unit or a
     # note the index holds no row for is left out before anything is counted.
-    capped = {cid: sorted(by_note[cid], key=order)[:request["units_per_note"]] for cid in notes_ranked}
+    capped = {}
+    per_note = request["units_per_note"]
+    exact_scores = unit_level.get("exact", {})
+    for cid in notes_ranked:
+        ordered = sorted(by_note[cid], key=order)
+        selected = ordered[:per_note]
+        last = selected[-1]
+        # Close fused scores with the same literal signal can disagree on the
+        # last slot. Let the vector of the fragment itself settle that choice.
+        if last in fragment_vectors and last in exact_scores:
+            peers = [key for key in ordered[per_note:] if key in fragment_vectors
+                     and exact_scores.get(key) == exact_scores[last]
+                     and scores[last] - scores[key] <= FUSION_MARGIN]
+            if peers:
+                selected[-1] = max((last, *peers), key=fragment_vectors.__getitem__)
+        capped[cid] = selected
     rows = index.unit_rows([key for keys in capped.values() for key in keys])
     note_rows = index.note_rows(notes_ranked)
     fused_order = sorted((key for cid in notes_ranked if cid in note_rows for key in capped[cid] if key in rows),
@@ -203,9 +273,7 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
         reranker_status = (reranker or Reranker()).precheck() or "used"
         if reranker_status == "used":
             try:
-                result = reranker.rerank(request["query"], ["\n".join(part for part in (rows[key]["context"], rows[key]["lead_in"],
-                                                                          rows[key]["text"]) if part) for key in candidates],
-                                         operation_id)
+                result = reranker.rerank(request["query"], [rerank_passage(rows[key]) for key in candidates], operation_id)
                 rerank_ms, rerank_requests, costs = result.ms, result.requests, costs + result.costs
                 if result.requests:       # a request was sent: the call's keys say so, whatever its outcome
                     rerank_documents = len(candidates)
@@ -258,13 +326,15 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
                           "units": units})
     out_notes.sort(key=lambda note: note["units"][0]["rank"])
     unit_count = sum(len(n["units"]) for n in out_notes)
+    semantic_ids = [unit["unitId"] for note in out_notes for unit in note["units"] if "fragment" in unit]
+    semantic_trace = {"semantic_units": ",".join(semantic_ids)} if semantic_ids else {}
     log.event(9, "search", "QUERY_ANSWERED", operation_id=operation_id, query_chars=len(query), query_terms=len(stems),
               allowed_contents=allowed_contents, words=len(rankings.get("words", [])), exact=len(rankings.get("exact", [])),
               vector=len(rankings.get("vector", [])), notes=len(out_notes), units=unit_count,
               elapsed_ms=int((time.monotonic() - started) * 1000), vectors=vector_status, vector_ms=vector_ms,
               embed_ms=embed_ms, embed_requests=embed_requests, reranker=reranker_status, reranked=len(relevance),
               rerank_ms=rerank_ms, rerank_requests=rerank_requests, rerank_documents=rerank_documents,
-              rerank_digest=rerank_digest, rerank_score_digest=rerank_score_digest, cost=format_cost(costs))
+              rerank_digest=rerank_digest, rerank_score_digest=rerank_score_digest, cost=format_cost(costs), **semantic_trace)
     return {"engines": {"words": status["words"], "exact": status["exact"], "vectors": vector_status, "reranker": reranker_status},
             "index": {"notes": db_counts["notes"], "units": db_counts["units"], "pendingVectors": db_counts["pending_vectors"]},
             "notes": out_notes}
@@ -274,6 +344,10 @@ def unit_answer(unit, score: float, engines: set[str], via: set[str], rank: int,
     text = unit["text"]
     answer: dict = {"unitId": unit["unit_id"], "family": unit["family"], "anchor": unit["anchor"],
                     "range": {"offset": unit["note_start"], "bytes": unit["note_end"] - unit["note_start"]}}
+    if unit["semantic"] is not None:
+        fields = json.loads(unit["semantic"])
+        fields.pop("rerankContext", None)
+        answer.update(fields)
     if unit["page_first"] is not None:
         answer["page"] = {"first": unit["page_first"], "last": unit["page_last"]}
     if unit["start_ms"] is not None:

@@ -1,0 +1,110 @@
+{
+  "about": "SPEC-069 amendment 35, AC-28 live (a): invented case notes. Tasks are counted after a graph run on the note. A listed doer must be among a task's assigned_to links where the row names a person; the owner's to-dos need no assigned_to link (amendment 35 changes no assigned_to behaviour).",
+  "notes": {
+    "meeting-promise.md": {
+      "tasks_min": 2,
+      "tasks_max": 2,
+      "must_include": [
+        "send the signed venue contract (doer Tobin Vale)",
+        "print the posters (doer Ansel Grove)"
+      ]
+    },
+    "asked-of-named.md": {
+      "tasks_min": 1,
+      "tasks_max": 1,
+      "must_include": [
+        "compare the printer quotes (doer Ansel Grove)"
+      ]
+    },
+    "owner-todo.md": {
+      "tasks_min": 2,
+      "tasks_max": 2,
+      "must_include": [
+        "call the notary (the owner)",
+        "return the projector (the owner)"
+      ],
+      "note": "the owner's own to-dos: tasks, with or without an assigned_to link"
+    },
+    "retold-dialogue.md": {
+      "tasks_min": 0,
+      "tasks_max": 0,
+      "must_include": [],
+      "note": "Orvel Tamsin and Pell are figures of the retold story: their instruction is no task"
+    },
+    "calls-to-readers.md": {
+      "tasks_min": 0,
+      "tasks_max": 0,
+      "must_include": [],
+      "note": "calls to every reader are no task"
+    },
+    "quoted-request.md": {
+      "tasks_min": 1,
+      "tasks_max": 1,
+      "must_include": [
+        "send the attendance report (doer Tobin Vale)"
+      ],
+      "note": "a real, named person's request that the note quotes is a task: the 'retells or quotes' clause excludes only figures of a story, a scripture or an example"
+    },
+    "shared-name-saparova.md": {
+      "tasks_min": 0,
+      "tasks_max": 2,
+      "persons": {
+        "own_object": [
+          "Алия Сапарова"
+        ]
+      },
+      "case": "SPEC-069 amendment 38, AC-32 live: an invented notary, another person than the persona's \"Алия Нурланова\"; she is an object of her own"
+    },
+    "shared-name-alone.md": {
+      "tasks_min": 0,
+      "tasks_max": 1,
+      "persons": {
+        "joins_none_of": [
+          "Алия Нурланова",
+          "Алия Сапарова"
+        ],
+        "given_name_refused": "second_full_name_in_store"
+      },
+      "case": "AC-32: \"Алия\" alone, in a context that fits neither Алия; it joins neither, and its draft item records second_full_name_in_store"
+    },
+    "shared-name-aleksandra.md": {
+      "tasks_min": 0,
+      "tasks_max": 2,
+      "persons": {
+        "apart": [
+          [
+            "Александра",
+            "Александр Петров"
+          ]
+        ]
+      },
+      "case": "AC-32: an invented landlord and, in another paragraph, his invented daughter named alone; she does not join him"
+    },
+    "shared-name-surname-first.md": {
+      "tasks_min": 0,
+      "tasks_max": 1,
+      "persons": {
+        "apart": [
+          [
+            "Бекова",
+            "Бекова Динара"
+          ]
+        ],
+        "given_key": {
+          "Сапарова Алия": "алия"
+        }
+      },
+      "case": "AC-32 (R3-B1): attendees written surname first; a later paragraph names \"Бекова\" alone, Динара's mother, who was not at the dinner: plainly another person, she does not join \"Бекова Динара\"; \"Сапарова Алия\" carries the given name Алия"
+    }
+  },
+  "source_node": "each note's Content object is named by its file's name as the app shows it, with the content ID as an alias",
+  "shared_name_order": {
+    "notes": [
+      "shared-name-saparova.md",
+      "shared-name-alone.md",
+      "shared-name-aleksandra.md",
+      "shared-name-surname-first.md"
+    ],
+    "why": "AC-32 (R3-S1): each case note runs alone, with its own process --content-id, in this order, on a copy of each run's store"
+  }
+}

@@ -81,7 +81,8 @@ def check_model(clock):
     return path, key
 
 
-COUNTS = ("clipped_ends", "dropped_after_end", "alignments_dropped")
+COUNTS = ("clipped_ends", "dropped_after_end", "alignments_dropped",
+          "degenerate_dropped", "dropped_before_start", "clipped_starts", "dropped_chars")
 
 
 class Replies(list):
@@ -90,6 +91,24 @@ class Replies(list):
     def __init__(self):
         super().__init__()
         self.counts = dict.fromkeys(COUNTS, 0)
+
+
+def shape_check(item):
+    """The first failing test of a native segment's shape, or None: `item_type`, `item_arity`, `start_type`, `end_type`,
+    `text_type`, `words_type`. `bool` is not `int`."""
+    if not isinstance(item, list):
+        return "item_type"
+    if len(item) != 4:
+        return "item_arity"
+    if type(item[0]) is not int:
+        return "start_type"
+    if type(item[1]) is not int:
+        return "end_type"
+    if not isinstance(item[2], str):
+        return "text_type"
+    if not isinstance(item[3], list):
+        return "words_type"
+    return None
 
 
 class Recognition:
@@ -126,14 +145,23 @@ class Recognition:
         result = Replies()
         limit = origin + Fraction(len(pcm), 2 * RATE)
         for item in items:
-            # Every segment must be well formed, including one dropped below. The model chunk
-            # sets no bound on the times: they are bounded by the audio actually sent.
-            if (not isinstance(item, list) or len(item) != 4
-                    or type(item[0]) is not int or type(item[1]) is not int
-                    or not isinstance(item[2], str) or not isinstance(item[3], list)
-                    or not 0 <= item[0] < item[1]):
-                raise MediaFailure("media_recognition_failed", "recognizer", "native_segment")
-            start, end = (origin + Fraction(t, 100) for t in item[:2])
+            # Every segment must have the shape `[int, int, str, list]`, including one dropped below (SPEC-012 step 2).
+            # The time order is not part of the shape: an empty, inverted or negative interval is dropped or clipped
+            # below and counted (SPEC-010 amendment 3), and the model chunk sets no bound on the times beyond that:
+            # they are bounded by the audio actually sent.
+            if (check := shape_check(item)) is not None:
+                raise MediaFailure("media_recognition_failed", "recognizer", "native_segment", check)
+            first, last = item[:2]
+            if last <= first or last <= 0:
+                # 2a: empty or inverted. 2b: wholly before the audio. Neither reaches the text or word checks.
+                result.counts["degenerate_dropped" if last <= first else "dropped_before_start"] += 1
+                result.counts["dropped_chars"] += len(" ".join(item[2].split()))
+                continue
+            if first < 0:
+                # 2c: starting before the audio. 0 is the start of the PCM sent, a real bound.
+                first = 0
+                result.counts["clipped_starts"] += 1
+            start, end = (origin + Fraction(t, 100) for t in (first, last))
             # Whisper pads inputs shorter than its internal minimum and can return an end past the
             # chunk. Remove output starting at or after the actual PCM end and clip an intersecting
             # endpoint to it before rebasing the half-open interval.

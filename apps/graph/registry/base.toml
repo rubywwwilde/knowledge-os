@@ -1,0 +1,370 @@
+format = "kos-graph.registry/1"
+version = "0.1"
+
+[[object_type]]
+key = "person"
+name = "Person"
+parent = "thing"
+aliases = ["People"]
+since = "0.1"
+system = false
+
+[[object_type]]
+key = "organization"
+name = "Organization"
+parent = "thing"
+aliases = ["Organizations"]
+since = "0.1"
+system = false
+
+[[object_type]]
+key = "product"
+name = "Product"
+parent = "thing"
+aliases = ["Products"]
+since = "0.1"
+system = false
+
+[[object_type]]
+key = "work"
+name = "Work"
+parent = "thing"
+aliases = []
+since = "0.1"
+system = false
+
+[[object_type]]
+key = "project"
+name = "Project"
+parent = "work"
+aliases = []
+since = "0.1"
+system = false
+
+[[object_type]]
+key = "task"
+name = "Task"
+parent = "work"
+aliases = []
+since = "0.1"
+system = false
+
+[[object_type]]
+key = "meeting"
+name = "Meeting"
+parent = "work"
+aliases = []
+since = "0.1"
+system = false
+
+[[object_type]]
+key = "system_work"
+name = "System work"
+parent = "work"
+aliases = []
+since = "0.1"
+system = false
+
+[[object_type]]
+key = "content"
+name = "Content"
+parent = "thing"
+aliases = []
+since = "0.1"
+system = false
+
+[[object_type]]
+key = "meeting_recording"
+name = "Meeting recording"
+parent = "content"
+aliases = []
+since = "0.1"
+system = false
+
+[[object_type]]
+key = "assertion"
+name = "Assertion"
+parent = "thing"
+aliases = []
+since = "0.1"
+system = true
+
+[[object_type]]
+key = "state_vocabulary"
+name = "State"
+parent = "thing"
+aliases = []
+since = "0.1"
+system = true
+
+[[object_type]]
+key = "assertion_status"
+name = "Assertion status"
+parent = "thing"
+aliases = []
+since = "0.1"
+system = true
+
+[[object_type]]
+key = "time_kind"
+name = "Time kind"
+parent = "thing"
+aliases = []
+since = "0.1"
+system = true
+
+[[object_type]]
+key = "date_precision"
+name = "Date precision"
+parent = "thing"
+aliases = []
+since = "0.1"
+system = true
+
+[[object_type]]
+key = "reference_rule"
+name = "Reference rule"
+parent = "thing"
+aliases = []
+since = "0.1"
+system = true
+
+[[link_class]]
+key = "participant_of"
+name = "Participant of"
+subject_types = ["person"]
+object_types = ["work"]
+single_valued = false
+since = "0.1"
+aliases = []
+
+[[link_class]]
+key = "part_of"
+name = "Part of"
+subject_types = ["work"]
+object_types = ["project"]
+single_valued = false
+since = "0.1"
+aliases = []
+
+[[link_class]]
+key = "assigned_to"
+name = "Assigned to"
+subject_types = ["task"]
+object_types = ["person"]
+single_valued = false
+since = "0.1"
+aliases = []
+
+[[link_class]]
+key = "member_of"
+name = "Member of"
+subject_types = ["person"]
+object_types = ["organization"]
+single_valued = false
+since = "0.1"
+aliases = []
+
+[[link_class]]
+key = "about"
+name = "About"
+subject_types = ["work"]
+object_types = ["product"]
+single_valued = false
+since = "0.1"
+aliases = []
+
+[[link_class]]
+key = "records"
+name = "Records"
+subject_types = ["content"]
+object_types = ["meeting"]
+single_valued = false
+since = "0.1"
+aliases = []
+
+[[link_class]]
+key = "mentioned_in"
+name = "Mentioned in"
+subject_types = ["person", "organization", "product", "work"]
+object_types = []
+single_valued = false
+since = "0.1"
+aliases = []
+
+[[link_class]]
+key = "same_as"
+name = "Same as"
+subject_types = ["person", "organization", "product", "work", "content"]
+object_types = []
+single_valued = false
+since = "0.1"
+aliases = []
+
+[[link_class]]
+key = "possibly_same_as"
+name = "Possibly same as"
+subject_types = ["person", "organization", "product", "work", "content"]
+object_types = []
+single_valued = false
+since = "0.1"
+aliases = []
+
+[[value_class]]
+key = "state"
+name = "State"
+subject_types = ["task", "project"]
+value_kind = "objects"
+object_types = ["state_vocabulary"]
+single_valued = true
+since = "0.1"
+
+[[value_class]]
+key = "due_date"
+name = "Due date"
+subject_types = ["task"]
+value_kind = "dates"
+single_valued = true
+since = "0.1"
+
+[[value_class]]
+key = "role"
+name = "Role"
+subject_types = ["person"]
+value_kind = "texts"
+single_valued = true
+since = "0.1"
+
+[[value_class]]
+key = "date"
+name = "Date"
+subject_types = ["meeting"]
+value_kind = "dates"
+single_valued = true
+since = "0.1"
+
+[[member]]
+key = "state.open"
+type = "state_vocabulary"
+name = "open"
+since = "0.1"
+
+[[member]]
+key = "state.in_progress"
+type = "state_vocabulary"
+name = "in progress"
+since = "0.1"
+
+[[member]]
+key = "state.active"
+type = "state_vocabulary"
+name = "active"
+since = "0.1"
+
+[[member]]
+key = "state.paused"
+type = "state_vocabulary"
+name = "paused"
+since = "0.1"
+
+[[member]]
+key = "state.done"
+type = "state_vocabulary"
+name = "done"
+since = "0.1"
+
+[[member]]
+key = "state.cancelled"
+type = "state_vocabulary"
+name = "cancelled"
+since = "0.1"
+
+[[member]]
+key = "assertion_status.current"
+type = "assertion_status"
+name = "current"
+since = "0.1"
+
+[[member]]
+key = "assertion_status.superseded"
+type = "assertion_status"
+name = "superseded"
+since = "0.1"
+
+[[member]]
+key = "assertion_status.contradicted"
+type = "assertion_status"
+name = "contradicted"
+since = "0.1"
+
+[[member]]
+key = "assertion_status.withdrawn"
+type = "assertion_status"
+name = "withdrawn"
+since = "0.1"
+
+[[member]]
+key = "time_kind.starts"
+type = "time_kind"
+name = "starts"
+since = "0.1"
+
+[[member]]
+key = "time_kind.ends"
+type = "time_kind"
+name = "ends"
+since = "0.1"
+
+[[member]]
+key = "time_kind.holds_at"
+type = "time_kind"
+name = "holds at"
+since = "0.1"
+
+[[member]]
+key = "time_kind.starts_and_ends"
+type = "time_kind"
+name = "starts and ends"
+since = "0.1"
+
+[[member]]
+key = "date_precision.day"
+type = "date_precision"
+name = "day"
+since = "0.1"
+
+[[member]]
+key = "date_precision.month"
+type = "date_precision"
+name = "month"
+since = "0.1"
+
+[[member]]
+key = "date_precision.year"
+type = "date_precision"
+name = "year"
+since = "0.1"
+
+[[member]]
+key = "reference_rule.document_date"
+type = "reference_rule"
+name = "document date"
+since = "0.1"
+
+[[member]]
+key = "reference_rule.meeting_date"
+type = "reference_rule"
+name = "meeting date"
+since = "0.1"
+
+[[member]]
+key = "reference_rule.modified_time_weak"
+type = "reference_rule"
+name = "modified time (weak)"
+since = "0.1"
+
+[[member]]
+key = "reference_rule.none"
+type = "reference_rule"
+name = "none"
+since = "0.1"

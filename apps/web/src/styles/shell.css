@@ -2205,6 +2205,32 @@
   a.kos-search-passage:hover {
     text-decoration-color: currentColor;
   }
+  /* The written answer above the results (src/searchPage.tsx, SPEC-091). */
+  .kos-answer {
+    margin: 0 0 1.25rem;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--kos-border, currentColor);
+    border-radius: 0.5rem;
+  }
+  .kos-answer-title {
+    margin: 0 0 0.5rem;
+    font-size: 1rem;
+  }
+  .kos-answer-statements {
+    margin: 0 0 0.5rem;
+    padding-left: 1.25rem;
+  }
+  .kos-answer-cite {
+    font-size: 0.85em;
+  }
+  .kos-search-unit:focus {
+    outline: none;
+  }
+  .kos-search-unit-marked {
+    outline: 2px solid currentColor;
+    outline-offset: 4px;
+    border-radius: 0.25rem;
+  }
   .kos-search-context {
     margin-top: 2px;
   }

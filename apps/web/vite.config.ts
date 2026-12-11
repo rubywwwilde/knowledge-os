@@ -11,7 +11,9 @@ import solid from "vite-plugin-solid"
 // `/files`, where it uploads a file (apps/server/src/Upload.ts), `/processing`, where it asks the
 // pipeline's state of the files' versions, and `/notes`, where a file's page reads the version's
 // note (apps/server/src/ProcessingRoutes.ts), and the search, `POST /notes/search`, which the search
-// page asks (apps/server/src/SearchRoutes.ts). None of this widens who can
+// page asks (apps/server/src/SearchRoutes.ts), and `/graph`, where the Library's button runs the
+// graph module once (apps/server/src/GraphRunRoutes.ts), and `/configuration`, where the Models page reads what each stage is set to
+// (apps/server/src/ModelsRoutes.ts). None of this widens who can
 // reach the server: the proxy keeps the request's `Host` and `Origin`, the server checks both on
 // every route (LocalOnly.ts), and MCP refuses every request that has an `Origin`. PORT is the
 // server's port,
@@ -30,7 +32,9 @@ const proxy = {
   "/folders": { target: `http://127.0.0.1:${serverPort}` },
   "/files": { target: `http://127.0.0.1:${serverPort}` },
   "/processing": { target: `http://127.0.0.1:${serverPort}` },
-  "/notes": { target: `http://127.0.0.1:${serverPort}` }
+  "/notes": { target: `http://127.0.0.1:${serverPort}` },
+  "/graph": { target: `http://127.0.0.1:${serverPort}` },
+  "/configuration": { target: `http://127.0.0.1:${serverPort}` }
 }
 const allowedHosts = allowedHost === "" ? [] : [allowedHost]
 // No CORS: the web app calls only its own origin. Vite's default answers preflights from any

@@ -8,12 +8,7 @@ writers already choose, and holds the one rule for an anchor: compact `mdfy-v3-N
 
 import re
 
-COMPACT_ANCHOR = re.compile(r"mdfy-v3-(0|[1-9][0-9]*)-f([1-9][0-9]*)")
-SPEECH_ANCHOR = re.compile(r"speech-s([1-9][0-9]*)\.\.speech-s([1-9][0-9]*)")
-PDF_ANCHOR = re.compile(r"mdfy-smap-(0|[1-9][0-9]*)-([1-9][0-9]*)")
 ITEM_KEYS = ("summary_points", "topics", "parts", "facts", "outcomes", "dates")
-CATALOG_KEYS = ("doc_type", "topic", "summary", "tags", "people", "organizations", "places",
-                "enriched_by", "summary_method")
 DATE_FIELDS = ("date", "period", "due")
 
 
@@ -31,13 +26,8 @@ def ordinals(support):
     return found
 
 
-def compact_anchors(prefix):
-    return lambda reached: [f"{prefix}f{number}" for number in sorted(reached)]
 
 
-def speech_anchors(timeline, passages):
-    """`passages` is `timecodes.passages`: every passage its grouping forms, before the ranking that keeps three."""
-    return lambda reached: [f"speech-s{p.first}..speech-s{p.last}" for p in passages(sorted(reached), timeline)]
 
 
 def _flat(text):
@@ -98,30 +88,8 @@ def _value(field):
     return field["value"] if isinstance(field, dict) else field
 
 
-def derive_dates(items):
-    """One record per distinct date literal among the items' `date`, `period` and `due`, in header order."""
-    found = {}
-    for item in items:
-        for name in DATE_FIELDS:
-            if name in item:
-                literal = _flat(_value(item[name]))
-                carriers = found.setdefault(literal, [])
-                if item not in carriers:
-                    carriers.append(item)
-    result = []
-    for number, (literal, carriers) in enumerate(found.items(), 1):
-        union = {anchor for item in carriers for anchor in item["anchors"]}
-        result.append({"id": f"d{number}", "date": literal, "items": [item["id"] for item in carriers],
-                       "anchors": sorted(union, key=anchor_key)})
-    return result
 
 
-def header_fields(summary_points_=(), topics_=(), facts_=(), outcomes_=(), parts_=()):
-    """The new header keys in their order, each only when it has an item; `dates` last."""
-    keys = {"summary_points": list(summary_points_), "topics": list(topics_), "parts": list(parts_),
-            "facts": list(facts_), "outcomes": list(outcomes_)}
-    keys["dates"] = derive_dates([*keys["facts"], *keys["outcomes"]])
-    return {name: items for name, items in keys.items() if items}
 
 
 def cited(fields):
@@ -129,11 +97,6 @@ def cited(fields):
     return {anchor for name in ITEM_KEYS for item in fields.get(name, ()) for anchor in item["anchors"]}
 
 
-class HeaderFields(dict):
-    """The header keys `publish_text` returns, carrying the one count that is not a header key: the part evidence
-    spans dropped as out of range (SPEC-076). A plain dict reads as 0."""
-
-    part_spans_dropped = 0
 
 
 def counts(fields):
@@ -148,19 +111,5 @@ def header_text(markdown):
     return markdown[:markdown.index("\n---\n\n") + 5]
 
 
-def first_item_line(markdown):
-    """The physical line where `summary` (or, without it, the first header list key) starts, else None."""
-    lines = header_text(markdown).split("\n")
-    for key in ("summary", *ITEM_KEYS):
-        for number, line in enumerate(lines, 1):
-            if line.startswith((f"  {key}:", f"{key}:")):
-                return number
-    return None
 
 
-def written_event(trace, family, version, fields, markdown, quoted):
-    """One `NOTE_HEADER_WRITTEN` per enriched note: counts only."""
-    if trace:
-        head = header_text(markdown)
-        trace(9, "NOTE_HEADER_WRITTEN", family=family, version=version, **counts(fields),
-              header_bytes=len(head.encode("utf-8")), header_lines=head.count("\n"), quoted=quoted)

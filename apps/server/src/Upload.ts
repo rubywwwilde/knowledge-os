@@ -32,6 +32,7 @@
 // reaches it can fill the server's disk: there is no limit on a file's size.
 import { Caller, owner } from "@knowledge-os/lake/Caller"
 import { modifiedAt } from "@knowledge-os/lake/File"
+import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import { Files, type Lake } from "@knowledge-os/lake/operations"
 import { Cause, Context, DateTime, Effect, Layer, Option, Path, Schema, type Scope, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
@@ -44,6 +45,7 @@ import * as Look from "./Look.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
 import { attempt, type Unreadable } from "./Unreadable.ts"
 import { UploadHandoff } from "./UploadNames.ts"
+import { reportingStoreErrors } from "./LakeStoreError.ts"
 
 // The files on their way in. A service of its own, so that main.ts has its directory ready
 // before the server listens: a route that waited for the disk while it was attached would leave
@@ -111,7 +113,8 @@ const cutOff = refused("The upload stopped before the whole file arrived. Upload
 export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
   const uploads = yield* Uploads
   const blobs = yield* BlobStore
-  const lake = yield* Effect.context<Lake>()
+  const lake = yield* Effect.context<Lake | LakeStore>()
+  const reporting = reportingStoreErrors(Context.get(lake, LakeStore), { via: "route", tool: "POST /files", operation: "Files.record" })
   const handoff = yield* UploadHandoff
 
   // Tells the pipeline layer of the recorded version. Nothing here fails the upload.
@@ -164,6 +167,7 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
       // layer was never told of. The bytes' arrival and the blob store's part above stay interruptible.
       const recorded = yield* Effect.uninterruptible(
         Files.record({ name, version: { ...content, modifiedAt: modifiedAt(time.value) } }).pipe(
+          reporting,
           Effect.provideService(Caller, { channel: "ui", client: null, person: owner, run: null }),
           Effect.provideContext(lake),
           Effect.tap((file) => handOver(file.id, content.contentId, name))

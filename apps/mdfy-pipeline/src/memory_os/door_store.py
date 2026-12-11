@@ -2,7 +2,10 @@
 
 import json
 import logging
+import re
 import sqlite3
+from collections.abc import Callable, Mapping
+from hashlib import sha256
 from time import monotonic
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,11 +13,12 @@ from uuid import uuid7
 
 
 from .door_checkpoints import Checkpoints
+from .fragment_metadata import FragmentMetadata, prepare_accepted_harness_description
 from .routes import PROMOTABLE
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 MAX_ATTEMPTS = 3
 DATABASE_NAME = "door.sqlite3"
 DUE = "(convert = 'waiting' OR describe = 'waiting')"
@@ -113,7 +117,7 @@ class DoorStore:
                     PRAGMA user_version = 3;
                     COMMIT;
                 """)
-            elif version not in {0, 3, 4, 5, 6, SCHEMA_VERSION}:
+            elif version not in {0, 3, 4, 5, 6, 7, SCHEMA_VERSION}:
                 raise ValueError("unsupported schema version")
             if version < 4:
                 self.db.executescript("""
@@ -152,6 +156,9 @@ class DoorStore:
                 self._migrate_to_6()
             if version < 7:
                 self._migrate_to_7()
+            if version < 8:
+                self._migrate_to_8()
+            self.publisher_id = self.db.execute("SELECT publisher_id FROM publication_stream WHERE id = 1").fetchone()[0]
             self._status_indexes()
             if migrating:
                 self.migrated = True
@@ -200,6 +207,28 @@ class DoorStore:
             COMMIT;
         """)
 
+    def _migrate_to_8(self) -> None:
+        """Record the publication selecting the current note and its stream identity."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(items)")}
+            if "publication_seq" not in columns:
+                self.db.execute("ALTER TABLE items ADD COLUMN publication_seq INTEGER")
+            self.db.execute("""UPDATE items SET publication_seq = (
+                SELECT seq FROM events WHERE item_id = items.item_id AND change = 'note_written'
+                  AND json_extract(fields, '$.note_sha256') = items.note_sha256 ORDER BY seq DESC LIMIT 1
+            ) WHERE note_sha256 IS NOT NULL""")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS publication_stream (
+                id INTEGER PRIMARY KEY CHECK(id = 1), publisher_id TEXT NOT NULL
+            )""")
+            self.db.execute("INSERT OR IGNORE INTO publication_stream VALUES (1, ?)", (str(uuid7()),))
+            self.db.execute("""CREATE TABLE IF NOT EXISTS fragment_metadata (
+                content_id TEXT NOT NULL, note_content_id TEXT NOT NULL,
+                sha256 TEXT NOT NULL, json TEXT NOT NULL,
+                PRIMARY KEY(content_id, note_content_id)
+            ) WITHOUT ROWID""")
+            self.db.execute("PRAGMA user_version = 8")
+
     def _status_indexes(self) -> None:
         with self.db:
             # Covering partial indexes: what is due and what failed is read without touching the rows, whose
@@ -226,7 +255,7 @@ class DoorStore:
     # Every column but the bodies (`note`, `previous_note`, `provenance`).
     ROW = ("item_id, sha256, source, received_at, kind, receipt, epoch, convert, reason, stage_at, convert_pages, "
            "convert_model, convert_jobs_not_run, describe, describe_reason, describe_at, describe_model, legacy_description, "
-           "previous_epoch, note_sha256, note_bytes, previous_note_sha256")
+           "previous_epoch, note_sha256, note_bytes, previous_note_sha256, publication_seq")
 
     def has_item(self, ref: str) -> bool:
         return self.db.execute("SELECT 1 FROM items WHERE sha256 = ? OR item_id = ?", (ref, ref)).fetchone() is not None
@@ -238,8 +267,10 @@ class DoorStore:
     def row_item(self, ref: str) -> sqlite3.Row | None:
         return self.db.execute(f"SELECT {self.ROW} FROM items WHERE sha256 = ? OR item_id = ?", (ref, ref)).fetchone()
 
-    def item_rows(self, after: int, count: int) -> list[sqlite3.Row]:
-        return self.db.execute(f"SELECT {self.ROW} FROM items WHERE receipt > ? ORDER BY receipt LIMIT ?",
+    def item_rows(self, after: int, count: int, *, include_fragment_metadata: bool = False) -> list[sqlite3.Row]:
+        extra = """, (SELECT sha256 FROM fragment_metadata WHERE content_id = items.sha256
+            AND note_content_id = items.note_sha256) AS fragment_metadata_sha256""" if include_fragment_metadata else ""
+        return self.db.execute(f"SELECT {self.ROW}{extra} FROM items WHERE receipt > ? ORDER BY receipt LIMIT ?",
                                (after, count)).fetchall()
 
     def item_count(self) -> int:
@@ -367,7 +398,8 @@ class DoorStore:
             """UPDATE items SET epoch = ?, convert = 'waiting', reason = NULL,
                previous_epoch = CASE WHEN note IS NOT NULL THEN epoch ELSE previous_epoch END,
                previous_note = COALESCE(note, previous_note), previous_note_sha256 = COALESCE(note_sha256, previous_note_sha256),
-               stage_at = ?, note = NULL, note_sha256 = NULL, note_bytes = NULL, convert_pages = NULL, convert_model = NULL, convert_jobs_not_run = NULL,
+               stage_at = ?, note = NULL, note_sha256 = NULL, note_bytes = NULL, publication_seq = NULL,
+               convert_pages = NULL, convert_model = NULL, convert_jobs_not_run = NULL,
                describe = NULL, describe_reason = NULL, describe_at = NULL, describe_model = NULL,
                provenance = NULL, legacy_description = 0
                WHERE item_id = ?""",
@@ -463,7 +495,7 @@ class DoorStore:
         last = json.loads(row["fields"]) if row else {}
         if (current is None or current["epoch"] != item["epoch"] or current[step] != "waiting"
                 or last != {"epoch": item["epoch"], "unit": unit, "step": step}):
-            raise RuntimeError("obsolete media unit")
+            raise RuntimeError("obsolete processing unit")
 
     def checkpoint_count(self, item):
         return self.db.execute(
@@ -478,7 +510,7 @@ class DoorStore:
                route: str | None, note: dict | None, duration: int, *,
                pages: dict | None = None, model: str | None = None,
                describe_due: bool = False, provenance: dict | None = None,
-               jobs_not_run: list | None = None) -> int:
+               jobs_not_run: list | None = None, fragment_metadata: FragmentMetadata | None = None) -> int:
         at = timestamp()
         with self.db:
             if item["kind"] == "media":
@@ -507,14 +539,15 @@ class DoorStore:
                 raise RuntimeError("conversion epoch is no longer due")
             return self._finished_events(
                 item, unit, "convert", "converted" if outcome == "done" else outcome,
-                outcome, reason, route, note, duration, at,
+                outcome, reason, route, note, duration, at, fragment_metadata=fragment_metadata,
             )
 
-    def finish_description(self, item: sqlite3.Row, unit: str, outcome: str, reason: str,
-                           model: str | None, note: dict | None, duration: int) -> int:
+    def finish_description(self, item: sqlite3.Row, unit: str, outcome: str, reason: str | None,
+                           model: str | None, note: dict | None, duration: int, *,
+                           fragment_metadata: FragmentMetadata | None = None, fence_unit: bool = False) -> int:
         at = timestamp()
         with self.db:
-            if item["kind"] == "media":
+            if item["kind"] == "media" or fence_unit:
                 self.db.execute("BEGIN IMMEDIATE")
                 self.require_unit(item, unit, "describe")
             changed = self.db.execute(
@@ -530,10 +563,30 @@ class DoorStore:
             transition = {"done": "described", "skipped": "description_skipped",
                           "failed": "description_failed"}[outcome]
             return self._finished_events(item, unit, "describe", transition, outcome,
-                                         reason, None, note, duration, at)
+                                         reason, None, note, duration, at, fragment_metadata=fragment_metadata)
+
+    def finish_accepted_harness_description(
+        self, item: sqlite3.Row, unit: str, markdown: bytes, model: str, duration: int, *,
+        read_note: Callable[[bytes], dict], item_map: Mapping | None = None,
+        verified_titles: Mapping[str, str] | None = None, duration_ms: int | None = None,
+        reason: str = "described",
+    ) -> int:
+        """Commit a Harness result whose independent publication verdict was already accepted. `reason` is the description's own:
+        `described`, `described_capped` when the spend cap cut the reviews short (SPEC-095 amendment of 2026-12-09), or
+        `described_language_remark` when the description may not be in the file's language (SPEC-095 part I-3)."""
+        if reason not in ("described", "described_capped", "described_language_remark"):
+            raise ValueError("accepted Harness publication requires a described reason")
+        if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}", model):
+            raise ValueError("accepted Harness publication requires a valid model name")
+        note, metadata = prepare_accepted_harness_description(
+            markdown, item["sha256"], read_note=read_note, item_map=item_map,
+            verified_titles=verified_titles, duration_ms=duration_ms,
+        )
+        return self.finish_description(item, unit, "done", reason, model, note, duration,
+                                       fragment_metadata=metadata, fence_unit=True)
 
     def _finished_events(self, item, unit, step, transition, outcome, reason, route,
-                         note, duration, at):
+                         note, duration, at, *, fragment_metadata=None):
         item_id, epoch = item["item_id"], item["epoch"]
         fields = {"step": step} if step == "describe" else {}
         if reason:
@@ -541,7 +594,10 @@ class DoorStore:
         self._event(item_id, transition, at, epoch=epoch, **fields)
         if note:
             note_fields = {"step": step} if step == "describe" else {}
-            self._event(item_id, "note_written", at, epoch=epoch, note_sha256=note["sha256"], **note_fields)
+            seq = self._event(item_id, "note_written", at, epoch=epoch, note_sha256=note["sha256"], **note_fields)
+            self.db.execute("UPDATE items SET publication_seq = ? WHERE item_id = ?", (seq, item_id))
+            if outcome == "done" and fragment_metadata is not None:
+                self._install_fragment_metadata(item["sha256"], note["sha256"], fragment_metadata)
         fields["step"] = step
         if route:
             fields["route"] = route
@@ -556,15 +612,49 @@ class DoorStore:
             return None, None
         return note.get("sha256"), len(str(note.get("markdown", "")).encode("utf-8"))
 
+    def fragment_metadata(self, content_id: str, note_content_id: str) -> dict | None:
+        row = self.db.execute("SELECT sha256,json FROM fragment_metadata WHERE content_id = ? AND note_content_id = ?",
+                              (content_id, note_content_id)).fetchone()
+        return {"version": 1, **dict(row)} if row is not None else None
+
+    def _install_fragment_metadata(self, content_id: str, note_content_id: str, metadata: FragmentMetadata) -> str:
+        if metadata.content_id != content_id or metadata.note_content_id != note_content_id:
+            return "version_mismatch"
+        if metadata.sha256 != "sha256:" + sha256(metadata.json.encode("utf-8")).hexdigest():
+            return "invalid_digest"
+        current = self.fragment_metadata(content_id, note_content_id)
+        if current is not None:
+            return "unchanged" if (current["sha256"], current["json"]) == (metadata.sha256, metadata.json) else "conflict"
+        self.db.execute("INSERT INTO fragment_metadata VALUES (?, ?, ?, ?)",
+                        (content_id, note_content_id, metadata.sha256, metadata.json))
+        return "accepted"
+
+    def fill_fragment_metadata(self, item_id: str, epoch: int, metadata: FragmentMetadata) -> tuple[str, int | None]:
+        """Attach metadata to the current note, without touching its processing state or publication order."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            item = self.item_light(item_id)
+            if (item is None or item["epoch"] != epoch or item["note_sha256"] != metadata.note_content_id
+                    or item["publication_seq"] is None):
+                return "superseded", None
+            outcome = self._install_fragment_metadata(item["sha256"], item["note_sha256"], metadata)
+            if outcome != "accepted":
+                return outcome, None
+            seq = self._event(item["item_id"], "fragment_metadata_written", timestamp(), epoch=epoch,
+                              note_sha256=item["note_sha256"], fragment_metadata_sha256=metadata.sha256)
+            return outcome, seq
+
     def head(self) -> int:
         return self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
 
-    def changes(self, after: int, limit: int, item_id: str | None) -> dict:
+    def changes(self, after: int, limit: int, item_id: str | None, *, include_fragment_metadata: bool = False) -> dict:
         query = "SELECT * FROM events WHERE seq > ?"
         params = [after]
         if item_id:
             query += " AND item_id = ?"
             params.append(item_id)
+        if not include_fragment_metadata or item_id is not None:
+            query += " AND change != 'fragment_metadata_written'"
         rows = self.db.execute(query + " ORDER BY seq LIMIT ?", (*params, limit + 1)).fetchall()
         more = len(rows) > limit
         items = [

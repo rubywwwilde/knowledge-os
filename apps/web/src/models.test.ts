@@ -1,0 +1,139 @@
+import { assert, describe, it } from "@effect/vitest"
+import { Option } from "effect"
+import {
+  changedWords,
+  disabledWords,
+  egressWords,
+  fetchModels,
+  headLines,
+  jobView,
+  keyWords,
+  keySourceWords,
+  layerWords,
+  localityWords,
+  materialWords,
+  type Models,
+  notChecked,
+  readModels,
+  reasonWords,
+  refusedWords,
+  ruleLine,
+  stageNote,
+  stageWords,
+  stateSentence,
+  stateWords,
+  wordsOf
+} from "./models.ts"
+
+const job = (over: Record<string, unknown>) => ({
+  job: "enrich_text", state: "configured", reason: null, inUse: true, provider: "cloudy", model: "model-one", locality: "cloud",
+  protocol: "chat-completions", order: null, key: { source: "env", state: "deferred" }, egress: "all", listed: null,
+  material: ["text"], rules: [0], ...over
+})
+const answer = (over: Record<string, unknown> = {}): Models => {
+  const read = readModels({
+    operationId: "op", state: "read", checkedAt: "2026-12-08T10:00:00Z",
+    file: { origin: "file", sha256: "a".repeat(64), changedSinceCheck: false }, layer: "owner",
+    routes: { text: "harness", media: "harness" }, nothingLeaves: false,
+    stages: [{ stage: "enrich", jobs: [job({ job: "harness_generate", order: ["A", "B"] }), job({ job: "enrich_text", inUse: false })] }],
+    rules: [{ to: "cloudy", layers: ["owner"], material: ["text"], models: ["model-one"], sources: "all", listed: null, recorded: "2026-12-01" }],
+    ...over
+  })
+  assert.ok(Option.isSome(read))
+  return read.value
+}
+
+describe("the Models page's words", () => {
+  it("says a configured cloud job with its provider, order, the rule it leaves under and its key", () => {
+    const view = jobView(answer().stages[0]!.jobs[0]!, answer())
+    assert.strictEqual(view.head, "model-one · cloudy · in the cloud")
+    assert.deepStrictEqual(view.lines, [
+      "providers in order: A, B",
+      "May leave: text of layer owner to cloudy",
+      "rule: layers owner, material text, sources all · recorded 2026-12-01",
+      "key from the environment: checked at start"
+    ])
+    assert.strictEqual(view.muted, false)
+  })
+
+  it("greys a job that is not in use and says so", () => {
+    const view = jobView(answer().stages[0]!.jobs[1]!, answer())
+    assert.strictEqual(view.muted, true)
+    assert.strictEqual(view.lines.at(-1), "not used now")
+  })
+
+  it("says Not set with the reason in words, and an unknown code as itself", () => {
+    const set = (over: Record<string, unknown>) => jobView(
+      answer({ stages: [{ stage: "x", jobs: [job({ state: "not_configured", inUse: false, ...over })] }] }).stages[0]!.jobs[0]!, answer())
+    assert.deepStrictEqual([set({ reason: "model_not_configured" }).head, set({ reason: "model_not_configured" }).lines], ["Not set", ["no model is set"]])
+    assert.deepStrictEqual(set({ state: "off", reason: "off" }).lines, ["turned off"])
+    assert.deepStrictEqual(set({ reason: "some_new_reason" }).lines, ["some_new_reason"])
+  })
+
+  it("says what a local job, an unrestricted job and a job with no rule do", () => {
+    const view = (over: Record<string, unknown>) => jobView(job(over) as any, answer())
+    assert.deepStrictEqual(view({ locality: "local", egress: "local", material: [], rules: [], key: null }).lines, ["Stays on this machine"])
+    assert.strictEqual(view({ locality: "local", egress: "local", rules: [] }).head, "model-one · cloudy · on this machine")
+    assert.ok(view({ egress: "unrestricted", rules: [], locality: "undeclared" }).lines.includes("No egress rule: the instance is set from the environment"))
+    assert.strictEqual(view({ locality: "undeclared" }).head, "model-one · cloudy · in the cloud (locality not declared)")
+    assert.ok(view({ egress: "none", rules: [] }).lines.includes("No rule lets it leave: the job will not send"))
+  })
+
+  it("says a listed rule by its count", () => {
+    assert.strictEqual(ruleLine({ to: "p", layers: ["synthetic"], material: ["pages", "text"], models: null, sources: "listed", listed: 3, recorded: null }),
+      "rule: layers synthetic, material pages, text, sources: 3 listed")
+  })
+
+  it("explains an unset search and an unset graph", () => {
+    const unset = (code: string) => ({ stage: code, jobs: [job({ state: "not_configured", reason: "model_not_configured" }) as any] })
+    assert.strictEqual(stageNote(unset("search")), "Not set: search answers by words only")
+    assert.strictEqual(stageNote(unset("graph")), "Not set: the Graph button is unavailable")
+  })
+
+  it("heads the page and says the states other than read", () => {
+    assert.deepStrictEqual(headLines(answer({ file: { origin: "file", sha256: null, changedSinceCheck: true }, nothingLeaves: true }), () => "then"), [
+      "The instance's layer: owner (your own data)", "Read from the models file at the pipeline's start, then.", changedWords, "Nothing leaves this machine."])
+    assert.strictEqual(stateSentence(answer({ state: "not_checked" })), notChecked)
+    assert.strictEqual(stateSentence(answer({ state: "disabled" })), disabledWords)
+    assert.strictEqual(stateSentence(answer({ state: "check_failed", reason: "invalid_model_config" })), refusedWords("invalid_model_config"))
+    assert.strictEqual(stateSentence(answer()), undefined)
+  })
+
+  it("has words for every code of the check, and shows any other code as itself", () => {
+    const tables: Array<[Readonly<Record<string, string>>, Array<string>]> = [
+      [stateWords, ["configured", "not_configured", "off"]],
+      [reasonWords, ["model_not_configured", "off", "job_retired"]],
+      [localityWords, ["local", "cloud", "undeclared"]],
+      [egressWords, ["all", "listed", "local", "none", "unrestricted"]],
+      [materialWords, ["pages", "text", "transcripts", "queries"]],
+      [keyWords, ["found", "missing", "deferred", "unsafe", "none"]],
+      [keySourceWords, ["env", "file", "keychain"]],
+      [layerWords, ["synthetic", "owner", "customer"]],
+      [stageWords, ["page_reading", "speech_recognition", "enrich", "graph", "search", "answer", "other"]]
+    ]
+    for (const [table, codes] of tables) for (const code of codes) assert.ok(table[code] !== undefined, code)
+    assert.strictEqual(wordsOf(reasonWords, "brand_new"), "brand_new")
+  })
+
+  it("reads the answer and refuses one that lacks a field", () => {
+    assert.ok(Option.isNone(readModels({ state: "read" })))
+    assert.ok(Option.isNone(readModels(null)))
+  })
+})
+
+describe("fetchModels", () => {
+  const body = {
+    operationId: "op", state: "not_checked", checkedAt: null, file: { origin: null, sha256: null, changedSinceCheck: null },
+    layer: null, routes: null, nothingLeaves: null, stages: [], rules: []
+  }
+  const never = new AbortController().signal
+  it("answers, fails on a refusal or a malformed body, and is silent when the server does not answer", async () => {
+    const asked: Array<string> = []
+    const ok = await fetchModels(never, async (url) => { asked.push(url); return Response.json(body) })
+    assert.strictEqual(ok.kind, "answer")
+    assert.deepStrictEqual(asked, ["/configuration/models"])
+    assert.strictEqual((await fetchModels(never, async () => Response.json(body, { status: 403 }))).kind, "failed")
+    assert.strictEqual((await fetchModels(never, async () => new Response("nope"))).kind, "failed")
+    assert.strictEqual((await fetchModels(never, async () => { throw new Error("down") })).kind, "silent")
+  })
+})

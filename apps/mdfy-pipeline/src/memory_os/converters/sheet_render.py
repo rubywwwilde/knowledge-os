@@ -171,8 +171,6 @@ class RowRec:
         self.paras = paras
 
 
-def _text_of(cell: Cell) -> str:
-    return cell.text
 
 
 def _rank(key):
@@ -671,8 +669,6 @@ class Placement:
         return "\n\n" + start + "\n" + "".join(parts) + end + "\n\n"
 
 
-def fill_prefix(text: str, prefix: str) -> str:
-    return text.replace(PH, prefix)
 
 
 def build_body(pieces: list, kind: str, *, sheets: bool):

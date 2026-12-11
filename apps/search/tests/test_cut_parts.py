@@ -31,8 +31,8 @@ def contents_cards(cut):
     return [card for card in cut.cards if card.type == "contents"]
 
 
-def test_the_cut_version_stays_four():
-    assert store.CUT_VERSION == 4
+def test_the_cut_version_is_twelve():
+    assert store.CUT_VERSION == 12
 
 
 @pytest.mark.parametrize("path", [GOLDEN, TEXT_GOLDEN], ids=["pptx", "text"])

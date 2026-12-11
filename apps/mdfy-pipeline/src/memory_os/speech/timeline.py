@@ -15,8 +15,6 @@ MAX_SEGMENTS = 10_000
 MAX_DURATION_MS = 2 * 60 * 60 * 1000
 MAX_SOURCE_BYTES = 2 * 1024 * 1024 * 1024
 CONTAINERS = frozenset({"ogg", "wav", "mp3", "mov", "aac", "flac", "matroska"})
-GUIDE_START = "<!--mdfy-speech-guide-->\n"
-GUIDE_END = "<!--mdfy-speech-guide-end-->\n"
 APPENDIX = "<!-- mdfy-speech-timeline-v1\n"
 DIGEST = re.compile(r"[0-9a-f]{64}")
 UINT = r"(?:0|[1-9][0-9]*)"
@@ -53,11 +51,16 @@ def canonical_text(text):
     return normalized
 
 
-def _clock(milliseconds):
+def clock_label(milliseconds):
+    """The label of a transcript row, `H:MM:SS.mmm`; the header's cut seams use the same form."""
     seconds, ms = divmod(milliseconds, 1000)
     minutes, s = divmod(seconds, 60)
     h, m = divmod(minutes, 60)
     return f"{h}:{m:02}:{s:02}.{ms:03}"
+
+
+LABEL = re.compile(r"(0|[1-9][0-9]*):([0-5][0-9]):([0-5][0-9])\.([0-9]{3})")
+MAX_SEAM_CUTS = 4095
 
 
 def _int(value, maximum=None):
@@ -82,6 +85,26 @@ def _metadata(digest, size, meta):
     return {"kind": "media", "media_type": default_type, "sha256": digest, "size_bytes": size,
             "converter": "whisper", "media_kind": kind, "container": container, "audio_stream": stream,
             "duration_ms": duration, "speech_timeline_version": 1}
+
+
+def _seam_cuts(meta, duration):
+    """The header's `speech_seam_cuts` (SPEC-010 amendment 1): absent, or a list of canonical clock labels."""
+    if "speech_seam_cuts" not in meta:
+        return None
+    labels = meta["speech_seam_cuts"]
+    if type(labels) is not list or not 1 <= len(labels) <= MAX_SEAM_CUTS:
+        raise SpeechWireError("media_timeline_invalid")
+    previous = 1
+    for label in labels:
+        match = LABEL.fullmatch(label) if type(label) is str else None
+        if not match:
+            raise SpeechWireError("media_timeline_invalid")
+        h, m, s, ms = (int(part) for part in match.groups())
+        value = ((h * 60 + m) * 60 + s) * 1000 + ms
+        if clock_label(value) != label or not previous <= value <= duration:
+            raise SpeechWireError("media_timeline_invalid")
+        previous = value
+    return list(labels)
 
 
 def _segment(value):
@@ -122,13 +145,13 @@ def _main_body(segments):
         bucket = segment.start_ms // 300_000
         anchor = f"speech-s{n}"
         if bucket != previous:
-            contents.append(f"- [{_clock(bucket * 300_000)}](#{anchor})")
+            contents.append(f"- [{clock_label(bucket * 300_000)}](#{anchor})")
             previous = bucket
         text = _literal(segment.text)
         size += len(text.encode("utf-8")) + 1
         if size > MAX_MARKDOWN_BYTES:
             raise SpeechWireError("media_limit")
-        transcript.append(f'- <a id="{anchor}"></a>[{_clock(segment.start_ms)}](#{anchor}) {text}')
+        transcript.append(f'- <a id="{anchor}"></a>[{clock_label(segment.start_ms)}](#{anchor}) {text}')
     return "\n".join([*contents, "", *transcript, "", ""])
 
 
@@ -163,6 +186,8 @@ def build_base(digest, size, meta, segments):
     transcript = "\n".join(segment.text for segment in timed).encode("utf-8")
     timeline = "".join(records) + f'{header["duration_ms"]} {header["audio_stream"]}\n'
     header.update(transcript_sha256=_hash(transcript), timeline_sha256=_hash(timeline.encode("ascii")))
+    if (cuts := _seam_cuts(meta, header["duration_ms"])) is not None:
+        header["speech_seam_cuts"] = cuts
     return _serialize(header, _main_body(timed), records)
 
 
@@ -205,10 +230,43 @@ def read_base(markdown, *, expected_digest=None):
     return header, visible, segments
 
 
-def build_enriched(header, visible, segments, fields, guide, bindings, guide_version=2):
-    """Keep the canonical base body and timeline rows while appending semantic bindings."""
-    if guide_version >= 5:
-        return _serialize(header, visible, _records(segments), guide, bindings,
-                          {"speech_guide_version": guide_version, **fields})
-    return _serialize({**header, "speech_guide_version": guide_version, **fields},
-                      visible, _records(segments), guide, bindings)
+def eligible_ranges(markdown):
+    """The byte ranges of the base's body that hold segment text, and the checked header.
+
+    Each `## Transcript` row's text, the entity-escaped text after the row's anchor, its time link and the
+    space that follows, and the line feed that ends the row, is eligible. The headings, anchors, time links, Time
+    Contents and appendix are not. The base is read by `read_base` first, and each range is checked against that read's segments."""
+    from ..notes import split_note
+
+    header, _, segments = read_base(markdown)
+    body = split_note(markdown)[1].encode("utf-8")
+    start = body.find(b"## Transcript\n\n")
+    if start < 0:
+        raise SpeechWireError("media_timeline_invalid")
+    ranges = []
+    rows = body[start:].split(b"\n")
+    offset = start
+    lines = []
+    for line in rows:
+        lines.append((offset, line))
+        offset += len(line) + 1
+    for number, (at, line) in enumerate(lines[2:], 1):
+        if not line:
+            break
+        match = TEXT_ROW.fullmatch(line.decode("utf-8"))
+        if not match or int(match[1]) != number or number > len(segments):
+            raise SpeechWireError("media_timeline_invalid")
+        prefix = len(line.decode("utf-8")[:match.start(2)].encode("utf-8"))
+        text = match[2]
+        unescaped = ENTITY.sub(lambda m: ENTITIES.get(m[0], m[0]), text)
+        if unescaped != segments[number - 1].text:
+            raise SpeechWireError("media_timeline_invalid")
+        end = at + prefix + len(text.encode("utf-8"))
+        # The `\n` that ends the row is eligible too, so that the view keeps one row a line (amendment 10 corrected,
+        # point 1). The next row's anchor and time link stay masked.
+        ranges.append((at + prefix, end + 1 if body[end:end + 1] == b"\n" else end))
+    if len(ranges) != len(segments):
+        raise SpeechWireError("media_timeline_invalid")
+    return header, ranges
+
+
