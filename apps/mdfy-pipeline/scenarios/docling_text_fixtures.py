@@ -141,7 +141,7 @@ def corpus():
         Fixture("refuse-legacy-off", "source.txt", "literal", b"caf\xe9\n", legacy="none",
                 refusal="invalid_text_encoding"),
         Fixture("refuse-whitespace", "source.txt", "literal", b" \t\r\n\r ", refusal="empty_source"),
-        Fixture("refuse-structured-json", "source.md", "markdown", b'{"ticket": "synthetic"}\n',
+        Fixture("refuse-html-document", "source.md", "markdown", b"<!doctype html><p>synthetic</p>\n",
                 refusal="unsupported_format"),
         Fixture("refuse-controls", "source.txt", "literal", b"Synthetic\x00bytes\n",
                 refusal="unsupported_format"),

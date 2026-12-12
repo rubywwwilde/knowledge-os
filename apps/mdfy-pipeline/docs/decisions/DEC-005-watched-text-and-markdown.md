@@ -4,6 +4,7 @@ title: Admit watched TXT and Markdown through one digest-bound text route
 status: accepted
 date: 2026-11-20
 decided_by: architect
+amended_by: DEC-084
 ---
 
 ## Context

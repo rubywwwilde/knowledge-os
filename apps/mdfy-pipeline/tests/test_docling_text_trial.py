@@ -145,7 +145,7 @@ def test_literal_receipt_never_exports_chunks(tmp_path, monkeypatch, raw, reason
 @pytest.mark.parametrize(("raw", "outcome", "reason"), [
     (b"\xff\xfeA", "failed", "invalid_text_encoding"),
     (b"  \r\n", "unsupported", "empty_source"),
-    (b'{"a": [1, 2]}', "unsupported", "unsupported_format"),
+    (b"<!doctype html><html><body>x</body></html>", "unsupported", "unsupported_format"),
 ])
 def test_refusal_stops_before_candidate_and_removes_retry_receipt(tmp_path, monkeypatch, raw, outcome, reason):
     item, receipt = _case(tmp_path, monkeypatch, raw, "literal")

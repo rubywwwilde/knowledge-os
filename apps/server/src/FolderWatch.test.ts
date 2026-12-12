@@ -1168,3 +1168,12 @@ describe("The folder watch on a failing store", () => {
       for (const line of [...first, ...second]) assert.notInclude(line, secret)
     }))
 })
+
+describe("The hint of a file's name", () => {
+  it("sends JSON and XML to the text route, like TXT and Markdown", () => {
+    for (const name of ["chat.txt", "memo.md", "result.json", "CATALOG.XML"]) {
+      assert.strictEqual(FolderWatch.hintOfName(name), "text")
+    }
+    assert.strictEqual(FolderWatch.hintOfName("data.bin"), undefined)
+  })
+})

@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-11
+updated: 2026-12-12
 audited: 2026-11-24
 ---
 
@@ -19,7 +19,7 @@ The work of the four paragraphs above is on `main` since the week-50 merge; its 
 
 PDF: native text, and scanned and hybrid pages read by the page model in page order ([T-077](../tasks/done/T-077-enrich-pdf-scans.md), [T-078](../tasks/done/T-078-enrich-hybrid-pdfs.md)); picture readings get the document's language from code ([T-022](../tasks/done/T-022-tell-the-page-model-the-document-language.md)).
 
-Text: watched TXT and Markdown, older encodings by one rule ([T-008](../tasks/done/T-008-watched-text-and-markdown.md), SPEC-023).
+Text: watched TXT, Markdown, JSON and XML, older encodings by one rule ([T-008](../tasks/done/T-008-watched-text-and-markdown.md), SPEC-023, [T-112](../tasks/done/T-112-read-json-and-xml-as-text.md)).
 
 Speech: a long recording converts, recognized segments past a window are clipped ([T-014](../tasks/done/T-014-recognize-speech-that-runs-past-a-window.md)); a stored recording can be described again without recognition ([T-013](../tasks/done/T-013-describe-a-stored-recording-again.md)); a transcript goes to a model only under a rule that names `transcripts`.
 
