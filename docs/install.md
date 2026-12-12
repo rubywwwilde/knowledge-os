@@ -24,7 +24,7 @@ Each item is the human's to decide or to give. Ask before you start, and write t
 | **The owner's full name and other forms of it** | The graph records the owner as the first person; mentions of these names become that person | `kos_graph owner --name ... --alias ...` |
 | **The name the other devices will use**, and the private network that reaches it | There is no sign-in yet: whoever reaches the address reads and changes everything ([deployment.md](deployment.md), "Before you start") | `ALLOWED_HOST`, the reverse proxy |
 | **Where the data and the file copies live** | They can't move easily once folders are watched | `DATA_DIR`, `BLOB_DIR` |
-| **The Harness image**, as an archive from the people who maintain the install, or their agreement to build a new one | The code runs only the image it pins (see "The Harness image") | `docker load` |
+| **Network access to Docker Hub, the npm registry and `snapshot.debian.org`** while the Harness image is built | The image is built from its recipe (see "The Harness image") | `harness-image/build.sh` |
 
 ## Tools
 
@@ -130,17 +130,13 @@ The last line prints `OK`. Then, only without a cloud `embed` job, `SEARCH_EMBED
 
 A description of each note is written by DeepSeek Harness, an agent that runs in a Docker container with no network; its only way out is a broker that forwards its model requests to OpenRouter with the key, which the container never sees. The code runs exactly one image, pinned by its ID in `apps/mdfy-pipeline/src/memory_os/harness_worker.py` (`IMAGE`), and checks before the first description that the image with that ID is on a local Docker and is `linux/arm64`. Without it every description ends "Not enriched" with the reason `sandbox_unverified`.
 
-The recipe of that image is [`apps/mdfy-pipeline/harness-image/`](../apps/mdfy-pipeline/harness-image/README.md). A build is not reproducible to the byte, so building it again gives another ID. There are two ways to get the pinned one:
+Build it from its recipe, [`apps/mdfy-pipeline/harness-image/`](../apps/mdfy-pipeline/harness-image/README.md). The build is reproducible: the base is pinned by digest, npm installs from the lockfile, Debian packages come from `snapshot.debian.org` at a fixed moment, and every timestamp is fixed, so with the containerd image store (the default of a new Docker Desktop install) and the `docker` build driver the script gives the pinned ID. It takes a few minutes and about 450 MB:
 
-- **Load the archive** that the people who maintain the install made of the pinned image with `docker save`. Loading keeps the ID:
+```sh
+apps/mdfy-pipeline/harness-image/build.sh
+```
 
-  ```sh
-  docker load -i <archive>
-  docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$(sed -n 's/^IMAGE = "\(.*\)"/\1/p' apps/mdfy-pipeline/src/memory_os/harness_worker.py)"
-  ```
-
-  The last line prints the pinned ID and `linux/arm64`.
-- **Build it** with the recipe and pin the new ID in `harness_worker.py`. That is a change of the code: it is reviewed and checked like any update of the Harness, with descriptions of a set of known files compared before and after.
+The script prints the image's ID, checks that its Debian packages are the accepted ones, and ends with `matches the pin` when the ID is the one in `harness_worker.py`. If it ends with `differs from the pin` instead (another BuildKit version can do that), do not change the pin to make it pass: compare the image with the pinned one as [`harness-image/README.md`](../apps/mdfy-pipeline/harness-image/README.md) describes, or load an archive of the pinned image (`docker save` on a machine that has it, `docker load -i <archive>` here; loading keeps the ID).
 
 The image carries third-party components under several licences, LGPL and MPL among them; ship their notices with the install ([`harness-image/README.md`](../apps/mdfy-pipeline/harness-image/README.md)).
 
@@ -348,7 +344,7 @@ Add a folder that holds one small PDF, one scanned page, one DOCX and one short 
 
 - `apps/search/uv.lock`: `(cd apps/search && uv sync --locked)`.
 - `apps/mdfy-pipeline/docling-runtime/requirements.txt`: install it again into the Docling runtime, then convert one PDF and check `CONVERT_ROUTE_FINISHED route=docling`.
-- The image ID, pinned twice (`IMAGE` in `apps/mdfy-pipeline/src/memory_os/harness_worker.py` and in `apps/graph/src/kos_graph/harness/pins.py`): load the new image first; until it is loaded, descriptions end `sandbox_unverified`.
+- The image ID (`IMAGE` in `apps/mdfy-pipeline/src/memory_os/harness_worker.py` and in `apps/graph/src/kos_graph/harness/pins.py`, and `ACCEPTED_RUNTIME_IMAGE` in `pins.py`; see `harness-image/README.md`): run `harness-image/build.sh` before the service restarts; until the image is there, descriptions end `sandbox_unverified`. When `ACCEPTED_RUNTIME_IMAGE` in `pins.py` changed too, the next "Update graph" press reads every note again, at a price.
 
 ## When a stage does not run
 

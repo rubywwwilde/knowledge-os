@@ -43,6 +43,15 @@ def test_the_four_templates_differ_and_the_digest_follows_each_of_them_and_the_r
     assert passes.passes_digest() == before
 
 
+def test_the_fingerprint_names_the_accepted_runtime_not_the_image_that_runs(monkeypatch):
+    # SPEC-096 amendment (i): a rebuild with the same content moves IMAGE only, so no note is read again.
+    before = passes.passes_digest()
+    monkeypatch.setattr(pins, "IMAGE", "sha256:" + "0" * 64)
+    assert passes.passes_digest() == before
+    monkeypatch.setattr(pins, "ACCEPTED_RUNTIME_IMAGE", "sha256:" + "1" * 64)
+    assert passes.passes_digest() != before
+
+
 def test_the_review_prompt_names_the_two_review_files_and_every_remark_code_and_the_draft_prompt_does_not():
     review, draft = passes.template(review=True, backfill=False), passes.template(review=False, backfill=False)
     for code in ("not_an_object", "unknown_kind", "field_missing", "field_unknown", "field_type", "id_invalid", "id_repeated", "level_invalid",

@@ -4,7 +4,7 @@ title: Object extraction on the Harness is a draft from the Enrich header, then 
 roadmap: R-07
 status: ready
 created: 2026-12-09
-updated: 2026-12-11
+updated: 2026-12-12
 ---
 
 Product decision `DEC-371` (the owner's, 2026-12-09: the graph stays a step of its own, run through DeepSeek Harness
@@ -3520,3 +3520,59 @@ In `apps/`:
   - The longest recorded clean pass took 217.7 s. The owner's note's passes averaged about 240 s (719 s for 3), and the
     per-pass times are not in the counts given.
   - Recommendation: decide after AC-29, which records each pass's time. The owner decides.
+
+### Amendment 2026-12-12 (i): the image is built reproducibly, and the run fingerprint names the accepted runtime
+
+Status: **ready (read 2026-12-12 by a separate reviewer, two rounds)**, 2026-12-12. Written on the owner's decision `DEC-390` (product level). This amendment keeps everything
+(b) to (h) decided except what it names.
+
+**What happened.** The Harness image pinned since 2026-12-06 (`sha256:34e5d137…`) could not be built again with the same
+ID: apt took the packages of the day, layers carried the build time, and npm and Node left caches in the layers. The
+recipe in `apps/mdfy-pipeline/harness-image/` is now reproducible (`build.sh`): three builds without cache gave
+`sha256:5df36f2a…`. Compared file by file with the old image (a SHA-256 list of every file of each, `harness-image/README.md`):
+
+- `/opt/dsh` (`node_modules` and the package files) is the same, file for file.
+- The 112 Debian packages are the same at the same versions (`harness-image/debian-packages.txt`).
+- Python's 550 compiled bytecode files have the same names, and 545 of them other bytes, because, with
+  `SOURCE_DATE_EPOCH` set, Python writes bytecode checked by source hash (header flag 3) instead of by time (flag 0).
+  The other 5 (`/usr/share/python3/debpython/`) come compiled inside their Debian package.
+- `/etc/apt` holds the snapshot source list instead of `debian.sources`, and no `docker-clean`. No container runs apt.
+- npm's cache (1,204 files), Node's compile cache in `/tmp` (580), apt's and dpkg's logs and `-old` files, and
+  `ldconfig`'s `aux-cache` are gone. The root file system is read-only at run time, and `/etc/ld.so.cache` stays.
+
+These are the only differences.
+
+**What changes.**
+
+- `pins.IMAGE` and the pipeline's `harness_worker.IMAGE` name the reproducible image. This also replaces the image
+  ID that SPEC-081 (amendment 11) and SPEC-099 name for Enrich. Those specs record what was accepted then and are not
+  edited. The runner and Enrich start it,
+  and the sandbox check compares the local image with it.
+- `pins.ACCEPTED_RUNTIME_IMAGE` holds the old ID. `runtime_pin_digest` (part 10, and SPEC-089's runtime pin digest) is
+  computed from it instead of `pins.IMAGE`: the package pin, the accepted runtime's image digest and the SHA-256 of
+  `broker.py`. So `passes_digest` stays `9d5a1b1a…`, and no note counts as changed at the next "Update graph" press.
+- A rebuild shown to have the same content as the accepted runtime moves only `IMAGE`. The proof is the full file
+  comparison of AC-i5 against the image `ACCEPTED_RUNTIME_IMAGE` names. A real change of the
+  image, such as a new package version, sets all three constants to the new ID (`harness_worker.IMAGE`, `pins.IMAGE`,
+  `pins.ACCEPTED_RUNTIME_IMAGE`) and is accepted like any Harness update; the next "Update graph" press then reads
+  every note again.
+
+**Acceptance.**
+
+- AC-i1. `build.sh` ends with `matches the pin`. It always builds without cache (`--no-cache`), on Docker with the
+  containerd image store and the `docker` build driver (it refuses another store). Shown with Docker 29.9.2 and BuildKit
+  0.34.0.
+- AC-i2. `passes.passes_digest()` is unchanged, and the graph's fixed digest tests pass as they are. A test changes
+  `pins.IMAGE` and sees the digest stay, then changes `ACCEPTED_RUNTIME_IMAGE` and sees it change.
+- AC-i3. With the new image on the local Docker, the pipeline's sandbox check is `verified`, which it is only when an
+  image with exactly the pinned ID is there. One description of an invented note on a stand completes. The old image may
+  stay on a machine whose other checkouts still pin it.
+- AC-i4. The owner's requirement: no note is read again. Take a copy of a synthetic stand's graph store whose done
+  Harness runs carry the current extractor version and `passes_digest`. With the new pins, the next press's
+  "read again" set (`preview._press_contents`) is empty. With `ACCEPTED_RUNTIME_IMAGE` set to the new ID, it holds
+  every such note. Shown 2026-12-12: 0 of 17 notes, and 17 of 17 as the control.
+- AC-i5. The content comparison above, against the image `ACCEPTED_RUNTIME_IMAGE` names, is repeated for any rebuild
+  that keeps that constant. Only the
+  differences listed are allowed.
+
+**What does not change:** the prompts, templates, `INPUT_LAYOUT`, `broker.py`, the limits, and the worker's sandbox flags.

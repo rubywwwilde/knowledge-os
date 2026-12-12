@@ -9,7 +9,11 @@ from pathlib import Path
 PACKAGE = "@deepseek-ai/dsh"
 PACKAGE_VERSION = "0.2.2-rc.5"
 PACKAGE_PIN = f"{PACKAGE}@{PACKAGE_VERSION}"
-IMAGE = "sha256:34e5d1377d77f8fd877493b8aa94d1f7e306ffb267b8dd0f6261d7900dfdbe03"
+# The image the runner starts, built by apps/mdfy-pipeline/harness-image/build.sh.
+IMAGE = "sha256:5df36f2ac2f6dbcd1e5b5c3a2c9de0b865e4785bf4185a4f4067cfc6b9399228"
+# The runtime the passes were accepted on, named in the run fingerprint (`passes.runtime_pin_digest`). A rebuild shown to have the same
+# content (the same node_modules and Debian packages) keeps it, so no note is read again; a real change of the image changes both.
+ACCEPTED_RUNTIME_IMAGE = "sha256:34e5d1377d77f8fd877493b8aa94d1f7e306ffb267b8dd0f6261d7900dfdbe03"
 MODEL = "deepseek/deepseek-v4.1-flash"
 BASE_URL = "https://openrouter.ai/api/v1"
 PROVIDER = {"order": ["wafer", "deepinfra"], "only": ["wafer", "deepinfra"], "allow_fallbacks": True,

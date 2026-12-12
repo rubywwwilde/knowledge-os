@@ -23,7 +23,8 @@ from .harness_broker import (
     GENERATION_LIMIT, MAX_BYTES, MAX_GENERATION_REQUESTS,
 )
 
-IMAGE = "sha256:34e5d1377d77f8fd877493b8aa94d1f7e306ffb267b8dd0f6261d7900dfdbe03"
+# Built by harness-image/build.sh, which gives this ID on every build.
+IMAGE = "sha256:5df36f2ac2f6dbcd1e5b5c3a2c9de0b865e4785bf4185a4f4067cfc6b9399228"
 BROKER = Path(__file__).with_name("harness_broker.py")
 MAX_ATTEMPT_SECONDS = 420
 UNCERTAIN_MARGIN = .10       # SPEC-095, part 8: what an uncertain drain adds to the reservations seen (the passes route only)

@@ -556,7 +556,7 @@ def test_the_container_flags_equal_the_verified_list(monkeypatch):
     worker = next(p.args for p in FakePipe.made if "generation" not in p.args)
     assert normal(broker) == VERIFIED["broker"]
     assert normal(worker) == VERIFIED["worker"]
-    assert harness_worker.IMAGE == "sha256:34e5d1377d77f8fd877493b8aa94d1f7e306ffb267b8dd0f6261d7900dfdbe03"
+    assert harness_worker.IMAGE == "sha256:5df36f2ac2f6dbcd1e5b5c3a2c9de0b865e4785bf4185a4f4067cfc6b9399228"
 
 
 def test_the_real_docker_answers_verified_when_the_pinned_image_is_present(monkeypatch):
