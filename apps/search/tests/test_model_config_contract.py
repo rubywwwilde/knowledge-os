@@ -145,3 +145,23 @@ def test_an_answer_with_a_null_request_and_one_with_dimensions_parse_alike_apart
     assert null["request"] is None and sized["request"] == {"dimensions": 1024}
     assert parse_job(null, "embeddings")[1].dimensions is None
     assert parse_job(sized, "embeddings")[1].dimensions == 1024
+
+
+def test_the_answer_job_carries_the_providers_three_keys_into_the_childs_parser(config, tmp_path):
+    """SPEC-091 Amendment 2 (B1): the real module's `answer_job` and the child's `parse_answer_job` agree on the three keys."""
+    from kos_search.answer import parse_answer_job
+
+    secret = tmp_path / "go.env"
+    secret.write_text("GO_KEY=invented-value\n")
+    secret.chmod(0o600)
+    text = (HEAD + '[providers.go]\nprotocol = "chat-completions"\nlocality = "cloud"\nbase_url = "https://go.example.com/openai/v1"\n'
+            f'key = {{ file = "{secret}", var = "GO_KEY" }}\nsession_header = "x-opencode-session"\n'
+            'settled_cost = "usage.opencode.list_cost"\ndrawn_allowance = "usage.opencode.allowance"\n'
+            '[jobs.answer]\nuse = ["go:deepseek-v4.1-flash"]\n'
+            '[[egress]]\nto = "go"\nlayers = ["synthetic"]\nmaterial = ["text", "transcripts", "queries"]\n'
+            'models = ["deepseek-v4.1-flash"]\nsources = "all"\n')
+    answer = config.answer_job(environ(tmp_path, text))
+    kind, spec = parse_answer_job(answer)
+    assert kind == "configured", answer
+    assert (spec.job.session_header, spec.job.settled_cost, spec.job.drawn_allowance) == (
+        "x-opencode-session", "usage.opencode.list_cost", "usage.opencode.allowance")

@@ -13,6 +13,7 @@ import json
 import os
 import signal
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -22,6 +23,11 @@ from kos_graph.harness import inputs, passes as passes_mod, pins, runner as runn
 
 INFRASTRUCTURE = runner_mod.INFRASTRUCTURE + ("harness_budget",)     # reasons that end the note run and start no further one
 UPSTREAM = ("harness_upstream", "harness_provider")
+
+
+def _dash(value):
+    """A checked fact of a log line, or `-` when the runner found it missing or out of range."""
+    return "-" if value is None else value
 
 
 class HarnessStop(model_mod.ModelUnavailable):
@@ -213,8 +219,11 @@ class HarnessRoute:
             if result.reason == "quota_exhausted":
                 self._decided(run, stage, outcomes, kept, "quota_exhausted", note_spent)
                 self._store(params, run, records)
-                error = model_mod.QuotaExhausted(number, "402" if result.last_status == 402 else "insufficient_quota", call,
-                                                 result.last_status or 402)
+                if result.allowance:                         # the provider's exhausted allowance, latched by the broker (amendment (j), j3)
+                    error = model_mod.QuotaExhausted(number, "allowance", call, 429, cause=result.allowance_cause)
+                else:
+                    error = model_mod.QuotaExhausted(number, "402" if result.last_status == 402 else "insufficient_quota", call,
+                                                     result.last_status or 402)
                 error.calls, error.failures = calls, failures
                 raise error
             if record.outcome == "described":
@@ -236,7 +245,7 @@ class HarnessRoute:
         self._decided(run, stage, outcomes, kept, decided, note_spent)
         if kept is not None:
             return PassesResult(kept.items, kept.block, calls, failures, stats, "", published, decided, kept.info, len(outcomes), note_spent)
-        return self._none_kept(results, calls, failures, stats, outcomes, len(outcomes), note_spent)
+        return self._none_kept(results, calls, failures, stats, outcomes, len(outcomes), note_spent, [r.reason for r in records])
 
     @staticmethod
     def _decided(run, stage, outcomes, kept, reason, cost) -> None:
@@ -256,7 +265,7 @@ class HarnessRoute:
             return "last_pass_empty"
         return "three_passes" if len(outcomes) >= pins.PASSES else "last_pass_empty"
 
-    def _none_kept(self, results, calls, failures, stats, outcomes, count, cost) -> PassesResult:
+    def _none_kept(self, results, calls, failures, stats, outcomes, count, cost, ended=None) -> PassesResult:
         if results and all(r.reason in UPSTREAM for r in results):
             last = results[-1]
             if last.last_status == 403:
@@ -265,7 +274,11 @@ class HarnessRoute:
                 error = model_mod.ModelUnavailable("model_unavailable")
             error.calls, error.failures = calls, failures
             raise error
-        reason = "harness_request_limit" if results and all(r.reason == "harness_request_limit" for r in results) else "harness_failed"
+        # The reasons the passes ended with, as their `HARNESS_PASS_ENDED` lines say: a stopped draft whose collected export then failed the
+        # host's check has `result.reason` None and its stop's reason in `bound_reason`, which the pass's record carries (SPEC-096 (k), k2).
+        reasons = ended if ended is not None else [r.reason for r in results]
+        reason = next((name for name in ("harness_request_limit", "harness_repeat")
+                       if reasons and all(r == name for r in reasons)), "harness_failed")
         return PassesResult(None, None, calls, failures, stats, reason, 0, "none_kept", [], count, cost)
 
     # ---- one pass
@@ -299,7 +312,7 @@ class HarnessRoute:
         else:
             result = self._execute(run, stage, number, files, prompt, budget, seconds, keep_parts=not review)   # an `InfraError` goes to `run_passes`
         money = "pass_usd" if result.stop == "share" else term       # Amendment (h), h3: named by the broker's stop reason
-        result.bound = {"time": "time", "money": money, "budget_waits": "budget_waits"}.get(result.stop_kind, "-")   # Amendment (g), g3
+        result.bound = {"time": "time", "money": money, "budget_waits": "budget_waits", "repeat": "repeat"}.get(result.stop_kind, "-")   # Amendment (g), g3
         checked = self._check(run, stage, number, task, kept, review, result)
         if result.bound != "-":
             result.kept_parts = max(0, result.parts_read - result.parts_dropped)
@@ -446,7 +459,8 @@ class HarnessRoute:
         def emit(event, **fields):
             self._emit(run, stage, number, event, **fields)
         spec = runner_mod.Spec(files=files, prompt=prompt, key=self.setup.key.value(), emit=emit, seconds=seconds, limit=budget,
-                               share=pins.PASS_USD, requests=pins.PASS_REQUESTS, keep_parts=keep_parts)
+                               share=pins.PASS_USD, requests=pins.PASS_REQUESTS, keep_parts=keep_parts,
+                               recipient=self.setup.recipient, session=str(uuid.uuid4()))
         return self.attempt(spec)
 
     def _write_bundle(self, run, stage, number, files) -> None:
@@ -459,18 +473,22 @@ class HarnessRoute:
     def _emit(self, run, stage, number, event, **f):
         head = dict(run=run, stage=stage, **{"pass": number})
         if event == "model_request":
-            log.event(7, "harness", "HARNESS_MODEL_REQUEST", **head, request=f.get("n"), bytes=f.get("bytes"),
+            log.event(7, "harness", "HARNESS_MODEL_REQUEST", **head, request=f.get("n"), repeats=_dash(f.get("repeats")), period=_dash(f.get("period")), bytes=f.get("bytes"),
                       temperature=f.get("temperature"), thinking=f.get("thinking"))
         elif event == "model_outcome":
             log.event(7, "harness", "HARNESS_MODEL_OUTCOME", **head, request=f.get("n"), status=f.get("status"),
                       provider=f.get("provider") or "-", tokens_in=f.get("tokens_in"), tokens_out=f.get("tokens_out"),
-                      cost="-" if f.get("cost") is None else f"{f['cost']:.8f}", charged=f"{f.get('charged', 0.0):.8f}")
+                      cost="-" if f.get("cost") is None else f"{f['cost']:.8f}",
+                      allowance="-" if f.get("allowance") is None else f"{f['allowance']:.8f}", charged=f"{f.get('charged', 0.0):.8f}")
+        elif event == "cap" and f.get("reason") == "repeat":      # Amendment (k), k3: in place of HARNESS_CAP_REACHED; the runner has checked the fields
+            log.event(8, "harness", "HARNESS_REPEAT_STOPPED", **head, repeats=_dash(f.get("repeats")), period=_dash(f.get("period")), tool=_dash(f.get("tool")),
+                      calls=_dash(f.get("calls")))
         elif event == "cap":
             log.event(8, "harness", "HARNESS_CAP_REACHED", **head, reason=f.get("reason"))
         elif event == "refused":
             permanent = f.get("permanent")
             log.event(7, "harness", "HARNESS_BROKER_REFUSED", **head, reason=f.get("reason"), status=f.get("status"),
-                      permanent="-" if permanent is None else ("true" if permanent else "false"))
+                      permanent="-" if permanent is None else ("true" if permanent else "false"), cause=f.get("cause") or "-")
 
     @staticmethod
     def _log_checked(run, stage, number, fields: dict, changed) -> None:
@@ -486,7 +504,8 @@ class HarnessRoute:
                   seconds=result.seconds, cost=f"{result.charged:.8f}", uncertain=int(result.rows_lost), cut=int(result.cut),
                   parts=result.parts_read, parts_dropped=result.parts_dropped, tokens_out_max=result.tokens_out_max,
                   exit_status="-" if result.exit_status is None else result.exit_status, exit_stage=result.exit_stage, final_kind=result.final_kind, stderr_cause=result.stderr_cause,
-                  bound=result.bound, kept_parts=result.kept_parts, collect=result.collect, ceiling_usd=f"{result.ceiling_usd:.8f}")   # Amendment (g), g3
+                  bound=result.bound, kept_parts=result.kept_parts, collect=result.collect, ceiling_usd=f"{result.ceiling_usd:.8f}",
+                  repeat_max=_dash(result.repeat_max), repeat_period=_dash(result.repeat_period))   # Amendment (g), g3
 
     @staticmethod
     def _call_record(number, request, result, record) -> model_mod.CallRecord:

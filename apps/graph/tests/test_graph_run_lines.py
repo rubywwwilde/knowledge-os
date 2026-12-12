@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from kos_graph import log
-from kos_graph.extraction.model import QUOTA_MESSAGE
+from kos_graph.extraction.model import ALLOWANCE_MESSAGE, QUOTA_MESSAGE
 from kos_graph.mcp_server import PROTOCOLS
 from kos_graph.session import number_canonical
 from kos_graph.store import Store
@@ -189,6 +189,8 @@ FORMS = {
     "as_of": [DAY],
     "class": ["works_at", "has_part"],
     "client": ["kos-graph", f"kos-graph/{RUN}"],
+    "allowance": ["0.000400", "-"],
+    "cause": ["insufficient_quota", "forbidden", "-"],
     "code": ["-32600", "-32601", "429", "insufficient_quota", "invalid_params"],
     "digest": [SHORT],
     "entry": ["P-0001", "P-0142"],
@@ -223,7 +225,7 @@ FORMS = {
     "spend_cap": ["0.100", "-"],
     "thinking": ["disabled"],
     "tool_calls": ["-", log._value({"read": 4, "bash": 5, "write": 1, "subagent": 2, "workflow": 1})],
-    "message": [log._value(QUOTA_MESSAGE)],
+    "message": [log._value(QUOTA_MESSAGE), log._value(ALLOWANCE_MESSAGE)],
     "minutes": [log._value(0.5), "12", log._value(1234.567)],
     "new": ["done", "withdrawn", "12", number_canonical("-3.50"), number_canonical("1e20"), "3", DAY],
     "object": [RUN, "system:thing", "3"],
@@ -236,7 +238,7 @@ FORMS = {
     "subject": [RUN, "system:thing"],
     "time_kind": ["point", "interval", "since"],
     "today": [DAY],
-    "tool": ["create_type", "add_value", "-"],
+    "tool": ["create_type", "add_value", "bash", "-"],
     "type": ["person", "organization"],
     "version": ["0.1.0", "12", "2.8"],
     "extractor_version": ["0.1.0"],
@@ -248,13 +250,13 @@ FORMS = {
     "host": ["api.openai.com", "openrouter.ai", "127.0.0.1"],
     # SPEC-096 Amendment (f): why a broker refused (`HARNESS_BROKER_REFUSED reason=`), whether the refusal is permanent (`-` when it is no cap's),
     # and the pass's count of refusals for now
-    "reason": ["response_size", "context_length", "upstream_stream", "budget", "harness_budget", "command_cap"],
+    "reason": ["allowance_signal", "allowance_exhausted", "provider_allowance", "provider_refused", "response_size", "context_length", "upstream_stream", "budget", "harness_budget", "command_cap"],
     "permanent": ["true", "false", "-"],
     "budget_waits": ["0", "1", "1000"],
     # SPEC-096 Amendment (g): what bound a pass, the collection after the host stopped a draft's agent, and the spend booked at reservations.
     # The server's `graphFields` has no key for these three yet (`bound` and `collect` are codes, `ceiling_usd` a decimal): until it names
     # them its relay drops a `HARNESS_PASS_ENDED` line whole.
-    "bound": ["-", "time", "pass_usd", "note_cap", "command_cap", "budget_waits"],
+    "bound": ["-", "time", "pass_usd", "note_cap", "command_cap", "budget_waits", "repeat"],
     "collect": ["-", "ok", "empty", "failed"],
     "ceiling_usd": ["0.00000000", "0.02016000"],
     # SPEC-096 Amendment (h): a pass's own share, on `HARNESS_PASS_STARTED` (a decimal key of the server's `graphFields`)
@@ -298,8 +300,12 @@ GENERAL = {
     "exit_status", "exit_stage", "final_kind", "stderr_cause",
     # SPEC-096 Amendment (d), as (f) kept it: the whole answer's item count; (f): the pass's refusals for now, and whether a refusal is permanent
     "answer_items",
+    # SPEC-096 amendment (j): the wait before the one resend of a first exhaustion signal
+    "wait_seconds",
     # SPEC-096 Amendment (g): the parts a pass with a bound kept
     "kept_parts",
+    # SPEC-096 amendment (k): the largest run of equal tool turns of a pass
+    "repeat_max", "repeat_period", "period",
 }
 
 

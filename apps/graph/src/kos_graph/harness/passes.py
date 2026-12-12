@@ -160,9 +160,10 @@ def template_digests() -> list:
 
 
 def runtime_pin_digest() -> str:
-    """The SHA-256 of (the package pin, the accepted runtime's image digest, the SHA-256 of the broker's source file), joined by line
-    feeds (SPEC-096 amendment (i): a rebuild with the same content keeps the accepted image here)."""
-    return sha256("\n".join([pins.PACKAGE_PIN, pins.ACCEPTED_RUNTIME_IMAGE, pins.broker_sha256()]).encode()).hexdigest()
+    """The SHA-256 of (the package pin, the accepted runtime's image digest, the accepted broker's SHA-256), joined by line
+    feeds (SPEC-096 amendment (i): a rebuild with the same content keeps the accepted image here; amendment (j), j5: a change of the broker
+    that alters only the transport keeps the accepted broker, so no note is read again)."""
+    return sha256("\n".join([pins.PACKAGE_PIN, pins.ACCEPTED_RUNTIME_IMAGE, pins.ACCEPTED_BROKER_SHA256]).encode()).hexdigest()
 
 
 def passes_digest() -> str:

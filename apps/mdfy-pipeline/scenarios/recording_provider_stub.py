@@ -9,7 +9,8 @@ it (the same status and body for the n-th request with the same body digest). Us
 Stdout: one JSON line `{"base_url": ...}`. Stop it with SIGTERM. For each request one JSON line is appended to
 `--log` (and kept in `records` when used in a process): `path`, `model`, `keys` (the sorted top-level keys of the
 body), `extra` (the canonical JSON of each body key outside `model`, `messages` and `response_format`), and
-`authorization_sha256` (the SHA-256 of the whole `Authorization` header value, or `none`). Never the header value,
+`authorization_sha256` (the SHA-256 of the whole `Authorization` header value, or `none`), and `headers` (each request header's
+lower-cased name with the SHA-256 of its value). Never a header value,
 the messages or any text of the request. Stub keys are invented strings.
 """
 import argparse
@@ -57,7 +58,10 @@ class RecordingProvider:
                           "keys": sorted(body) if isinstance(body, dict) else [],
                           "extra": {key: canonical(value) for key, value in sorted(body.items())
                                     if key not in CORE} if isinstance(body, dict) else {},
-                          "authorization_sha256": authorization_digest(self.headers.get("Authorization"))}
+                          "authorization_sha256": authorization_digest(self.headers.get("Authorization")),
+                          # each request header's name and the SHA-256 of its value, never a value (SPEC-064, sixth amendment)
+                          "headers": [[name.lower(), hashlib.sha256(value.encode()).hexdigest()]
+                                      for name, value in self.headers.items()]}
                 digest = digest_of(raw)
                 with provider.lock:
                     provider.records.append(record)

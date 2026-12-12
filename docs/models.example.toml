@@ -79,10 +79,13 @@ language = "ru"            # "ru", "kk" or "en": the language used when a docume
 
 # Enrichment (the header and the summary of a note) is done by the Harness, in two steps: `harness_generate` writes the draft
 # and `harness_review` reads it again against the source. Both are required, and they run only when the server is started
-# with `MEMORY_OS_DSH_PROFILE` equal to this file's layer (`synthetic` or `owner`). Both jobs must say exactly what is written
-# here: the model `deepseek/deepseek-v4.1-flash` on a cloud provider at `https://openrouter.ai/api/v1` (no `forwards_to`),
-# one `use` entry, and a `request` that is this provider table and nothing else. Anything else ends every description
-# `egress_not_allowed` (`route_refused` in the log). The earlier jobs `enrich_text`, `summarize_speech` and `direct_summary`
+# with `MEMORY_OS_DSH_PROFILE` equal to this file's layer (`synthetic` or `owner`). Both jobs must name one of two routes, with
+# one `use` entry and no `forwards_to`. Either the pinned one: the model `deepseek/deepseek-v4.1-flash` on a cloud provider at
+# `https://openrouter.ai/api/v1` with none of `session_header`, `settled_cost` and `drawn_allowance`, and a `request` that is
+# this provider table and nothing else. Or a declared one: an `https` provider other than OpenRouter that speaks `messages` or
+# `chat-completions`, declares its own `settled_cost` (not `usage.cost`), the model `deepseek-v4.1-flash`, and no `request`
+# (see the commented block "Flash on another provider" below). Anything else ends every description `egress_not_allowed`
+# (`route_refused` in the log). The earlier jobs `enrich_text`, `summarize_speech` and `direct_summary`
 # are retired: a file may still name them, and they are skipped with the reason `job_retired`.
 [jobs.harness_generate]
 use = ["openrouter:deepseek/deepseek-v4.1-flash"]
@@ -158,6 +161,77 @@ use = ["openrouter:deepseek/deepseek-v4.1-flash"]
 #
 # [jobs.extract_graph_harness.request]
 # provider = { order = ["wafer", "deepinfra"], allow_fallbacks = false }
+
+# ---- Flash on another provider (an example; the owner's layer keeps its own file) -----------------------------------
+#
+# A provider declares what differs from OpenRouter: `session_header` (the header a unit's session id goes in),
+# `settled_cost` (the dotted `usage` path whose number is a request's spend; default `usage.cost`) and `drawn_allowance`
+# (the dotted `usage` path of the USD drawn from a subscription's allowance). They are for HTTP providers only. The
+# Harness jobs speak `messages` (Anthropic Messages); the other Flash jobs speak `chat-completions`. Search's `embed` and
+# `rerank` stay on OpenRouter. Replace the placeholder path with a mode-600 file of lines NAME=value.
+#
+# [providers.opencode_go_chat]
+# protocol = "chat-completions"
+# locality = "cloud"
+# base_url = "https://opencode.ai/inference/go/openai/v1"
+# key = { file = "/Users/USER/path/to/opencode.env", var = "OPENCODE_API_KEY" }
+# session_header = "x-opencode-session"
+# settled_cost = "usage.opencode.list_cost"
+# drawn_allowance = "usage.opencode.allowance"
+#
+# [providers.opencode_go_messages]
+# protocol = "messages"
+# locality = "cloud"
+# base_url = "https://opencode.ai/inference/go/anthropic/v1"
+# key = { file = "/Users/USER/path/to/opencode.env", var = "OPENCODE_API_KEY" }
+# session_header = "x-opencode-session"
+# settled_cost = "usage.opencode.list_cost"
+# drawn_allowance = "usage.opencode.allowance"
+#
+# [jobs.harness_generate]
+# use = ["opencode_go_messages:deepseek-v4.1-flash"]      # no [jobs.harness_generate.request]
+# [jobs.harness_review]
+# use = ["opencode_go_messages:deepseek-v4.1-flash"]
+# [jobs.extract_graph_harness]
+# use = ["opencode_go_messages:deepseek-v4.1-flash"]
+# [jobs.read_pages]
+# use = ["opencode_go_chat:deepseek-v4.1-flash"]
+# [jobs.read_pages.request]
+# reasoning_effort = "low"
+# [jobs.extract_graph]
+# use = ["opencode_go_chat:deepseek-v4.1-flash"]
+# [jobs.extract_graph.request]
+# reasoning_effort = "none"
+# [jobs.answer]
+# use = ["opencode_go_chat:deepseek-v4.1-flash"]
+# spend_cap_per_answer = 0.02
+# spend_cap_per_day = 1.00
+# [jobs.answer.request]
+# reasoning_effort = "none"
+#
+# [[egress]]
+# to = "opencode_go_messages"
+# layers = ["owner"]
+# material = ["text", "transcripts"]
+# models = ["deepseek-v4.1-flash"]
+# sources = "all"
+# recorded = "where the owner's consent is written"
+#
+# [[egress]]
+# to = "opencode_go_chat"
+# layers = ["owner"]
+# material = ["pages", "text", "transcripts"]
+# models = ["deepseek-v4.1-flash"]
+# sources = "all"
+# recorded = "where the owner's consent is written"
+#
+# [[egress]]
+# to = "opencode_go_chat"
+# layers = ["owner"]
+# material = ["text", "transcripts", "queries"]
+# models = ["deepseek-v4.1-flash"]
+# sources = "all"
+# recorded = "where the owner's consent is written"
 
 # ---- egress: what may leave this Mac, to which provider and model ---------------------------------------------
 

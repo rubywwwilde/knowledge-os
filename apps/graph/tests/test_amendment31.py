@@ -197,7 +197,7 @@ def test_the_headers_are_exactly_those_urllib_sent_and_one_authorization_header(
     names = [k for k, _ in seen[0]]
     assert sorted(names) == sorted(["Host", "Accept-Encoding", "Content-Length", "Content-Type", "Authorization", "User-Agent", "Connection"])
     got = dict(seen[0])
-    assert got["User-Agent"] == f"Python-urllib/{sys.version_info.major}.{sys.version_info.minor}"
+    assert got["User-Agent"] == "knowledge-os/1.0"      # the client's own name replaces urllib's (SPEC-096 amendment (j), j4)
     assert got["Connection"] == "close" and got["Accept-Encoding"] == "identity" and got["Authorization"] == "Bearer invented-key"
     assert got["Host"] == f"{literal}:{server.server_port}"
 

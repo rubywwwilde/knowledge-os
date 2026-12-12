@@ -13,6 +13,7 @@ import re
 import socket
 import threading
 import time
+import uuid
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -23,6 +24,10 @@ from kos_search import log
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 USER_AGENT = "kos-search/1"
+ANSWER_USER_AGENT = "knowledge-os/1.0"   # the client's own value, sent by the answer job to every provider (SPEC-091 Amendment 2, B2)
+DEFAULT_SETTLED_COST = "usage.cost"
+SESSION_HEADER_FORM = re.compile(r"x-[a-z0-9-]{1,40}")
+USAGE_PATH_FORM = re.compile(r"usage(\.[a-z_]{1,32}){1,3}")
 MIN_RETRY_AFTER = 1.0
 MAX_REQUEST_THREADS = 16
 INSTRUCTION = "Instruct: Given a question, retrieve passages of personal notes that answer it\nQuery: "
@@ -85,6 +90,9 @@ class Job:
     locality: str
     weights: str | None = None          # a local job's folder; never logged or stored
     request: dict | None = None         # the answer job's chat-completions extras (SPEC-091); never logged
+    session_header: str | None = None   # the header an answer's session goes in (SPEC-091 Amendment 2, B1); the answer job only
+    settled_cost: str = DEFAULT_SETTLED_COST   # the dotted `usage` path whose number is a request's spend
+    drawn_allowance: str | None = None  # the dotted `usage` path of the USD drawn from a subscription's allowance
 
     @property
     def host(self) -> str:
@@ -185,6 +193,7 @@ class Outcome:
     requests: int = 0              # requests sent for the call (1, or 2 with a hedge)
     key_refused: bool = False      # the key was refused before any request: `kind` is the refusal of `resolve_key`
     out_tokens: int | None = None  # the completion's tokens (a chat call only)
+    allowance: float | None = None  # the figure at the job's `drawn_allowance` path (an answer call only)
 
     @property
     def ok(self) -> bool:
@@ -233,6 +242,7 @@ class _Attempt:
         self.cancelled = threading.Event()
         self.response = None
         self.done = False
+        self.session: str | None = None      # the answer's session, one for every request of the answer (a hedge included)
 
     def cancel(self) -> None:
         self.cancelled.set()
@@ -247,6 +257,17 @@ class _Attempt:
                 response.close()
             except Exception:
                 pass
+
+
+def _figure(usage: dict, dotted: str):
+    """The number at a dotted path under `usage` (`usage.opencode.list_cost`), taken when it is finite and 0 or more; else None."""
+    value = usage
+    for segment in str(dotted).split(".")[1:]:
+        value = value.get(segment) if isinstance(value, dict) else None
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) and value >= 0 else None
 
 
 def _sanitize_upstream(value) -> str:
@@ -432,7 +453,10 @@ class CloudJob:
         started = attempt.started
         def done(kind: str, status: str, **extra) -> Outcome:
             return Outcome(kind, status, elapsed_ms=int((time.monotonic() - started) * 1000), **extra)
-        headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
+        answering = self.role == "answer"
+        headers = {"Content-Type": "application/json", "User-Agent": ANSWER_USER_AGENT if answering else USER_AGENT}
+        if answering and self.job.session_header and attempt.session:
+            headers[self.job.session_header] = attempt.session
         if key.reveal():                              # a local answer job may have no key (SPEC-091): no header then
             headers["Authorization"] = "Bearer " + key.reveal()
         request = urllib.request.Request(self.job.base_url + path, data=body, method="POST", headers=headers)
@@ -504,19 +528,21 @@ class CloudJob:
             return done("bad_answer", status)
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         tokens = usage.get("prompt_tokens", usage.get("total_tokens"))
-        cost = usage.get("cost")
-        cost = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
-        if cost is not None and not (math.isfinite(cost) and cost >= 0):
-            cost = None
         out_tokens = usage.get("completion_tokens")
+        out_tokens = out_tokens if type(out_tokens) is int and 0 <= out_tokens < 10 ** 15 else None
+        cost = _figure(usage, self.job.settled_cost) if answering else _figure(usage, DEFAULT_SETTLED_COST)
+        if answering and self.job.settled_cost != DEFAULT_SETTLED_COST and cost == 0 and (out_tokens or 0) > 0:
+            cost = None      # a declared figure of 0 while the answer produced tokens is unknown, never free (SPEC-064's zero rule)
+        allowance = _figure(usage, self.job.drawn_allowance) if answering and self.job.drawn_allowance else None
         return done("ok", status, data=parsed, upstream=_sanitize_upstream(data.get("provider")),
                     tokens=tokens if type(tokens) is int and 0 <= tokens < 10 ** 15 else None, cost=cost,
-                    out_tokens=out_tokens if type(out_tokens) is int and 0 <= out_tokens < 10 ** 15 else None)
+                    out_tokens=out_tokens, allowance=allowance)
 
     def _log_call(self, op: str, purpose: str, number: int, outcome: Outcome, documents: int) -> None:
         extra = {}
         if self.role == "answer":
             extra["out_tokens"] = outcome.out_tokens if outcome.out_tokens is not None else "-"
+            extra["allowance"] = format_number(outcome.allowance) if outcome.allowance is not None else "-"
         log.event(8 if outcome.kind == "ok" or outcome.status == "abandoned" else 10, "provider_call", "PROVIDER_CALL",
                   operation_id=op, job=self.role, purpose=purpose, provider=self.job.provider, model=self.job.model,
                   host=self.job.host, upstream=outcome.upstream, status=outcome.status, attempt=number, documents=documents,
@@ -542,8 +568,9 @@ class CloudJob:
             routing = rotated_routing(payload.get("provider"))
             if routing is not None:
                 hedge_body = json.dumps({**payload, "provider": routing}).encode()      # a copy: the payload is not changed
+        session = str(uuid.uuid4()) if self.role == "answer" and self.job.session_header else None   # one per answer, never from content
         outcome = self._adopted(self._run(op, purpose, key, path, json.dumps(payload).encode(), validate, documents, hedge_after,
-                                          deadline, number, hedge_body))
+                                          deadline, number, hedge_body, session))
         self.observe(outcome, purpose, op)
         return outcome
 
@@ -558,7 +585,7 @@ class CloudJob:
         return outcome
 
     def _run(self, op, purpose, key, path, body, validate, documents, hedge_after, deadline, number,
-             hedge_body: bytes | None = None) -> Outcome:
+             hedge_body: bytes | None = None, session: str | None = None) -> Outcome:
         start = time.monotonic()
         end = start + deadline
         results: queue.Queue = queue.Queue()
@@ -570,6 +597,7 @@ class CloudJob:
             if not got:
                 return False
             attempt = _Attempt(n)
+            attempt.session = session
             attempts.append(attempt)
             try:
                 threading.Thread(target=self._worker, args=(attempt, key, path, hedge_body if n == 2 and hedge_body is not None else body, validate, end, results), daemon=True,

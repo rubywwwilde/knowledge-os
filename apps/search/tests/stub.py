@@ -43,6 +43,7 @@ class Stub:
         self.cost = 4.8e-07
         self.chat_fn = default_chat                # the content of `/chat/completions` from the request body: a dict or a string
         self.chat_cost: float | None = 0.0008
+        self.chat_usage: dict | None = None        # the whole `usage` object, in place of the tokens and `chat_cost`
         self.active = 0
         self.max_active = 0
         self.lock = threading.Lock()
@@ -105,6 +106,8 @@ class Stub:
                     usage = {"prompt_tokens": 120, "completion_tokens": 40}
                     if stub.chat_cost is not None:
                         usage["cost"] = stub.chat_cost
+                    if stub.chat_usage is not None:
+                        usage = dict(stub.chat_usage)
                     payload = {"choices": [{"message": {"role": "assistant", "content": content}}], "provider": stub.upstream,
                                "usage": usage}
                     data = json.dumps(payload).encode()

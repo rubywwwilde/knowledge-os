@@ -387,6 +387,14 @@ describe("the relay of the child's log", () => {
     for (const { key, value } of fields) expect(accepted(key, value), `${key}=${value}`).toBe(true)
     const short = "0123456789abcdef"
     const quota = "The_model_provider_reports_that_this_account_has_no_credit;_no_further_note_was_read."
+    // The allowance stop's own sentence and fields (SPEC-096 amendment (j), j6): the sentence only whole, `cause` a code, `allowance` a decimal.
+    const allowance = "The_model_provider_reports_that_the_subscription's_allowance_for_this_period_is_used_up;_it_resets_later;_no_further_note_was_read."
+    expect(accepted("message", allowance)).toBe(true)
+    expect(accepted("message", allowance + "_more")).toBe(false)
+    expect(accepted("cause", "insufficient_quota")).toBe(true)
+    expect(accepted("cause", "Has Space")).toBe(false)
+    expect(classify("allowance", "0.000400")).toBe(0.0004)
+    expect(classify("allowance_usd", "0.5")).toBe(0.5)
     for (const [key, value] of [
       ["action", "Opened"], ["class", "a b"], ["class", "/etc/passwd"], ["client", "kos-graph/not-a-uuid"], ["client", "other"],
       ["code", "-abc"], ["code", "Upper"], ["fault", "../x"], ["key", "sk-secret"], ["key", "/tmp/k"],
@@ -512,7 +520,10 @@ describe("the end of a run", () => {
       [5, { ...done, outcome: "not_done", reason: "unforeseen" }, "failed", "unforeseen"],
       [5, { ...done, outcome: "not_done" }, "failed", "unknown"],
       [5, { ...done, outcome: "refused", reason: "Not A Code!" }, "failed", "unknown"],
-      [9, { ...done }, "failed", "exited"]
+      [9, { ...done }, "failed", "exited"],
+      // SPEC-096 amendment (j), j6: a stop for the subscription's allowance names its own reason; any other exit 8 stays a quota stop.
+      [8, { ...done, outcome: "not_done", reason: "allowance_exhausted" }, "stopped", "allowance_exhausted"],
+      [8, { ...done, outcome: "not_done", reason: "quota_exhausted" }, "stopped", "quota_exhausted"]
     ]
     for (const [exit, line, outcome, reason] of cases) {
       const world = await open({ scenario: withLine(exit, line) })
@@ -956,6 +967,25 @@ describe("the Harness route (SPEC-089, Amendment 1)", () => {
       expect(one("share_usd", "0.17000000")).toBe(0.17)
       expect(one("reason", "share")).toBe("share")
       expect(one("share_usd", "a sentence of the note")).toBe(rejected)
+    })
+
+    it("relays whole the lines of a pass stopped for repetition, and writes a value out of range as a dash (SPEC-096 amendments (k) and (l), AC-37 and AC-42)", async () => {
+      // The lines are the ones the Python route writes: `apps/graph/tests/test_harness_repeat.py` compares this file with its own output.
+      const stamp = "2027-02-01 10:00:00,000"
+      const ids = "run_id=" + id(1) + " operation_id=" + id(1) + " run=" + id(2)
+      const lines = readFileSync(new URL("../../graph/tests/fixtures/repeat-lines.txt", import.meta.url), "utf8").trim().split("\n")
+        .map((line) => line.replace("TIME", stamp).replace("@IDS@", ids))
+      expect(lines).toHaveLength(5)
+      const { last } = await replay(lines, JSON.stringify({ notes: 1, done: 1 }), 0)
+      expect(last.harness).toMatchObject({ passes: 1, described: 1 })
+      expect(blocks("RELAY_DROPPED")).toEqual([])
+      const one = graphFields(new Set([MODEL]))
+      for (const [key, value, kept] of [["bound", "repeat", "repeat"], ["repeats", "12", 12], ["repeats", "-", "-"], ["calls", "1", 1], ["calls", "-", "-"],
+        ["repeat_max", "12", 12], ["period", "4", 4], ["period", "-", "-"], ["repeat_period", "4", 4], ["repeat_period", "-", "-"],
+        ["tool", "bash", "bash"], ["tool", "-", "-"]] as const) {
+        expect(one(key, value)).toBe(kept)
+      }
+      expect(one("tool", "Bash")).toBe(rejected)
     })
 
     it("counts the passes and notes of the extract stage only: a backfill's passes and decision are not the button's notes", async () => {

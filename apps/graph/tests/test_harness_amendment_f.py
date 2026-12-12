@@ -390,7 +390,8 @@ def test_20_iv_a_rebuilt_request_over_16_mib_is_refused_size_too(monkeypatch):
 
 
 def feed(monkeypatch, control):
-    raw = (json.dumps({"key": "k", "seconds": 60, **control}) + "\n").encode()
+    raw = (json.dumps({"key": "k", "seconds": 60, "recipient": broker.OPENROUTER_RECIPIENT,
+                            "session": "11111111-2222-3333-4444-555555555555", "repeats": 8, "repeat_cycles": 3, "repeat_periods": 4, **control}) + "\n").encode()
     monkeypatch.setattr(sys, "stdin", type("In", (), {"buffer": io.BytesIO(raw)})())
 
 

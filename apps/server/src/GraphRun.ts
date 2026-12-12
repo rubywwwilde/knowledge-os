@@ -232,8 +232,9 @@ const hostName = /^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[?::1\]?)
 // `charged`, `seconds`, `spend_cap` and `harness_cost` are the Harness route's (SPEC-089, "Log"); the budgets and `note_cap` are SPEC-096's;
 // `ceiling_usd` (the spend of a pass's requests booked at their reservation) is its Amendment (g)'s; `share_usd` (a pass's own share, held on
 // settled spend) its Amendment (h)'s.
+// `allowance` and `allowance_usd` are the USD a provider's subscription allowance was drawn (SPEC-096 amendment (j), j6).
 const decimalKeys = new Set(["cost", "cost_usd", "minutes", "charged", "seconds", "spend_cap", "harness_cost",
-  "budget_usd", "note_left_usd", "command_left_usd", "note_cap", "ceiling_usd", "share_usd"])
+  "budget_usd", "note_left_usd", "command_left_usd", "note_cap", "ceiling_usd", "share_usd", "allowance", "allowance_usd"])
 // A version is dotted numbers (`0.1.0`, `2.8`), which a code, starting with a letter, is not.
 const versionKeys = new Set(["version", "extractor_version", "registry_version", "files_version"])
 const version = /^\d{1,6}(?:\.\d{1,6}){0,3}$/
@@ -267,6 +268,9 @@ const signedNumber = /^-?\d{1,40}(?:\.\d{1,40})?$/
 const signedInteger = /^-?\d{1,15}$/
 // The module's quota sentence exactly as `log.py` writes it (spaces as `_`).
 const quotaMessage = "The_model_provider_reports_that_this_account_has_no_credit;_no_further_note_was_read."
+// The sentence of an exhausted subscription allowance (SPEC-096 amendment (j), j4), as `log.py` writes it.
+const allowanceMessage =
+  "The_model_provider_reports_that_the_subscription's_allowance_for_this_period_is_used_up;_it_resets_later;_no_further_note_was_read."
 // The keys that may hold a code (SPEC-069, amendment 32, "The relay of the child's log"): the list is complete for every field a
 // `log.event` call of `apps/graph/src` writes; `apps/graph/tests/test_graph_run_lines.py` keeps the two in step.
 const codeKeys = new Set([
@@ -279,7 +283,9 @@ const codeKeys = new Set([
   // SPEC-096 Amendment (c): why a worker ended (`exit_status` is an unsigned integer and needs no key here).
   "exit_stage", "final_kind", "stderr_cause",
   // SPEC-096 Amendment (g): what bound a pass, and the collection after the host stopped a draft's agent (`kept_parts` is a count).
-  "bound", "collect"
+  "bound", "collect",
+  // SPEC-096 amendment (j), j6: the provider's error code of a refusal (`cause`).
+  "cause"
 ])
 
 /**
@@ -302,7 +308,7 @@ export function graphFields(models: ReadonlySet<string>): FieldClassifier {
     if (dayKeys.has(key) && day.test(value)) return value
     if (storeIdKeys.has(key) && storeId.test(value)) return value
     if (systemIdKeys.has(key) && systemId.test(value)) return value
-    if (key === "message") return value === quotaMessage ? value : rejected
+    if (key === "message") return value === quotaMessage || value === allowanceMessage ? value : rejected
     if (key === "client") return clientName.test(value) ? value : rejected
     if (key === "error_class") return errorClass.test(value) ? value : rejected
     if (key === "code" && signedInteger.test(value)) return Number(value)
@@ -648,7 +654,8 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
         case 0: outcome = "done"; break
         case 1: outcome = "done_with_refusals"; break
         case 7: outcome = "not_done"; break
-        case 8: [outcome, reason] = ["stopped", "quota_exhausted"]; break
+        // The module's line names `allowance_exhausted` when the quota that stopped the run was a subscription's allowance (j4, j6).
+        case 8: [outcome, reason] = ["stopped", lineReason === "allowance_exhausted" ? "allowance_exhausted" : "quota_exhausted"]; break
         case 3: [outcome, reason] = ["refused", "store_in_use"]; break
         case 2: case 4: case 6: [outcome, reason] = ["refused", safeReason(lineReason)]; break
         case 5: [outcome, reason] = ["failed", safeReason(lineReason)]; break

@@ -92,12 +92,13 @@ describe("the words of the graph run", () => {
       for (const code of [
         "harness_not_configured", "harness_key_by_variable", "harness_key_missing", "harness_egress_none", "harness_profile_refused", "spend_cap_invalid",
         "harness_runtime_unavailable", "harness_budget", "harness_route_refused", "harness_material_refused", "harness_sandbox_setup",
-        "harness_broker_unavailable", "harness_failed", "schema_failed", "harness_cancelled", "harness_request_limit", "harness_input_limit",
+        "harness_broker_unavailable", "harness_failed", "schema_failed", "harness_cancelled", "harness_request_limit", "harness_repeat", "harness_input_limit",
         "harness_staged_only", "check_failed", "none_kept", "nothing_kept", "answer_cut", "part_invalid"
       ]) {
         assert.notStrictEqual(unavailableWords(code), code, code)
         assert.notStrictEqual(endedWords(code), code, code)
       }
+      assert.include(endedWords("harness_repeat"), "repeated the same step, or the same few steps, over and over")
       assert.strictEqual(endedWords("harness_new_reason"), "harness_new_reason")
     })
 

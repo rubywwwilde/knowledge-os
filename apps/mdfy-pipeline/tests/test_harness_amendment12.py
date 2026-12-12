@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 from memory_os import harness_enrich, harness_worker, model_config
+from memory_os.harness_broker import OPENROUTER_RECIPIENT
 from memory_os.model_roles import ModelRoles
 from memory_os.door import Door
 from harness_support import FakePipe, fake_generate, good_worker_rows, vocabulary_problems
@@ -186,7 +187,7 @@ def test_a_sink_that_raises_leaves_a_scripted_generate_and_the_note_as_they_were
         raise OSError("the disk is full")
 
     FakePipe.made.clear()
-    result = harness_worker.generate(view=b"VIEW", prompt="p", boundaries={}, key="k",
+    result = harness_worker.generate(view=b"VIEW", prompt="p", boundaries={}, key="k", recipient=OPENROUTER_RECIPIENT,
                                      deadline=time.monotonic() + 100, cancelled=None, event=lambda *a, **k: None, transcript=bad)
     assert result == plain[0]
 
@@ -210,7 +211,7 @@ def drive(monkeypatch, sink, *, wait_rows=(), drain_rows=()):
     monkeypatch.setattr(harness_worker, "_drain_broker",
                         lambda pipe, receive: [receive(dict(r)) for r in drain_rows] and True)
     kw = {} if sink is None else {"transcript": sink}
-    result = harness_worker.generate(view=b"VIEW", prompt="p", boundaries={}, key="k",
+    result = harness_worker.generate(view=b"VIEW", prompt="p", boundaries={}, key="k", recipient=OPENROUTER_RECIPIENT,
                                      deadline=time.monotonic() + 100, cancelled=None,
                                      event=lambda name, **facts: events.append((name, facts)), **kw)
     return result, events, runs, [p.args for p in FakePipe.made]
@@ -238,7 +239,7 @@ def test_the_hand_over_never_edits_the_row_it_hands_over(monkeypatch):
     original = good_worker_rows()
     held = []
     call = fake_generate(monkeypatch, original, BROKER_ROWS)
-    harness_worker.generate(view=b"VIEW", prompt="p", boundaries={}, key="k", deadline=time.monotonic() + 100,
+    harness_worker.generate(view=b"VIEW", prompt="p", boundaries={}, key="k", recipient=OPENROUTER_RECIPIENT, deadline=time.monotonic() + 100,
                             cancelled=None, event=lambda *a, **k: None, transcript=lambda s, r: held.append(r))
     assert isinstance(original[3]["carrier_proposal"], str)                    # the row read from the pipe keeps its proposal
     assert harness_worker.reduced(original[3]) is not original[3] and isinstance(original[3]["carrier_proposal"], str)
@@ -268,7 +269,7 @@ def test_a_deadline_that_falls_mid_stream_ends_the_call_as_without_a_sink_and_th
         monkeypatch.setattr(harness_worker, "_Pipe", Slow)
         kw = {} if sink is None else {"transcript": sink}
         with pytest.raises(RuntimeError) as raised:
-            harness_worker.generate(view=b"VIEW", prompt="p", boundaries={}, key="k",
+            harness_worker.generate(view=b"VIEW", prompt="p", boundaries={}, key="k", recipient=OPENROUTER_RECIPIENT,
                                     deadline=time.monotonic() + .4, cancelled=None, event=lambda *a, **k: None, **kw)
         return str(raised.value)
 

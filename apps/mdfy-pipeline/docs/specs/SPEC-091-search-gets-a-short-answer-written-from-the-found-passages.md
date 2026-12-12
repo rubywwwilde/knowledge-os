@@ -4,7 +4,7 @@ title: A person and an agent get a short answer written from the found passages,
 roadmap: R-07
 status: ready
 created: 2026-12-08
-updated: 2026-12-08
+updated: 2026-12-12
 ---
 
 Product decision 367 (the owner, 2026-12-08: "Yes, prepare the spec", marked translation) sets the form: the
@@ -1191,3 +1191,172 @@ The last fix is applied word for word: AC-A2 (f) has passage 7 fit at exactly 16
 `passages_over_budget=1`; Rule 1 says so. The non-blocking edits are in: no ASCII in the first 800 characters for
 (a), (b) and (f); (g) injects a short `answer_deadline`; "These limits", wrapped. The section is `ready`; building it
 still needs the owner's word.
+
+## Amendment 2, 2026-12-12: the answer runs on the provider the models file declares, settles on its declared cost, and sends the client's user agent and session
+
+Live check of 2026-12-12: the answer on Go carries `reasoning_effort = "none"` (B5, AC-B4), as `extract_graph` does,
+since `"low"` was measured to spend a whole output cap on reasoning there.
+
+Status of this section: **ready** (the Verifier's second reading, 2026-12-12). The rest of the specification, Amendment 1 included, stays as read; where this
+section and the text above differ, this section wins.
+
+**Why.** The owner moved DeepSeek V4.1 Flash to the OpenCode Go subscription on 2026-12-12 (product decision 392).
+That decision lists search's answer, with its query, among the jobs that move. The owner's consent covers his queries
+for it, and his words name what stays: "the reranker and the embedder" (marked translation).
+- [DEC-085](../decisions/DEC-085-flash-jobs-follow-the-provider-the-models-file-declares-and-caps-settle-on-its-declared-cost.md)
+  records how.
+- [SPEC-064's sixth amendment](SPEC-064-one-models-file-per-instance-with-keys-by-reference-and-declared-egress.md)
+  gives the provider fields `session_header`, `settled_cost` and `drawn_allowance`, the zero rule, the user agent, the
+  owner's `answer` job and its `queries` rule.
+- This section is search's part. Without it, an answer on Go would settle on Go's `usage.cost`, which is 0, and both
+  caps would stop binding without a word.
+
+### Current state (checked in the code at `d95d090`)
+
+- `apps/search/src/kos_search/jobs.py`: every request of every job sends `User-Agent: kos-search/1` (`USER_AGENT`,
+  `:25`, `_send` `:435`). The answer parser reads `usage.cost` only (`:505-510`), and `out_tokens` from
+  `completion_tokens`.
+- `answer.py`:
+  - `parse` (`:100-132`) reads `answer_job`'s answer by its known keys.
+  - `call` (`:595-615`) sends the job's `request` extras, `MAX_TOKENS` 1,200, and hedges only when
+    `request.provider.order` has two or more entries (`rotated_routing`).
+  - `cost_of` (`:617-628`) books 0 for a refusal before any bill (a non-2xx status), the winner's cost times the
+    requests, or the per-answer cap when no cost is known.
+- `apps/server/src/Search.ts` relays `cost`, `day_cost`, `cap_answer` and `cap_day` in `costForm` (`:255`).
+
+### What changes
+
+- **B1 · The job's answer.** `answer_job` gains, additively, `session_header`, `settled_cost` and `drawn_allowance`:
+  the provider's values; `settled_cost` defaults to `usage.cost`, and the other two are `null` when absent (SPEC-064's
+  sixth amendment).
+  - The child's `parse` reads them into the answer's job. A value outside SPEC-064's forms makes the job
+    `malformed_job`, the existing state, and no call is made.
+  - Every other key and refusal is unchanged.
+- **B2 · User agent and session.**
+  - Every request of the `answer` job carries `User-Agent: knowledge-os/1.0`, the client's one value (SPEC-064's
+    sixth amendment). `embed` and `rerank` keep `kos-search/1`, so their requests are byte for byte as today.
+  - When the answer's provider declares `session_header`, every request of one answer carries that header with one
+    random UUID (version 4, lower-case), made per `POST /v1/answer` and never derived from content. This includes a
+    hedge, which Go never makes: its job has no `provider.order`.
+  - The session is never logged.
+- **B3 · Settlement.**
+  - An answer request's cost is the number at the job's `settled_cost` path, taken under today's form (finite, 0 or
+    more). When the path is not `usage.cost`:
+    - `usage.cost` is never read;
+    - a figure of 0 while `completion_tokens` is above 0 is unknown (SPEC-064's zero rule).
+  - The number at `drawn_allowance` is read the same way, as the call's `allowance`.
+  - `cost_of` is unchanged:
+    - an unknown cost books the per-answer cap times the requests;
+    - a non-2xx answer books 0, so a refused answer never spends the day.
+
+  So `spend_cap_per_answer`, `spend_cap_per_day` and `answer_spend.sqlite3` bind on the list price under Go, as they
+  bind on the price under OpenRouter.
+- **B4 · Refusals.**
+  - As SPEC-063's kinds and cool-down, for every provider: 401 and 403 are `unauthorized`, 429 is `rate_limited`.
+  - The answer is one call. It has no latch and no resend, and a refused answer books 0 (B3).
+  - An exhausted allowance shows as a failed answer with reason `rate_limited`, beside results that were shown first
+    (AC-7).
+- **B5 · Reasoning.** On Go the answer job carries `reasoning_effort = "none"` in its `request`, which `EXTRA_KEYS`
+  already allows. It mirrors OpenRouter's reasoning off, so `MAX_TOKENS` 1,200 holds the answer alone. Measured on
+  Go's chat on 2026-12-12: `"none"` gave 0 reasoning tokens and `finish=stop`. With `"low"`, the graph's extraction
+  spent all 8,192 output tokens on reasoning (SPEC-064's sixth amendment, "Reasoning"). An answer cut by it is not valid JSON and fails
+  `bad_answer` as today; AC-B4 checks that none is.
+- **B6 · Log.** `PROVIDER_CALL` for `job=answer` gains `allowance`: the call's figure in the cost form, `-` when the
+  provider declares none or the answer gave none. `cost` is the settled figure. The server's `Search.ts` accepts
+  `allowance` with `costForm`; that is the one server change, named in SPEC-064's sixth amendment.
+- **B7 · Egress and consent.** These are unchanged in form. On the owner's layer the answer needs the third rule of
+  SPEC-064's owner block: to `opencode_go_chat`, naming `owner`, the model, `text`, `transcripts` and `queries`, with
+  `sources = "all"` and `recorded` naming product decision 392. `_answer_rule_matches` judges it as written.
+
+### Acceptance criteria of Amendment 2
+
+The stands are this specification's: the test stand with the Verifier's stub, and the live stand.
+- **The test stand's stub** is declared `local` on `127.0.0.1`, as this specification's test stand declares it, with
+  the three provider fields added: it is an HTTP provider, so they are allowed. It records each request header's name
+  and the SHA-256 of its value, as SPEC-064's AC-7 stub does.
+- **The live stand's answer job** runs on Go: the owner's Go key by file, layer `synthetic`, and an answer rule to
+  `opencode_go_chat` naming `queries`. The spend estimate is about 6 answers on Flash at list price, at most USD 0.05.
+
+#### AC-B1 · The job's answer carries the provider's three keys, and the child reads them or refuses the job
+
+- **Verified by:** `answer_job` on SPEC-064's AC-16 (a) and (f), each given the `answer` job of its block; the
+  child's `parse` on both answers, and on (a)'s with `session_header` `"X-Session"` and with `settled_cost` `"cost"`.
+- **Passes when:**
+  - (a) gives `session_header` `x-opencode-session`, `settled_cost` `usage.opencode.list_cost` and `drawn_allowance`
+    `usage.opencode.allowance`. (f) gives `usage.cost` and two nulls. All other keys are as on `d95d090`.
+  - The two altered answers give `ANSWER_JOB_CONFIGURED answer=malformed_job`, and a question then gets
+    `not_configured` or `refused` with no request to the stub.
+- **Trace:** `ANSWER_JOB_CONFIGURED`.
+
+#### AC-B2 · The answer's requests carry the client's user agent and one session per answer; embed and rerank are unchanged
+
+- **Verified by:** the test stand with the answer's stub declared with `session_header = "x-opencode-session"`. Two
+  answers to two invented questions and one search. Then the same without `session_header`.
+- **Passes when:**
+  - Every answer request carries exactly one `User-Agent`, whose SHA-256 is that of `knowledge-os/1.0`, and one
+    `x-opencode-session`.
+  - The two answers' values differ, and no session value appears in the server's stderr.
+  - The search's embed and rerank requests carry `kos-search/1` and no `x-` header, as on `d95d090`.
+  - Without the field, no answer request carries an `x-` header.
+- **Trace:** `PROVIDER_CALL job=answer`.
+
+#### AC-B3 · The answer settles on the declared figure, never on a zero `usage.cost`, and both caps bind on it
+
+- **Verified by:** the test stand with the stub declared as Go (`settled_cost = "usage.opencode.list_cost"`,
+  `drawn_allowance = "usage.opencode.allowance"`), in separate data directories:
+  1. AC-10's sequence with `spend_cap_per_day = 0.001`, the stub answering usage `{completion_tokens: 50, cost: 0,
+     opencode: {list_cost: 0.0008, allowance: 0.0005}}`;
+  2. one answer with usage `{completion_tokens: 50, cost: 0}`;
+  3. one with `{completion_tokens: 50, cost: 0, opencode: {list_cost: 0, allowance: 0}}`;
+  4. one answered 429.
+- **Passes when:**
+  - Run 1 ends as AC-10 says: two answers written, the third refused `daily_cap_reached`, the stub received exactly
+    two requests, and the refusal holds after a restart. Its `PROVIDER_CALL` lines read `cost=0.0008
+    allowance=0.0005`.
+  - Runs 2 and 3 each book the per-answer cap (0.02) in `answer_spend.sqlite3`.
+  - Run 4 books 0, and the answer fails with reason `rate_limited` while the results stand.
+  - The server reports no dropped child line.
+- **Trace:** `PROVIDER_CALL job=answer cost=… allowance=…`, `ANSWER_WRITTEN`, `ANSWER_DAY_CAP_REACHED`.
+
+#### AC-B4 · Live on Go: questions get cited answers through the Go provider
+
+- **Verified by:** a separate Verifier on the live stand with the answer on Go (`reasoning_effort = "none"`). Three
+  questions of AC-3's invented set, each asked once in the browser.
+- **Passes when:**
+  - each answer is written with at least one kept statement citing a shown passage;
+  - every `PROVIDER_CALL job=answer` has status 200, `cost` above 0 and `allowance` above 0;
+  - no answer ends `bad_answer`;
+  - the day's ledger equals the sum of the three costs.
+- **Trace:** `ANSWER_JOB_CONFIGURED provider=opencode_go_chat`, `PROVIDER_CALL`, `ANSWER_WRITTEN`.
+
+#### AC-B5 · The suites pass
+
+- **Verified by:** `uv run --locked pytest` in `apps/search` and `apps/mdfy-pipeline`, and the server's test command.
+- **Passes when:** all pass, including the new tests of B1 to B3 and B6. The search contract test with
+  `model_config.py` covers the three new keys.
+- **Trace:** none.
+
+### Scope of change of Amendment 2
+
+**May change:**
+- `apps/search/src/kos_search/answer.py` (`parse`, the answer's job, the session);
+- `jobs.py` (the answer role's user agent and session header, the declared cost and allowance, `PROVIDER_CALL`'s
+  `allowance`);
+- `apps/search/tests/` (the stub records header digests);
+- `apps/mdfy-pipeline/src/memory_os/model_config.py` (`answer_job`'s three keys, shared with SPEC-064's sixth
+  amendment) and its tests;
+- `apps/server/src/Search.ts` (`allowance` in `costForm`) and its test.
+
+**Must not change:**
+- everything under "Must not change" above and in Amendment 1;
+- `embed`'s and `rerank`'s requests, their user agent included;
+- the prompt, the passages, the check, the caps' values and bounds, the ledger's file and rules;
+- the web page.
+
+### Open questions of Amendment 2
+
+- [non-blocking] 1. An exhausted allowance shows on an answer as `rate_limited`, with no words of its own. The results
+  stand, and Enrich and the graph name the allowance (SPEC-099's amendment, SPEC-096 amendment (j)). Words for the
+  answer are left for later.
+- [non-blocking] 2. With reasoning off, the 1,200 output tokens hold the answer alone, as on OpenRouter. AC-B4's three
+  questions check it on Go; a `bad_answer` there is a finding for its own amendment.

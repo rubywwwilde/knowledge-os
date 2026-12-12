@@ -43,7 +43,8 @@ def stub_models(directory: Path, stub_url: str, key_path, key_name: str, *, embe
                 embed_request: dict | None = None, rerank_request: dict | None = None, name: str = "models.toml",
                 layer: str = "synthetic", provider: str = "openrouter", rule: bool = True,
                 rule_layer: str | None = None, answer: bool = False, answer_model: str = "deepseek/deepseek-v4.1-flash",
-                answer_request: dict | None = None, answer_caps: dict | None = None, answer_rule: bool = True) -> dict:
+                answer_request: dict | None = None, answer_caps: dict | None = None, answer_rule: bool = True,
+                provider_extra: dict | None = None) -> dict:
     """Write an invented `models.toml` (mode 600) whose jobs run on a loopback stub declared as a forwarding proxy of an
     invented HTTPS provider, with the key by reference to `key_path`; returns the environment that names it."""
     def value(item) -> str:
@@ -62,7 +63,8 @@ def stub_models(directory: Path, stub_url: str, key_path, key_name: str, *, embe
              'base_url = "https://upstream.invalid/api/v1"',
              f"[providers.{provider}]", f"protocol = {protocols}", 'locality = "cloud"',
              f"base_url = {json.dumps(stub_url)}", 'forwards_to = "upstream"',
-             f"key = {{ file = {json.dumps(str(key_path))}, var = {json.dumps(key_name)} }}"]
+             f"key = {{ file = {json.dumps(str(key_path))}, var = {json.dumps(key_name)} }}",
+             *[f"{key} = {json.dumps(item)}" for key, item in (provider_extra or {}).items()]]
     for role, wanted, model, request in (("embed", embed, embed_model, embed_request), ("rerank", rerank, rerank_model, rerank_request)):
         if wanted:
             lines += [f"[jobs.{role}]", f'use = [{json.dumps(provider + ":" + model)}]']

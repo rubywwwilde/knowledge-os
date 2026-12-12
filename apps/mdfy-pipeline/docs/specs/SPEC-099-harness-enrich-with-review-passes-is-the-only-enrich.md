@@ -4,7 +4,7 @@ title: Harness Enrich with review passes is the only Enrich; the checked route, 
 roadmap: R-04
 status: ready
 created: 2026-12-10
-updated: 2026-12-10
+updated: 2026-12-12
 ---
 
 ## What we build
@@ -627,3 +627,439 @@ None open. The three questions of the draft are closed:
 - [non-blocking] **3. Old notes.** Answered by the owner on 2026-12-10, in translation: "Keep as they are".
   Stored notes of the earlier Enrich, the speech guide and the checked route are not re-described; the
   server and search keep reading them; the Python offline reader `guide_wire.read_note` goes.
+
+## Amendment 2026-12-12 · The Enrich broker sends to the provider the models file declares, settles on that provider's declared cost, and reports a 403 and an exhausted allowance
+
+The owner moved DeepSeek V4.1 Flash to the OpenCode Go subscription (product decision 392, 2026-12-12).
+[DEC-085](../decisions/DEC-085-flash-jobs-follow-the-provider-the-models-file-declares-and-caps-settle-on-its-declared-cost.md)
+records how. [SPEC-064's sixth amendment](SPEC-064-one-models-file-per-instance-with-keys-by-reference-and-declared-egress.md)
+gives the rest:
+- the provider fields `session_header`, `settled_cost` and `drawn_allowance`, and the zero rule;
+- the `messages` protocol;
+- the user agent `knowledge-os/1.0`;
+- the route rule `harness_recipient(eff, name)`, and the recipients `serve` stores at its start.
+
+This amendment is the Enrich side: `harness_enrich`, `harness_worker`, `harness_broker` and `harness_passes`. It was
+checked in the code at `d95d090`; line numbers are of that revision.
+
+Architect's corrections of 2026-12-12, after the Verifier's reading of the draft:
+- Blocking 2: E1 calls `harness_route(environ, name)`.
+- Blocking 3: every new refusal rule applies only to a recipient without the upstream pin. On OpenRouter a 403 stays
+  `502 upstream` with the Harness's retry, as today; AC-12 and AC-14 check that.
+- Non-blocking 5: the pinned branch is OpenRouter's exact URL (SPEC-064).
+- Non-blocking 6: `cause` takes the relays' code form.
+- Non-blocking 7: exhaustion is decided by a known code or a `Retry-After` over 60 s, with one resend before the latch.
+  A 429 with neither is a rate limit.
+- Non-blocking 8: the worker mapping (a) to (c).
+- Non-blocking 9: a refusal answered before any body settles at 0.
+- Non-blocking 10: the doubled-hours claim and AC-15's inequality are dropped.
+- Non-blocking 11: AC-13 is decidable and drives the settlement.
+- Non-blocking 14: the broker's dead `review` and `structure` modes are removed.
+- Non-blocking 16: an exhausted allowance has its own reason and plain words.
+- Live check, AC-15: the booked spend is compared with the rows' sum within their rounding, not for equality. A
+  live description of 46 rows settled 0.028441 against a logged sum of 0.028438.
+- Pre-commit review, AC-16: the route rule refuses loopback stubs, so AC-16 is decided offline, at `serve`'s start
+  and `authorize`, on two invented HTTPS hosts, with a recording upstream at the broker.
+- Pre-commit review, the 429 race: the latch is per request. Only a request's own resend failing with another
+  exhaustion signal latches, under the broker's lock, so a lead and a helper signalled at once never latch each other.
+  The latch is checked before sending and after the wait, and a request it stops settles at 0. AC-14 gains runs 6
+  and 7.
+- Pre-commit review: E1 no longer calls the route rule per description. The recipients are computed once at start,
+  from the load that resolved the keys, and AC-16 checks that an edit of the file after the start changes neither the
+  recipient nor the key.
+- Second reading, blocking 1: the first exhaustion signal is logged under its own reason,
+  `provider_allowance_signal`, which is never an attempt's cause. A resend that succeeds therefore never ends an
+  attempt as `harness_provider_allowance`; AC-14 gains that case.
+
+### E1 · Who may enrich: the route row of A1
+
+A1's row "The route is the pinned provider route" now reads:
+- **At start.** `serve`, from the one load that resolves the keys and judges the egress (`roles.effective`),
+  computes `model_config.harness_recipient(eff, "harness_generate")` and `(eff, "harness_review")` once, and stores
+  both answers with that configuration (SPEC-064's sixth amendment).
+- **Per description.** `authorize` reads the two stored answers; it never reads the models file or calls
+  `harness_route`.
+  - Both must be admitted and give the same recipient, else the item is `skipped / egress_not_allowed`,
+    `route_refused`, as before.
+  - The key is `eff.keys[recipient["provider"]]`, from that same load; egress and consent are judged on that load
+    too. So one provider's key can only go to the address the same load gave that provider.
+- **A changed file** takes effect only at the next start.
+
+`Keys` carries the recipient beside the key and `prices`. `harness_enrich.ENDPOINT` and `ROUTE` go: the table now
+lives in `model_config.HARNESS_PINNED_REQUEST`. `harness_enrich.MODEL` stays, and is still the model a note records
+(`render_note`, the stage's `describe_model`), so no note byte changes. The log names the provider (E5).
+
+### E2 · The broker's recipient
+
+- **The control line.** The host puts `recipient` (the `harness_route` answer, unchanged) on the broker's control
+  line, beside the key.
+  - The broker refuses a control line without one, or with a value outside these forms, with `error reason=input`:
+    - `provider`: the models file's provider-name form;
+    - `scheme`: `https`, or `http` only to `127.0.0.1` or `::1` (the host never sends that; tests use it);
+    - `host`: a DNS name of at most 253 characters;
+    - `port`: 1 to 65535;
+    - `path`: printable ASCII of at most 256 characters, ending `/messages`;
+    - `model`: the models file's model form;
+    - `session_header`: `x-[a-z0-9-]{1,40}` or null;
+    - the two path lists: 1 to 3 segments of `[a-z_]{1,32}`.
+  - The attempt then ends `harness_broker_unavailable` as today.
+- **The broker's one mode.** The broker's only mode is `generation`. The modes `review` and `structure` (`_review`,
+  `_structure`, `REVIEW_LIMIT`, `STRUCTURE_LIMIT`) have no caller at `d95d090` and still name `openrouter.ai`; they are
+  removed. A control line for either now exits `error reason=input`.
+- **The worker never sees the recipient**, and the recipient is fixed for the attempt. The broker still accepts from
+  the worker only the models `deepseek/deepseek-v4.1-flash` and `deepseek-flash`, and rewrites them.
+- **The request.** As today (A3, the passes runtime), with these changes:
+  - `model` is the recipient's;
+  - `provider` (the constant `PROVIDER`, with `only` and `max_price`) is sent only when `upstream_pin` is true;
+  - the session goes in the body as `session_id` only when `session_header` is null; otherwise it goes in that header
+    and not in the body;
+  - `thinking: {"type": "disabled"}` and `max_tokens` as today.
+
+  Headers: `Authorization: Bearer <key>`, `Content-Type`, `anthropic-version: 2023-06-01`, `User-Agent:
+  knowledge-os/1.0`, and the session header when declared. Nothing else.
+- **The session** is today's: one random UUID per `generate` call, that is per pass, the same on every request of the
+  pass (lead and helpers).
+- **The answer.**
+  - The upstream claim (`provider` in an event) is judged against `PROVIDERS` only when `upstream_pin` is true, as
+    today. Otherwise it is not judged, and the outcome row's `provider` is null.
+  - The usage fields are read from every event's `usage`, the last value seen winning, as today.
+  - `cost` is now the number at the recipient's `settled_cost` path (`["cost"]` is today's `usage.cost`), and
+    `allowance` the number at `drawn_allowance`. Each is taken only when it is a finite number from 0 to below 10, as
+    `_number` does now. For a recipient whose `settled_cost` is not `["cost"]`, a `cost` of 0 while `output_tokens` is
+    above 0 is not taken (SPEC-064's zero rule).
+
+### E3 · Money
+
+- **A completed request** settles at its `settled_cost` figure.
+- **A request answered 200 whose figure is missing**, out of form, or not taken (above) is charged the ceiling
+  formula, as an answer without a cost is today. The broker never reads `usage.cost` for a recipient whose
+  `settled_cost` names another field: on Go `usage.cost` is 0.
+- **A recipient without the upstream pin, answered before any body.** A request it answers with a status other than
+  200 and no body streamed settles at 0: the outcome row has `cost_usd` 0 and `charged_upper_usd` 0. Nothing was
+  generated, so an exhausted allowance cannot spend the day's ceiling. On OpenRouter (`upstream_pin` true) such a
+  request settles as today.
+- **A request refused by a latch (E4)** is refused before its reservation: it writes no `request` row and is charged
+  nothing.
+- **What settles on that figure.** Everything that settles on the broker's outcome rows does:
+  - the attempt's limit;
+  - the description's cap of USD 0.50 (`DESCRIPTION_CAP_USD`);
+  - the day's ceiling `MEMORY_OS_DSH_PILOT_CAP_USD` (`_reserve`, `ceiling_left`).
+
+  Under Go it is the list price of the work, so the caps bound the same work as on OpenRouter. The allowance drawn is
+  logged and bounds nothing here (Go's own limits do, E4).
+- **Reservations.** A recipient with `upstream_pin` false has no `listed_prices` (the models file cannot declare
+  them, SPEC-064's sixth amendment). So every request is reserved at the ceiling price (`CEILING_PRICE`, USD 0.30 and
+  1.20 per million), as today without the table. A settled figure above its reservation is logged
+  `reservation_short`, as today.
+
+### E4 · Refusals: stable reasons, and what fails
+
+**Upstream pin true (today's OpenRouter route).** Unchanged. Every status other than 200 is `denied reason=upstream`
+with a reply of 502, or R6's context refusal; nothing is latched and nothing is resent. A 403 and a 429 included.
+
+**Upstream pin false.** Each upstream answer is read in this order:
+- A **short 429** has a `Retry-After` that is an integer of 1 to 60 seconds.
+- An **exhaustion signal** is a 429 from a recipient that declares `drawn_allowance`, with either a `Retry-After`
+  integer above 60, or a `cause` in `ALLOWANCE_CAUSES` (`insufficient_quota`, `billing_hard_limit_reached`,
+  `credit_balance_exhausted`: the graph's `QUOTA_CODES`, kept equal by the runtime pins test).
+
+| Upstream answer | Broker row | Broker's reply to the worker | The attempt | The description |
+|---|---|---|---|---|
+| HTTP 403 | `denied reason=provider_refused status=403 permanent=true`; latched | 403 `provider_refused`; every later request of the attempt is refused the same way before its reservation, not forwarded | ends `harness_provider_refused` | ends at once, no further pass, nothing published: `failed / model_refused`, `harness_reason=harness_provider_refused` |
+| a short 429 | `denied reason=rate_limited status=429 permanent=false` | 429 with that `Retry-After`; not latched | goes on; the Harness's own retry may succeed; if the attempt ends on it, `harness_upstream` as today | as today |
+| an exhaustion signal on a request's first send | `denied reason=provider_allowance_signal status=429 permanent=false` | none yet: the broker holds that request, waits `ALLOWANCE_RETRY_SECONDS` (30 s), checks the latch, and sends the same body once more under the same reservation; it then answers the worker by this table for that resend's answer. With fewer than 30 s left before the attempt's deadline it does not resend, and the signal latches as a failed resend's would | goes on | as today |
+| an exhaustion signal on that request's own resend | `denied reason=provider_allowance status=429 permanent=true`; latched, under the broker's lock | 400 `provider_allowance` (`invalid_request_error`, so the Harness does not retry); every later request is refused the same way | ends `harness_provider_allowance` | ends at once, nothing published: `failed / model_allowance`, `harness_reason=harness_provider_allowance` |
+| any other 429 (no `Retry-After`, or an unreadable one, and no known code; or any 429 from a recipient without `drawn_allowance` that is not short) | `denied reason=rate_limited status=429 permanent=false` | 429 without `Retry-After`; not latched | as a short 429 | as today |
+| 5xx, anything else | as today: `upstream` | 502 | as today | as today |
+
+- **The latch is per request.** Each request that meets an exhaustion signal gets its own one wait and resend.
+  - Only that request's own resend failing with another exhaustion signal sets the latch, under the broker's lock.
+    A signal on another request's first send never counts toward it, so a lead and a helper signalled at the same
+    moment each wait and resend, and neither latches the other.
+  - The latch is checked under the lock before every send, a resend included, and again after the 30 s wait.
+  - A request the latch stops is not sent and is answered `provider_allowance`. It settles at 0: before its
+    reservation it writes no `request` row; held through a wait, its reservation settles at 0.
+- **`cause`.** Each `denied` row of a 403 or a 429 carries `cause`. It is read from at most 16 KiB of the upstream
+  body, never the message: the body's `error.code` when it is a string, else `error.type`, lower-cased, kept when it
+  matches `[a-z][a-z0-9_]{0,29}`, else `-`. That form fits the pipeline relay's codes (`[A-Za-z][A-Za-z0-9_]{0,29}`)
+  and the graph relay's (`[a-z][a-z0-9_.:-]{0,63}`), so no line is dropped.
+- **The worker** (`harness_worker.py`):
+  - (a) `BROKER_CAUSES` gains `provider_refused`, `provider_allowance` and `rate_limited`. The attempt's end table maps
+    `rate_limited` to `harness_upstream` (as today's `upstream` maps a 429), `provider_refused` to
+    `harness_provider_refused` and `provider_allowance` to `harness_provider_allowance`. The broker writes
+    `provider_allowance` only with `permanent` true, that is only for a latch.
+  - (a′) `provider_allowance_signal`, the first exhaustion signal, is not in `BROKER_CAUSES`. `_PilotBudget.receive`
+    logs it and returns no reason for it, so it never becomes the attempt's `broker_reason`. A resend that succeeds
+    leaves the attempt to end exactly as it would have without the signal: an unrelated non-zero exit ends as on
+    `d95d090`, and never as `harness_provider_allowance`.
+  - (b) The first `denied` row with reason `provider_refused` or `provider_allowance` and `permanent` true is kept as
+    the attempt's **latched cause**, and no later row replaces it. A latched cause ends the attempt whatever the
+    worker's exit status: it is checked after the worker ends and before `state.finish`, so a Harness that exits 0
+    after the refusal still ends the attempt by it. Other causes keep today's rule: they end the attempt only on a
+    non-zero exit.
+  - (c) A latched refusal is refused before reservation (E3): no `request` row and no charge. Each such refusal still
+    writes its `denied` row.
+  - `_PilotBudget.receive` accepts the three new reasons and logs each as `HARNESS_MODEL_REFUSED` with `cause`.
+- **The passes** (`harness_passes.py`). `EPOCH_STOPS` gains `harness_provider_refused` and
+  `harness_provider_allowance`:
+  - the first raises `HarnessFailure("model_refused", "harness_provider_refused")`;
+  - the second raises `HarnessFailure("model_allowance", "harness_provider_allowance")`.
+
+  Like the other epoch stops, a description already made by an earlier pass is not published. This is an accepted
+  loss: the item is redone with `again`.
+- **The new reason `model_allowance`** is a failure of enrichment. It joins:
+  - `tests/fixtures/host_vocabulary.json`;
+  - the server's reasons in `apps/server/src/PipelineResult.ts`;
+  - the web's `processingWords.ts`, in `enrichmentFailed`, with the owner's words "the subscription's allowance for
+    this period is used up; it resets later".
+- **Not built: holding the queue** until an allowance resets. Every description that starts while it is exhausted
+  fails the same way after its request and one resend, at no charge (E3), as descriptions do today once the day's
+  ceiling is spent.
+
+### E5 · The log
+
+- `HARNESS_LEAD_INPUT` gains `provider`: the recipient's `provider`, the models file's name of `harness_generate`'s
+  provider.
+- `HARNESS_MODEL_OUTCOME` changes:
+  - `cost_usd` is the settled figure (Go: the list cost);
+  - `provider` is null where the upstream is not judged;
+  - a new `allowance_usd`: six decimals, `-` when the recipient declares none or the answer gave none.
+- `HARNESS_MODEL_REFUSED` gains the reasons `provider_refused`, `provider_allowance_signal`, `provider_allowance` and
+  `rate_limited`, with `cause`.
+- `HARNESS_NOT_PUBLISHED` gains `harness_reason=harness_provider_refused` or `harness_provider_allowance`.
+- The new key `allowance_usd` joins the host relay's forms (`apps/server/src/PipelineProcess.ts`) with `cost_usd`'s
+  form, and `tests/fixtures/host_vocabulary.json`. `cause` and `provider` are already codes there.
+
+### E6 · What stays
+
+- The graph's pins of B7 keep their names and values (`MODEL`, `PROVIDER`, `PROVIDERS`, the size and count bounds).
+  `MODEL` and `PROVIDER` are now the OpenRouter route's values.
+- The passes' prompts, checks, bounds, caps, times and note bytes.
+- The worker's sandbox and image.
+- `CEILING_PRICE`.
+- The context refusal (R6).
+- Every behaviour toward an OpenRouter recipient, apart from the `User-Agent` header.
+
+### Acceptance criteria of the amendment of 2026-12-12
+
+- **Offline criteria** drive the broker directly with a control line pointing at a loopback recording stub (the stub
+  of SPEC-064's AC-7, made to stream Messages events), or the door with `generate` stubbed as AC-7 above does. A test
+  may set `ALLOWANCE_RETRY_SECONDS` to 0.
+- **Live criteria** use the synthetic stand of SPEC-064's sixth amendment, with the owner's Go key by file reference.
+
+### AC-11 · Enrich admits the Go route and today's OpenRouter route, and nothing in between
+
+- **Verified by:** door tests on invented text under profile `synthetic`, `generate` stubbed, with these models files
+  of SPEC-064's AC-16:
+  - (a);
+  - (f);
+  - (a) with `opencode_go_messages`'s `settled_cost` removed;
+  - (f) with `request` removed;
+  - (f) with `openrouter`'s `base_url` set to `https://openrouter.example/api/v1`;
+  - (f) with `harness_generate`'s table replaced by the graph's lower-case table;
+  - (a) with `harness_review` on another provider.
+- **Passes when:**
+  - (a) and (f) run the passes, and the stub saw a `recipient` equal to `harness_route`'s answer on the same file,
+    with `upstream_pin` false and true respectively.
+  - The other five end `skipped / egress_not_allowed` with `harness_reason=route_refused`, and the stub was never
+    called.
+  - The note of (a) records `deepseek/deepseek-v4.1-flash` as its model, byte-identical to (f)'s note of the same
+    stubbed answer.
+- **Trace:** `HARNESS_NOT_PUBLISHED reason=egress_not_allowed harness_reason=route_refused`; for (a),
+  `HARNESS_LEAD_INPUT provider=opencode_go_messages`.
+
+### AC-12 · The broker sends each request to the declared recipient with the declared headers and body, and OpenRouter as today
+
+- **Verified by:** the broker in `generation` mode with a loopback stub recipient, run twice:
+  - once with the Go form: `upstream_pin` false, `session_header` `x-opencode-session`, model `deepseek-v4.1-flash`;
+  - once with the OpenRouter form.
+
+  In each run a worker double sends two requests with model `deepseek-flash`. Then the OpenRouter form against a stub
+  answering 403 to the first request and 200 to the second. Then control lines with mode `review` and `structure`.
+- **Passes when:**
+  - The Go form's requests reach the stub's path ending `/messages`, each with:
+    - `User-Agent` `knowledge-os/1.0`;
+    - one `x-opencode-session` equal to the control's session;
+    - `anthropic-version`;
+    - the key's SHA-256 as `Bearer`;
+    - a body with `model` `deepseek-v4.1-flash`, no `provider` and no `session_id` key, and `thinking`
+      `{"type":"disabled"}`.
+  - The OpenRouter form's bodies equal, byte for byte, what `d95d090`'s broker builds from the same worker requests
+    (`provider` with `only` and `max_price`, `session_id` in the body). Its headers are today's plus `User-Agent`.
+  - The OpenRouter 403 gives `denied reason=upstream` and a 502 reply, as on `d95d090`, and the second request is
+    forwarded and succeeds.
+  - A control line without `recipient`, with `path` not ending `/messages`, or with mode `review` or `structure`,
+    exits with `error reason=input`.
+- **Trace:** the broker's `ready`, `request`, `outcome` and `denied` rows.
+
+### AC-13 · Spend settles on the declared figure, never on Go's zero `usage.cost`, and the caps bind on it
+
+- **Verified by:**
+  1. The broker with the Go form against stubs streaming `message_delta` usage, in separate runs:
+     - (a) `{output_tokens: 40, cost: 0, opencode: {list_cost: 0.0123, allowance: 0.0074}}`;
+     - (b) `{output_tokens: 40, cost: 0}` with no `opencode`;
+     - (c) `{output_tokens: 40, cost: 0, opencode: {list_cost: 0, allowance: 0}}`;
+     - (d) a 403 before any body, followed by a second worker request.
+  2. The OpenRouter form with `{cost: 0.0042, opencode: {list_cost: 9}}`, then with a 403 before any body.
+  3. (e) The `request` and `outcome` rows of (a) fed to `_PilotBudget.receive` inside `_reserve` under profile `owner` with
+     `MEMORY_OS_DSH_PILOT_CAP_USD=0.20`, as `tests/test_harness_budget_scope_a10.py` drives it.
+  4. (f) `harness_passes.run` on an invented text, with `generate` replaced by a double. Per pass, the double enters
+     `_reserve`, feeds `_PilotBudget.receive` one Go-form `request` row and its `outcome` row carrying the pass's list
+     cost (the row shapes of (a)), and returns a valid changed description. Two runs:
+     - profile `owner`, cap 0.20, each pass 0.16, then a second item in the same process;
+     - profile `synthetic`, cap 10, each pass 0.24.
+- **Passes when:**
+  - (a): `cost_usd` 0.0123, `allowance_usd` 0.0074, `charged_upper_usd` 0.0123.
+  - (b) and (c): `cost_usd` null and `charged_upper_usd` equal to the ceiling formula of the request's size and
+    `max_tokens`.
+  - (d): the 403's outcome has `cost_usd` 0 and `charged_upper_usd` 0, and the second request writes no `request`
+    row.
+  - The OpenRouter rows: `cost_usd` 0.0042 with `allowance_usd` `-`, and for the 403 the ceiling formula, as on
+    `d95d090`.
+  - (e): the process total `PILOT_CHARGED` after the block is 0.0123.
+  - (f), owner run: pass 1 describes, pass 2 does not start (0.03 of the ceiling left, below `MIN_CEILING`), and the
+    description is published with `HARNESS_PASSES_DECIDED reason=ceiling_low passes=1 settled_usd=0.160000`. The second
+    item ends `failed / model_budget`, `harness_budget`, with `passes=0`.
+  - (f), synthetic run: passes 1 and 2 describe, pass 3 does not start (USD 0.02 of the cap left), and the item is
+    published as `described_capped` with `HARNESS_PASSES_DECIDED reason=description_cap passes=2 settled_usd=0.480000`.
+- **Trace:** `HARNESS_MODEL_OUTCOME cost_usd=0.012300 allowance_usd=0.007400`, `HARNESS_PASSES_DECIDED`.
+
+### AC-14 · A 403, a short 429, a rate limit and an exhausted allowance are told apart and end as E4 says, and OpenRouter keeps today's handling
+
+- **Verified by:** the broker with the Go form against a stub, in separate runs:
+  1. 403 with body `{"error":{"type":"forbidden"}}`, then a second worker request;
+  2. 429 with `Retry-After: 5`, then 200;
+  3. 429 with no `Retry-After` and body `{"error":{"type":"rate_limit_error","message":"…"}}` twice, then 200;
+  4. 429 with `Retry-After: 3600`, then 200 to the resend;
+  5. 429 with body `{"error":{"code":"insufficient_quota"}}` to the request and to its resend, then a second worker
+     request;
+  6. two worker requests at once (a lead's and a helper's), each answered 429 `Retry-After: 3600`, and each resend
+     answered 200;
+  7. two worker requests at once, each answered 429 `insufficient_quota`; the first one's resend is answered
+     `insufficient_quota` again, and the second one's wait ends after that.
+
+  Then runs 1 and 5 against a Go-form recipient without `drawn_allowance`, and against the OpenRouter form. Then door
+  runs of one invented text under profile `synthetic`: with the stub of run 1, once with the worker double exiting 1
+  and once exiting 0; with the stub of run 5; and with the stub of run 4 whose worker double, after the resend has
+  succeeded, exits 1 with no other broker refusal. Then the web's words test for `model_allowance`.
+- **Passes when:**
+  - Run 1: `provider_refused` latched, `cause=forbidden`; the second request is refused 403 with no `request` row and
+    no upstream request.
+  - Run 2: `rate_limited`, `permanent=false`, reply `Retry-After: 5`; the next request is forwarded and succeeds.
+  - Run 3: two `rate_limited` rows with `cause=rate_limit_error`, no resend by the broker, and the third request
+    succeeds.
+  - Run 4: one `provider_allowance_signal permanent=false` row; the stub records the resend; the worker gets the 200
+    stream; one `outcome` row.
+  - Run 5: `provider_allowance_signal permanent=false`, then, when the request's own resend fails with the same
+    code, `provider_allowance permanent=true`; both rows `cause=insufficient_quota`. The reply is 400, and the second
+    worker request is refused with no upstream request and no `request` row.
+  - Run 6: two `provider_allowance_signal` rows, two resends recorded, no `provider_allowance` row, no latch; both
+    requests get the 200 stream.
+  - Run 7: the first request's resend latches (`provider_allowance permanent=true`). The second request, checked
+    after its wait, is not resent and is answered `provider_allowance`. Its outcome row has `cost_usd` 0 and
+    `charged_upper_usd` 0, and the stub records exactly three requests.
+  - No row holds message text.
+  - Without `drawn_allowance`: run 1 is as above; run 5 gives two `rate_limited` rows, no resend and no latch.
+  - On the OpenRouter form, runs 1 and 5 give `denied reason=upstream` with 502, no latch and no resend, as on
+    `d95d090`.
+  - The 403 door runs both end `failed / model_refused` (`harness_provider_refused`) after one pass. The run-5 door
+    run ends `failed / model_allowance` (`harness_provider_allowance`). None of them starts pass 2 or publishes a
+    note.
+  - The run-4 door run with the later exit 1 ends that attempt as `d95d090` ends a non-zero exit with no broker cause.
+    No `harness_provider_allowance` and no `model_allowance` appear in its log or its stage.
+  - The web shows "the subscription's allowance for this period is used up; it resets later" for `model_allowance`.
+- **Trace:** `HARNESS_MODEL_REFUSED reason=provider_refused|rate_limited|provider_allowance_signal|provider_allowance
+  cause=…`,
+  `HARNESS_NOT_PUBLISHED`.
+
+### AC-15 · Live on Go: an invented text and an invented recording are described on the synthetic stand
+
+- **Verified by:** a separate Verifier on the synthetic stand with the Flash jobs on Go (SPEC-064's sixth amendment,
+  layer `synthetic`, a `transcripts` rule naming `opencode_go_messages`). Place one invented Markdown of about 3 KB,
+  then one invented short recording; follow both through the door and the log.
+- **Passes when:**
+  - both end `done` with a description;
+  - every `HARNESS_MODEL_OUTCOME` has status 200, `provider` null, `cost_usd` above 0, `allowance_usd` above 0, and
+    `output_capped` false;
+  - there is no `HARNESS_MODEL_REFUSED provider_refused`;
+  - the description's booked spend (`HARNESS_PASSES_DECIDED settled_usd`) differs from the sum of its outcome rows'
+    `cost_usd`, as logged, by at most (n + 1) × 0.0000005 in absolute value, where n is the number of rows. That is
+    half of 0.000001 for each row's rounding and for the settled figure's own: the settled figure sums unrounded
+    values. For example, 46 rows allow 0.0000235.
+
+  Spend within USD 0.10 at list price.
+- **Trace:** `HARNESS_LEAD_INPUT provider=opencode_go_messages`, `HARNESS_MODEL_REQUEST`, `HARNESS_MODEL_OUTCOME`,
+  `HARNESS_PASSES_DECIDED`.
+
+### AC-16 · The recipient and its key are fixed at start; an edit of the file takes effect only at the next start
+
+- **Verified by:** offline, at the level of `serve`'s start and `authorize`, on two declared-branch models files of
+  the synthetic layer:
+  - F1: SPEC-064's AC-16 file (a), with `opencode_go_messages`'s `base_url` `https://a.example/v1` and a key file
+    holding invented key K1;
+  - F2: the same provider name, its `base_url` `https://b.example/v1`, and a key file holding invented key K2.
+
+  The steps:
+  1. Load F1 as `serve`'s start does, and call `authorize` for one invented text.
+  2. Replace the file in place with F2, without a new load, and call `authorize` for a second text.
+  3. Load again, as a restart does, and call `authorize` for a third.
+  4. At the broker, run each of the three descriptions' control lines in `generation` mode with a recording upstream
+     (the broker's connection patched to record, never to connect). It records each request's host and the SHA-256
+     of its `Authorization` value.
+- **Passes when:**
+  - The first two `authorize` calls give the recipient host `a.example` and K1's key (equal SHA-256), and the third
+    gives `b.example` and K2's key.
+  - The recording upstream shows `a.example` with K1's SHA-256 for the first two descriptions, and `b.example` with
+    K2's for the third. No request pairs a host with the other file's key.
+  - `MODEL_CONFIG_LOADED` appears once per load (twice in all), and never on an `authorize` call.
+- **Trace:** `MODEL_CONFIG_LOADED` once per load; `HARNESS_LEAD_INPUT provider=opencode_go_messages` per description.
+
+### Scope of change of the amendment
+
+**May change:**
+- `src/memory_os/harness_enrich.py`: `authorize`, `Keys`; `ENDPOINT` and `ROUTE` removed;
+- `harness_worker.py`: the control line's `recipient`, `BROKER_CAUSES`, the end table, the latched cause,
+  `_PilotBudget.receive`, the lead-input event;
+- `harness_broker.py`: E2 to E4; the `review` and `structure` modes removed;
+- `harness_passes.py`: `EPOCH_STOPS` and their mapping;
+- `tests/fixtures/host_vocabulary.json`: `allowance_usd`, `model_allowance`;
+- in the server, `apps/server/src/PipelineProcess.ts` (the form for `allowance_usd`) and `PipelineResult.ts`
+  (`model_allowance`), with their tests;
+- in the web, `apps/web/src/processingWords.ts` and its test;
+- tests, `tests/test_harness_spec095_part_i.py`'s AC28-4 test among them: it drops its calls of the two removed modes
+  and keeps the rest;
+- the module's `AGENTS.md` ("The passes route of the Harness describe") and map.
+
+`model_config.harness_recipient` and the stored recipients are SPEC-064's sixth amendment; `serve`'s start, where
+they are stored, may change with them (`src/memory_os/model_roles.py` or the module that holds `roles.effective`).
+
+**Must not change:**
+- the graph's pins of B7 (names and values);
+- the passes' prompts, checks, bounds, caps, times and note bytes;
+- the image and the sandbox flags;
+- the broker's behaviour toward a recipient with `upstream_pin` true, apart from the `User-Agent` header.
+
+### Open questions of the amendment
+
+- [non-blocking] 1. Closed by measurement, 2026-12-12, with the owner's key on invented text.
+  - Go's Messages root (`/inference/go/anthropic/v1/messages`) honours `thinking: {"type": "disabled"}`: the answer
+    was one text block with `usage.opencode.tokens.reasoning` 0.
+  - Without the field it returned only a `thinking` block, all 60 of 60 output tokens spent on reasoning and no text.
+  - So E2's rebuild, which always sends `thinking` disabled, is enough; nothing here changes. A rebuild that ever drops
+    the field would let reasoning eat the lead's 16,384 output tokens.
+- [non-blocking] 2. The body and headers of a 429 for an exhausted allowance are not measured.
+  - E4 decides exhaustion only by a long `Retry-After` or a code already known from other providers, and gives a 429
+    with neither the rate-limit treatment. If Go's exhaustion carries neither, every request of a description is a
+    rate limit: the Harness's retries run out, and the item fails `harness_upstream` at no charge, without the
+    allowance words.
+  - `cause` records the first real one; Go's own code then joins `ALLOWANCE_CAUSES` (one constant in each broker and
+    in the graph's `QUOTA_CODES`).
+- [non-blocking] 3. Whether Go's list cost doubles in its doubled hours is not measured. The caps settle on what Go
+  reports; a figure above the ceiling-price reservation shows as `reservation_short`.
+- [non-blocking] 4. Tool-use blocks, `cache_control` and the Harness's longest requests through Go's Messages root
+  are not measured. AC-15 is their first live check.
+- [non-blocking] 5. The broker holds the worker's request for up to 30 s before its one resend. Whether the Harness
+  client's read timeout allows that is not measured.
+  - If the client gives up, the broker still sends the resend and settles it, and the Harness retries.
+  - The resend's own answer still decides: another exhaustion signal latches as E4 says, and the Harness's next
+    request is then refused by the latch. So the outcome is the same, one request later.

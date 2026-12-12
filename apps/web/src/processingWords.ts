@@ -58,6 +58,7 @@ const reasonTable: Readonly<Record<string, string>> = {
   no_eligible_text: "no text to enrich",
   speech_text_not_authorized: "the recording isn't approved for enrichment",
   model_refused: "the model refused",
+  model_allowance: "the subscription's allowance for this period is used up; it resets later",
   description_cap: "the description would pass its spend cap of USD 0.50",
   model_answer_invalid: "the model's answer was unusable",
   model_answer_truncated: "the model's answer was unusable",
@@ -145,6 +146,7 @@ export interface Described {
 // The enrichment ended without a model's answer for these reasons, so "failed", not "skipped".
 const enrichmentFailed: ReadonlySet<string> = new Set([
   "model_refused",
+  "model_allowance",
   "description_cap",
   "model_answer_invalid",
   "model_answer_truncated",

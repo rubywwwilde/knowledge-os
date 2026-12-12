@@ -24,6 +24,7 @@ import pytest
 from host_vocabulary import check_line, load
 from service_env import clean_environment
 from memory_os import door_steps, harness_enrich, harness_worker, model_config
+from memory_os.harness_broker import OPENROUTER_RECIPIENT
 from memory_os.model_roles import ModelRoles
 from memory_os.notes import split_note
 from memory_os.speech.timeline import build_base
@@ -483,7 +484,7 @@ def test_a_refusal_is_not_kept_and_the_next_item_checks_again(tmp_path, monkeypa
 def drive_generate_and_review(monkeypatch):
     """Both entry points of the worker, against the scripted `docker`: they end in an error, and the scripted docker has
     seen every call they made, volume, setup, broker and cleanup calls included."""
-    for call in (lambda: harness_worker.generate(view=b"VIEW", prompt="p", boundaries={}, key="k",
+    for call in (lambda: harness_worker.generate(view=b"VIEW", prompt="p", boundaries={}, key="k", recipient=OPENROUTER_RECIPIENT,
                                                  deadline=time.monotonic() + 5, cancelled=None, event=lambda *a, **k: None),):
         with pytest.raises(RuntimeError):
             call()
@@ -507,7 +508,7 @@ def test_every_docker_child_runs_on_the_verified_endpoint_without_a_context(tmp_
 
 def test_without_a_verified_endpoint_generate_and_review_make_no_docker_call(tmp_path, monkeypatch):
     log = scripted_docker(tmp_path, monkeypatch)
-    for call in (lambda: harness_worker.generate(view=b"VIEW", prompt="p", boundaries={}, key="k",
+    for call in (lambda: harness_worker.generate(view=b"VIEW", prompt="p", boundaries={}, key="k", recipient=OPENROUTER_RECIPIENT,
                                                  deadline=time.monotonic() + 5, cancelled=None, event=lambda *a, **k: None),):
         with pytest.raises(RuntimeError, match="^harness_runtime_unavailable$"):
             call()

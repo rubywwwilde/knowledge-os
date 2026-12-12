@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from memory_os import harness_broker, harness_enrich, harness_passes as hp, harness_validation as hv, harness_worker
+from memory_os.harness_broker import OPENROUTER_RECIPIENT
 from memory_os.harness_enrich import HarnessFailure
 from test_harness_spec095 import BASE, FORBIDDEN, KEYS, LINE, Run, claim, clean, good  # noqa: F401
 from harness_support import HEADER
@@ -422,7 +423,7 @@ class Upstream:
                       b'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1,"cost":0.001}}\n',
                       b"\n", b'data: {"type":"message_stop"}\n']
 
-    def __call__(self, key, raw, deadline):
+    def __call__(self, key, raw, deadline, recipient=None, session=None):
         self.bodies.append(raw)
         lines = list(self.lines)
         data = self.body
@@ -543,7 +544,7 @@ def test_a_context_length_400_from_the_provider_reaches_the_worker_as_a_400_cont
 def test_the_broker_control_takes_the_new_fields_up_to_their_constants(monkeypatch, fields, ok):
     from test_harness_spec095 import broker_limit
     seen, Stop = broker_limit(monkeypatch, 0.5)
-    control = json.dumps({"key": "k" * 8, "seconds": 5, "limit": 0.5, **fields})
+    control = json.dumps({"key": "k" * 8, "seconds": 5, "limit": 0.5, "recipient": harness_broker.OPENROUTER_RECIPIENT, **fields})
     monkeypatch.setattr(sys_stdin(), "buffer", io.BytesIO(control.encode() + b"\n"))
     if ok:
         with pytest.raises(Stop):
@@ -585,7 +586,7 @@ def passes_call(monkeypatch, broker_rows=ROWS, returncode=0, worker=None, view=b
     report = {}
     events = []
     try:
-        result = harness_worker.generate(view=view, prompt="p", boundaries=None, key="k",
+        result = harness_worker.generate(view=view, prompt="p", boundaries=None, key="k", recipient=OPENROUTER_RECIPIENT,
                                          deadline=time.monotonic() + 100, cancelled=None,
                                          event=lambda name, **facts: events.append((name, facts)), limit=.5,
                                          passes_runtime=True, request_max_bytes=harness_broker.PASSES_REQUEST_MAX_BYTES,
@@ -611,7 +612,7 @@ def test_under_passes_the_container_flags_equal_the_verified_list_and_the_contro
 
 def test_the_checked_routes_control_line_carries_neither_new_field(monkeypatch):
     fake_generate(monkeypatch, good_worker_rows(), ROWS)
-    harness_worker.generate(view=b"VIEW", prompt="p", boundaries={}, key="k", deadline=time.monotonic() + 100,
+    harness_worker.generate(view=b"VIEW", prompt="p", boundaries={}, key="k", recipient=OPENROUTER_RECIPIENT, deadline=time.monotonic() + 100,
                             cancelled=None, event=lambda *a, **k: None)
     control = json.loads(next(p for p in FakePipe.made if p.broker).payload)
     assert not {"request_max_bytes", "max_requests", "max_messages"} & set(control)

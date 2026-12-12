@@ -20,7 +20,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from kos_search import log
-from kos_search.jobs import REFUSAL, CloudJob, Job, Outcome, Secret, Timing, _strings, format_number, rotated_routing
+from kos_search.jobs import (DEFAULT_SETTLED_COST, REFUSAL, SESSION_HEADER_FORM, USAGE_PATH_FORM, CloudJob, Job, Outcome, Secret, Timing,
+                             _strings, format_number, rotated_routing)
 from kos_search.normal import check_form
 from kos_search.rank import TEXT_CHARS, Malformed, check_request
 from kos_search.spend import Ledger, today
@@ -114,6 +115,13 @@ def parse_answer_job(data) -> tuple[str, AnswerSpec | str | None]:
         caps.append(float(value))
     if not isinstance(data.get("transcripts"), bool):
         return "malformed_job", None
+    # The provider's three keys (SPEC-091 Amendment 2, B1): outside SPEC-064's forms the job is malformed and no call is made. A key a
+    # older answer lacks is the default (`usage.cost`, no session header, no allowance).
+    header, settled, drawn = data.get("session_header"), data.get("settled_cost", DEFAULT_SETTLED_COST), data.get("drawn_allowance")
+    if ((header is not None and (not isinstance(header, str) or not SESSION_HEADER_FORM.fullmatch(header)))
+            or not isinstance(settled, str) or not USAGE_PATH_FORM.fullmatch(settled)
+            or (drawn is not None and (not isinstance(drawn, str) or not USAGE_PATH_FORM.fullmatch(drawn)))):
+        return "malformed_job", None
     try:
         parts = urlsplit(base)
         port = parts.port
@@ -128,7 +136,7 @@ def parse_answer_job(data) -> tuple[str, AnswerSpec | str | None]:
     elif not (parts.scheme == "https" and parts.hostname) and not (parts.scheme == "http" and parts.hostname == "127.0.0.1" and port):
         return "malformed_job", None
     job = Job(strings["provider"], "chat-completions", base.rstrip("/"), strings["model"], None, request.get("provider"),
-              strings["locality"], None, dict(request))
+              strings["locality"], None, dict(request), header, settled, drawn)
     return "configured", AnswerSpec(job, data["transcripts"], caps[0], caps[1])
 
 

@@ -325,7 +325,7 @@ def main(argv=None, transport=None) -> int:
             if code in (7, 8):
                 outcome = "not_done"
             if code == 8:
-                reason = "quota_exhausted"
+                reason = "allowance_exhausted" if (run.result or {}).get("stopped") == "allowance_exhausted" else "quota_exhausted"
         except UsageError as e:
             log.event(10, "cli", "RUN_FAILED", command=command, step="arguments", reason=e.reason, error_class="UsageError")
             outcome, code, reason = "refused", 2, e.reason

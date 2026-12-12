@@ -252,7 +252,7 @@ export const searchFields: FieldClassifier = (key, value) => {
   if ((key === "model" || key === "embed_model" || key === "rerank_model") && modelName.test(value)) return value
   if (key === "host" && hostName.test(value)) return value
   if (key === "upstream" && /^(?:[A-Za-z0-9_]{1,32}|-)$/.test(value)) return value
-  if ((key === "cost" || key === "day_cost" || key === "cap_answer" || key === "cap_day") && costForm.test(value)) return value
+  if ((key === "cost" || key === "day_cost" || key === "cap_answer" || key === "cap_day" || key === "allowance") && costForm.test(value)) return value
   // The HTTP status of a provider call, or what stands for none (`timeout`, `unreachable`, `abandoned`).
   if (key === "status" && /^(?:\d{3}|[a-z_]{1,32}|-)$/.test(value)) return value
   if (searchFlags.has(key) && /^(?:True|False|true|false)$/.test(value)) return value === "True" || value === "true"

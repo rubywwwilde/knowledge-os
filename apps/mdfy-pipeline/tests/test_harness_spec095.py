@@ -12,11 +12,13 @@ from types import SimpleNamespace
 import pytest
 
 from memory_os import harness_broker, harness_enrich, harness_passes as hp, harness_validation as hv, harness_worker
+from memory_os.harness_broker import OPENROUTER_RECIPIENT
 from memory_os.harness_enrich import HarnessFailure
 from memory_os.door_steps import StepResult
 from harness_support import HEADER, FakePipe, fake_generate, good_worker_rows, make_plan
 
-KEYS = ("k1", "k2")
+KEYS = harness_enrich.Keys(("k1", "k2"))
+KEYS.recipient = OPENROUTER_RECIPIENT      # a description always has its recipient from `authorize` (SPEC-099, E1)
 LINE = "The pilot boat {n} was inspected by Mara on day {n}."
 
 
@@ -89,7 +91,7 @@ class Run:
 
 
 def broker_limit(monkeypatch, limit):
-    control = json.dumps({"key": "k" * 8, "seconds": 5, "limit": limit})
+    control = json.dumps({"key": "k" * 8, "seconds": 5, "limit": limit, "recipient": harness_broker.OPENROUTER_RECIPIENT})
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(control.encode() + b"\n")))
     seen = {}
 
@@ -423,7 +425,7 @@ def test_an_uncertain_drain_books_the_reservations_plus_the_margin_not_the_limit
         {"event": "request", "request": 2, "charged_upper_usd": 0.05, "request_bytes": 9}])
     monkeypatch.setattr(harness_worker, "_drain_broker", lambda *a, **k: False)
     report, events = {}, []
-    harness_worker.generate(view=b"VIEW", prompt="p", boundaries=None, key="k", deadline=__import__("time").monotonic() + 100,
+    harness_worker.generate(view=b"VIEW", prompt="p", boundaries=None, key="k", recipient=OPENROUTER_RECIPIENT, deadline=__import__("time").monotonic() + 100,
                             cancelled=None, event=lambda n, **f: events.append(n), limit=1.69, uncertain_margin=.10, report=report,
                             long_overlay=True, seconds=50)
     assert report["uncertain"] is True and harness_worker.PILOT_CHARGED == pytest.approx(.22)

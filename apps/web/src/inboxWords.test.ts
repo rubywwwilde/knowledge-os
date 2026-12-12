@@ -312,6 +312,8 @@ describe("the Apply words", () => {
     ])
     assert.strictEqual(lastLine({ ...last, outcome: "refused", reason: "preview_stale" }), "Refused: something changed since the prices were shown")
     assert.deepStrictEqual(applyResultLines(undefined, "quota_exhausted"), ["Stopped: the model's account has no credit"])
+    assert.deepStrictEqual(applyResultLines(undefined, "allowance_exhausted"),
+      ["Stopped: the subscription's allowance for this period is used up; it resets later"])
     assert.deepStrictEqual(applyResultLines(undefined, "provider_refused"), ["Stopped: the model's provider refused"])
     // A code no table has is never shown raw.
     assert.deepStrictEqual(applyResultLines(undefined, "some_new_stop"), ["Stopped: the graph gave a reason this page has no words for"])

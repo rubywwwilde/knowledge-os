@@ -1071,7 +1071,11 @@ def _failure(code, check):
     return _code(code)
 
 
-EPOCH_STOPS = {"harness_deadline", "harness_task_budget", "harness_overlay_inactive"}
+EPOCH_STOPS = {"harness_deadline", "harness_task_budget", "harness_overlay_inactive", "harness_provider_refused",
+               "harness_provider_allowance"}
+# What an epoch stop raises (SPEC-099, amendment of 2026-12-12, E4): the provider's refusal and its exhausted allowance have their own
+# reasons; the rest end the description as `model_budget`.
+EPOCH_STOP_REASONS = {"harness_provider_refused": "model_refused", "harness_provider_allowance": "model_allowance"}
 
 
 def peak_rss_mib():
@@ -1151,7 +1155,8 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
                     request_max_bytes=PASSES_REQUEST_MAX_BYTES, max_requests=PASSES_MAX_REQUESTS, max_steps=PASSES_MAX_STEPS,
                     max_messages=PASSES_MAX_MESSAGES,
                     seconds=min(MAX_PASS_SECONDS if media else MAX_PASS_SECONDS_TEXT, left),
-                    uncertain_margin=harness_worker.UNCERTAIN_MARGIN, report=report)
+                    uncertain_margin=harness_worker.UNCERTAIN_MARGIN, report=report,
+                    recipient=keys.recipient)
             except RuntimeError as error:
                 code = harness_enrich._reason(str(error))
                 if code == "harness_cancelled":
@@ -1159,7 +1164,7 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
                 if code == "harness_budget_config":
                     raise harness_enrich.HarnessFailure("model_not_configured", code) from error
                 if code in EPOCH_STOPS:
-                    raise harness_enrich.HarnessFailure("model_budget", code) from error
+                    raise harness_enrich.HarnessFailure(EPOCH_STOP_REASONS.get(code, "model_budget"), code) from error
                 reason = _failure(code, invalid[0])
                 if code == "harness_attempt_budget" and by_cap and report.get("budget_permanent"):
                     # C1: the broker's permanent `budget` refusal, with the cap the smaller limit, ends the description. A stop made

@@ -116,7 +116,8 @@ RESERVED_KEYS = frozenset({"timestamp", "importance", "function", "block", "sour
 
 def _trace(importance: int, function: str, block: str, operation: str, /, **facts) -> None:
     facts = {key: value for key, value in facts.items() if key not in RESERVED_KEYS}
-    details = " ".join(f"{key}={value}" for key, value in facts.items())
+    # A missing value is `-`, as everywhere in these lines; never the word `None`.
+    details = " ".join(f"{key}={'-' if value is None else value}" for key, value in facts.items())
     level = logging.ERROR if importance == 10 else logging.INFO
     logger.log(level, "[IMP:%d][%s][%s] operation=%s %s", importance, function, block, operation, details)
 

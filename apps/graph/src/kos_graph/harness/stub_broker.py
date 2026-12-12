@@ -58,7 +58,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.rfile.read(size)
         with self.server.lock:
             number = self.server.count = self.server.count + 1
-        _record("request", request=number, request_bytes=size, charged_upper_usd=0.0, temperature=0, thinking="disabled")
+        _record("request", request=number, request_bytes=size, charged_upper_usd=0.0, temperature=0, thinking="disabled", repeats=0, period=0)
         script = self.server.script
         if number > len(script):
             self.send_response(500)

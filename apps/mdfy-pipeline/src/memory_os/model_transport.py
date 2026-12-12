@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import socket
+import re
 import ssl
 import sys
 from time import monotonic
@@ -12,6 +13,10 @@ from urllib.parse import urlsplit
 
 
 MAX_RESPONSE = 512 * 1024
+# The client's own user agent, sent to every provider (SPEC-064, sixth amendment): it names the product, never a machine or a library.
+USER_AGENT = "knowledge-os/1.0"
+SESSION_HEADER_FORM = re.compile(r"x-[a-z0-9-]{1,40}")
+SESSION_FORM = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 # How often the child checks that its owner is alive and its own deadline holds. A constant of the
 # code, fed by no setting or request field.
 OWNER_CHECK_SECONDS = 0.5
@@ -45,6 +50,15 @@ def progress_valid(limits):
     return type(limits) is dict and numbers and optional and guard
 
 
+def session_valid(request):
+    """`session_header` and `session` come together or not at all, each in its form."""
+    header, session = request.get("session_header"), request.get("session")
+    if header is None and session is None:
+        return True
+    return (type(header) is str and type(session) is str and bool(SESSION_HEADER_FORM.fullmatch(header))
+            and bool(SESSION_FORM.fullmatch(session)))
+
+
 def check_request(request):
     """A request from our own parent that cannot be parsed is not a model's bad answer."""
     try:
@@ -52,7 +66,7 @@ def check_request(request):
         valid = (endpoint.scheme in ("http", "https") and bool(endpoint.hostname)
                  and type(request["payload"]) is dict and type(request["payload"]["model"]) is str
                  and type(request["key"]) is str and isinstance(request["timeout"], (int, float))
-                 and endpoint.port != 0 and progress_valid(request.get("progress")))
+                 and endpoint.port != 0 and progress_valid(request.get("progress")) and session_valid(request))
     except (KeyError, TypeError, ValueError, AttributeError):
         valid = False
     if not valid:
@@ -153,7 +167,9 @@ def exchange(request):
         watch.update(on=True, sent=monotonic(), last=None, first=limits["first"], silence=limits["silence"],
                      reasoning=limits.get("reasoning"), answered=False)
     try:
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
+        if request.get("session_header"):
+            headers[request["session_header"]] = request["session"]
         if request["key"]:
             headers["Authorization"] = "Bearer " + request["key"]
         connection.request("POST", endpoint.path.rstrip("/") + "/chat/completions",

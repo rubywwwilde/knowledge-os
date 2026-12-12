@@ -3,6 +3,7 @@
 import base64
 import http.client
 import json
+import shutil
 import socket
 import tempfile
 import threading
@@ -17,6 +18,7 @@ from kos_graph.harness import broker, pins
 from kos_graph.harness.runner import AttemptState, strict_object
 
 DIGEST = "d" * 64
+SESSION = "11111111-2222-3333-4444-555555555555"
 
 
 class Upstream(HTTPServer):
@@ -54,12 +56,14 @@ class Stand:
         threading.Thread(target=self.upstream.serve_forever, daemon=True).start()
         self.rows = []
         monkeypatch.setattr(broker, "_record", lambda event, **f: self.rows.append({"event": event, **f}))
-        monkeypatch.setattr(broker, "UPSTREAM", ("127.0.0.1", self.upstream.server_address[1], False))
-        self.path = str(Path(tempfile.mkdtemp(prefix="gb", dir="/tmp")) / "s.sock")
+        self.recipient = {**broker.OPENROUTER_RECIPIENT, "scheme": "http", "host": "127.0.0.1", "port": self.upstream.server_address[1]}
+        self.folder = Path(tempfile.mkdtemp(prefix="gb", dir="/tmp"))      # a short path for the unix socket; removed by `stop`
+        self.path = str(self.folder / "s.sock")
         self.server = None
 
     def start(self, budget=None):
-        self.server = broker.UnixServer("k", time.monotonic() + 30, budget or broker.Budget(0.29, 80), self.path)
+        self.server = broker.UnixServer("k", time.monotonic() + 30, budget or broker.Budget(0.29, 80), self.path,
+                                    recipient=self.recipient, session=SESSION)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def post(self, body, path="/v1/messages"):
@@ -85,6 +89,7 @@ class Stand:
             self.server.server_close()
         self.upstream.shutdown()
         self.upstream.server_close()
+        shutil.rmtree(self.folder, ignore_errors=True)
 
 
 @pytest.fixture

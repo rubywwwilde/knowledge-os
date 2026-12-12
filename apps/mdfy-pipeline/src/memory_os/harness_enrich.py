@@ -22,12 +22,10 @@ from .harness_worker import generate
 
 
 MODEL = "deepseek/deepseek-v4.1-flash"
-ENDPOINT = "https://openrouter.ai/api/v1"
 PROFILES = ("synthetic", "owner")
 # `harness_reason` values of `preflight` (amendment 11); constants, so AC-48's enumeration of code literals is not widened.
 PILOT_CAP_UNSET = "pilot_cap_unset"
 SANDBOX_UNVERIFIED = "sandbox_unverified"
-ROUTE = {"provider": {"order": ["Wafer", "DeepInfra"], "allow_fallbacks": True}}
 JOBS = ("harness_generate", "harness_review")
 
 
@@ -95,6 +93,7 @@ class Keys(tuple):
     """The two keys (generation, review) and the models file's `listed_prices` rows of the generation job."""
 
     prices = ()
+    recipient = None   # the Harness route's recipient, `model_config.harness_route`'s answer (SPEC-099, amendment of 2026-12-12, E1)
     egress = "-"   # which kind of rule covers the item: `all`, `listed` (amendment 10, part 1)
     layer = "-"    # the layer `authorize` admitted (amendment 11, part 1)
 
@@ -115,16 +114,19 @@ def authorize(roles, profile, digest, material="text"):
     policy = getattr(roles, "policy", None)
     if (profile not in PROFILES or eff is None or not eff.file_mode or eff.layer != profile or policy is None):
         raise HarnessFailure("egress_not_allowed", "profile_refused")
-    keys, kinds = [], []
+    keys, kinds, recipients = [], [], []
     for name in JOBS:
         job = eff.jobs.get(name)
         if job is None or job.state != "configured":
             raise HarnessFailure("model_not_configured", name)
         provider = eff.providers.get(job.provider)
-        if (provider is None or provider.base_url != ENDPOINT or provider.locality != "cloud"
-                or provider.forwards_to or job.model != MODEL or job.request != ROUTE
-                or len(job.uses) != 1 or model_config.egress_summary(eff, job)[0] not in ("listed", "all")):
+        # The route is the pinned OpenRouter one or the declared one, as the start-time load of the file judged it (E1): never read again.
+        recipient = (getattr(roles, "harness_recipients", None) or {}).get(name) or {"refused": "route_refused"}
+        if (provider is None or len(job.uses) != 1 or "refused" in recipient or recipient["provider"] != job.provider
+                or recipient["model"] != job.model
+                or model_config.egress_summary(eff, job)[0] not in ("listed", "all")):
             raise HarnessFailure("egress_not_allowed", "route_refused")
+        recipients.append(recipient)
         if material == "transcripts":
             if not policy.transcript_consent(job.provider, job.model, digest):
                 raise HarnessFailure("egress_not_allowed", "source_refused")
@@ -134,11 +136,14 @@ def authorize(roles, profile, digest, material="text"):
             if not grant.allowed or grant.pages is not None:
                 raise HarnessFailure("egress_not_allowed", "source_refused")
             kinds.append(model_config.egress_summary(eff, job)[0])
-        key = eff.keys.get(job.provider)
+        key = eff.keys.get(recipient["provider"])      # the key of the recipient's provider, from the same load
         if not key:
             raise HarnessFailure("model_not_configured", name)
         keys.append(key)
+    if recipients[0] != recipients[1]:
+        raise HarnessFailure("egress_not_allowed", "route_refused")   # both jobs on one recipient
     result = Keys(keys)
+    result.recipient = recipients[0]
     result.egress = "all" if all(kind == "all" for kind in kinds) else "listed"
     result.prices = eff.jobs["harness_generate"].listed_prices
     result.layer = eff.layer

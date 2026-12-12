@@ -9,6 +9,7 @@ import uuid
 
 from host_vocabulary import check_line, load
 from memory_os import harness_enrich, harness_validation as hv, harness_worker
+from memory_os.harness_broker import OPENROUTER_RECIPIENT
 
 HEADER = {"kind": "text", "sha256": "a" * 64, "media_type": "text/markdown", "size_bytes": 1, "converter": "t"}
 SESSION = "session-" + str(uuid.uuid4())
@@ -86,7 +87,7 @@ def fake_generate(monkeypatch, worker_rows, broker_rows=(), returncode=0):
 
     def call(view=b"VIEW"):
         events = []
-        result = harness_worker.generate(view=view, prompt="p", boundaries={}, key="k",
+        result = harness_worker.generate(view=view, prompt="p", boundaries={}, key="k", recipient=OPENROUTER_RECIPIENT,
                                          deadline=time.monotonic() + 100, cancelled=None,
                                          event=lambda name, **facts: events.append((name, facts)))
         return result, events

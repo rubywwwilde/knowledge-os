@@ -4,7 +4,7 @@ title: One models file per instance names which model does which job, with keys 
 roadmap: R-06
 status: ready
 created: 2026-11-30
-updated: 2026-12-04
+updated: 2026-12-12
 ---
 
 Task: [T-082](../../tasks/done/T-082-one-models-file-per-instance.md). Decision: [DEC-064](../decisions/DEC-064-one-stdlib-parser-in-the-pipeline-reads-the-models-file-for-every-reader.md) (one parser, the server learns from a check step, one model per job for now, egress bound to models, transcripts by consent whatever the locality, a closed set of request parameters, consent variables refused beside a file, the search call). The owner's decision of 2026-11-30 (translation): "The models.toml file"; keys "Keychain and file"; a read-only Models panel "Yes, read-only" (a later step); on fallback: "I choose never, but it must be logged when something is dropped because a model is not configured, so that we understand it explicitly and it is not hidden." The design memo of 2026-11-30, its inventory and its verification are outside the repository; where the verification corrects the memo, this specification follows the verification.
@@ -410,3 +410,470 @@ Out of scope, named for later: the read-only Models panel in the web app (from `
 - [non-blocking] 2026-11-30: two last precisions: a search rule (naming `queries`) applies only to `embed` and `rerank`, never to a chat job on the same provider; the provider names `env_embed`, `env_rerank`, `env_whisper` and the `legacy_` prefix are reserved and refused `provider_name_invalid` in a file.
 - [non-blocking] 2026-11-30: synced after the live acceptance: `config check` prints request parameters in words; a job that is off, not configured or will not run shows "not run — REASON (explanation)" and the JSON job row has `reason` (its `MODEL_JOB_NOT_CONFIGURED` code, `null` otherwise); a rule naming a provider refused for its own form no longer also gives `egress_rule_invalid`.
 - [non-blocking] 2026-12-04: fifth amendment (a key on a local provider on loopback, product decision `DEC-341`). It changes built code and validity, so it needs one reading of what changed before the build. Open for that reading: (a) the shared-key rule compares references, not values, so a cloud key reached by another reference (the same value under another variable or in another file) is not detected; comparing values would mean reading every key at load, which `config check --defer-env-keys` and search's and the graph's calls (keys skipped) do not do; (b) as agreed, the same key file with another `var` is not refused; a stricter rule (one file per locality) is a change the models-file session may ask for; (c) a keyed local provider is accepted on any layer, as every local provider is; the owner's word for the measured model covers invented data only, which the instance's file, not code, keeps (now stated in the amendment's body *[fifth amendment of 2026-12-04, reading]*). The reading of 2026-12-04 found two blocking points, applied word for word (the launcher's key names refused on a local provider, `{ env = N }` equal to `{ file, var = N }`; an `{ env }` name only under `env_names`), and nine notes, taken in or answered in the Architect's notes; ready without a second reading *[fifth amendment of 2026-12-04, reading]*.
+
+## Amendment of 2026-12-12, sixth: a provider declares its session header and the cost figure that settles, the Messages protocol, and one user agent
+
+The owner moved DeepSeek V4.1 Flash to the OpenCode Go subscription on 2026-12-12 (product decision 392; translated:
+"I would like to move the inference of DeepSeek V4.1 Flash to another provider through OpenCode ... Leave everything
+else on OpenRouter, that is the reranker and the embedder"). The jobs that move are every Flash job: Harness Enrich,
+picture and page reading, object extraction on both routes, and search's `answer` with its query; `embed` and `rerank`
+stay on OpenRouter. [DEC-085](../decisions/DEC-085-flash-jobs-follow-the-provider-the-models-file-declares-and-caps-settle-on-its-declared-cost.md)
+records the choice: the provider declares what differs, and every client takes it from this file. This amendment is
+the file's part and the pipeline's chat transport. The Enrich broker is
+[SPEC-099's amendment of 2026-12-12](SPEC-099-harness-enrich-with-review-passes-is-the-only-enrich.md); the graph's
+two routes are [SPEC-096 amendment (j)](SPEC-096-object-extraction-is-a-harness-draft-from-the-enrich-header-then-review-passes.md);
+search's `answer` is [SPEC-091's Amendment 2](SPEC-091-search-gets-a-short-answer-written-from-the-found-passages.md).
+Facts about Go below were measured with the owner's key on invented text on 2026-12-12 (DEC-085, "Context").
+
+Architect's corrections of 2026-12-12, after the Verifier's reading of the draft:
+- Blocking 1 (`answer` moves to Go too, by the orchestrator's answer): search's `answer` is in scope through SPEC-091's Amendment 2.
+  Here, `answer_job` gains the three provider keys. The owner's block gains the job and its `queries` rule.
+- Blocking 2: one signature, `harness_route(environ, name)`; AC-16 calls it by job name.
+- Blocking 3: OpenRouter's refusal handling stays as today. The new 403 and 429 rules apply only to a recipient without
+  the upstream pin (SPEC-099's E4).
+- Blocking 4: the `opencode_go_chat` rule names `transcripts`; AC-19 is corrected.
+- Non-blocking:
+  - 5: the pinned branch keeps OpenRouter's exact base URL.
+  - 13: the scope names the relay forms and the owner's words as the exceptions.
+  - 15: AC-17's wording.
+  - 18: a declared zero with tokens is unknown.
+  - 19: AC-16 (e) uses a key file no cloud provider references.
+  - 20: what `drawn_allowance` switches is said plainly.
+- Live check: `extract_graph` and `answer` on Go carry `reasoning_effort = "none"`. With `"low"`, a 2.8 KB note's
+  extraction spent all 8,192 output tokens on reasoning; `"none"` was measured to give 0. `read_pages` keeps `"low"`.
+  AC-20's Harness press uses `app_spend_cap = 0.30`.
+- Second reading:
+  - point 3: `PipelineResult.ts` and `inboxWords.ts` join the named exceptions;
+  - point 4: a file without `drawn_allowance` gets the rate-limit handling;
+  - point 5: AC-16 names the job of each refused call.
+- Pre-commit review: the route rule is a pure function of a loaded configuration. `serve` computes each Harness
+  job's recipient once at start, from the load that resolved keys and egress, and a changed file takes effect only
+  at the next start. This keeps "the file is read once at each start", and keeps one provider's key from going to
+  another address.
+
+Checked in the code at `d95d090`:
+- `model_config.py`: `HTTP_PROTOCOLS`, `CHAT_JOBS`, `REQUEST_KEYS`, `CLOUD_KEY_NAMES`, `_shape_providers`, `_fits`,
+  `_job_request_protocol`, `extract_graph_job`, `answer_job`;
+- `model_roles.py`: `Role.ask`, `ModelRoles.page_reader`;
+- `model_transport.py`: `exchange`;
+- `harness_enrich.authorize`; the graph's `harness/config.route_ok` and `pins.py`.
+
+Not checked: the server's and the web's decoders of `config check --json` beyond `ModelConfigCheck.ts` reading
+`protocol` as a code, which `messages` satisfies.
+
+### What changes in the file
+
+- **A protocol value `messages`** (Anthropic Messages: `POST {base_url}/messages`, header `anthropic-version:
+  2023-06-01`).
+  - It joins the HTTP protocols, so it may stand alone or in a provider's protocol list.
+  - Only the three Harness jobs use it: `harness_generate`, `harness_review` and the graph's `extract_graph_harness`.
+    They fit a provider that speaks `messages` or, as today, `chat-completions` (whose Messages endpoint is then
+    `{base_url}/messages`, OpenRouter's convention).
+  - Every other chat job on a provider that speaks only `messages` is `job_protocol_mismatch`.
+  - A Harness job's request protocol is `messages` when its provider speaks it, else `chat-completions`.
+  - `REQUEST_KEYS["messages"]` is `provider` only (the table of "Request parameters").
+  - `REQUEST_RESERVED["messages"]` is `model`, `messages`, `system`, `tools`, `tool_choice`, `max_tokens`, `stream`,
+    `thinking`.
+- **Three optional provider fields.** They are allowed on an HTTP provider only (`field_not_for_protocol` on a local
+  runtime). Each is a string; a value outside its form is `field_type_invalid` (no new reason code).
+  - `session_header`: the header a unit's session goes in, of the form `x-[a-z0-9-]{1,40}`. Absent: the Harness
+    brokers keep OpenRouter's body field `session_id`, and the chat clients send no session.
+  - `settled_cost`: the field of the answer's `usage` whose number is the request's spend in USD, written as a dotted
+    path `usage(\.[a-z_]{1,32}){1,3}`. Default `usage.cost`. Go: `usage.opencode.list_cost`.
+  - `drawn_allowance`: a dotted path of the same form to the USD an answer drew from a subscription's allowance.
+    - **It does two things:** its figure is logged beside the cost and never caps anything; and its presence makes
+      the provider an **allowance provider**, which changes how a 429 is read (SPEC-099's E4, SPEC-096's j3 and j4).
+    - A file that drops it keeps the figure out of the log, and its 429s get the rate-limit handling, never the
+      allowance stop. Without the upstream pin a 403 still latches. Both effects are deliberate: only a subscription
+      has an allowance to exhaust.
+- **A declared figure that reads zero is unknown.**
+  - When a provider declares `settled_cost` other than `usage.cost`, every client treats the figure as unknown, never
+    as free, when it is 0 while the answer's output (completion) tokens are above 0.
+  - It then charges what it charges for a missing figure.
+  - `usage.cost` on a provider that does not declare the field is read as today.
+- **`CLOUD_KEY_NAMES`** gains `OPENCODE_API_KEY`, so a local provider can never be given that key under its usual
+  name (`key_on_local_provider`, fifth amendment). `scenarios/service_env.py` `clean_environment` also strips
+  `OPENCODE_API_KEY`.
+- **The Harness route rule** is two functions of the module, standard library only, never raising, never logging.
+  - **The rule.** `harness_recipient(eff, name)` is a pure function of a loaded configuration (`eff`, what `load`
+    returns): it reads no file and no variable. `name` is the job: `harness_generate`, `harness_review` or
+    `extract_graph_harness`; any other name is `{"refused": "route_refused"}`.
+  - **The wrapper.** `harness_route(environ, name)`, beside `extract_graph_job`, is for callers outside `serve`: the
+    graph, `config check` and the probes. It loads the instance's models file from `environ` once, as
+    `extract_graph_job` does (`keys="skip"`), and answers `harness_recipient` of that load.
+  - **In `serve`.** At start, from the same load that resolved the keys and judged the egress, `serve` computes the
+    recipient (or refusal) of `harness_generate` and of `harness_review` once and stores it with that configuration.
+    - A description uses the stored recipient. The key sent to it is the key of that recipient's provider from that
+      same load.
+    - Nothing re-reads the file per description, so the module rule "the file is read once at each start" holds.
+    - A file changed after the start takes effect only at the next start.
+  - **The pinned table, by name:**
+    - Enrich's jobs: `{"provider": {"order": ["Wafer", "DeepInfra"], "allow_fallbacks": true}}` (today's
+      `harness_enrich.ROUTE`);
+    - `extract_graph_harness`: `{"provider": {"order": ["wafer", "deepinfra"], "allow_fallbacks": false}}` (today's
+      graph `pins.FILE_PROVIDER`).
+    - Both live in `model_config.HARNESS_PINNED_REQUEST`. The graph's `test_harness_runtime.py` compares its
+      `FILE_PROVIDER` with that entry.
+  - **Admitted when** the job is configured, its provider is `cloud` with no `forwards_to`, the job has one `use`
+    entry, and one of two branches holds; else `{"refused": "route_refused"}`.
+  - **The pinned branch (OpenRouter, exactly today's route).** All of these hold:
+    - `base_url` with its trailing `/` removed equals `https://openrouter.ai/api/v1`;
+    - the provider declares none of `session_header`, `settled_cost` and `drawn_allowance`;
+    - the model is `deepseek/deepseek-v4.1-flash`;
+    - the job's `request` equals the name's pinned table.
+
+    Then `upstream_pin` is true.
+  - **The declared branch.** All of these hold:
+    - `base_url` is `https` and its host is not `openrouter.ai`;
+    - the provider declares `settled_cost` other than `usage.cost`;
+    - the job has no `request`;
+    - the model is `deepseek-v4.1-flash` or `deepseek/deepseek-v4.1-flash`.
+
+    Then `upstream_pin` is false.
+  - **Not admitted.** Anything else is refused: today's table on another host, an OpenRouter job without its table,
+    a declared provider on OpenRouter's host, or a provider that settles on `usage.cost` with no table.
+  - **The answer:** `{"provider": <the provider's name>, "scheme": "https", "host", "port": 443, "path":
+    <base_url's path> + "/messages", "model", "upstream_pin": true|false, "session_header": <name>|null,
+    "settled_cost": [segments after usage], "drawn_allowance": [segments]|null}`. It holds no key and no address
+    beyond the provider's own `base_url`.
+  - **Not judged here.** Egress, consent and key are judged as today by their own calls, on the same load; this rule
+    judges only the route.
+- **`extract_graph_job`'s and `answer_job`'s answers** gain, additively, `session_header`, `settled_cost` and
+  `drawn_allowance`.
+  - The values are the provider's: `settled_cost` is defaulted to `usage.cost`, the other two are `null` when absent.
+  - `extract_graph_job`'s `protocol` is the job's request protocol (`messages` possible for `extract_graph_harness`).
+  - Every other key and every refusal of both is unchanged. The search child reads `answer_job`'s new keys
+    (SPEC-091's Amendment 2).
+- **`config check`** words and JSON are unchanged: no new key, so the server's and the web's decoders need nothing.
+  A `messages` provider shows its protocol as any other.
+- **Unchanged.**
+  - `listed_prices` stays a table per pinned upstream, so it cannot be declared for a Harness job with no
+    `request` (any row is `unknown_key`); the broker then reserves at its ceiling price, as it does today without the
+    table.
+  - Egress, consent, layers and keys are as written.
+
+### Every model client sends the client's own user agent, and the provider's session header
+
+- **User agent.** Each of these sends `User-Agent: knowledge-os/1.0`, one header, to every provider:
+  - every request of the pipeline's chat transport;
+  - every request of both brokers;
+  - every request of the graph's chat client;
+  - every request of search's `answer` job (SPEC-091's Amendment 2).
+
+  Search's `embed` and `rerank` keep their `kos-search/1`. The value names the product; it never carries a machine,
+  user, path or version of a library. (Go answers a request with a default library user agent with HTTP 403,
+  Cloudflare 1010; OpenRouter accepts any.)
+- **Session.** When the job's provider declares `session_header`, every request of one unit carries that header
+  with one random UUID (version 4, lower-case), never derived from content. The units:
+  - `read_pages`: one session per `ModelRoles.page_reader`, that is one item's conversion: all its pages and
+    pictures, retries included;
+  - the Harness units: a pass (SPEC-099's amendment);
+  - the graph's chat unit: a note run (SPEC-096 amendment (j));
+  - search's answer unit: one answer (SPEC-091's Amendment 2).
+
+  Without `session_header` no session header is sent.
+- **The transport child.**
+  - The envelope gains `session_header` and `session` (both or neither). The child checks their forms with the
+    request (`RequestInvalid` otherwise), adds the two headers (`User-Agent` always), and keeps `env={}` and its stdin
+    request.
+  - Its answers are unchanged. Any status other than 200 is `model_refused`, a 403 and a 429 alike, not retried. A
+    page or picture so refused stays unread `model_refused` and is counted in `MODEL_JOB_NOT_RUN job=read_pages
+    reason=model_refused`, as today.
+  - `read_pages` has no cost settlement today and gains none.
+- **Reasoning.** A chat job on a model that reasons by default bounds it in its own `request`: `reasoning_effort`
+  (the closed values of "Request parameters") or `reasoning`.
+  - **What was measured** on Go's chat on 2026-12-12, with the owner's key on invented input:
+    - an invented 64×32 PNG sent as an `image_url` data URL with `reasoning_effort: "low"` was read correctly,
+      spending 217 reasoning tokens with `max_tokens` 400;
+    - without a bound, one text call with `max_tokens` 200 spent all 200 on reasoning and returned empty content;
+    - two answers of `extract_graph` on an invented 2.8 KB note with `reasoning_effort: "low"` spent all 8,192 and
+      8,018 of their output tokens on reasoning, ended `finish=length` and failed the schema;
+    - switching reasoning off, per form tried: `reasoning_effort: "none"`, `thinking: {type: "disabled"}` and
+      `chat_template_kwargs: {thinking: false}` each gave 0 reasoning tokens and `finish=stop`; `"minimal"`,
+      `reasoning: {enabled: false}` and `chat_template_kwargs: {enable_thinking: false}` spent 33 to 35.
+  - **The rule.** A Flash chat job on Go bounds its reasoning in its `request`:
+    - `extract_graph` and `answer` carry `reasoning_effort = "none"`, which mirrors OpenRouter's reasoning off
+      (`reasoning = { enabled = false }` there). Their answer caps, 8,192 and 1,200 tokens, then hold the answer
+      alone.
+    - `read_pages` keeps `reasoning_effort = "low"`, measured to read a picture right, and sends no `max_tokens` (the
+      provider's own bound applies, as today).
+  - The other forms that gave 0 are not used: `thinking` is a reserved key, and `chat_template_kwargs.thinking`
+    depends on the serving template. No code change depends on the choice.
+
+### What the owner's layer needs (his own file, kept outside the repository)
+
+With placeholders, the providers, jobs and rules for the five Flash jobs on Go. Search's `embed` and `rerank`, their
+provider and their rules stay as they are.
+
+```toml
+[providers.opencode_go_chat]
+protocol = "chat-completions"
+locality = "cloud"
+base_url = "https://opencode.ai/inference/go/openai/v1"
+key = { file = "/path/to/opencode.env", var = "OPENCODE_API_KEY" }
+session_header = "x-opencode-session"
+settled_cost = "usage.opencode.list_cost"
+drawn_allowance = "usage.opencode.allowance"
+
+[providers.opencode_go_messages]
+protocol = "messages"
+locality = "cloud"
+base_url = "https://opencode.ai/inference/go/anthropic/v1"
+key = { file = "/path/to/opencode.env", var = "OPENCODE_API_KEY" }
+session_header = "x-opencode-session"
+settled_cost = "usage.opencode.list_cost"
+drawn_allowance = "usage.opencode.allowance"
+
+[jobs.harness_generate]
+use = ["opencode_go_messages:deepseek-v4.1-flash"]      # no [jobs.harness_generate.request]
+[jobs.harness_review]
+use = ["opencode_go_messages:deepseek-v4.1-flash"]
+[jobs.extract_graph_harness]
+use = ["opencode_go_messages:deepseek-v4.1-flash"]
+[jobs.read_pages]
+use = ["opencode_go_chat:deepseek-v4.1-flash"]
+[jobs.read_pages.request]
+reasoning_effort = "low"   # measured 2026-12-12: a picture read right with 217 reasoning tokens; read_pages sends no max_tokens
+[jobs.extract_graph]
+use = ["opencode_go_chat:deepseek-v4.1-flash"]
+[jobs.extract_graph.request]
+reasoning_effort = "none"  # measured 2026-12-12: "low" spent all 8,192 tokens on reasoning; "none" gives 0
+[jobs.answer]
+use = ["opencode_go_chat:deepseek-v4.1-flash"]
+spend_cap_per_answer = 0.02
+spend_cap_per_day = 1.00
+[jobs.answer.request]
+reasoning_effort = "none"  # as extract_graph: the 1,200-token cap holds the answer alone
+
+[[egress]]
+to = "opencode_go_messages"
+layers = ["owner"]
+material = ["text", "transcripts"]
+models = ["deepseek-v4.1-flash"]
+sources = "all"
+recorded = "product decision 392 of 2026-12-12"
+
+[[egress]]
+to = "opencode_go_chat"
+layers = ["owner"]
+material = ["pages", "text", "transcripts"]
+models = ["deepseek-v4.1-flash"]
+sources = "all"
+recorded = "product decision 392 of 2026-12-12"
+
+[[egress]]
+to = "opencode_go_chat"
+layers = ["owner"]
+material = ["text", "transcripts", "queries"]
+models = ["deepseek-v4.1-flash"]
+sources = "all"
+recorded = "product decision 392 of 2026-12-12"
+```
+
+- **Two providers**, because Go's chat and Messages roots differ (`/openai/v1` and `/anthropic/v1`). One provider
+  at `https://opencode.ai/inference/go/v1` would serve Messages (measured), but its chat path is not measured.
+- **The key.** The key file is the one the owner placed, mode 600; the key is referenced, never written or printed.
+  Both providers may reference the same file and variable (both are `cloud`).
+- **The rules.**
+  - The second rule names `transcripts` because the graph's direct route and its second look read a speech note as
+    `transcripts`. Without it those notes would end `skipped / transcripts_not_allowed` on Go, while his consent
+    covers them.
+  - The third rule is search's answer rule (SPEC-091's form: `text`, `transcripts` and `queries`, `sources = "all"`,
+    the model named). It matches `answer` only, by `_answer_rule_matches`. `embed` and `rerank` are on another
+    provider, so it widens nothing.
+- **`recorded` names the consent.** Product decision 392 names the jobs that move:
+  - Harness Enrich;
+  - object extraction;
+  - pictures and scanned pages;
+  - search's answer with its query.
+
+  It covers his natural-layer text, transcripts included, his pictures and page images (`pages`) and his search
+  queries going to OpenCode Go for them. All three rules name `owner` and the same `recorded` value. A transcript
+  goes only by a rule that names `transcripts`, as written.
+- **The caps.** The day's ceiling `MEMORY_OS_DSH_PILOT_CAP_USD` and the answer's two caps keep their meaning,
+  settled on the declared figure (list price).
+
+`docs/models.example.toml` gains the same two providers and the jobs' alternative as a commented block with
+`/Users/USER/...` placeholders. Its Harness comment ("must say exactly ... `https://openrouter.ai/api/v1`") states
+the route rule above instead.
+
+### Acceptance criteria of the sixth amendment
+
+The stand is AC-1's, synthetic layer.
+- **Real calls.** A real call to Go uses the owner's Go key referenced by file (`{ file = "/path/to/opencode.env",
+  var = "OPENCODE_API_KEY" }`, mode 600), read by the module, never printed. This amendment lifts "no criterion calls
+  a provider other than OpenAI and the stubs" for Go and OpenRouter on invented data.
+- **Spend.** All real calls of these criteria together spend at most USD 0.30 at list price, estimated before the run.
+- **The stub.** The recording stub of AC-7 also records, per request, each request header's name and the SHA-256 of
+  its value (never a value).
+
+### AC-16 · The new provider fields and the `messages` protocol are validated, `harness_route` admits exactly the two branches, and today's files load as before
+
+- **Verified by:** `config check --json` on invented files, then `harness_route` on some of them.
+  - (a) the owner's block above with layer `synthetic` (rules' `layers` changed to match, `recorded` kept) and a key
+    file of an invented value;
+  - (b) the same with, in turn: `session_header = "X-Session"`; `settled_cost = "cost"`; `settled_cost =
+    "usage.a.b.c.d"`; `drawn_allowance = 3`; `session_header` on a local `whisper-cpp` provider;
+  - (c) `read_pages` on `opencode_go_messages`;
+  - (d) `harness_generate` on `opencode_go_messages` with `request = { thinking = { type = "enabled" } }`;
+  - (e) a local provider with `{ file = G, var = "OPENCODE_API_KEY" }`, where G is an invented key file that no cloud
+    provider of the file references;
+  - (f) today's `docs/models.example.toml` copy with `extract_graph_harness` uncommented, and an invented copy of an
+    owner-shaped OpenRouter file (Harness jobs with today's pinned tables).
+
+  Then `model_config.harness_route(environ, name)`, called through `scenarios/embed_job_probe.py`'s loader on:
+  - (a) and (f) for each of `harness_generate`, `harness_review` and `extract_graph_harness`;
+  - (a) for `read_pages`;
+  - (a) with `opencode_go_messages`'s `settled_cost` removed, for each of the three Harness jobs;
+  - (a) with the three Harness jobs' model set to `deepseek-v4.2`, for each of the three Harness jobs;
+  - (a) with `opencode_go_messages`'s `base_url` set to `https://openrouter.ai/api/v1`, for each of the three
+    Harness jobs;
+  - (f) with `harness_generate`'s `request` removed, for `harness_generate`;
+  - (f) with `harness_generate`'s table replaced by the graph's lower-case table, for `harness_generate`;
+  - (f) with `openrouter`'s `base_url` set to `https://openrouter.example/api/v1`, for each of the three Harness
+    jobs;
+  - (f) with `session_header = "x-opencode-session"` added to `openrouter`, for each of the three Harness jobs.
+- **Passes when:**
+  - (a) exits 0 with no error.
+  - (b) gives `field_type_invalid` four times, at `providers.<name>.session_header`, `.settled_cost` (twice) and
+    `.drawn_allowance`, and `field_not_for_protocol` at the local runtime's `session_header`.
+  - (c) gives `job_protocol_mismatch` at `jobs.read_pages.use`.
+  - (d) gives `request_param_reserved` at `jobs.harness_generate.request.thinking`.
+  - (e) gives `key_on_local_provider`.
+  - (f): both exit with the same errors and the same JSON as on `d95d090` (compared byte for byte).
+  - `harness_route` on (a) admits all three jobs with `provider` `opencode_go_messages`, `host` `opencode.ai`,
+    `path` `/inference/go/anthropic/v1/messages`, `model` `deepseek-v4.1-flash`, `upstream_pin` false,
+    `session_header` `x-opencode-session`, `settled_cost` `["opencode","list_cost"]` and `drawn_allowance`
+    `["opencode","allowance"]`.
+  - On (f) it admits all three with `provider` `openrouter`, `host` `openrouter.ai`, `path` `/api/v1/messages`,
+    `model` `deepseek/deepseek-v4.1-flash`, `upstream_pin` true, `session_header` null, `settled_cost` `["cost"]`
+    and `drawn_allowance` null.
+  - Every call of the eight altered cases answers `{"refused": "route_refused"}`: 18 calls in all.
+  - No output holds the key, the key file's path or a variable's value.
+- **Trace:** `MODEL_CONFIG_REFUSED` with each `config_path`.
+
+### AC-17 · Every chat request carries the client's user agent, and the provider's session header with one session per item
+
+- **Verified by:** two recording stubs as in AC-7. First `read_pages` on `stub_a` declared with `session_header =
+  "x-opencode-session"`, then on `stub_a` without it. Place two invented DOCX files of two pictures each; then
+  reprocess the first with `"step": "full"`.
+- **Passes when:**
+  - With the header declared, every request carries exactly one `User-Agent`, whose SHA-256 is that of
+    `knowledge-os/1.0`, and exactly one `x-opencode-session`.
+  - The two pictures of one file share one value (equal SHA-256), the two files differ, and the reprocessed file has a
+    value of its own.
+  - No request carries `session_id` in its body.
+  - Without the header, no `x-` header is recorded, and every request still carries exactly one `User-Agent` whose
+    SHA-256 is that of `knowledge-os/1.0`.
+  - The key's SHA-256 is as in AC-7.
+- **Trace:** `MODEL_JOB_CONFIGURED job=read_pages`, `PAGE_FINISHED` per picture as today.
+
+### AC-18 · Live on Go: a picture is read through `read_pages`, and its reasoning bound holds
+
+- **Verified by:** the synthetic stand with the owner's block (layer `synthetic`, `read_pages.request` =
+  `{ reasoning_effort = "low" }`) and the owner's Go key by file. Place one invented PNG with a printed table of
+  three rows whose cells are three invented words, recorded in the evidence. That Go's chat reads a picture under this
+  bound was measured on 2026-12-12 ("Reasoning" above); this criterion checks it through the built route.
+- **Passes when:**
+  - the picture's reading is stored: the store's convert stage shows it read, with no `jobs_not_run` for `read_pages`;
+  - the note holds each of the three invented words;
+  - the log has no `model_refused` or `model_answer_truncated` for it;
+  - a transport test shows the request body carrying `reasoning_effort` `low` and no `max_tokens`.
+- **Trace:** `MODEL_JOB_CONFIGURED job=read_pages provider=opencode_go_chat model=deepseek-v4.1-flash`,
+  `PAGE_FINISHED` with the reading's outcome.
+
+### AC-19 · The owner's layer sends to Go only by a rule that names it, the model and the recorded consent
+
+- **Verified by:** `config check` on the owner's block with layer `owner` (invented key file):
+  - as written;
+  - with the `opencode_go_messages` rule removed;
+  - with its `recorded` blank;
+  - with its `models` naming another model;
+  - with the third (answer) rule removed;
+  - with `transcripts` removed from the `opencode_go_messages` rule, then a description of an invented short
+    recording under profile and layer `owner` on a stand copy (stubbed broker: nothing leaves).
+- **Passes when:**
+  - As written exits 0, and its `leaves` holds three entries with the `recorded` text:
+    - `opencode_go_messages` with `text`, `transcripts`;
+    - `opencode_go_chat` with `pages`, `text`, `transcripts`;
+    - `opencode_go_chat` with `text`, `transcripts`, `queries`.
+  - Without the rule: `job_without_egress` at `jobs.harness_generate.use` (and at the review and graph Harness jobs).
+  - Blank `recorded`: `field_missing`.
+  - Another model: `job_without_egress`.
+  - Without the answer rule: `job_without_egress` at `jobs.answer.use` only.
+  - Without `transcripts`: the recording ends `skipped / speech_text_not_authorized`, and the stub saw no request.
+- **Trace:** `MODEL_CONFIG_REFUSED`; `HARNESS_NOT_PUBLISHED reason=egress_not_allowed harness_reason=source_refused`.
+
+### AC-20 · Switching the Flash jobs between OpenRouter and Go is a change of the models file only
+
+- **Verified by:** on one built revision of the synthetic stand:
+  1. Record `git rev-parse HEAD` and `git status --porcelain` of the working copy.
+  2. With the Flash jobs on Go, run four things:
+     - one invented Markdown description;
+     - one invented picture;
+     - one "Update graph" press on the resulting note by each route (the Harness route by `app_spend_cap = 0.30`;
+       below 0.10 the graph's pass minimum of 0.09 plus its 0.01 margin refuses it `harness_budget`);
+     - one answer to an invented question over that note.
+  3. Replace the providers, jobs and rules of the Flash jobs with today's OpenRouter ones (`docs/models.example.toml`'s,
+     layer `synthetic`), restart, and run the same four on a second invented Markdown.
+  4. Switch back to Go, restart once more, and record the two git outputs again.
+- **Passes when:**
+  - The git outputs are identical at the start and the end.
+  - On Go the Enrich outcome rows name `provider=-`, `cost_usd` above 0 and `allowance_usd` above 0. On OpenRouter
+    they name `provider=wafer` or `deepinfra`, `cost_usd` above 0 and `allowance_usd=-`.
+  - Both pictures are read.
+  - All four graph presses end `done`.
+  - Both answers are written, with `PROVIDER_CALL job=answer` cost above 0, and `allowance` above 0 on Go and `-` on
+    OpenRouter.
+  - The last restart starts clean (`READY_VALIDATED`).
+  - Spend is within this amendment's USD 0.30.
+- **Trace:** `MODEL_JOB_CONFIGURED` per job with each provider; `ANSWER_JOB_CONFIGURED`; then SPEC-099's, SPEC-096's
+  and SPEC-091's outcome lines.
+
+### Scope of change of the sixth amendment
+
+**May change:**
+- `src/memory_os/model_config.py`: the protocol, the three fields, the zero rule, `CLOUD_KEY_NAMES`,
+  `harness_recipient`, `harness_route`
+  and `HARNESS_PINNED_REQUEST`, the additive keys of `extract_graph_job` and `answer_job`;
+- `model_roles.py`: `Role` carries the provider's `session_header`; `page_reader` makes the session;
+- `model_transport.py`: the user agent, the session header, the request check;
+- `scenarios/service_env.py`;
+- `scenarios/recording_provider_stub.py`: header names and digests;
+- `scenarios/embed_job_probe.py`: the `harness_route` cases;
+- `docs/models.example.toml`;
+- the module's `AGENTS.md` ("The models file") and its map;
+- tests: `tests/test_model_config*.py` and a new `tests/test_model_config_provider_wire.py`.
+
+`harness_recipient` and `harness_route` are shared with SPEC-099's and SPEC-096's amendments.
+
+**Must not change:**
+- everything under "Must not change" above;
+- the answers of `embed_job`, `rerank_job`, `resolve_key` and `extract_graph_allows`;
+- `answer_job`'s and `extract_graph_job`'s existing keys and refusals;
+- `config check`'s output for a file that uses none of the new fields;
+- the transport child's empty environment;
+- this amendment's own reasons (no new code here; SPEC-099's amendment adds `model_allowance`).
+
+**Named exceptions elsewhere.** The other three amendments change these, and nothing else in search, the server and
+the web:
+- search's answer path (SPEC-091's Amendment 2);
+- the server, under `apps/server/src/`:
+  - the relay forms: `PipelineProcess.ts` for `allowance_usd`; `GraphRun.ts` for `allowance`, `allowance_usd`,
+    `cause` and the allowance stop; `Search.ts` for `allowance`;
+  - the reasons: `PipelineResult.ts` for `model_allowance`;
+- the owner's words, under `apps/web/src/`: `processingWords.ts` for `model_allowance`; `graphRunWords.ts` for
+  `allowance_exhausted`; `inboxWords.ts`, which words an apply's `allowance_exhausted` through `graphRunWords.ts`.
+
+### Open questions of the sixth amendment
+
+- [non-blocking] 1. Closed 2026-12-12. Product decision 392 names the jobs that move, "pictures and scanned pages"
+  among them, so the owner's consent covers `pages`; his `read_pages` rule names `owner` with the same `recorded`
+  value. Measured the same day: Go's chat reads a picture with `reasoning_effort: "low"` ("Reasoning" above).
+- [non-blocking] 2. On pages, an exhausted allowance or a 403 shows as `model_refused`, as any refusal does today.
+  - The transport child answers only `model_refused` for every non-200. Naming the allowance on pages would need the
+    child to pass the status and a fourth owner-facing reason.
+  - Enrich and the graph name it (SPEC-099's `model_allowance`, SPEC-096's `allowance_exhausted`), and every job on
+    Go draws from one allowance, so the owner learns it from them. Left for later.
+- [non-blocking] 3. Go's chat path under `https://opencode.ai/inference/go/v1` is not measured. If it answers, the
+  owner's file can use one provider for both roots.

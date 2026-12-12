@@ -199,6 +199,8 @@ const keyForms: Readonly<Record<string, RegExp>> = {
   reserved_usd: /^(?:\d{1,3}\.\d{1,9}|-)$/,
   cached_share: /^(?:\d{1,3}\.\d{1,9}|-)$/,
   cost_usd: /^(?:\d{1,3}\.\d{1,9}|-)$/,
+  // The USD an answer drew from a provider's subscription allowance (SPEC-099, amendment of 2026-12-12, E5); `-` when none is declared or given.
+  allowance_usd: /^(?:\d{1,3}\.\d{1,9}|-)$/,
   charged_upper_usd: /^(?:\d{1,3}\.\d{1,9}|-)$/,
   files: /^(?:[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}(?:,[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}){0,63}|\d{1,12}|-)$/,
   // Window numbers, field IDs and the steps of a quote's normalisation (SPEC-081 amendment 4).

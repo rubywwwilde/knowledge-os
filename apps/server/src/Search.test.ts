@@ -1037,9 +1037,9 @@ describe("the child's lines", () => {
       `[answer][ANSWER_DAY_CAP_REACHED] ${answerOp} day_cost=1.002 cap_day=1 answers=2`,
       `[answer][ANSWER_FAILED] ${answerOp} reason=unexpected error_class=ValueError`,
       `[provider_call][PROVIDER_CALL] ${answerOp} job=answer purpose=query ${answerModel.replace("locality=cloud ", "")} host=openrouter.ai ` +
-        "upstream=DeepInfra status=200 attempt=1 documents=2 tokens=120 cost=0.0008 elapsed_ms=900 out_tokens=150",
+        "upstream=DeepInfra status=200 attempt=1 documents=2 tokens=120 cost=0.0008 elapsed_ms=900 out_tokens=150 allowance=0.0005",
       `[provider_call][PROVIDER_CALL] ${answerOp} job=answer purpose=query ${answerModel.replace("locality=cloud ", "")} host=openrouter.ai ` +
-        "upstream=- status=500 attempt=1 documents=2 tokens=- cost=- elapsed_ms=40 out_tokens=-"
+        "upstream=- status=500 attempt=1 documents=2 tokens=- cost=- elapsed_ms=40 out_tokens=- allowance=-"
     )
     assert.deepStrictEqual(dropped, [])
     assert.deepStrictEqual(kept.map((line) => line.block), [
@@ -1054,6 +1054,8 @@ describe("the child's lines", () => {
     assert.deepInclude(kept[2]!.fields, { reason: "server_error", retry_after_ms: 599, purpose: "query" })
     assert.strictEqual(kept[9]!.fields.out_tokens, 150)
     assert.strictEqual(kept[10]!.fields.out_tokens, "-")
+    assert.strictEqual(kept[9]!.fields.allowance, "0.0005")
+    assert.strictEqual(kept[10]!.fields.allowance, "-")
   })
 
   it("drops an answer line whose missing outcome or count is not of the form", () => {

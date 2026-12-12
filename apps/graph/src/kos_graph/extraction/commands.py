@@ -300,7 +300,7 @@ def _process(run) -> int:
             stopped = {"stopped": outcome.reason, "not_started": len(plan) - n}
             break
         if outcome.reason == "quota_exhausted":        # no credit: no further note run starts (SPEC-074 Amendment 3)
-            stopped = {"stopped": "quota_exhausted", "not_started": len(plan) - n}
+            stopped = {"stopped": model_mod.stop_reason(outcome.quota), "not_started": len(plan) - n}   # `allowance_exhausted` for a subscription's allowance (SPEC-096 amendment (j), j4)
             if outcome.quota is not None:
                 model_mod.log_quota(outcome.quota, stopped["not_started"])
             break
@@ -314,7 +314,7 @@ def _process(run) -> int:
     if a.passes == "staged":
         from kos_graph.inbox import place as inbox_place
         run.result = {**run.result, **inbox_place.command_summary(store, run.run_id)}
-    if stopped and stopped["stopped"] == "quota_exhausted":
+    if stopped and stopped["stopped"] in ("quota_exhausted", "allowance_exhausted"):
         return 8
     if totals["not_done"]:
         return 7

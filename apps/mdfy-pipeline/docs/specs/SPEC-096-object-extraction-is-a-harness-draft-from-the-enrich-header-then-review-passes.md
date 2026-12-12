@@ -2623,7 +2623,11 @@ All offline criteria use SPEC-089's stub broker and a scripted worker (no networ
     search of `apps/graph/src/`).
 - **Trace:** `HARNESS_PASS_STARTED answer_items=…`, `HARNESS_MODEL_REQUEST bytes=…`, `HARNESS_PASS_ENDED largest_request_bytes=…`.
 
-### AC-21 · The runtime stops a pass only for money, time or the answer *[Amendment 2026-12-09 (f)]*
+### AC-21 · The runtime stops a pass only for money, time, the answer or a repeated step *[Amendment 2026-12-09 (f); Amendment 2026-12-12 (k)]*
+
+*[2026-12-12, Amendment (k)]* The statement gains "or a repeated step" (product decision 393): the broker also ends a pass whose agent
+makes the same call with the same result `REPEAT_LIMIT` times in a row (k1). The cases below are unchanged; AC-35 to AC-37 verify
+the new stop.
 
 - **Verified by:** broker tests with a stub upstream, and runner tests:
   - (i) the real broker started with `limit` 0.49 and `requests` 4,000, then with `requests` 4,001;
@@ -3576,3 +3580,929 @@ These are the only differences.
   differences listed are allowed.
 
 **What does not change:** the prompts, templates, `INPUT_LAYOUT`, `broker.py`, the limits, and the worker's sandbox flags.
+
+### Amendment 2026-12-12 (j): both routes send to the provider the models file declares, settle on its declared cost, and the run fingerprint names the accepted broker
+
+The owner moved DeepSeek V4.1 Flash to the OpenCode Go subscription (product decision 392, 2026-12-12).
+[DEC-085](../decisions/DEC-085-flash-jobs-follow-the-provider-the-models-file-declares-and-caps-settle-on-its-declared-cost.md)
+records how. [SPEC-064's sixth amendment](SPEC-064-one-models-file-per-instance-with-keys-by-reference-and-declared-egress.md)
+gives the provider fields, the zero rule, the `messages` protocol, the user agent `knowledge-os/1.0`,
+`harness_route(environ, name)` and the additive keys of `extract_graph_job`.
+[SPEC-099's amendment of 2026-12-12](SPEC-099-harness-enrich-with-review-passes-is-the-only-enrich.md) is the same
+change in Enrich's broker; its E3 (money) and E4 (refusals) are the rules this amendment maps.
+
+This amendment is the graph's side:
+- the Harness route: `harness/config.py`, `runner.py`, `route.py`, `broker.py`, `pins.py`, `passes.py`;
+- the direct route's client: `extraction/model.py`;
+- the command's stop.
+
+Checked in the code at `d95d090`.
+
+Architect's corrections of 2026-12-12, after the Verifier's reading of the draft:
+- Blocking 2: j1 calls `harness_route(environ, "extract_graph_harness")`.
+- Blocking 3: OpenRouter's 403 stays as today in the broker (a 403 reply with no latch and no row). The new rules
+  apply only without the upstream pin.
+- Blocking 4: the owner's chat rule names `transcripts` (SPEC-064).
+- Non-blocking:
+  - 6: `cause` is carried in the runner's `refused` event and joins `codeKeys`.
+  - 7: exhaustion by a known code or a long `Retry-After`, with one retry; the direct route's wait cap is aligned.
+  - 12: AC-32's failure cases.
+  - 16: an exhausted allowance stops the command with its own reason and words.
+  - 17: a digest test of the rebuilt body guards j5.
+- Live check: the direct route on Go carries `reasoning_effort = "none"` (j4), since `"low"` spent all 8,192 output
+  tokens of a 2.8 KB note on reasoning. AC-34's Harness press uses `app_spend_cap = 0.30`.
+- Pre-commit review, the 429 race: the latch is per request, as SPEC-099's E4 now says; j3 and AC-31 follow.
+- Pre-commit review: the graph loads the file once per command for its route, and a recipient that disagrees with
+  the job's own provider address is refused (j1).
+- Second reading:
+  - blocking 1: the first exhaustion signal is `provider_allowance_signal` and decides nothing;
+  - blocking 2: the apply path names the allowance stop and its words;
+  - point 6: the `cli.py` path.
+
+**j1 · The Harness route's recipient.**
+- `config.route_ok` goes. `configure` calls `module.harness_route(environ, "extract_graph_harness")` once per
+  command. That wrapper loads the file once and answers the pure rule `harness_recipient` of that load (SPEC-064's
+  sixth amendment).
+- Its recipient's `provider`, `model`, host and path must agree with the `provider`, `model` and `base_url` of
+  `extract_graph_job(environ, "extract_graph_harness")`, and the key is resolved for that job. So a file edited
+  between those reads cannot pair one address with another provider's key. A refusal, or any disagreement, stays
+  `harness_route_refused`.
+- The recipient is fixed for the command; a changed file takes effect at the next command.
+- The pinned table now lives in `model_config.HARNESS_PINNED_REQUEST`. `pins.FILE_PROVIDER` keeps its value, and
+  `test_harness_runtime.py` asserts that the two are equal.
+- The runner puts the recipient and the pass's session on the broker's control line (`recipient`, `session`: one
+  random UUID per pass). The broker refuses a control line without them, or outside the forms of SPEC-099's E2, with
+  `error reason=input`.
+- `broker.UPSTREAM` goes: a test points the broker at a loopback stub through the control line, as Enrich's tests do.
+- `HARNESS_CONFIGURED` logs `provider` (the models file's provider name). It logs `provider_order` as today when the
+  upstream is pinned, `-` otherwise.
+
+**j2 · The request, the answer and the money**, as SPEC-099's E2 and E3:
+- **The request.**
+  - The recipient's model and path. `provider` (`PROVIDER`) is sent only with `upstream_pin`.
+  - Headers: `Authorization`, `Content-Type`, `anthropic-version`, `User-Agent: knowledge-os/1.0` and, when
+    declared, the session header with the pass's session. No session is sent otherwise, as today.
+  - `temperature` 0, `thinking` disabled and `max_tokens` as today.
+- **The answer.** The upstream claim is judged against `PROVIDERS` only with `upstream_pin`.
+- **The cost.**
+  - `cost` is the number at the recipient's `settled_cost` path, never `usage.cost` when another field is declared.
+    A declared 0 with output tokens is not taken.
+  - A request without a taken figure settles at its reservation, as today.
+  - Without the upstream pin, a status other than 200 answered before any body settles at 0. A request refused by a
+    latch is refused before its reservation, as the broker's own latches are today.
+  - The outcome row gains `allowance_usd`: the number at `drawn_allowance`.
+- **What settles on that figure:** the pass's share (`PASS_USD`, on settled spend), the note cap (`NOTE_USD`) and the
+  command cap.
+
+**j3 · Refusals.**
+- **With `upstream_pin` true (OpenRouter)**, every answer is handled as today. A 403 is replied 403 with no latch and
+  no `denied` row (`broker.py` at `d95d090`). A 429 or a 5xx is replied as today.
+- **With `upstream_pin` false**, SPEC-099's E4 table applies, mapped to the route's existing outcomes. That covers
+  the short 429, the rate limit, `ALLOWANCE_CAUSES` and `cause`, and the exhaustion signal: one wait of
+  `ALLOWANCE_RETRY_SECONDS` and one resend per request, a latch set only by that request's own resend failing,
+  under the broker's lock, checked before each send and after the wait, and 0 for a request the latch stops.
+
+| Broker (as E4) | The pass and the run |
+|---|---|
+| 403 latched `provider_refused` | the runner's `provider_denied`, then `harness_provider` and the route's existing `provider_refused` (`MODEL_PROVIDER_REFUSED_STOP` after two note runs in a row), unchanged |
+| short 429 or rate limit: `rate_limited`, not latched | the Harness's own retry; as today if the pass ends on it (`harness_upstream`) |
+| exhaustion latched `provider_allowance` (a request's own resend failed with another signal); the outcome row's `quota` true, and the reply 402 as a quota's is today | the runner's `quota_exhausted`; the route raises `QuotaExhausted(number, "allowance", call, 429)`; the note run ends `quota_exhausted` and the command starts no further one (the allowance stop, j4) |
+
+- **The first signal decides nothing.** The first exhaustion signal's row is `denied
+  reason=provider_allowance_signal permanent=false`, as SPEC-099's E4 writes it. The runner logs it in its `refused`
+  event and sets neither `quota` nor `provider_denied` from it, so a resend that succeeds leaves the pass as it was.
+- **The latch decides** whatever the worker's exit status. The runner checks a latched `provider_refused` or
+  `provider_allowance` before its `failed or not exported` gate, as SPEC-099's E4 (b) does for Enrich.
+- **The runner's `refused` event** gains `cause`, taken from the `denied` row in SPEC-099's form.
+
+**j4 · The direct route's client** (`extraction/model.py`, for `extract_graph` and the second look):
+
+- **User agent.** `User-Agent: knowledge-os/1.0` replaces `Python-urllib/<version>`.
+- **Session.** When the job's provider declares `session_header`, every request of one note run (its stages,
+  retries, the backfill and the second look) carries it with one random UUID made for that run.
+- **Cost.** `record.cost` is the number at the job's `settled_cost` path (`_cost`), under the zero rule. A missing or
+  untaken figure is unknown: `MODEL_CALL_ANSWERED cost=-`, counted in the run's `cost_unknown`, never 0.
+  `MODEL_CALL_ANSWERED` gains `allowance`: the number at `drawn_allowance`, `-` when none. The stored `stages_json`
+  totals take the same figure.
+- **A 429 on an allowance provider** (one that declares `drawn_allowance`):
+  - **Short:** a `Retry-After` integer of 1 to 60 s. It is retried by today's `RETRY_DELAYS` count, waiting that
+    `Retry-After`. On an allowance provider the wait cap is 60 s; `RETRY_AFTER_MAX` 30 stays for every other provider.
+  - **Exhaustion signal:** a `Retry-After` integer above 60, or an error code in `QUOTA_CODES`. It is retried once
+    after 30 s. A second signal raises `QuotaExhausted(attempt, "allowance", record, 429)` with the body's `cause`.
+  - **Any other 429** is today's `rate_limited`, retried by `RETRY_DELAYS`.
+- **On every other provider** each 429 and 402 rule is unchanged: a quota code still raises at once with its own
+  code. A 403 stays `provider_refused` on every provider, not retried.
+- **The allowance stop, and the owner's words.**
+  - A `QuotaExhausted` whose code is `allowance`, from either route, writes `MODEL_QUOTA_EXHAUSTED status=429
+    code=allowance cause=<cause> reason=allowance_exhausted`.
+  - Its `message` is a second fixed sentence, `ALLOWANCE_MESSAGE`: "The model provider reports that the
+    subscription's allowance for this period is used up; it resets later; no further note was read."
+  - Note runs and backfills keep their internal `quota_exhausted`, so what stops a command is unchanged.
+  - When the stopping quota's code is `allowance`, every command names `allowance_exhausted` in its output line, and
+    any other quota stop keeps `quota_exhausted` as today:
+    - an extraction command in its `reason` (`apps/graph/src/kos_graph/cli.py`) and in its `stopped`
+      (`extraction/commands.py`);
+    - `types apply` in its `stopped` (`inbox/types_commands.py`).
+
+    Each exits 8 for either stop.
+  - The server takes the line's reason for exit 8 when it is `allowance_exhausted`, else `quota_exhausted` (j6). An
+    apply's `stopped` passes through `GraphRun.ts` as today.
+  - The web words both through `graphRunWords.ts`'s table, which `inboxWords.ts` reads for an apply's "Stopped:"
+    line: "the subscription's allowance for this period is used up; it resets later".
+- **Reasoning** is switched off by the job's `request`: `reasoning_effort = "none"` on Go, mirroring OpenRouter's
+  `reasoning = { enabled = false }`. Measured on Go's chat on 2026-12-12 (SPEC-064's sixth amendment, "Reasoning"):
+  `"none"` gave 0 reasoning tokens and `finish=stop`. With `"low"`, both answers on an invented 2.8 KB note spent
+  their 8,192 and 8,018 output tokens on reasoning, ended `finish=length` and failed the schema. The answer cap
+  `MAX_ANSWER_TOKENS` 8,192 is unchanged. The Harness route's broker sends `thinking` disabled, which Go's Messages root honours (measured the
+  same day; SPEC-099's amendment, question 1).
+
+**j5 · The run fingerprint names the accepted broker.**
+- **Why.** Today `runtime_pin_digest` hashes `broker.py`'s own bytes, so this amendment's broker edits would make
+  every note read again at the next press. The owner's requirement of amendment (i) (AC-i4) forbids that for a change
+  that does not change what the model is asked.
+- **The fix.** As (i) did for the image, `pins.ACCEPTED_BROKER_SHA256` holds the SHA-256 of `d95d090`'s `broker.py`,
+  and `runtime_pin_digest` uses it in place of `broker_sha256()`.
+- **When it changes.**
+  - A broker change that alters only the transport (recipient, headers, settlement, refusals) keeps it.
+  - A change of what the model is sent (the rebuilt body's model-facing fields, the tools, the output cap) sets it to
+    the new file's digest, and every note is read again.
+  - This amendment keeps it: on OpenRouter the body the model reads is unchanged, and on Go it differs only by the
+    model id the host gives and by the absent upstream table.
+- **The guard.** A test pins the SHA-256 of the body the broker sends upstream for one fixed worker request, once per
+  recipient form:
+  - the OpenRouter form's digest equals what `d95d090`'s broker sends;
+  - the Go form's digest is recorded when this is built.
+
+  A later broker change that alters either body fails that test. Its author then sets both the test's digest and
+  `ACCEPTED_BROKER_SHA256`, or shows that the changed bytes are transport only.
+- A move of provider reads no note again (j-1).
+
+**j6 · The relay and the words.** In the server's graph relay (`apps/server/src/GraphRun.ts`):
+- `allowance` and `allowance_usd` join `decimalKeys`, and `cause` joins `codeKeys`, so no line carrying them is
+  dropped; `apps/graph/tests/test_graph_run_lines.py` keeps the lists in step.
+- The `message` key accepts `ALLOWANCE_MESSAGE` (spaces as `_`) beside today's sentence.
+- Exit 8 ends a run `stopped` with reason `allowance_exhausted` when the output line names it, else `quota_exhausted`.
+
+`apps/web/src/graphRunWords.ts` gains `allowance_exhausted`. `provider` and `code` are existing keys.
+
+#### Acceptance criteria of amendment (j)
+
+- **Offline criteria** drive the graph's broker through its control line against a loopback stub streaming Messages
+  events, and the direct client against a loopback stub of Chat Completions, as the module's tests do today. A test
+  may set the waits to 0.
+- **Live criteria** use the synthetic stand of SPEC-064's sixth amendment, with the Flash jobs on Go.
+
+### AC-30 · The graph admits the Go Harness route by the shared rule, and today's route as before *[Amendment 2026-12-12 (j)]*
+
+- **Verified by:** `config.configure` (injected and with a key) on SPEC-064's AC-16 files:
+  - (a) and (f);
+  - (a) with `settled_cost` removed;
+  - (f) with `request` removed;
+  - (f) with `openrouter`'s `base_url` set to `https://openrouter.example/api/v1`;
+  - (f) with `extract_graph_harness`'s table replaced by Enrich's capitalised table.
+
+  Also the runtime pins test.
+- **Passes when:**
+  - (a) and (f) configure, with `HARNESS_CONFIGURED provider=opencode_go_messages provider_order=-` and
+    `provider=openrouter provider_order=wafer,deepinfra` respectively.
+  - The other four raise `harness_route_refused`.
+  - `pins.FILE_PROVIDER` equals `HARNESS_PINNED_REQUEST["extract_graph_harness"]["provider"]`, and the brokers'
+    `ALLOWANCE_CAUSES` equal `QUOTA_CODES`.
+- **Trace:** `HARNESS_CONFIGURED`, `HARNESS_REFUSED reason=harness_route_refused`.
+
+### AC-31 · The graph's broker sends to the declared recipient, settles on the declared figure, ends as j3 says, and keeps OpenRouter's handling *[Amendment 2026-12-12 (j)]*
+
+- **Verified by:**
+  1. The broker with a Go-form and an OpenRouter-form recipient, against stubs answering as SPEC-099's AC-12, AC-13
+     (a) to (d) and AC-14 runs 1 to 7 do.
+  2. The OpenRouter form against a 403 then a 200.
+  3. A note run with `run_pass` driven by the Go 403 stub, once with the worker double exiting 1 and once exiting 0.
+  4. A command over two invented notes with the Go stub of AC-14 run 5, its output line, and the server's
+     `GraphRun` test fed the run's lines and exit.
+  5. A `types apply` whose backfill of two invented notes meets the same stub, its output line, the `GraphRun` test
+     fed it, and `inboxWords`' apply lines for it.
+  6. A note run with the Go stub of AC-14 run 4, the resend succeeding.
+- **Passes when:**
+  - The Go form's requests carry `User-Agent` `knowledge-os/1.0`, one `x-opencode-session` equal to the control's
+    session, and a body without `provider`. The OpenRouter form's bodies equal `d95d090`'s for the same worker
+    requests.
+  - Outcomes settle on the list cost; on the reservation when the figure is missing or a declared zero; and at 0 for
+    the Go 403.
+  - The Go refusals are j3's rows with their `cause`, and the runner's `refused` event carries `cause`.
+  - Run 5 latches only when the request's own resend fails. Run 6 latches nothing, and both requests succeed. In run 7
+    the second request is stopped by the latch after its wait, and settles at 0.
+  - The OpenRouter 403 is replied 403 with no `denied` row and no latch, and the next request is forwarded, as on
+    `d95d090`.
+  - Both 403 note runs end `provider_refused`.
+  - The exhausted command logs `MODEL_QUOTA_EXHAUSTED status=429 code=allowance cause=insufficient_quota
+    reason=allowance_exhausted` with `ALLOWANCE_MESSAGE`, starts no further note run, exits 8, and its line's `reason`
+    is `allowance_exhausted`.
+  - The server relays every line (no drop report) and ends the run `stopped` with `allowance_exhausted`. The web
+    shows its words.
+  - The apply exits 8, and its line's `stopped` is `allowance_exhausted` with `not_started` 1. `GraphRun` passes
+    `stopped: "allowance_exhausted"`, and the inbox shows "Stopped: the subscription's allowance for this period is
+    used up; it resets later". No apply line says "no credit".
+  - The run-4 note run logs `refused reason=provider_allowance_signal` and ends as the same pass with no signal would:
+    its outcome row's `quota` is false and there is no `quota_exhausted`.
+- **Trace:** the broker's `request`, `outcome` and `denied` rows; `HARNESS_PASS_ENDED`, `MODEL_QUOTA_EXHAUSTED`.
+
+### AC-32 · The direct route's client sends its own user agent and the run's session, reads the declared cost, and tells a rate limit from an exhausted allowance *[Amendment 2026-12-12 (j)]*
+
+- **Verified by:** `extract` on invented notes against a recording stub declared with `session_header`,
+  `settled_cost = "usage.opencode.list_cost"` and `drawn_allowance`, its waits recorded by the test's clock. The stub
+  answers in separate runs:
+  1. usage `{completion_tokens: 30, cost: 0, opencode: {list_cost: 0.0021, allowance: 0.0013}}`, over two notes;
+  2. `{completion_tokens: 30, cost: 0}` with no `opencode`;
+  3. `{completion_tokens: 30, cost: 0, opencode: {list_cost: 0, allowance: 0}}`;
+  4. 429 `Retry-After: 5`, then 200;
+  5. 429 `Retry-After: 45`, then 200;
+  6. 429 without `Retry-After` and with no code, twice, then 200;
+  7. 429 `{"error":{"code":"insufficient_quota"}}` twice.
+
+  Then the same file without the three fields: run 5, and a 429 `{"error":{"code":"insufficient_quota"}}` once.
+- **Passes when:**
+  - Every request has `User-Agent` `knowledge-os/1.0` (none `Python-urllib`). The requests of one note run share one
+    `x-opencode-session`, and the two runs differ.
+  - Run 1: `MODEL_CALL_ANSWERED cost=0.002100 allowance=0.001300`, and the run's `stages_json` total `cost` is the sum.
+  - Runs 2 and 3: `cost=-`, with `cost_unknown` 1 and a cost total of 0.
+  - Run 4 waits 5 s and is answered.
+  - Run 5 waits 45 s and is answered.
+  - Run 6 waits the `RETRY_DELAYS` and is answered, with no quota stop.
+  - Run 7 waits 30 s once, then ends the command `quota_exhausted` internally with `code=allowance` and the line's
+    reason `allowance_exhausted`.
+  - Without the fields: no `x-` header is sent; run 5 waits the default 2 s, as on `d95d090`; and the quota code ends
+    the command at once with `code=insufficient_quota` and reason `quota_exhausted`, as today.
+- **Trace:** `MODEL_CALL_ANSWERED`, `MODEL_QUOTA_EXHAUSTED`.
+
+### AC-33 · The broker's change reads no note again, and a change of what the model is sent is caught *[Amendment 2026-12-12 (j)]*
+
+- **Verified by:**
+  - the graph's fixed-digest tests;
+  - a test that changes `broker.py`'s bytes, and one that changes `ACCEPTED_BROKER_SHA256`;
+  - j5's body-digest test, run on the built broker and on a copy whose rebuilt body changes `temperature`;
+  - on a copy of a synthetic stand's graph store whose done Harness runs carry the current extractor version and
+    `passes_digest`, the next press's "read again" set (`preview._press_contents`) with the new code.
+- **Passes when:**
+  - `passes.passes_digest()` is `9d5a1b1a…` as before;
+  - changing `broker.py` leaves it, and changing `ACCEPTED_BROKER_SHA256` changes it;
+  - the body-digest test passes on the built broker with the OpenRouter form's digest equal to `d95d090`'s, and fails
+    on the `temperature` copy;
+  - the "read again" set is empty, and holds every such note when `ACCEPTED_BROKER_SHA256` is set to the new file's
+    digest (the control).
+- **Trace:** none.
+
+### AC-34 · Live on Go: an invented note's objects are extracted by both routes *[Amendment 2026-12-12 (j)]*
+
+- **Verified by:** a separate Verifier on the synthetic stand with the Flash jobs on Go: one "Update graph" press on
+  an invented enriched note by the direct route, and one by the Harness route with `app_spend_cap = 0.30`.
+  - The direct route's job carries `reasoning_effort = "none"`.
+  - The cap must be at least 0.10, since the graph's pass minimum of 0.09 plus its 0.01 margin refuses a smaller one
+    `harness_budget`.
+- **Passes when:**
+  - both runs end `done` with objects written;
+  - every model outcome is status 200, with `cost` above 0 and `allowance` above 0;
+  - the direct route's answers finish `stop` (none cut at `MAX_ANSWER_TOKENS`);
+  - there is no `provider_refused`.
+
+  Spend within USD 0.10 at list price.
+- **Trace:** `HARNESS_CONFIGURED provider=opencode_go_messages`, `HARNESS_PASS_ENDED`, `MODEL_CALL_ANSWERED`.
+
+**Scope of change of (j).**
+
+May change:
+- `apps/graph/src/kos_graph/harness/config.py`, `runner.py` (the latch, `cause`), `route.py` (the allowance code),
+  `broker.py`, `pins.py` (`ACCEPTED_BROKER_SHA256`, `ALLOWANCE_CAUSES`, the user agent), `passes.py`
+  (`runtime_pin_digest`), `stub_broker.py`;
+- `apps/graph/src/kos_graph/extraction/model.py`; `apps/graph/src/kos_graph/cli.py` (the line's reason for the
+  allowance stop); `extraction/commands.py` and `inbox/types_commands.py` (the `stopped` value);
+- their tests, `test_harness_runtime.py` and `test_graph_run_lines.py` among them;
+- `apps/server/src/GraphRun.ts` (j6) and its test;
+- `apps/web/src/graphRunWords.ts`, `apps/web/src/inboxWords.ts` and their tests;
+- the graph's `AGENTS.md` where it names OpenRouter.
+
+Must not change:
+- the prompts, templates, `INPUT_LAYOUT`, the limits, the caps' values, the worker's sandbox flags and the image;
+- `passes_digest`'s value;
+- the pins `test_harness_runtime.py` compares with the pipeline (SPEC-099's B7);
+- the handling of every answer from a recipient with `upstream_pin` true;
+- the 429 and 402 rules of a provider without `drawn_allowance`;
+- the internal `quota_exhausted` of note runs, and exit code 8.
+
+**Open questions of (j).**
+
+- [non-blocking] j-1. Closed 2026-12-12 by the orchestrator: a move of provider reads no note again (j5), with no
+  question to the owner. The model and what it is asked are the same; only the serving stack differs. A later wish to
+  read every note again is one change: `ACCEPTED_BROKER_SHA256` is set to the new digest, and the next press then
+  reads every note at its cost.
+- [non-blocking] j-2. The graph's broker had no session before. Go asks for one per conversation, and a pass is one
+  Harness conversation. If Go's monitoring reads a pass's helpers as separate conversations, the session per pass
+  still groups them. Not measured.
+- [non-blocking] j-3. The exhaustion signal rests on codes known from other providers and on a long `Retry-After`
+  (SPEC-099's question 2). Go's own exhaustion answer is not measured; `cause` records it when it first comes.
+
+### Amendment 2026-12-12 (k): a pass whose agent repeats the same call with the same result is stopped, and keeps what it wrote
+
+Status: **ready** (written 2026-12-12; the Verifier's reading and second look, 2026-12-12). Written by the Architect on product decision
+393. The owner chose, 2026-12-12 (translated), "Stop on repetition". The decision's own words: when the agent's last turns in
+a pass are the same tool call with the same result, about eight in a row, the graph's Harness broker ends the pass with a
+reason of its own; the parts already written are kept, as for any other end of a pass; the rule works the same on every
+provider. The other options put to the owner, dropping the forced `temperature` and a shorter pass, are not taken.
+
+This amendment keeps everything (b) to (j) decided except what it names. It is checked in the code of this working copy,
+built on `d95d090` with (j) in progress (`passes.runtime_pin_digest` already reads `pins.ACCEPTED_BROKER_SHA256`). Nothing
+was run and no model was called.
+
+Architect's corrections of 2026-12-12, after the Verifier's reading of the draft:
+- Blocking 1: the words of `harness_repeat` no longer say that something is kept, since a note shows that reason only when
+  nothing was (k3).
+- Blocking 2: k1 says that on Go a loop the rule does not catch runs to the time bound. The run `n` is logged on every
+  forwarded request and its largest value on `HARNESS_PASS_ENDED`, and AC-39 tells a failure of (k) from a loop (k) does not
+  cover.
+- Blocking 3: the runner checks `tool` by the relay's code form (k3).
+- Blocking 4: AC-35's unchanged bodies are compared with the same built broker started with `repeats` 4,000, and j5's two
+  body-digest tests.
+- Non-blocking 5: `repeats` and `calls` out of range are logged `-`; AC-37 gains a runner case.
+- Non-blocking 6: calls of the Harness's job tools do not count toward the run (k1, `POLL_TOOLS`); AC-35 and AC-36 gain cases.
+  The tool names were read in the pinned image's package (0.2.2-rc.5, its `dsh-tool-jobs` plugin), read only.
+- Non-blocking 7: `DEC-373` is quoted in its own words.
+- Non-blocking 8: k1 spells out which pairs the count steps back through.
+- After the Verifier's second look (ready to build from): k-1 says that on Go a cycle runs to the time bound; the scope names
+  `route._log_end`; AC-39 derives a timed-out pass's `repeat_max` from k3's definition.
+
+**What was found** (invented data; the evidence is kept outside the repository):
+
+- **On Go, 2026-12-12.** The debugger of the move to Go traced four passes of 99 to 203 requests. After the agent had written
+  its answer, it sent the same `bash` call again and again, with identical output sizes in a row and, for example,
+  `run_harness_attempts.tool_calls` `{"bash": 201, "write": 1}`. On Go a request costs a fraction of OpenRouter's, so the
+  pass's money share (USD 0.17, (g) and (h)) is not reached and only the 600 s pass timer ends the pass. The request in
+  flight at the timer is then booked at its ceiling (g2).
+- **On OpenRouter, 2026-12-10** (`DIAG-HARNESS-COST.md` of that day's merged-build check). Loops ended 2 of 8 and 2 of 32
+  passes. Their shapes were not the same call in a row:
+  - a 3-step cycle of `bash` calls, about 70 times;
+  - a `write` loop that rewrote the same parts in turn, with output sizes recurring with a period of about six.
+
+  There the money share ends a loop, since every request resends a growing context.
+
+#### k1 · The rule: the same call with the same result, eight turns in a row
+
+**Where.** In the graph's broker (`harness/broker.py`), on every request a worker sends, on both recipients of (j): the
+pinned OpenRouter route and a declared provider. The rule reads only the request it judges. It keeps no state between
+requests, so a lead and each of its helpers, which are separate conversations, are judged each on its own conversation.
+
+**What is compared.** The rebuilt request, `_generation_request`'s `messages`: what the broker would forward.
+
+- **A tool turn** is an assistant message followed by the next user message, where:
+  - the assistant message's content is a list holding at least one `tool_use` block;
+  - the user message's content is a list whose `tool_result` blocks answer exactly those `tool_use` ids, each one once;
+  - none of its `tool_use` blocks calls one of the Harness's job tools, `pins.POLL_TOOLS = ("job_output", "job_list")`.
+- **The job tools.** The pinned Harness (0.2.2-rc.5) runs a `bash` command in the background on `run_in_background` and
+  gives the agent `job_output`, `job_list` and `job_kill` for it (its `dsh-tool-jobs` plugin). Reading a quiet running job
+  with `job_output` returns the same result each time, and that is waiting, not a loop. So a turn that calls `job_output` or
+  `job_list` is not a tool turn: it is not counted, and it ends the run. `job_kill` changes a job and is counted as any call.
+  Starting a background job returns a new job id each time, so it does not repeat. In the 402 Harness attempts of the
+  synthetic stands' graph stores, only `bash`, `read`, `write`, `edit` and `grep` were called.
+- **A turn's signature** is the list, in the assistant message's order of its `tool_use` blocks, of four values for each
+  call:
+  - the tool's `name`;
+  - its `input`;
+  - the content of the `tool_result` that answers it, as a list of strings: a string content `s` is `[s]`, and a list
+    content is the list of its blocks' `text`;
+  - its `is_error`, `false` when absent.
+
+  The signature leaves out the `id`s, every `cache_control`, and every `text` block of either message, the Harness's own
+  reminders after a `tool_result` among them. The prompt cache marks move along a conversation, and the words around a call
+  are not the call.
+- **Equal** means equal bytes of the signature as canonical JSON: keys sorted, separators `,` and `:`, no escaping of
+  non-ASCII (`json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=False)`).
+- **The run `n`.** The pairs are taken back from the end of `messages`: pair `k` is (`messages[−2k−2]`,
+  `messages[−2k−1]`) for `k` = 0, 1, 2 and so on, so pair 0 is the last assistant message and the last message. When pair 0
+  is not a tool turn, `n` = 0. Else `n` is the number of pairs from `k` = 0 on, without a gap, that are tool turns whose
+  signature equals pair 0's. Counting stops at the first pair that is not a tool turn or differs, at the start of
+  `messages`, and at `REPEAT_LIMIT`: at most `REPEAT_LIMIT` signatures are built per request.
+
+**The limit.** `pins.REPEAT_LIMIT = 8`. The runner passes it to the broker on the control line as `repeats`, as it passes
+`requests` (`PASS_REQUESTS`) today. The broker refuses at start (`input`) a control whose `repeats` is not an integer from 2
+to 4,000, as it does for `requests`. `stub_broker.py` accepts the key.
+
+**When it acts.** A request with `n ≥ REPEAT_LIMIT` is refused. So the agent may make the same call with the same result
+eight times in a row, and the model is not asked for a ninth.
+
+- **The order of the checks.** `do_POST` runs the money check of the size, reads the body, rebuilds it, then checks the
+  latch of (j), then this rule, and only then reserves (`Call(...)`). A request refused by this rule therefore has no
+  `request` row, no reservation and no charge: it books 0.
+- **The refusal.** It is `_capped("repeat")`, the permanent refusal every cap uses:
+  - `budget.stop("repeat")` latches the pass, so every later request of the pass, a helper's included, is refused with the
+    same reason;
+  - the first such refusal writes the `stop` row: `{"event": "stop", "reason": "repeat", "repeats": n, "tool": <name>,
+    "calls": <count>}`, where `tool` is the first call's `name` in the last turn and `calls` is that turn's number of
+    `tool_use` blocks;
+  - a `denied` row with `reason` `repeat`, `status` 400 and `permanent` true;
+  - the reply is HTTP 400 `invalid_request_error` with the bare reason `repeat`, as for `requests` (AC-21 (ii)).
+- **Nothing in the forwarded body changes.** A request with `n < REPEAT_LIMIT` is forwarded byte for byte as before.
+- **The run on every forwarded request.** The broker's `request` row gains `repeats`: that request's `n`, from 0 to the
+  control's `repeats` less 1 (7 with `REPEAT_LIMIT`). It is a count only.
+
+**What it does not catch.** *[2026-12-12, Amendment (l): cycles of period 2 to 4 are now caught (l1); this paragraph holds
+for the loops l1 names.]* A loop whose turns differ, as the OpenRouter cycles of 2026-12-10 did (a 3-step `bash` cycle, a
+`write` loop through several parts), has a run of 1 and is not stopped by this rule. On OpenRouter the money share still
+ends such a loop. On Go it does not: such a loop runs to the 600 s time bound, as before this amendment, and the request in
+flight then is booked at its ceiling. Catching a cycle is a wider rule than the owner chose; it is open question k-1.
+
+#### k2 · The end of the pass: as (g) ends one by money
+
+- **The runner.** `runner.CAP_REASONS` gains `"repeat": "harness_repeat"`. A `stop` row with `repeat` sets `stop` and emits
+  `cap`, and the attempt ends at once, as for every cap (`runner.py`, "the first cap refusal ends the attempt at once").
+- **Which ends count.** (g)'s list of ends that keep a draft's written parts gains a fourth: **(r)**, the broker refused a
+  request for repetition. At (r) the host does what g1 says for (t) and (m1):
+  - it stops the agent, not the container (`kill -s KILL -- -1`, then `STOP_SWEEP`);
+  - it collects the export within `COLLECT_SECONDS`;
+  - it removes the containers.
+
+  In the code: `Result.stop_kind` is `"repeat"`; the condition that starts `_stop_and_collect` (`timed_out or state.stop in
+  MONEY_STOPS`) also holds for `state.stop == "repeat"`; and the condition that sends a stopped draft's export to the check
+  (`out.reason in ("harness_timeout", "harness_budget")`) also holds for `harness_repeat`.
+- **What the host does with the export.** g1's rule, unchanged:
+  - **A draft** sends the collected export to H1–H8 with the answer remark `answer_cut`. If the check keeps items, the pass
+    ends `described` with reason `-`, `cut=0` and `bound=repeat`, and the review that follows gets `answer_cut` in
+    `REMARKS.json`. The remark's words hold as they are: the agent may have stopped before every item was written. The
+    prompts do not change.
+  - **A draft that keeps nothing** ends `no_output` `harness_repeat`.
+  - **A review** stopped for repetition is not collected. It ends `no_output` `harness_repeat`, the previous answer stays
+    published, and part 6's third-pass rule applies.
+- **The note run goes on.** `harness_repeat` is not in `route.INFRASTRUCTURE` or `UPSTREAM`. After it the note run goes on
+  as after `harness_timeout`, within the note's money and time.
+- **The note's outcome.** As (g) gives it: a note with a kept answer ends `done`. A note whose passes kept nothing ends
+  `not_done`. Its reason (`route._none_kept`) is `harness_repeat` when every pass of it ended `harness_repeat`, as
+  `harness_request_limit` is today, and `harness_failed` otherwise.
+- **Booking.** The refused request books 0 (k1). A helper's request in flight when the agent is stopped is killed and keeps
+  its ceiling reservation, as g2 says for a money stop. In a loop of one conversation nothing is in flight at the refusal,
+  so such a pass costs what it settled.
+- **Exit codes and the command.** `harness_repeat` ends no command: no new exit code, and the command's caps are unchanged.
+
+#### k3 · Log, relay and words
+
+- **`HARNESS_REPEAT_STOPPED`**, level 8, written by `route._emit` for a `cap` event whose reason is `repeat`, in place of
+  `HARNESS_CAP_REACHED`. Fields: `run`, `stage`, `pass` (the existing head), `repeats` (n), `tool` and `calls`, taken from
+  the `stop` row.
+  - The runner checks them before it emits, and writes `-` for a value that fails:
+    - `repeats` is an integer from 1 to 4,000;
+    - `calls` is an integer from 1 to 64;
+    - `tool` matches the relay's code form `^[a-z][a-z0-9_.:-]{0,63}$` (`GraphRun.ts`, `code`). A tool name the broker
+      admits (`[A-Za-z0-9_-]{1,64}`) but the relay would reject, such as one with a capital letter, is logged `-`, since
+      the relay drops a whole line for one rejected field.
+  - The line holds no arguments, no result and no text.
+- **`HARNESS_MODEL_REQUEST`** gains `repeats`, the `request` row's `n` (k1), checked as an integer from 0 to 4,000, else
+  `-`.
+- **`HARNESS_PASS_ENDED`.** `bound` gains the value `repeat`. `kept_parts` and `collect` are as g3 gives them for a pass with
+  a `bound`. It gains `repeat_max`: the largest `repeats` among the pass's forwarded requests, 0 when it forwarded none, and
+  `REPEAT_LIMIT` for a pass stopped by this rule. *[2026-12-12, Amendment (l)]* Redefined by l2 for periods 1 to 4, beside a
+  new `repeat_period`; for period 1 the values are the same.
+- **The relay** (`apps/server/src/GraphRun.ts`). `tool` is already in `codeKeys`, and `repeats`, `calls` and
+  `repeat_max` are integers or `-`, which `graphFields` keeps without a key. So the relay's code does not change. `apps/graph/tests/test_graph_run_lines.py`
+  checks that every field of the new line is kept.
+- **The words** (`apps/web/src/graphRunWords.ts`). The note reason `harness_repeat` reads "the agent repeated the same step
+  over and over, so its reading was stopped before it wrote an answer that could be kept". A note shows this reason only
+  when every pass of it ended `harness_repeat` and none kept an answer (k2). The table's test lists the new reason.
+
+#### k4 · The run fingerprint and the version: no note is read again
+
+- **The broker's bytes change, the fingerprint does not.** Since (j), j5, `runtime_pin_digest` reads
+  `pins.ACCEPTED_BROKER_SHA256`, not `broker.py`'s bytes. This rule changes no byte of a forwarded body; it only declines to
+  forward some requests. By j5's own test it is not "a change of what the model is sent", so `ACCEPTED_BROKER_SHA256`
+  stays, j5's body-digest test passes unchanged, and `passes_digest` stays `9d5a1b1a…`.
+- **The version stays.** `ROUTE_VERSION_PART` stays `.7`, so the Harness version stays `3.11.7`. (g) and (h) raised it,
+  and every Harness note ran again once. This amendment does not, by the owner's requirement of (i) (AC-i4) that a change
+  which leaves what the model is asked unchanged reads no note again. (j) kept the version for the same reason. A note
+  stored by a pass that looped and kept its draft stays as it is.
+- **The same-build hold** of SPEC-069 amendment 37 is unaffected: the version and the prompt digest are both unchanged.
+- `pins.py`, `runner.py` and `route.py` are in no digest (g4). `REPEAT_LIMIT` is a graph pin only. It is not among the pins
+  `test_harness_runtime.py` compares with the pipeline (SPEC-099's B7).
+
+#### k5 · Enrich's broker is not changed
+
+The pipeline's Enrich broker (`harness_broker.py`) does not get this rule. The orchestrator's live checks of the move to Go
+saw no Enrich pass loop, and decision 393 names the graph's broker only. Enrich's passes stay bound by money, time and the
+answer (SPEC-099). If an Enrich loop is seen, the same rule is a separate amendment of SPEC-099 on the owner's word (open
+question k-3).
+
+#### What (k) supersedes in the text above
+
+- **(f)'s title and AC-21's statement** "only money, time and the answer": a pass now also ends on repetition (k1).
+  `DEC-373`'s "Outside the agent only the money cap and the time cap remain, and the host's check of the result" gains a
+  third bound, repetition, by decision 393. Nothing else of `DEC-373` changes.
+- **g1's list of ends** that keep a draft's written parts gains (r) (k2).
+- **g3's `bound`** gains `repeat` (k3).
+
+#### Acceptance criteria of amendment (k)
+
+- **Offline criteria** drive the real graph broker through its control line against a loopback stub upstream that streams
+  Messages events, with a scripted worker that sends the requests, as AC-21 does. The runner's criteria use the pinned image
+  and the stub upstream, as AC-25 does.
+- **The live criterion** uses the synthetic stand of SPEC-064's sixth amendment, with the Flash jobs on Go.
+
+### AC-35 · The broker refuses the ninth request of the same call with the same result, and books it at 0 *[Amendment 2026-12-12 (k)]*
+
+- **Verified by:** broker tests, as above. The scripted worker builds each request from the one before by appending the
+  stub upstream's `tool_use` reply and a `tool_result` for it. The stub upstream answers every request with the same
+  `bash` call, `{"command": "ls /work/scratch"}`, under a new `id` each time, and the worker answers it with the same
+  result. The cases:
+  - (i) this loop from a conversation of one user message;
+  - (ii) the same, with each `tool_use` block carrying a `cache_control` mark on alternate requests, and the assistant
+    message carrying a `text` block whose words change each time;
+  - (iii) a helper's conversation looping as (i), while a second conversation of the same pass sends ordinary requests;
+  - (iv) as (i), with a `text` block after the `tool_result` in each user message, whose words change each time (as the
+    Harness's own reminders do);
+  - (v) the requests of (i) sent to the same built broker started with `repeats` 4,000, where the rule does not fire;
+  - (vi) j5's two body-digest tests on the built broker.
+- **Passes when:**
+  - (i): requests 1 to 8 are forwarded; their conversations end with runs of 0 to 7 such turns. Request 9, whose
+    conversation ends with 8, gets HTTP 400 `invalid_request_error` with the reason `repeat`. The broker writes one `stop`
+    row with `reason` `repeat`, `repeats` 8, `tool` `bash` and `calls` 1, and one `denied` row with `status` 400 and
+    `permanent` true. Request 9 has no `request` row and no `outcome` row. The stub upstream received exactly 8 requests.
+    The pass's settled spend equals the sum of requests 1 to 8.
+  - (ii) and (iv): the same as (i): ids, `cache_control` and `text` change nothing.
+  - The `request` rows of requests 1 to 8 carry `repeats` 0 to 7 in order.
+  - (iii): the helper's ninth request is refused as in (i); the other conversation's next request is then refused with
+    `repeat` and no second `stop` row.
+  - (v): all 9 requests are forwarded, and the bodies of requests 1 to 8, as the stub upstream records them, are byte for
+    byte those of (i).
+  - (vi): both tests pass as they are, with no digest changed.
+- **Trace:** the broker's `stop` and `denied` rows.
+
+### AC-36 · Fewer repeats, or repeats with a different result, do not stop *[Amendment 2026-12-12 (k)]*
+
+- **Verified by:** the broker tests of AC-35, with these scripts:
+  - (i) 7 identical turns, then a different call (`{"command": "ls /work"}`), then 7 more identical turns of the first call;
+  - (ii) 12 turns of the same call whose results differ in one character each time;
+  - (iii) 12 turns of the same call with the same result where `is_error` alternates;
+  - (iv) 12 turns alternating two calls, A, B, A, B and so on, each with its own fixed result;
+  - *[2026-12-12, Amendment (l)]* (iii) and (iv) are cycles of period 2 and now stop at their eighth turn (AC-40 (iv)); they
+    are no longer controls of this criterion.
+  - (iv-b) one `bash` call with `run_in_background`, then 12 turns of the same `job_output` call with the same result,
+    then the job's final result;
+  - (v) a control without `repeats`, and one with `repeats` 1 and 4,001.
+- **Passes when:**
+  - (i) to (iv-b): every request is forwarded, and there is no `stop` row and no `denied` row. In (iv-b) every request
+    after a `job_output` turn has `repeats` 0.
+  - (v): the broker refuses each control at start (`input`), as it does for `requests`.
+- **Trace:** none.
+
+### AC-37 · A pass stopped for repetition ends as (g) ends a pass by money, and says so *[Amendment 2026-12-12 (k)]*
+
+- **Verified by:** runner tests with the real runner, the pinned image and the stub upstream, plus `AttemptState` and route
+  tests without Docker, as in AC-25. A fake agent writes `answer.part1.json` and `answer.part2.json` (40 and 12 valid
+  items), then loops on one `bash` call with one result. The cases:
+  - (i) the loop in a draft;
+  - (ii) the loop in a draft that wrote no answer file;
+  - (iii) the loop in a review pass, with a kept draft before it;
+  - (iv) a note whose every pass loops with no answer file;
+  - (v) the server's relay test (`GraphRun.test.ts`) and `test_graph_run_lines.py`, fed the lines of (i);
+  - (vi) the words test of `graphRunWords.ts`;
+  - (vii) `AttemptState` unit cases fed `stop` rows with `repeats` 0 and 4,001, `calls` 0 and 65, and `tool` `Bash` and a
+    65-character name, and `request` rows with `repeats` −1 and `"8"`.
+- **Passes when:**
+  - (i): the pass ends `described`, `cut=0`, `bound=repeat`, `kept_parts=2`, `collect=ok`, with the 52 items checked by H1–H8
+    and the remark `answer_cut`. The next pass is a review whose `REMARKS.json` holds `answer_cut`. `HARNESS_REPEAT_STOPPED`
+    is logged once with `repeats=8 tool=bash calls=1` and the pass's number, and `HARNESS_CAP_REACHED` is not logged for it.
+    No request of the pass is forwarded after the eighth identical turn; the refused one has no `request` row, and the
+    pass's cost is the settled sum of its forwarded requests. `exit_status` is `-`. No container or volume
+    is left.
+  - (ii): `no_output` `harness_repeat`, `collect=empty`, `kept_parts=0`; the next pass starts.
+  - (iii): `no_output` `harness_repeat`, `collect=-`. The draft stays published, and pass 3 runs as part 6 says.
+  - (iv): the note ends `not_done` with reason `harness_repeat`, and the command goes on to the next note.
+  - (v): every field of `HARNESS_REPEAT_STOPPED` and of the pass's `HARNESS_PASS_ENDED` is kept by the relay; no line is
+    dropped.
+  - (vi): `harness_repeat` reads as k3 gives.
+  - (vii): each such value is emitted as `-`, and the lines of (v) built from them are kept by the relay.
+  - In (i), `HARNESS_PASS_ENDED` has `repeat_max=8`; in (ii) and (iii) too.
+- **Trace:** `HARNESS_REPEAT_STOPPED repeats=… tool=… calls=…`, `HARNESS_PASS_ENDED outcome=… reason=… bound=repeat
+  kept_parts=… collect=…`.
+
+### AC-38 · The stop reads no note again *[Amendment 2026-12-12 (k)]*
+
+- **Verified by:** the graph's fixed-digest tests, j5's body-digest test on the built broker, and, as in AC-i4 and AC-33, the
+  next press's "read again" set (`preview._press_contents`) with the new code on a copy of a synthetic stand's graph store
+  whose done Harness runs carry `3.11.7` and the current `passes_digest`.
+- **Passes when:**
+  - `passes.passes_digest()` is `9d5a1b1a…`, `extractor_version(True, "harness")` is `3.11.7`, and
+    `ACCEPTED_BROKER_SHA256` is unchanged;
+  - the body-digest test passes as it is;
+  - the "read again" set is empty.
+- **Trace:** none.
+
+### AC-39 · Live on Go: no pass runs past eight identical turns, and a pass held to 600 s is told apart *[Amendment 2026-12-12 (k)]*
+
+*[2026-12-12, Amendment (l)]* AC-43 replaces this criterion wholesale. Its points below are written for period 1 only and are
+not checked on their own.
+
+- **Verified by:** a separate Verifier on the synthetic stand with the Flash jobs on Go. One "Update graph" press by the
+  Harness route over the invented notes on which the debugger saw the four Go loops, with an `app_spend_cap` the Verifier
+  names before the press, at most USD 1.00 at list price (drawn from the subscription's allowance).
+- **Passes when:**
+  - the press ends;
+  - no `HARNESS_MODEL_REQUEST` of the press has `repeats` of 8 or more, and no `HARNESS_PASS_ENDED` has `repeat_max` above 8;
+    *[2026-12-12, Amendment (l)]* replaced by AC-43;
+  - every pass that ends `harness_repeat`, or `described` with `bound=repeat`, has `repeat_max=8` and one
+    `HARNESS_REPEAT_STOPPED` with `repeats=8`, and no `HARNESS_MODEL_REQUEST` of that pass follows that line;
+  - every draft stopped for repetition after it wrote parts has `collect=ok` and `kept_parts` above 0.
+
+  **A pass held to the time bound.** The Verifier lists every pass that ends `harness_timeout` with its `tool_calls`, its
+  `repeat_max` and the `repeats` of its last 20 requests. Such a pass has `repeat_max` below 8, which follows from the definition of `repeat_max` in k3: a
+  forwarded request has `n` below `REPEAT_LIMIT`, and only a pass this rule stopped has 8. It
+  counts as evidence for open question k-1 (a loop whose turns differ, or long honest work), not as a failure of (k). The
+  Verifier reports how many passes ended by repetition and how many by time, either of which may be 0. The loop is the
+  agent's own and does not come every time; the mechanism itself is proved by AC-35 to AC-37.
+- **Trace:** `HARNESS_REPEAT_STOPPED`, `HARNESS_MODEL_REQUEST repeats=…`, `HARNESS_PASS_ENDED repeat_max=…`,
+  `HARNESS_CAP_REACHED`.
+
+**Scope of change of (k).**
+
+May change:
+- `apps/graph/src/kos_graph/harness/broker.py` (the rule, the control's `repeats`, the `stop` and `request` rows' fields);
+- `pins.py` (`REPEAT_LIMIT`, `POLL_TOOLS`), `runner.py` (`CAP_REASONS`, the control line, `stop_kind`, the two conditions
+  of k2, the `cap` and `model_request` events' fields, `repeat_max`), `route.py` (`_emit`, `_none_kept`, `bound`, and `_log_end`, which writes
+  `HARNESS_PASS_ENDED` and so `repeat_max`), `stub_broker.py`;
+- their tests, `test_graph_run_lines.py` among them;
+- `apps/server/src/GraphRun.test.ts` (a test only);
+- `apps/web/src/graphRunWords.ts` and its test.
+
+Must not change:
+- the prompts, templates, `INPUT_LAYOUT`, `passes_digest`'s value, `ACCEPTED_BROKER_SHA256`, `ROUTE_VERSION_PART`;
+- any byte of a forwarded body;
+- the values of the caps, the share, the timers and `COLLECT_SECONDS`;
+- the exporter (`export.py`), the worker's sandbox flags and the image;
+- the pipeline's Enrich broker and its pins;
+- the relay's code in `GraphRun.ts`;
+- the exit codes.
+
+**Open questions of (k).**
+
+- [non-blocking] k-1. *[Closed 2026-12-12: answered by product decision 394, "Catch cycles of up to 4 steps", and
+  Amendment (l).]* Cycles. The OpenRouter loops of 2026-12-10 were a 3-step cycle and a rotation through several
+  parts, which a run of one identical turn does not catch. A wider rule (the last `K·p` turns are `K` repeats of the same
+  block of `p` turns, for small `p`) would catch them. It is not what the owner chose. The money share ends such loops on
+  OpenRouter; on Go they run to the time bound. It is a question for the owner if they are seen on Go.
+- [non-blocking] k-2. Whether 8 is the right figure. The decision says "about eight". AC-39 counts the stops; no clean pass
+  is known that makes the same call with the same result eight times in a row. Polling a background job with `job_output`
+  or `job_list` is not counted (k1). Polling by other means, such as a `bash` `sleep` and `ls` while a helper works, is
+  still counted. If such a pass shows up, the figure is a one-line change of `REPEAT_LIMIT`, and `POLL_TOOLS` another.
+- [non-blocking] k-3. Enrich. No Enrich loop has been seen; the rule is added there only on a new word (k5).
+
+### Amendment 2026-12-12 (l): the repetition stop also catches a cycle of up to four steps
+
+Status: **ready** (written 2026-12-12; the Verifier's reading and second look, 2026-12-12). Written by the Architect on product decision
+394, which extends decision 393. The owner chose, 2026-12-12 (translated), "Catch cycles of up to 4 steps". The option read
+(translated): by the same principle, when the last steps are one and the same sequence of 1 to 4 calls with the same results,
+repeated several times in a row (over about 8 steps or more), the pass ends and what is written is kept. This answers open
+question k-1.
+
+This amendment keeps everything (k) decided except what it names. A single repeated call is the cycle of period 1, and its
+bound stays (k)'s 8 turns, so (k) is the special case p = 1 of the rule below. It is checked in the code of this working copy
+after (k) was built (`broker.repeat_run`, `pins.REPEAT_LIMIT`, `pins.POLL_TOOLS`). Nothing was run and no model was called.
+
+Architect's corrections of 2026-12-12, after the Verifier's reading of the draft:
+- Findings 1, 2 and 5, by the orchestrator's decision: the `turn` and `thread` codes are removed. Resends, compaction and
+  forks make a history rebuilt from them unreliable, a moving `cache_control` changes `thread`, and an unsalted 32-bit hash
+  can be tested against guesses. The relay's `codeKeys` stay as they are. AC-43 judges on the broker's own `repeats` and
+  `period`, and says that the rule's correctness is proved offline.
+- Finding 3: AC-43's point "either no pass reaches 600 s, or a stop is logged" is dropped.
+- Finding 4: AC-43 replaces AC-39 wholesale, and k3's `repeat_max` carries a dated note.
+- Finding 6: `repeat_max` and `repeat_period` are defined without ambiguity, a stopped pass takes them from its `stop` row,
+  and the runner's computation is in the scope.
+- Finding 7: AC-40 (vi) runs 16 turns.
+- Finding 8: `m` is capped at `M`, the largest threshold.
+- After the Verifier's second look (ready to build from): AC-43 checks the row before a stop only in a pass with
+  `delegations=0` and drops the compaction exception; it reads a stop's `repeats` as `≥ T(p)`, as l2 allows; a `stop` row
+  whose `repeats` or `period` fails its check gives `repeat_max` and `repeat_period` `-` (l2, AC-42).
+
+**What was found** (invented data; the evidence is kept outside the repository, `go-flash-2026-12-12/evidence/run5_press.log`):
+
+- On the stand, after (k) was built, pass 2 of a note on Go (a review, no delegations) made 144 requests in 420 s. From
+  request 15 on, the `repeats` of its `HARNESS_MODEL_REQUEST` rows read 1, 1, 2, 3 and then again 1, 1, 2, 3, to the end:
+  one call X, then one call Y three times, round and round, a cycle of 4 turns. (k) counts only the run of one identical turn,
+  which never passed 3, so it did not fire.
+- The Verifier cancelled the pass (`harness_cancelled`, 420.277 s, USD 0.1145). The request cut by the cancel was booked at
+  its ceiling, about USD 0.06, and the press spent USD 0.1213.
+- The OpenRouter loops of 2026-12-10 (`DIAG-HARNESS-COST.md`) were a 3-step `bash` cycle, run about 70 times, and a `write`
+  rotation whose output sizes recur with a period of about six.
+
+#### l1 · The rule: a periodic suffix of period 1 to 4
+
+**What is compared** is unchanged from k1: the rebuilt request's `messages`, the pairs taken back from the end (pair `k` is
+(`messages[−2k−2]`, `messages[−2k−1]`)), the tool turn, its signature, canonical JSON and `POLL_TOOLS`.
+
+- **The turns.** Let `s_0` be pair 0's signature, `s_1` pair 1's, and so on back. `M = max(T(1), …, T(REPEAT_PERIOD_MAX))`,
+  12 with the pins. `m` is the number of pairs from `k` = 0 on, without a gap, that are tool turns, counted at most to `M`.
+  Pairs past the first that is not a tool turn are not read, nor pairs past the `M`-th: a `job_output` or `job_list` turn, or
+  a turn without a tool call, still ends the run, as in k1. When pair 0 is not a tool turn, `m` = 0. Since every `L_p ≤ m ≤
+  M` and every `T(p) ≤ M`, the cap changes no decision.
+- **The periodic suffix of period `p`.** `L_p` is the largest `L ≤ m` such that `s_j` equals `s_(j+p)` for every `j` from 0
+  to `L − p − 1`. That is, the last `L` turns repeat with period `p`; a suffix no longer than `p` is periodic by itself. In
+  steps: `c_p` is the number of `j` from 0 upward, without a gap and while `j + p < m`, with `s_j == s_(j+p)`, and
+  `L_p = min(m, p + c_p)`.
+- **For `p` = 1** this is k1's `n`: a run of `n` identical turns has `L_1 = n`.
+- **The threshold.** `T(p) = max(REPEAT_LIMIT, REPEAT_CYCLES × p)`, with `REPEAT_LIMIT = 8` (k1), `REPEAT_CYCLES = 3` and
+  `REPEAT_PERIOD_MAX = 4` in `pins.py`:
+
+  | Period `p` | `T(p)`, turns | Full cycles in `T(p)` | The model is not asked for turn |
+  |---|---|---|---|
+  | 1 | 8 | 8 | 9 |
+  | 2 | 8 | 4 | 9 |
+  | 3 | 9 | 3 | 10 |
+  | 4 | 12 | 3 | 13 |
+
+- **When it acts.** A request is refused when `L_p ≥ T(p)` for some `p` from 1 to `REPEAT_PERIOD_MAX`. Its `period` is the
+  smallest such `p`, and its `repeats` is that `L_p`. Everything else of k1's "When it acts" holds: the check comes after the
+  latch of (j) and before the reservation, the request books 0, `_capped("repeat")` latches the pass, and the reply is HTTP 400
+  `invalid_request_error` `repeat`.
+- **The cost of the check.** At most `M` signatures are built per request, 12 with the pins.
+
+**Why these figures.**
+
+- **`p` = 1 keeps (k).** `T(1)` = 8, and for an identical run `L_p` is never below `L_1`, while `T(p) ≥ T(1)`. So an
+  identical run stops exactly where (k) stops it, with `period` 1, and AC-35, AC-37 and AC-38 keep their meaning.
+- **At least 8 turns, as the owner's "over about 8 steps or more" says.** `REPEAT_LIMIT` is the floor for every period.
+- **At least three full cycles, as "repeated several times in a row" says.** At `p` = 4, 8 turns would be the same four steps
+  done twice. An agent may well read the same four files once more in the same order, with nothing wrong. Three times in a row
+  with identical results is no longer reading. So `REPEAT_CYCLES = 3` raises the bound to 9 turns at `p` = 3 and 12 at
+  `p` = 4. At `p` = 2 the floor of 8 already means four cycles.
+- **What it costs.** On the run of 2026-12-12 the cycle of 4 began by the pass's request 15. With `T(4)` = 12 the request
+  carrying its twelfth turn, about request 26, would have been refused and booked 0, instead of 144 requests, 420 s and a cut request at
+  its ceiling. It would have stopped earlier if requests 2 to 14, all `repeats` 1, were themselves a cycle of period 2 to 4;
+  the log cannot tell. At about 3 s a request on Go, 12 turns are about 35 s.
+- **Legitimate work is not stopped.** The signature holds each call's input and its result. So a sequence such as
+  edit, test, edit, test differs from turn to turn whenever the edit or the test's output changes, and is never periodic. A
+  cycle is caught only when the same calls bring back the same results, which is no progress. Reading a file in slices has
+  a new input each time. Waiting on a background job through `job_output` is not counted (k1).
+
+**What it does not catch.** A cycle longer than 4 turns, such as the `write` rotation of 2026-12-10 with a period of about
+six; a cycle broken by a turn that is not a tool turn; and a loop whose results change. On OpenRouter the money share still
+ends these; on Go they run to the 600 s time bound (open question l-1).
+
+**The control line.** `repeats` stays (k)'s `REPEAT_LIMIT` (2 to 4,000). Two keys join it, both required, and the broker
+refuses at start (`input`) a control without them or out of bounds:
+- `repeat_cycles`, from `REPEAT_CYCLES`: an integer from 2 to 1,000;
+- `repeat_periods`, from `REPEAT_PERIOD_MAX`: an integer from 1 to 8.
+
+`repeat_periods` 1 gives (k)'s rule exactly. `stub_broker.py` accepts both keys.
+
+#### l2 · What the rows and lines carry
+
+- **The `stop` row** gains `period` (the stopping `p`). `repeats` is that period's `L_p`: `T(p)` when each request adds one turn, as
+  a conversation that is not compacted does, and at least `T(p)` otherwise. `tool`
+  and `calls` are still pair 0's.
+- **The `request` row.** For each forwarded request, `repeats` and `period` name the period closest to its threshold: the
+  `p` with the largest `L_p − T(p)`, the smallest `p` on a tie, and `repeats` is its `L_p`. When `m` = 0 both are 0. For an
+  identical run this is `p` = 1 and `repeats` is k1's `n`. The row gains `period`; it carries no other new field, and nothing
+  derived from a call, a result or a message.
+- **`HARNESS_REPEAT_STOPPED`** gains `period`.
+- **`HARNESS_MODEL_REQUEST`** gains `period`, beside `repeats`.
+- **`HARNESS_PASS_ENDED`** gains `repeat_period`, and `repeat_max` is redefined (k3 is marked). Both come from one place:
+  - **a pass stopped by the rule:** the `stop` row's `repeats` and `period`; when either of them fails its check, both
+    `repeat_max` and `repeat_period` are `-`;
+  - **any other pass:** the forwarded request, among those whose `request` row the runner read, with the largest
+    `repeats − T(period)`, where `T` is computed from the pinned figures. On a tie the earliest such request in the order of
+    the rows is taken, so both values come from the same request;
+  - **a pass that forwarded nothing:** 0 and 0.
+
+  The runner computes them in `AttemptState`: where it reads a `request` row (today `repeat_max = max(...)`) and in
+  `result` (today `repeat_max = max(repeat_max, repeat_stopped or REPEAT_LIMIT)`). A row whose `repeats` or `period` failed
+  its check is left out.
+- **The runner's checks**, `-` for a value that fails: `period` and `repeat_period` an integer from 0 to 8 (1 to 8 on a
+  `stop` row); `repeats` as (k) gives.
+- **The relay** (`apps/server/src/GraphRun.ts`) does not change: `period` and `repeat_period` are integers or `-`, which
+  `graphFields` keeps without a key. `apps/graph/tests/test_graph_run_lines.py` checks that every new field is kept.
+- **The words.** `harness_repeat` in `apps/web/src/graphRunWords.ts` now reads "the agent repeated the same step, or the same
+  few steps, over and over, so its reading was stopped before it wrote an answer that could be kept". The table's test follows.
+
+#### l3 · The run fingerprint and the version
+
+As k4: no byte of a forwarded body changes; the rule only declines to forward some requests. `ACCEPTED_BROKER_SHA256`
+stays, j5's body-digest tests pass as they are, `passes_digest` stays `9d5a1b1a…`, and `ROUTE_VERSION_PART` stays `.7`. No
+note is read again. The new pins are graph pins only, outside SPEC-099's B7 comparison. Enrich's broker is not changed (k5).
+
+#### What (l) supersedes in (k)
+
+- **k1's run** is the case `p` = 1 of l1. k1's sentence that a request's `repeats` runs "from 0 to the control's `repeats`
+  less 1" now holds for `period` 1 only; for `period` `p` it runs to `T(p) − 1`.
+- **k1's "What it does not catch"** holds now only for the loops l1 names.
+- **AC-36 (iii) and (iv).** The same call whose `is_error` alternates, and two calls alternating, each with fixed results,
+  are cycles of period 2. They now stop at their eighth turn (AC-40 (iv)), and are no longer controls.
+- **AC-39** is replaced wholesale by AC-43, its third point (`repeat_max=8`, `repeats=8`) and its sentence on a timed-out
+  pass's `repeat_max` included.
+- **k3's `repeat_max`** is redefined by l2, beside the new `repeat_period`.
+- **Open question k-1** is answered by decision 394 and this amendment.
+
+#### Acceptance criteria of amendment (l)
+
+The offline criteria use AC-35's set-up: the real graph broker, its control line, a loopback stub upstream and a scripted
+worker that appends the stub's `tool_use` reply and a scripted `tool_result` to each request. A cycle's calls are distinct
+`bash` commands, `{"command": "ls /work/scratch/a"}` and so on, each answered by a fixed result.
+
+### AC-40 · Cycles of period 2, 3 and 4 stop at their threshold, and the stopped request books 0 *[Amendment 2026-12-12 (l)]*
+
+- **Verified by:** broker tests, as above, with the pinned control (`repeats` 8, `repeat_cycles` 3, `repeat_periods` 4).
+  The cases:
+  - (i) a cycle A, B repeated from a conversation of one user message;
+  - (ii) a cycle A, B, C repeated;
+  - (iii) a cycle X, Y, Y, Y repeated, the shape of 2026-12-12;
+  - (iv) (k)'s AC-36 (iii) and (iv): the same call with `is_error` alternating, and A, B alternating;
+  - (v) (iii) after 5 other distinct turns;
+  - (vi) (i) to (iii) with `repeat_periods` 1, the control of (k)'s rule, each run to 16 turns;
+  - (vii) AC-35 (i), (ii) and (iv) again.
+- **Passes when:**
+  - (i) and (iv): requests 1 to 8 are forwarded; request 9, whose conversation ends with 8 turns of the cycle, is refused
+    with `repeat`, a `stop` row with `period` 2 and `repeats` 8, and a `denied` row with `status` 400 and `permanent` true.
+  - (ii): requests 1 to 9 are forwarded; request 10 is refused with `period` 3 and `repeats` 9.
+  - (iii) and (v): the request carrying the cycle's twelfth turn is refused with `period` 4 and `repeats` 12; every request
+    before it is forwarded.
+  - In each stop: the refused request has no `request` row and no `outcome` row, the stub upstream received exactly the
+    forwarded requests, and the pass's settled spend is their sum.
+  - (vi): all 17 requests of each are forwarded, and the `request` rows show `period` 1.
+  - (vii): exactly as AC-35, with `period` 1 on the `stop` row and on every `request` row of the looping conversation with
+    `repeats` above 0.
+- **Trace:** the broker's `request`, `stop` and `denied` rows.
+
+### AC-41 · A sequence whose results change, a period of 5, and a broken cycle do not stop *[Amendment 2026-12-12 (l)]*
+
+- **Verified by:** the broker tests of AC-40, with these scripts:
+  - (i) A, B, C, D repeated four times (16 turns), where the result of D, the "test", differs in each round, as an edit and
+    test cycle does;
+  - (ii) A, B, C, D, E repeated three times (15 turns), each with a fixed result;
+  - (iii) A, B, C, D twice, then one different turn F, then A, B, C, D twice (17 turns);
+  - (iv) (iii) without F, continued to 12 turns, as the positive control;
+  - (v) A, B, C, D repeated, with a `job_output` turn after every D;
+  - (vi) controls with `repeat_cycles` 1 and 1,001, `repeat_periods` 0 and 9, and each key missing;
+  - (vii) (k)'s AC-36 (i), (ii), (iv-b) and (v), with (ii)'s 12 results all distinct.
+- **Passes when:**
+  - (i), (ii), (iii), (v) and (vii): every request is forwarded, with no `stop` row and no `denied` row, except (vii)'s
+    controls, which the broker refuses at start as AC-36 says.
+  - (iv): the request carrying the twelfth turn is refused with `period` 4.
+  - (vi): the broker refuses each control at start (`input`).
+- **Trace:** none.
+
+### AC-42 · The lines say which period stopped a pass, and the relay keeps them *[Amendment 2026-12-12 (l)]*
+
+- **Verified by:** runner and route tests as in AC-37, with the fake agent looping on the cycle X, Y, Y, Y after writing two
+  parts; `AttemptState` unit cases fed `period` 0 and 9 on a `stop` row and 9 on a `request` row, and `request` rows that tie
+  on `repeats − T(period)` (`repeats` 3 with `period` 1, then `repeats` 7 with `period` 4, both −5); and a `stop` row with
+  `repeats` 4,001 and `period` 2, and one with `repeats` 9 and `period` 9; the relay test (`GraphRun.test.ts`) and `test_graph_run_lines.py` fed the lines; and the words test.
+- **Passes when:**
+  - the draft ends `described`, `bound=repeat`, `kept_parts=2`, `collect=ok`;
+  - `HARNESS_REPEAT_STOPPED` has `repeats=12 period=4`, and `HARNESS_PASS_ENDED` has `repeat_max=12 repeat_period=4`;
+  - every `HARNESS_MODEL_REQUEST` carries `repeats` and `period`, and the relay keeps every line;
+  - the unit cases' out-of-range values are emitted as `-`, and the tie gives `repeat_max=3 repeat_period=1`;
+  - each of the two bad `stop` rows gives `repeat_max=-` and `repeat_period=-` on `HARNESS_PASS_ENDED`;
+  - AC-37's cases still pass, with `period=1` and `repeat_period=1` where they stop;
+  - `harness_repeat` reads as l2 gives.
+- **Trace:** `HARNESS_REPEAT_STOPPED repeats=… period=…`, `HARNESS_MODEL_REQUEST repeats=… period=…`,
+  `HARNESS_PASS_ENDED repeat_max=… repeat_period=…`.
+
+### AC-43 · Live on Go: no pass runs a cycle of up to four turns past its threshold *[Amendment 2026-12-12 (l)]*
+
+- **Verified by:** a separate Verifier on the synthetic stand with the Flash jobs on Go, as in AC-39: one "Update graph"
+  press by the Harness route on the same 4 invented notes, with an `app_spend_cap` the Verifier names before the press, at
+  most USD 1.00 at list price. The Verifier judges on the broker's own counts: the `repeats` and `period` of every
+  `HARNESS_MODEL_REQUEST`, `HARNESS_REPEAT_STOPPED` and `HARNESS_PASS_ENDED`, with `T(p)` from the pinned figures.
+- **What this proves.** The live check confirms that the logged counts are consistent on real passes and that a stopped pass
+  ends as (g) and (k) say. It does not prove the rule correct: that is proved offline by AC-40 and AC-41, on scripted turns
+  whose cycles are known.
+- **Passes when:**
+  - the press ends;
+  - no forwarded request shows `repeats ≥ T(period)`; a pass with such a request is a failure of (l);
+  - every `HARNESS_REPEAT_STOPPED` has a `period` `p` from 1 to 4 and `repeats ≥ T(p)`, and no `HARNESS_MODEL_REQUEST` of
+    its pass follows the line;
+  - in a pass whose `HARNESS_PASS_ENDED` has `delegations=0`, the last forwarded request before the stop with `period` `p`
+    also has `repeats` `T(p) − 1`. In a pass with helpers, their requests interleave with the lead's, and only the point
+    above is checked. A compaction can only shorten a run, so it needs no exception;
+  - every pass stopped by the rule has `repeat_max` and `repeat_period` equal to its stop's `repeats` and `period`;
+  - every draft stopped after it wrote parts has `collect=ok` and `kept_parts` above 0.
+
+  For every pass that ends `harness_timeout` the Verifier lists its `tool_calls`, `repeat_max`, `repeat_period`, and the
+  `repeats` and `period` of its last 20 requests. Such a pass is evidence for open question l-1 (a loop the rule does not
+  cover, or long honest work), not a failure of (l). The Verifier reports how many passes ended by the rule, by period, and
+  how many by time; either may be 0.
+- **Trace:** `HARNESS_MODEL_REQUEST`, `HARNESS_REPEAT_STOPPED`, `HARNESS_PASS_ENDED`.
+
+**Scope of change of (l).**
+
+May change:
+- `apps/graph/src/kos_graph/harness/broker.py` (`repeat_run` and its caller, the control's two keys, the `request` and `stop`
+  rows' fields);
+- `pins.py` (`REPEAT_CYCLES`, `REPEAT_PERIOD_MAX`), `runner.py` (the control line, the events' fields, and `AttemptState`'s
+  `repeat_max` and `repeat_period`, where it reads a `request` row and in `result`), `route.py` (`_emit`, `_log_end`),
+  `stub_broker.py`;
+- their tests, `test_graph_run_lines.py` among them;
+- `apps/server/src/GraphRun.test.ts` (a test only);
+- `apps/web/src/graphRunWords.ts` and its test.
+
+Must not change: what (k)'s scope keeps, the relay's code in `GraphRun.ts` among it; `REPEAT_LIMIT` and `POLL_TOOLS`.
+
+**Open questions of (l).**
+
+- [non-blocking] l-1. Cycles longer than four turns, such as the `write` rotation of 2026-12-10, are not caught; on Go they
+  run to the 600 s bound. AC-43 lists every pass held to the time bound with its series, which is the evidence for a wider
+  `REPEAT_PERIOD_MAX`, a question for the owner.
+- [non-blocking] l-2. `REPEAT_CYCLES` 3. It is chosen so that the same four steps done twice are not stopped. If AC-43 shows
+  loops that run long before their third cycle, 2 is a one-line change, for the owner to decide.
+- k-2 stays open as (k) gives it, for every period.

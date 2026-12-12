@@ -31,7 +31,11 @@ UNCERTAIN_MARGIN = .10       # SPEC-095, part 8: what an uncertain drain adds to
 MAX_PROPOSAL_BYTES = 384 * 1024
 # The causes the broker reports that end an attempt as `harness_<reason>` (`harness_attempt_budget` and `harness_attempt_requests` for
 # the first two), kept as one constant so that a test can read them (SPEC-081 amendment 7, part 3).
-BROKER_CAUSES = ("budget", "requests", "model", "hosted_tool", "provider", "upstream", "upstream_stream")
+BROKER_CAUSES = ("budget", "requests", "model", "hosted_tool", "provider", "upstream", "upstream_stream",
+                 "provider_refused", "provider_allowance", "rate_limited")
+# What ends an attempt whatever the worker's exit status: the broker's latched refusal (SPEC-099, E4 (b)).
+LATCHED_CAUSES = ("provider_refused", "provider_allowance")
+CAUSE_FORM = re.compile(r"[a-z][a-z0-9_]{0,29}")
 MAX_LINE = 768 * 1024
 PILOT_CAP_ENV = "MEMORY_OS_DSH_PILOT_CAP_USD"
 PROFILE_ENV = "MEMORY_OS_DSH_PROFILE"
@@ -577,6 +581,7 @@ class _PilotBudget:
         # absent. The defaults are the checked route's, so that route's meter is unchanged.
         self.max_requests = max_requests
         self.max_bytes = max_bytes
+        self.latched = None             # the first permanent `provider_refused` or `provider_allowance` row's reason (E4 (b))
         self.last_refusal = None        # (reason, permanent) of the latest refusal row: the one that ended the pass, if it was refused
         self.requests = {}
         self.outcomes = {}
@@ -636,6 +641,7 @@ class _PilotBudget:
             event("harness_model_outcome", role=role, request=request, charged_upper_usd=_usd(charge),
                   reserved_usd=_usd(reserved),
                   status=_int(row.get("status"), 599), cost_usd=_usd(_number(row.get("cost_usd"), 10)),
+                  allowance_usd=_usd(_number(row.get("allowance_usd"), 10)),
                   provider=provider if provider in ("wafer", "deepinfra") else None,
                   input_tokens=uncached, cached_tokens=cached,
                   total_input_tokens=_int(row.get("total_input_tokens"), 4_000_000),
@@ -648,18 +654,33 @@ class _PilotBudget:
             event("harness_listed_prices_refused", role=role)
         if kind in ("denied", "error"):
             reason = row.get("reason")
+            if reason == "provider_allowance_signal":
+                # The first exhaustion signal is logged and decides nothing: a resend that succeeds leaves the attempt as it was (E4 (a')).
+                event("harness_model_refused", role=role, reason=reason, permanent=False, status=_int(row.get("status"), 599),
+                      cause=self._cause(row), settled_usd=_usd(self.settled()), inflight_usd=_usd(self.inflight()))
+                return None
             if reason in ("budget", "content", "hosted_tool", "input", "key", "messages", "model",
                           "path", "provider", "requests", "review_incomplete", "review_shape", "shape",
-                          "size", "timeout", "tools", "transport", "upstream", "upstream_stream", "context_length_exceeded"):
+                          "size", "timeout", "tools", "transport", "upstream", "upstream_stream", "context_length_exceeded",
+                          "provider_refused", "provider_allowance", "rate_limited"):
                 permanent = row.get("permanent") is True
+                if reason in LATCHED_CAUSES and permanent and self.latched is None:
+                    self.latched = reason
                 self.last_refusal = (reason, permanent)
                 if reason in ("budget", "requests", "tools"):
                     self.refused["permanent" if permanent else "transient"] += 1
+                more = {"cause": self._cause(row)} if reason in ("provider_refused", "provider_allowance", "rate_limited") else {}
                 event("harness_model_refused", role=role, reason=reason, permanent=permanent,
                       status=_int(row.get("status"), 599), settled_usd=_usd(self.settled()),
-                      inflight_usd=_usd(self.inflight()))
+                      inflight_usd=_usd(self.inflight()), **more)
                 return reason
         return None
+
+    @staticmethod
+    def _cause(row):
+        """The broker's bounded error code of a refusal, `-` when it gave none or one outside the form."""
+        cause = row.get("cause")
+        return cause if isinstance(cause, str) and CAUSE_FORM.fullmatch(cause) else "-"
 
 
 def _utc_day():
@@ -1234,7 +1255,7 @@ def _prices(table):
 def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
              prices=None, previous=None, limit=None, transcript=None, extra=None, long_overlay=False, seconds=None,
              uncertain_margin=None, report=None, passes_runtime=False, request_max_bytes=None, max_requests=None,
-             max_steps=None, max_messages=None):
+             max_steps=None, max_messages=None, recipient):
     """Run a fresh source-view worker and return its sole JSON assembly proposal.
 
     `prices` is the models file's `listed_prices` table (None: reserve by the ceiling).
@@ -1248,7 +1269,10 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
     in place of `max(limit, charge)`) and `report`, a dict that gets `uncertain` once the drain is known.
     The passes route of the amendment of 2026-12-09 (parts A and D) also gives: `passes_runtime` (`PASSES_OVERLAY` and the long
     tools, the passes export, the archive bound `PASSES_ARCHIVE_MAX_BYTES`), `request_max_bytes`, `max_requests` and `max_messages` (written into
-    the broker's control line and taken by the worker's meter as its bounds) and `max_steps` (the progress limit). With none of them
+    the broker's control line and taken by the worker's meter as its bounds) and `max_steps` (the progress limit). `recipient` is required: the
+    Harness route's recipient, taken from the models file's start-time load (`ModelRoles.harness_recipients`), which the host puts on the
+    broker's control line (SPEC-099's amendment of 2026-12-12); the worker never sees it, and a call without one is a `TypeError`, never
+    a silent default to OpenRouter. With none of the other optional fields
     the call is today's. `report` then also gets `booked`, what the meter booked for the call (`_PilotBudget.charge()`, the same
     amount the ceiling is charged), and `budget_permanent`, whether the refusal that ended the pass was a permanent `budget` row."""
     limit = GENERATION_LIMIT if limit is None else limit
@@ -1310,7 +1334,8 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
                        **({} if max_messages is None else {"max_messages": max_messages})}
             if prices:
                 control["listed_prices"] = _prices(prices)
-            event("harness_lead_input", files=_tally(sizes), overlay_sha256=sha256((PASSES_OVERLAY if passes_runtime else overlay(wide)).encode()).hexdigest(),
+            control["recipient"] = recipient
+            event("harness_lead_input", provider=recipient["provider"], files=_tally(sizes), overlay_sha256=sha256((PASSES_OVERLAY if passes_runtime else overlay(wide)).encode()).hexdigest(),
                   session_id=session, long_source=wide)
             broker = _Pipe(docker, broker_args, _json(control) + b"\n")
             _wait_broker(broker, deadline, cancelled, event, receive_broker)
@@ -1345,11 +1370,15 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
                 if broker_reason == "tools":
                     # The first request lacked a required tool: the overlay did not activate, a configuration stop.
                     raise RuntimeError("harness_overlay_inactive")
+                if budget.latched is not None:
+                    # A latched refusal ends the attempt whatever the worker's exit status (SPEC-099, E4 (b)).
+                    raise RuntimeError("harness_" + budget.latched)
                 if worker.process.returncode and broker_reason in BROKER_CAUSES:
                     # The broker's per-attempt ceilings are this attempt's own stops: the money ceiling
                     # (budget) and the request cap (requests) are two causes. The epoch's budget
                     # (the pilot cap, the deadline) ends the epoch under harness_budget / harness_deadline.
-                    raise RuntimeError({"budget": "harness_attempt_budget", "requests": "harness_attempt_requests"}
+                    raise RuntimeError({"budget": "harness_attempt_budget", "requests": "harness_attempt_requests",
+                                        "rate_limited": "harness_upstream"}
                                        .get(broker_reason) or "harness_" + broker_reason)
                 proposal = state.finish(worker.process.returncode)
                 view_digest = sha256(view).hexdigest()

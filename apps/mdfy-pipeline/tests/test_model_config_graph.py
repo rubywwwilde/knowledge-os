@@ -37,7 +37,7 @@ def test_the_job_answers_with_its_provider_model_and_the_instance_layer(tmp_path
     assert extract_graph_job(environ) == {
         "provider": "openai", "protocol": "chat-completions", "base_url": "https://api.openai.com/v1",
         "model": "gpt-6.1-terra", "request": None, "locality": "cloud", "origin": "file", "layer": "synthetic",
-        "key_env": "STUB_KEY"}
+        "key_env": "STUB_KEY", "session_header": None, "settled_cost": "usage.cost", "drawn_allowance": None}
 
 
 def test_the_request_table_comes_with_the_job(tmp_path):

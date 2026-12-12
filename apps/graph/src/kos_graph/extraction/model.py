@@ -14,12 +14,14 @@ import hashlib
 import http.client
 import importlib.util
 import json
+import re
 import socket
 import ssl
 import sys
 import threading
 import time
 import urllib.parse
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,6 +35,9 @@ DEADLINE_SECONDS = 240      # amendment 31: a call is over by then, whatever the
 MAX_ANSWER_TOKENS = 8192   # amendment 31: the cap on one answer, in every request
 RETRY_DELAYS = (2, 8)
 RETRY_AFTER_MAX = 30
+ALLOWANCE_RETRY_AFTER_MAX = 60   # on an allowance provider (one that declares `drawn_allowance`) a `Retry-After` up to 60 s is a short wait (SPEC-096 amendment (j), j4)
+ALLOWANCE_WAIT = 30              # the wait before the one resend of a first exhaustion signal
+USER_AGENT = "knowledge-os/1.0"  # the client's own, to every provider (SPEC-064, sixth amendment)
 MODULE_NAME = "kos_graph_model_config"
 CONFIG_VARIABLE = "KOS_MODELS_CONFIG"
 CHECKING_VARIABLE = "KOS_GRAPH_CHECKING"
@@ -55,22 +60,35 @@ class ModelUnavailable(Exception):
 QUOTA_CODES = ("insufficient_quota", "billing_hard_limit_reached", "credit_balance_exhausted")
 QUOTA_TYPE = "insufficient_quota"
 QUOTA_MESSAGE = "The model provider reports that this account has no credit; no further note was read."
+ALLOWANCE_MESSAGE = ("The model provider reports that the subscription's allowance for this period is used up; it resets later; "
+                     "no further note was read.")
+ALLOWANCE_CODE = "allowance"
 
 
 class QuotaExhausted(ModelUnavailable):
     """An answer of HTTP 429 whose error code says the account has no credit (SPEC-074 Amendment 3): not retried, not waited for; the
     note run ends `not_done` `quota_exhausted` and the command starts no further note run (exit 8)."""
 
-    def __init__(self, attempt: int, code: str, record=None, status: int = 429):
+    def __init__(self, attempt: int, code: str, record=None, status: int = 429, cause: str = "-"):
         super().__init__("quota_exhausted")
-        self.attempt, self.code, self.record, self.status = attempt, code, record, status
+        self.attempt, self.code, self.record, self.status, self.cause = attempt, code, record, status, cause
 
 
 def log_quota(error: QuotaExhausted, not_started: int) -> None:
     """The one event of a command that stopped for want of credit: the fixed sentence is its `message` field. `status` is 429 for
     a provider's 429 and 402 (SPEC-069 amendment 26), `code` the provider's error code (a numeric 402 for a 402)."""
+    if error.code == ALLOWANCE_CODE:          # the provider's subscription allowance, with its own reason and sentence (SPEC-096 amendment (j), j4)
+        log.event(10, "model", "MODEL_QUOTA_EXHAUSTED", attempt=error.attempt, status=error.status, code=error.code, cause=error.cause,
+                  not_started=not_started, message=ALLOWANCE_MESSAGE, reason="allowance_exhausted", error_class="QuotaExhausted")
+        return
     log.event(10, "model", "MODEL_QUOTA_EXHAUSTED", attempt=error.attempt, status=error.status, code=error.code, not_started=not_started,
               message=QUOTA_MESSAGE, reason="quota_exhausted", error_class="QuotaExhausted")
+
+
+def stop_reason(error) -> str:
+    """The reason a command's output line names for the quota that stopped it: `allowance_exhausted` for an exhausted subscription allowance,
+    `quota_exhausted` for any other quota (SPEC-096 amendment (j), j4)."""
+    return "allowance_exhausted" if getattr(error, "code", None) == ALLOWANCE_CODE else "quota_exhausted"
 
 
 PROVIDER_REFUSED_AFTER = 2     # note runs in a row that end `provider_refused` before the command starts no further one
@@ -113,6 +131,26 @@ def _quota_code(body: bytes) -> str | None:
     return kind if kind == QUOTA_TYPE else None
 
 
+def _cause(body: bytes) -> str:
+    """The error body's `code` (a string), else its `type`, lower-cased and kept when it is a bounded code, else `-`; never the message."""
+    try:
+        error = json.loads(body.decode("utf-8", "replace"))["error"]
+        value = error.get("code") if isinstance(error.get("code"), str) else error.get("type")
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return "-"
+    value = value.lower() if isinstance(value, str) else ""
+    return value if re.fullmatch(r"[a-z][a-z0-9_]{0,29}", value) else "-"
+
+
+def _retry_after_seconds(headers: dict):
+    """The `Retry-After` header as an integer number of seconds, or None when it is absent or not a plain integer."""
+    for name, value in headers.items():
+        if name.lower() == "retry-after":
+            text = str(value).strip()
+            return int(text) if re.fullmatch(r"[0-9]{1,9}", text) else None
+    return None
+
+
 # ---- configuration (step 1) --------------------------------------------------------------------------------------
 
 
@@ -150,6 +188,7 @@ class Setup:
     base_url: str = ""
     module: object = field(default=None, repr=False)          # the models module that gave the job: it judges each note's source
     environ: dict = field(default_factory=dict, repr=False)   # what it was given (the file's variable alone)
+    recipient: dict | None = field(default=None, repr=False)  # the Harness route's recipient, `harness_route`'s answer (SPEC-096 amendment (j))
 
     @property
     def request_table(self) -> dict:
@@ -470,7 +509,7 @@ class HttpTransport:
         connection = _Connection(host, port)
         connection.default_port = 443 if scheme == "https" else 80      # `Host` carries the port unless it is the scheme's own
         connection.sock = sock
-        sent = {**headers, "User-Agent": f"Python-urllib/{sys.version_info.major}.{sys.version_info.minor}", "Connection": "close"}
+        sent = {**headers, "User-Agent": USER_AGENT, "Connection": "close"}
         sock.settimeout(self._left(until))
         connection.request("POST", path, body=body, headers=sent)
         reply = connection.getresponse()
@@ -506,12 +545,13 @@ class CallRecord:
     tokens_in: int = 0
     tokens_out: int = 0
     tokens_reasoning: int = 0
-    cost: float | None = None         # `usage.cost` in US dollars as a provider returns it; None when the answer gives none
+    cost: float | None = None         # the figure at the provider's declared `settled_cost` (default `usage.cost`) in US dollars; None when the answer gives none
     seconds: float = 0.0
     rejection: str | None = None
     injected: bool = False
     stage: str | None = None          # the pass of a staged run (SPEC-074); None for a single run's request
     finish: str = "-"                 # `stop`, `length`, `other` or `-` (none given; an injected answer carries none)
+    allowance: float | None = None    # the figure at the provider's declared `drawn_allowance`; None when none is declared or given
 
 
 def _tokens(payload: dict) -> tuple[int, int, int]:
@@ -520,10 +560,21 @@ def _tokens(payload: dict) -> tuple[int, int, int]:
     return int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0), int(details.get("reasoning_tokens") or 0)
 
 
-def _cost(payload: dict):
-    """`usage.cost` (US dollars, as returned), or None when the answer gives none."""
-    cost = (payload.get("usage") or {}).get("cost")
-    return float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
+def _figure(payload: dict, path: tuple = ("cost",)):
+    """The number at a dotted path under `usage` (the path's segments after `usage`), or None when the answer gives none."""
+    value = payload.get("usage") or {}
+    for segment in path:
+        value = value.get(segment) if isinstance(value, dict) else None
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _cost(payload: dict, path: tuple = ("cost",), tokens_out: int = 0):
+    """The request's spend in US dollars, as returned at `path` (default `usage.cost`), or None when the answer gives none. On a provider
+    that declares another field, a figure of 0 while output tokens were produced is unknown, never free (SPEC-064's zero rule)."""
+    cost = _figure(payload, path)
+    if cost == 0 and tuple(path) != ("cost",) and tokens_out > 0:
+        return None
+    return cost
 
 
 def totals(calls: list) -> dict:
@@ -568,15 +619,21 @@ def _failure_reason(status: int) -> str:
     return "server_error" if status >= 500 else "http_status"
 
 
-def _wait(headers: dict, default: float) -> float:
+def _wait(headers: dict, default: float, cap: float = RETRY_AFTER_MAX) -> float:
     for name, value in headers.items():
         if name.lower() == "retry-after":
             try:
                 seconds = float(value)
             except ValueError:
                 return default
-            return seconds if 0 <= seconds <= RETRY_AFTER_MAX else default
+            return seconds if 0 <= seconds <= cap else default
     return default
+
+
+def _path(dotted):
+    """The segments after `usage` of a declared dotted path (`usage.opencode.list_cost` gives `("opencode", "list_cost")`); `("cost",)` when none."""
+    parts = str(dotted or "usage.cost").split(".")[1:]
+    return tuple(parts) or ("cost",)
 
 
 class ModelSource:
@@ -586,21 +643,42 @@ class ModelSource:
         self.setup, self.transport, self.sleep, self.run = setup, transport or HttpTransport(), sleep, run
         self.eligible_sha256 = eligible_sha256
         self.injected = False
+        self._session, self._session_run = None, None
+
+    def begin_run(self, run: str, eligible_sha256: str, session: str | None = None) -> None:
+        """Set this source to a note run: its events name the run and the note's text, and its requests carry `session` (one random UUID
+        for the whole note run, shared by the stages and the second look's source; a fresh one when none is given)."""
+        self.run, self.eligible_sha256 = run, eligible_sha256
+        self._session, self._session_run = session or str(uuid.uuid4()), run
+
+    def _session_value(self) -> str:
+        """One random UUID per note run (its stages, retries, the backfill and the second look), never derived from content: a new one when the
+        run the source is set to is another than the last."""
+        if self._session is None or self._session_run != self.run:
+            self._session, self._session_run = str(uuid.uuid4()), self.run
+        return self._session
 
     def get(self, attempt: int, prompt_text: str, *, stage: str | None = None, stage_attempt: int | None = None,
             system_line: str = SYSTEM_LINE, root_place: int | None = None, retry_hint: str | None = None) -> CallRecord:
         body = request_body(self.setup, prompt_text, system_line, retry_hint)
         digest = hashlib.sha256(body).hexdigest()
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.setup.key.value()}"}
+        job = self.setup.job
+        if job.get("session_header"):
+            headers[job["session_header"]] = self._session_value()
+        settled, drawn = _path(job.get("settled_cost")), job.get("drawn_allowance")
+        allowance_provider = drawn is not None
         url = self.setup.base_url + "/chat/completions"
         record = CallRecord(attempt, digest, body.decode("utf-8"), stage=stage)
         extra = _stage_fields(stage, root_place)
         log.event(7, "model", "MODEL_CALL_SENT", run=self.run, attempt=attempt, model=self.setup.model, host=self.setup.host,
                   request_sha256=digest, eligible_sha256=self.eligible_sha256, **extra)
-        for retry in range(len(RETRY_DELAYS) + 1):
+        retry, signals = 0, 0
+        while retry <= len(RETRY_DELAYS):
             started = time.monotonic()
             record.http_status = None
             retryable, reason, error_class, headers_back, where = False, "unreachable", "ConnectionError", {}, {}
+            wait_override = None
             try:
                 response = self.transport.post(url, headers, body)
             except TimeoutError as error:      # amendment 31: not retried; the same request would hold the same deadline again
@@ -613,22 +691,41 @@ class ModelSource:
                 record.seconds = time.monotonic() - started
                 record.http_status = response.status
                 if response.status == 200:
-                    return self._answered(record, response, started)
-                if response.status == 429 and _quota_code(response.body):
+                    return self._answered(record, response, started, settled, drawn)
+                if response.status == 429 and allowance_provider:
+                    # An allowance provider's 429 (SPEC-096 amendment (j), j4): a short wait is retried by the delays; an exhaustion signal is
+                    # retried once after `ALLOWANCE_WAIT`, and a second ends the command; any other 429 is a rate limit.
+                    wait = _retry_after_seconds(response.headers)
+                    short = wait is not None and 1 <= wait <= ALLOWANCE_RETRY_AFTER_MAX
+                    code = _quota_code(response.body)
+                    if not short and ((wait is not None and wait > ALLOWANCE_RETRY_AFTER_MAX) or code):
+                        signals += 1
+                        if signals >= 2:
+                            record.rejection = "quota_exhausted"
+                            raise QuotaExhausted(attempt, ALLOWANCE_CODE, record, 429, _cause(response.body))
+                        log.event(8, "model", "MODEL_CALL_FAILED", run=self.run, attempt=attempt, reason="allowance_signal",
+                                  error_class="HTTPError", retry="yes", cause=_cause(response.body), wait_seconds=ALLOWANCE_WAIT,
+                                  ms=_ms(started), **_stage_name(stage))
+                        self.sleep(ALLOWANCE_WAIT)
+                        continue
+                    reason, retryable, error_class, headers_back = "rate_limited", True, "HTTPError", response.headers
+                    wait_override = ALLOWANCE_RETRY_AFTER_MAX
+                elif response.status == 429 and _quota_code(response.body):
                     record.http_status, record.rejection = 429, "quota_exhausted"
                     raise QuotaExhausted(attempt, _quota_code(response.body), record)
-                passing_402 = response.status == 402 and in_flight_budget(response)
-                if response.status == 402 and not passing_402:      # no credit (amendment 26)
-                    record.rejection = "quota_exhausted"
-                    raise QuotaExhausted(attempt, "402", record, 402)
-                if response.status == 403:                          # refused by the provider; not retried
-                    record.rejection = "provider_refused"
-                    log.event(8, "model", "MODEL_CALL_FAILED", run=self.run, attempt=attempt, reason="provider_refused",
-                              error_class="HTTPError", retry="no", ms=_ms(started), **_stage_name(stage))
-                    raise ProviderRefused(attempt, record)
-                reason = "rate_limited" if passing_402 else _failure_reason(response.status)
-                retryable = response.status == 429 or passing_402 or response.status >= 500
-                error_class, headers_back = "HTTPError", response.headers
+                else:
+                    passing_402 = response.status == 402 and in_flight_budget(response)
+                    if response.status == 402 and not passing_402:      # no credit (amendment 26)
+                        record.rejection = "quota_exhausted"
+                        raise QuotaExhausted(attempt, "402", record, 402)
+                    if response.status == 403:                          # refused by the provider; not retried
+                        record.rejection = "provider_refused"
+                        log.event(8, "model", "MODEL_CALL_FAILED", run=self.run, attempt=attempt, reason="provider_refused",
+                                  error_class="HTTPError", retry="no", ms=_ms(started), **_stage_name(stage))
+                        raise ProviderRefused(attempt, record)
+                    reason = "rate_limited" if passing_402 else _failure_reason(response.status)
+                    retryable = response.status == 429 or passing_402 or response.status >= 500
+                    error_class, headers_back = "HTTPError", response.headers
             will_retry = retryable and retry < len(RETRY_DELAYS)
             log.event(8, "model", "MODEL_CALL_FAILED", run=self.run, attempt=attempt, reason=reason, error_class=error_class,
                       retry="yes" if will_retry else "no", ms=_ms(started), **where, **_stage_name(stage))
@@ -636,7 +733,8 @@ class ModelSource:
             record.rejection, record.answer_body, record.answer_text = reason, None, ""
             if not will_retry:
                 raise self._unavailable(record)
-            self.sleep(_wait(headers_back, RETRY_DELAYS[retry]))
+            self.sleep(_wait(headers_back, RETRY_DELAYS[retry], wait_override or RETRY_AFTER_MAX))
+            retry += 1
         raise self._unavailable(record)
 
     @staticmethod
@@ -645,7 +743,7 @@ class ModelSource:
         error.record = record
         return error
 
-    def _answered(self, record: CallRecord, response: Response, started: float) -> CallRecord:
+    def _answered(self, record: CallRecord, response: Response, started: float, settled: tuple = ("cost",), drawn=None) -> CallRecord:
         text = response.body.decode("utf-8", "replace")
         record.answer_body = text
         record.rejection = None        # an earlier try's failure is not this answer's
@@ -654,13 +752,15 @@ class ModelSource:
             record.answer_text = payload["choices"][0]["message"]["content"] or ""
             record.finish = _finish(payload)
             record.tokens_in, record.tokens_out, record.tokens_reasoning = _tokens(payload)
-            record.cost = _cost(payload)
+            record.cost = _cost(payload, settled, record.tokens_out)
+            record.allowance = _figure(payload, _path(drawn)) if drawn else None
         except (ValueError, KeyError, IndexError, TypeError):
             record.answer_text = ""
         log.event(7, "model", "MODEL_CALL_ANSWERED", run=self.run, attempt=record.attempt, status=response.status,
                   tokens_in=record.tokens_in, tokens_out=record.tokens_out, tokens_reasoning=record.tokens_reasoning,
-                  cost="-" if record.cost is None else f"{record.cost:.6f}", ms=int(record.seconds * 1000), finish=record.finish,
-                  **_stage_name(record.stage))
+                  cost="-" if record.cost is None else f"{record.cost:.6f}",
+                  allowance="-" if record.allowance is None else f"{record.allowance:.6f}",
+                  ms=int(record.seconds * 1000), finish=record.finish, **_stage_name(record.stage))
         return record
 
 

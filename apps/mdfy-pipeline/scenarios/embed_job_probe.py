@@ -129,6 +129,21 @@ def main(argv):
     job = module.embed_job(good)
     broken = {"KOS_MODELS_CONFIG": write(work, "broken.toml", "oops = 1\n" + HEAD)}
     print(json.dumps({"case": "openrouter_made_invalid", "call": "resolve_key", "answer": shown(module.resolve_key(job, broken))}))
+    # SPEC-064's sixth amendment, AC-16: the Harness recipient of today's OpenRouter file and of a declared one, through the loader wrapper.
+    route_text = (HEAD + '[providers.openrouter]\nprotocol = "chat-completions"\nlocality = "cloud"\n'
+                  'base_url = "https://openrouter.ai/api/v1"\nkey = { env = "PROBE_KEY" }\n'
+                  '[[egress]]\nto = "openrouter"\nlayers = ["synthetic"]\nmaterial = ["text"]\nsources = "all"\n'
+                  ''.join('[jobs.%s]\nuse = ["openrouter:deepseek/deepseek-v4.1-flash"]\n[jobs.%s.request]\n'
+                           'provider = { order = ["Wafer", "DeepInfra"], allow_fallbacks = true }\n' % (job, job)
+                           for job in ("harness_generate", "harness_review")))
+    route_environ = {"KOS_MODELS_CONFIG": write(work, "route.toml", route_text), "PROBE_KEY": "invented-key"}
+    for name in ("harness_generate", "harness_review", "read_pages"):
+        try:
+            answer = module.harness_route(route_environ, name)
+        except Exception as error:
+            print(json.dumps({"case": "harness_route", "job": name, "raised": type(error).__name__}))
+            continue
+        print(json.dumps({"case": "harness_route", "job": name, "answer": {k: v for k, v in answer.items() if k != "key"}}))
     tree = ast.parse(MODULE.read_text())
     imported = sorted({(node.module or "").split(".")[0] if isinstance(node, ast.ImportFrom) else alias.name.split(".")[0]
                        for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom))

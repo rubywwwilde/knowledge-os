@@ -14,11 +14,14 @@ def _base(environ: dict) -> dict:
     return {model_mod.CONFIG_VARIABLE: environ[model_mod.CONFIG_VARIABLE]} if environ.get(model_mod.CONFIG_VARIABLE) else {}
 
 
-def route_ok(job: dict) -> bool:
-    """The job names the pinned model on the OpenRouter base URL with exactly `request.provider = { order = [wafer, deepinfra], allow_fallbacks = false }`."""
-    request = job.get("request") or {}
-    return (job.get("model") == pins.MODEL and str(job.get("base_url") or "").rstrip("/") == pins.BASE_URL
-            and request.get("provider") == pins.FILE_PROVIDER)
+def _same_place(recipient: dict, base_url) -> bool:
+    """The recipient's host and path are the job's `base_url` (both read the one load, so a mismatch is a defect, never a state)."""
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(base_url or "")
+    except ValueError:
+        return False
+    return parts.hostname == recipient.get("host") and parts.path.rstrip("/") + "/messages" == recipient.get("path")
 
 
 def configure(environ: dict, *, injected: bool, module=None) -> model_mod.Setup:
@@ -28,18 +31,23 @@ def configure(environ: dict, *, injected: bool, module=None) -> model_mod.Setup:
     if module is None:
         raise model_mod.ConfigRefused("config_unreadable")
     base = _base(environ)
-    job = module.extract_graph_job(dict(base), JOB)
+    # One load of the file answers the Harness job, its recipient and the second look's job (SPEC-096 amendment (j), j1).
+    loaded = module.graph_harness_route(dict(base), JOB)
+    job = loaded["job"]
     if "refused" in job:
         raise model_mod.ConfigRefused(job["refused"])
-    if not route_ok(job):
+    # The route is the pinned OpenRouter one or the declared one, by the rule the pipeline shares.
+    recipient = loaded["recipient"]
+    if ("refused" in recipient or recipient.get("provider") != job.get("provider") or recipient.get("model") != job.get("model")
+            or not _same_place(recipient, job.get("base_url"))):
         raise model_mod.ConfigRefused("harness_route_refused")
-    direct = module.extract_graph_job(dict(base))             # required: the second look's job
+    direct = loaded["direct"]                                  # required: the second look's job
     if "refused" in direct:
         raise model_mod.ConfigRefused(direct["refused"])
     if job.get("layer") not in ("synthetic", "owner"):
         raise model_mod.ConfigRefused("harness_profile_refused")
     if injected:
-        return model_mod.Setup(job, None, job["model"], "-", job["layer"], job.get("base_url") or "", module, dict(base))
+        return model_mod.Setup(job, None, job["model"], "-", job["layer"], job.get("base_url") or "", module, dict(base), recipient)
     given = dict(base)
     name = job.get("key_env")
     if name and environ.get(name):
@@ -50,7 +58,7 @@ def configure(environ: dict, *, injected: bool, module=None) -> model_mod.Setup:
     host = model_mod.https_host(job.get("base_url"))
     if host is None:
         raise model_mod.ConfigRefused("base_url_not_https")
-    return model_mod.Setup(job, key, job["model"], host, job["layer"], job["base_url"], module, dict(base))
+    return model_mod.Setup(job, key, job["model"], host, job["layer"], job["base_url"], module, dict(base), recipient)
 
 
 def same_jobs(harness: model_mod.Setup, direct: model_mod.Setup) -> bool:
@@ -80,7 +88,8 @@ def egress_check(setup: model_mod.Setup, content_id: str, also=(), run: str | No
 
 def log_configured(setup: model_mod.Setup, cap: float | None) -> None:
     log.event(8, "harness", "HARNESS_CONFIGURED", package=pins.PACKAGE_VERSION, image=pins.IMAGE.split(":", 1)[-1][:16], job=JOB,
-              model=setup.model, provider_order=",".join(pins.PROVIDER["order"]), spend_cap=cap if cap is not None else "-",
+              model=setup.model, provider=(setup.recipient or {}).get("provider", "-"),
+              provider_order=",".join(pins.PROVIDER["order"]) if (setup.recipient or {}).get("upstream_pin") else "-", spend_cap=cap if cap is not None else "-",
               design="passes", note_cap=f"{pins.NOTE_USD:.2f}", pass_seconds=pins.PASS_SECONDS)
 
 

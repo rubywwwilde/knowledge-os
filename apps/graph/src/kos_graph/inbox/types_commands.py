@@ -208,7 +208,7 @@ def apply(run) -> int:
                     stopped = {"stopped": res["reason"], "not_started": len(items) - n}
                     break
                 if res.get("reason") == "quota_exhausted":      # no credit: no further backfill starts; the release and fills stand
-                    stopped = {"stopped": "quota_exhausted", "not_started": len(items) - n}
+                    stopped = {"stopped": model_mod.stop_reason(res.get("quota")), "not_started": len(items) - n}
                     if res.get("quota") is not None:
                         model_mod.log_quota(res["quota"], stopped["not_started"])
                     break
@@ -220,7 +220,7 @@ def apply(run) -> int:
     backfills["cost_usd"] = round(backfills["cost_usd"], 6)
     run.result = {"release": None if state.release is None else state.release["number"], "version": registry.version,
                   "fills": fills, "backfills": backfills, "claims_refused": refused_claims, **(stopped or {})}
-    if stopped and stopped["stopped"] == "quota_exhausted":
+    if stopped and stopped["stopped"] in ("quota_exhausted", "allowance_exhausted"):
         return 8
     if not_done:
         return 7

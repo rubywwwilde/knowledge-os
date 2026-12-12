@@ -402,7 +402,7 @@ def test_the_example_holds_no_secret_and_is_valid_apart_from_its_placeholder_key
     assert not re.search(r"/Users/(?!USER/)|/home/", text)
     hosts = {line.split("//")[1].split("/")[0].split(":")[0] for line in text.splitlines()
              if "base_url" in line and "//" in line}
-    assert hosts <= {"api.openai.com", "openrouter.ai", "127.0.0.1"}
+    assert hosts <= {"api.openai.com", "openrouter.ai", "127.0.0.1", "opencode.ai"}
     for section in ("[instance]", "[providers.", "[jobs.read_pages]", "[jobs.harness_generate.request]", "[[egress]]",
                     "[jobs.recognize_speech]", "[jobs.embed]", "[jobs.rerank]", "keychain", "forwards_to",
                     'protocol = ["chat-completions", "embeddings", "rerank"]', "queries", "sentence-transformers"):

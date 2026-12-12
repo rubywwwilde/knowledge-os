@@ -14,12 +14,21 @@ IMAGE = "sha256:5df36f2ac2f6dbcd1e5b5c3a2c9de0b865e4785bf4185a4f4067cfc6b9399228
 # The runtime the passes were accepted on, named in the run fingerprint (`passes.runtime_pin_digest`). A rebuild shown to have the same
 # content (the same node_modules and Debian packages) keeps it, so no note is read again; a real change of the image changes both.
 ACCEPTED_RUNTIME_IMAGE = "sha256:34e5d1377d77f8fd877493b8aa94d1f7e306ffb267b8dd0f6261d7900dfdbe03"
+# The broker the passes were accepted on, named in the run fingerprint (`passes.runtime_pin_digest`; SPEC-096 amendment (j), j5). It is the SHA-256 of
+# the broker source at the revision before amendment (j), so that a change that alters only the transport (recipient, headers, settlement,
+# refusals) reads no note again. A change of what the model is sent sets it to the new file's digest, and `test_harness_broker_body` guards that.
+ACCEPTED_BROKER_SHA256 = "5cf97e93202a990b0ea592186512b305d9cc07554a605964549816ba689ec841"
 MODEL = "deepseek/deepseek-v4.1-flash"
 BASE_URL = "https://openrouter.ai/api/v1"
 PROVIDER = {"order": ["wafer", "deepinfra"], "only": ["wafer", "deepinfra"], "allow_fallbacks": True,
             "max_price": {"prompt": 0.30, "completion": 1.20, "request": 0}}
 FILE_PROVIDER = {"order": ["wafer", "deepinfra"], "allow_fallbacks": False}   # what the models file's job must say (the same effect)
 PROVIDERS = ("wafer", "deepinfra")
+# `harness_route`'s answer for today's OpenRouter route: what the runner gives the broker when its caller names no recipient. A test compares it with the broker's.
+OPENROUTER_RECIPIENT = {"provider": "openrouter", "scheme": "https", "host": "openrouter.ai", "port": 443, "path": "/api/v1/messages",
+                        "model": MODEL, "upstream_pin": True, "session_header": None, "settled_cost": ["cost"], "drawn_allowance": None}
+USER_AGENT = "knowledge-os/1.0"                    # the client's own, to every provider (SPEC-064, sixth amendment)
+ALLOWANCE_CAUSES = ("insufficient_quota", "billing_hard_limit_reached", "credit_balance_exhausted")   # equal to the broker's and to `model.QUOTA_CODES`
 
 # SPEC-096 part 7: a note run makes up to three passes; a pass's own share, PASS_USD, binds on settled spend (Amendment (h)); the note and command
 # caps bind on reservations.
@@ -33,6 +42,10 @@ MIN_PASS_USD = 0.09                      # a pass starts only with at least this
 BUDGET_MARGIN_USD = 0.01                 # a pass's cap budget (the broker's `limit`) is min(note left, command left) less this
 PASS_USD = 0.17                          # Amendment (g): one pass's own share; Amendment (h): the broker's `share`, refused for good once settled spend reaches it
 COLLECT_SECONDS = 10                     # Amendment (g), g1: after the host stops a draft's agent at its time or money, the export is read for at most this; inside HORIZON_MARGIN
+REPEAT_LIMIT = 8                         # Amendment (k), k1: the broker ends a pass whose last 8 turns are the same call with the same result (the control's `repeats`)
+REPEAT_CYCLES = 3                        # Amendment (l), l1: a cycle is refused after this many full rounds, and at the least `REPEAT_LIMIT` turns
+REPEAT_PERIOD_MAX = 4                    # the longest cycle (in turns) the rule catches; the control's `repeat_periods`
+POLL_TOOLS = ("job_output", "job_list")  # the Harness's job tools: calls of them are not counted toward a run (a quiet job answers the same each time)
 PASSES = 3
 REQUEST_MAX_BYTES = 16 * 1024 * 1024     # one model request: a memory bound of the broker, `broker.PASSES_REQUEST_MAX_BYTES` (its digest is in the prompt digest)
 ANSWER_MAX_BYTES = 1024 * 1024           # the exported answer, its parts together (H1)

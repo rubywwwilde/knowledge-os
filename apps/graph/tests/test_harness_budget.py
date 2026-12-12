@@ -151,7 +151,8 @@ def test_a_pass_whose_broker_rows_were_lost_counts_at_its_whole_budget_and_is_ma
 def feed(monkeypatch, control):
     import io
     import sys
-    raw = (json.dumps({"key": "k", "seconds": 60, **control}) + "\n").encode()
+    raw = (json.dumps({"key": "k", "seconds": 60, "recipient": broker.OPENROUTER_RECIPIENT,
+                            "session": "11111111-2222-3333-4444-555555555555", "repeats": 8, "repeat_cycles": 3, "repeat_periods": 4, **control}) + "\n").encode()
     monkeypatch.setattr(sys, "stdin", type("In", (), {"buffer": io.BytesIO(raw)})())
 
 

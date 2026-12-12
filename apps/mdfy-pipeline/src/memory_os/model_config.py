@@ -48,17 +48,30 @@ RESERVED_PROVIDERS = frozenset({"env_embed", "env_rerank", "env_whisper"})
 # The cloud keys the launcher and `clean_environment` know. A floor for a file with no cloud provider to compare
 # against, not the rule: the rule is comparing references across kinds by variable name (`{ env = N }` equals
 # `{ file, var = N }`), see `_key_clash`. SPEC-064, fifth amendment of 2026-12-04.
-CLOUD_KEY_NAMES = frozenset({"OPENAI_API_KEY", "OPENROUTER_API_KEY"})
+CLOUD_KEY_NAMES = frozenset({"OPENAI_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY"})
 CHAT_JOBS = ("read_pages", "extract_graph", "extract_graph_harness", *HARNESS_JOBS, ANSWER_JOB)
-HTTP_PROTOCOLS = ("chat-completions", "embeddings", "rerank")
+HTTP_PROTOCOLS = ("chat-completions", "embeddings", "rerank", "messages")   # `messages`: Anthropic Messages, the Harness jobs only (SPEC-064, sixth amendment)
+HARNESS_ROUTE_JOBS = (*HARNESS_JOBS, "extract_graph_harness")   # the three jobs the Harness brokers serve
+# The pinned OpenRouter tables of the Harness jobs, by job name (today's `harness_enrich.ROUTE` and the graph's `pins.FILE_PROVIDER`).
+HARNESS_PINNED_REQUEST = {
+    "harness_generate": {"provider": {"order": ["Wafer", "DeepInfra"], "allow_fallbacks": True}},
+    "harness_review": {"provider": {"order": ["Wafer", "DeepInfra"], "allow_fallbacks": True}},
+    "extract_graph_harness": {"provider": {"order": ["wafer", "deepinfra"], "allow_fallbacks": False}}}
+OPENROUTER_BASE = "https://openrouter.ai/api/v1"
+OPENROUTER_HOST = "openrouter.ai"
+HARNESS_MODELS = ("deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash")
+SESSION_HEADER_FORM = re.compile(r"x-[a-z0-9-]{1,40}")
+USAGE_PATH_FORM = re.compile(r"usage(\.[a-z_]{1,32}){1,3}")
+DEFAULT_SETTLED_COST = "usage.cost"
 RUNTIMES = ("whisper-cpp", "sentence-transformers")
 PROTOCOLS = HTTP_PROTOCOLS + RUNTIMES
 SEARCH_PROTOCOL = {"embed": "embeddings", "rerank": "rerank"}
 # The closed request parameters, per protocol of the job's request, and the keys the caller sets itself.
 REQUEST_KEYS = {"chat-completions": ("reasoning", "reasoning_effort", "provider", "chat_template_kwargs", "temperature"),
-                "embeddings": ("provider", "dimensions"), "rerank": ("provider",)}
+                "embeddings": ("provider", "dimensions"), "rerank": ("provider",), "messages": ("provider",)}
 REQUEST_RESERVED = {"chat-completions": ("model", "messages", "response_format"), "embeddings": ("model", "input"),
-                    "rerank": ("model", "query", "documents", "top_n", "return_documents")}
+                    "rerank": ("model", "query", "documents", "top_n", "return_documents"),
+                    "messages": ("model", "messages", "system", "tools", "tool_choice", "max_tokens", "stream", "thinking")}
 ALL_REQUEST_KEYS = frozenset(key for keys in REQUEST_KEYS.values() for key in keys)
 LAYERS = ("synthetic", "owner", "customer")
 MATERIALS = ("text", "pages", "transcripts", "queries")
@@ -129,6 +142,9 @@ class Provider:
     key_ref: dict | None = field(default=None, repr=False)
     bad: bool = False
     protocols: tuple = ()          # every protocol it declares; `protocol` is the first
+    session_header: str | None = None      # the header a unit's session goes in (SPEC-064, sixth amendment)
+    settled_cost: str | None = None        # the dotted `usage` path whose number is a request's spend; None = `usage.cost`
+    drawn_allowance: str | None = None     # the dotted `usage` path of the USD drawn from a subscription's allowance
 
     def speaks(self, protocol):
         return protocol in (self.protocols or (self.protocol,))
@@ -366,7 +382,8 @@ def _shape_providers(shape, section):
             shape.err("field_type_invalid", *path)
             continue
         before = len(shape.errors)
-        _unknown_keys(shape, body, {"protocol", "locality", "base_url", "forwards_to", "weights", "gpu", "key"}, *path)
+        _unknown_keys(shape, body, {"protocol", "locality", "base_url", "forwards_to", "weights", "gpu", "key", "session_header", "settled_cost",
+                                  "drawn_allowance"}, *path)
         protocol = body.get("protocol")
         protocols = ()
         if "protocol" not in body:
@@ -419,6 +436,18 @@ def _shape_providers(shape, section):
                 shape.err("field_not_for_protocol", *path, "gpu")
             elif not isinstance(gpu, bool):
                 shape.err("field_type_invalid", *path, "gpu")
+        wire = {}
+        for field_name, form in (("session_header", SESSION_HEADER_FORM), ("settled_cost", USAGE_PATH_FORM),
+                                 ("drawn_allowance", USAGE_PATH_FORM)):
+            if field_name not in body:
+                continue
+            value = body[field_name]
+            if known and not chat:
+                shape.err("field_not_for_protocol", *path, field_name)
+            elif not isinstance(value, str) or not form.fullmatch(value):
+                shape.err("field_type_invalid", *path, field_name)
+            else:
+                wire[field_name] = value
         forwards = body.get("forwards_to")
         if "forwards_to" in body and not isinstance(forwards, str):
             shape.err("field_type_invalid", *path, "forwards_to")
@@ -433,7 +462,7 @@ def _shape_providers(shape, section):
             name, protocols[0], locality, base_url.rstrip("/") if chat else None,
             forwards if isinstance(forwards, str) else None,
             weights if not chat else None, bool(gpu) if protocols == ("whisper-cpp",) else False, key_ref,
-            protocols=protocols)
+            protocols=protocols, **wire)
 
 
 def _shape_key(shape, value, path):
@@ -564,6 +593,10 @@ def _shape_listed_prices(shape, body, request, path):
 
 def _job_request_protocol(name, uses, providers):
     """The protocol a job's request body follows, or None for a local runtime (which takes no request)."""
+    if name in HARNESS_ROUTE_JOBS and uses:
+        provider = providers.get(uses[0][0])
+        if provider is not None and not provider.bad and provider.speaks("messages"):
+            return "messages"   # a Harness job on a provider that speaks Messages (SPEC-064, sixth amendment)
     if name in CHAT_JOBS:
         return "chat-completions"
     if name == "recognize_speech":
@@ -839,6 +872,8 @@ def _fits(name, provider, model):
         if provider.runtime:
             return provider.protocol == "sentence-transformers" and model is None
         return provider.speaks(SEARCH_PROTOCOL[name]) and model is not None
+    if name in HARNESS_ROUTE_JOBS:
+        return (provider.speaks("chat-completions") or provider.speaks("messages")) and model is not None
     return provider.speaks("chat-completions") and model is not None
 
 
@@ -1538,6 +1573,8 @@ def job_protocol(name, provider):
     """The protocol a job uses on its provider."""
     if name in SEARCH_JOBS:
         return provider.protocol if provider.runtime else SEARCH_PROTOCOL[name]
+    if name in HARNESS_ROUTE_JOBS and provider is not None and provider.speaks("messages"):
+        return "messages"
     return "whisper-cpp" if name == "recognize_speech" else "chat-completions"
 
 
@@ -1821,6 +1858,69 @@ def _search_job(environ, name):
         return {"refused": "config_unreadable"}
 
 
+def _wire(provider):
+    """The three provider fields a chat client needs (SPEC-064, sixth amendment): the session header and the allowance path or
+    None, the settled-cost path defaulted to `usage.cost`; as the dotted text, never a key."""
+    return {"session_header": provider.session_header, "settled_cost": provider.settled_cost or DEFAULT_SETTLED_COST,
+            "drawn_allowance": provider.drawn_allowance}
+
+
+def harness_route(environ, name):
+    """`harness_recipient` over one load of the models file named by `environ`: the loader the graph uses, once per command.
+    Enrich never calls it per description: `serve` takes each job's recipient from its start-time load (`ModelRoles`)."""
+    try:
+        eff = load(environ, keys="skip", embed_only=True)
+    except Exception:
+        return {"refused": "route_refused"}
+    return harness_recipient(eff, name)
+
+
+def harness_recipient(eff, name):
+    """The recipient of a Harness job in a loaded configuration (SPEC-064, sixth amendment), or `{"refused": "route_refused"}`; a pure
+    function of `eff`: never reads the file, never raises, never logs.
+
+    `name` is `harness_generate`, `harness_review` or `extract_graph_harness`. Admitted when the job is configured on a `cloud`
+    provider with no `forwards_to`, with one `use` entry, and one of two branches holds: the pinned one (exactly OpenRouter's route
+    with the name's pinned table and none of the three provider fields) or the declared one (an `https` provider that is not
+    OpenRouter's host, with its own `settled_cost` and no `request`). Egress, consent and key are judged by their own calls.
+    """
+    refused = {"refused": "route_refused"}
+    try:
+        if name not in HARNESS_ROUTE_JOBS:
+            return refused
+        if eff.errors:
+            return refused
+        job = eff.jobs.get(name)
+        if job is None or job.state != "configured" or job.bad or len(job.uses) != 1:
+            return refused
+        provider = eff.providers.get(job.provider)
+        if (provider is None or provider.bad or not provider.http or provider.locality != "cloud" or provider.forwards_to
+                or not provider.base_url):
+            return refused
+        parts = urlsplit(provider.base_url)
+        bare = provider.base_url.rstrip("/")
+        declares = (provider.session_header, provider.settled_cost, provider.drawn_allowance)
+        if bare == OPENROUTER_BASE:
+            if (any(declares) or job.model != "deepseek/deepseek-v4.1-flash"
+                    or job.request != HARNESS_PINNED_REQUEST[name]):
+                return refused
+            pin = True
+        else:
+            if (parts.scheme != "https" or parts.hostname == OPENROUTER_HOST or parts.port not in (None, 443)
+                    or not provider.settled_cost or provider.settled_cost == DEFAULT_SETTLED_COST
+                    or job.request or job.model not in HARNESS_MODELS):
+                return refused
+            pin = False
+        wire = _wire(provider)
+        return {"provider": provider.name, "scheme": "https", "host": parts.hostname, "port": 443,
+                "path": parts.path.rstrip("/") + "/messages", "model": job.model, "upstream_pin": pin,
+                "session_header": wire["session_header"],
+                "settled_cost": wire["settled_cost"].split(".")[1:],
+                "drawn_allowance": wire["drawn_allowance"].split(".")[1:] if wire["drawn_allowance"] else None}
+    except Exception:
+        return refused
+
+
 def extract_graph_job(environ, name="extract_graph"):
     """The `extract_graph` job (or, by `name`, `extract_graph_harness`, SPEC-089) for the graph module (SPEC-069), or `{"refused": REASON}`; never raises.
 
@@ -1829,6 +1929,14 @@ def extract_graph_job(environ, name="extract_graph"):
     """
     try:
         eff = load(environ, keys="skip", embed_only=True)
+    except Exception:
+        return {"refused": "config_unreadable"}
+    return graph_job_of(eff, name)
+
+
+def graph_job_of(eff, name="extract_graph"):
+    """`extract_graph_job` over a loaded configuration: a pure function of `eff`, never raising."""
+    try:
         if eff.errors:
             return {"refused": eff.errors[0].reason}
         if name not in GRAPH_JOBS:
@@ -1840,12 +1948,23 @@ def extract_graph_job(environ, name="extract_graph"):
         if eff.layer == "customer" and _is_cloud(provider):
             return {"refused": "customer_layer_cloud"}   # the same rule as at load, kept here as a second check
         reference = provider.key_ref or {}
-        return {"provider": job.provider, "protocol": "chat-completions", "base_url": provider.base_url,
+        return {"provider": job.provider, "protocol": job_protocol(name, provider), "base_url": provider.base_url,
                 "model": job.model, "request": dict(job.request) if job.request else None,
                 "locality": provider.locality, "origin": job.origin, "layer": eff.layer,
-                "key_env": reference.get("env")}
+                "key_env": reference.get("env"), **_wire(provider)}
     except Exception:
         return {"refused": "config_unreadable"}
+
+
+def graph_harness_route(environ, name="extract_graph_harness"):
+    """What the graph's Harness command needs of the models file, from ONE load (SPEC-096 amendment (j), j1): the Harness job, its
+    recipient and the direct `extract_graph` job of the second look, as `{"job", "recipient", "direct"}`; never raises."""
+    try:
+        eff = load(environ, keys="skip", embed_only=True)
+    except Exception:
+        refused = {"refused": "config_unreadable"}
+        return {"job": refused, "recipient": {"refused": "route_refused"}, "direct": refused}
+    return {"job": graph_job_of(eff, name), "recipient": harness_recipient(eff, name), "direct": graph_job_of(eff)}
 
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -1933,7 +2052,8 @@ def answer_job(environ):
         return {"provider": job.provider, "protocol": "chat-completions", "base_url": provider.base_url,
                 "model": job.model, "request": dict(job.request) if job.request else None,
                 "locality": provider.locality, "origin": job.origin, "layer": eff.layer, "key_env": reference.get("env"),
-                "transcripts": _answer_transcripts(eff, job, provider), "capPerAnswer": per_answer, "capPerDay": per_day}
+                "transcripts": _answer_transcripts(eff, job, provider), "capPerAnswer": per_answer, "capPerDay": per_day,
+                **_wire(provider)}
     except Exception:
         return {"refused": "config_unreadable"}
 
@@ -1960,7 +2080,7 @@ def resolve_key(job, environ):
             return {"refused": eff.errors[0].reason}
         names = [name for name in SEARCH_JOBS if (job.get("protocol") == SEARCH_PROTOCOL[name]
                                                   or job.get("protocol") == "sentence-transformers")]
-        if job.get("protocol") == "chat-completions":
+        if job.get("protocol") in ("chat-completions", "messages"):
             names = [ANSWER_JOB] if "capPerAnswer" in job else list(GRAPH_JOBS)
         for name in names:
             candidate = eff.jobs.get(name)

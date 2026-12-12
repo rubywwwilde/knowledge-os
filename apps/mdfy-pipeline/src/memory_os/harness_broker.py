@@ -1,4 +1,7 @@
-"""Trusted, fixed-recipient DeepSeek Harness inference carrier."""
+"""Trusted, fixed-recipient DeepSeek Harness inference carrier.
+
+The recipient is fixed for an attempt by the host, which builds it from the models file (`model_config.harness_route`) and
+puts it on the control line; the sandboxed worker cannot choose it (SPEC-099, amendment of 2026-12-12)."""
 
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -22,9 +25,6 @@ PROVIDER = {
 }
 GENERATION_LIMIT = .10      # an attempt's own money ceiling; the epoch's is USD 0.20 (SPEC-081 amendment 6, part 3)
 PASS_LIMIT_MAX = 10.00      # SPEC-095, part 8: the largest control `limit` the host may send; the route's own bound is the day's ceiling
-REVIEW_LIMIT = .025
-STRUCTURE_LIMIT = .02       # SPEC-093: one structure call's own money ceiling (the section map before generation)
-STRUCTURE_OUTPUT = 4000
 MAX_GENERATION_REQUESTS = 80
 MAX_BYTES = 384 * 1024
 # SPEC-095 amendment of 2026-12-09, part D (R1, R2): the passes route sends these two bounds in the control line; every other
@@ -38,10 +38,8 @@ CONTEXT_WORDS = ("context_length_exceeded", "context length", "context window", 
 MAX_REFUSAL_BYTES = 64 * 1024
 # SPEC-081 amendment 3, part 1: the lead's output limit is 16,384 tokens; the review call keeps its own 6,000.
 MAX_OUTPUT = 16384
-REVIEW_OUTPUT = 6000
 # A generation stream may carry 16,384 one-token events (up to about 2.2 MiB); a review response stays small.
 MAX_STREAM = 4 * 1024 * 1024
-MAX_RESPONSE = 512 * 1024
 PROVIDERS = {"wafer", "deepinfra"}
 MAX_IO_SECONDS = 45
 # A request is reserved at the provider's ceiling price (PROVIDER max_price) for an estimated token
@@ -52,6 +50,26 @@ MAX_IO_SECONDS = 45
 BYTES_PER_TOKEN = 2
 CEILING_PRICE = PROVIDER["max_price"]
 TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+USER_AGENT = "knowledge-os/1.0"
+# SPEC-099, amendment of 2026-12-12, E4: what the broker reads of a refusal from a recipient without the upstream pin.
+ALLOWANCE_CAUSES = frozenset({"insufficient_quota", "billing_hard_limit_reached", "credit_balance_exhausted"})
+ALLOWANCE_RETRY_SECONDS = 30
+SHORT_RETRY_AFTER = 60
+MAX_CAUSE_BYTES = 16 * 1024
+CAUSE_FORM = re.compile(r"[a-z][a-z0-9_]{0,29}")
+PROVIDER_FORM = re.compile(r"[a-z][a-z0-9_]{0,29}")
+MODEL_FORM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+HOST_FORM = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
+PATH_FORM = re.compile(r"/[!-~]{0,254}/messages")
+SESSION_HEADER_FORM = re.compile(r"x-[a-z0-9-]{1,40}")
+USAGE_SEGMENT = re.compile(r"[a-z_]{1,32}")
+LOOPBACK = ("127.0.0.1", "::1")
+
+
+# What `harness_route` answers for today's OpenRouter route: the body helper's default, and nothing else.
+OPENROUTER_RECIPIENT = {"provider": "openrouter", "scheme": "https", "host": "openrouter.ai", "port": 443,
+                        "path": "/api/v1/messages", "model": MODEL, "upstream_pin": True, "session_header": None,
+                        "settled_cost": ["cost"], "drawn_allowance": None}
 
 
 class Refused(RuntimeError):
@@ -96,6 +114,14 @@ def _record(event, **fields):
     with LOCK:
         sys.stdout.write(line + "\n")
         sys.stdout.flush()
+
+
+def _at(usage, path):
+    """The value at a dotted path under `usage` (the path's segments after `usage`), or None."""
+    value = usage
+    for segment in path:
+        value = value.get(segment) if isinstance(value, dict) else None
+    return None if isinstance(value, (dict, list)) else value
 
 
 def _number(value):
@@ -158,7 +184,7 @@ def _total_input(usage):
     return None if uncached is None or cached is None else uncached + cached
 
 
-def _generation_request(body, max_messages=MAX_MESSAGES):
+def _generation_request(body, max_messages=MAX_MESSAGES, recipient=None):
     if not isinstance(body, dict):
         raise ValueError("shape")
     if body.get("model") not in (MODEL, "deepseek-flash"):
@@ -190,7 +216,7 @@ def _generation_request(body, max_messages=MAX_MESSAGES):
     output_tokens = body.get("max_tokens", MAX_OUTPUT)
     if type(output_tokens) is not int or output_tokens < 1:
         raise ValueError("shape")
-    filtered = _base_request(selected_messages, min(MAX_OUTPUT, output_tokens), stream=True)
+    filtered = _base_request(selected_messages, min(MAX_OUTPUT, output_tokens), stream=True, recipient=recipient)
     if "system" in body:
         filtered["system"] = _content(body["system"], {}, result=True)
     if allowed_tools:
@@ -211,9 +237,15 @@ def _generation_request(body, max_messages=MAX_MESSAGES):
     return filtered
 
 
-def _base_request(messages, max_tokens, *, stream):
-    return {"model": MODEL, "provider": PROVIDER, "messages": messages, "max_tokens": max_tokens,
-            "stream": stream, "thinking": {"type": "disabled"}}
+def _base_request(messages, max_tokens, *, stream, recipient=None):
+    """The body sent upstream. The recipient's model; OpenRouter's `provider` table only with the upstream pin (SPEC-099, E2).
+    With no recipient it is today's OpenRouter body."""
+    recipient = recipient or OPENROUTER_RECIPIENT
+    body = {"model": recipient["model"]}
+    if recipient["upstream_pin"]:
+        body["provider"] = PROVIDER
+    body.update({"messages": messages, "max_tokens": max_tokens, "stream": stream, "thinking": {"type": "disabled"}})
+    return body
 
 
 def ceiling_reservation(size, max_tokens):
@@ -289,36 +321,35 @@ def _remaining(deadline):
     return min(MAX_IO_SECONDS, amount)
 
 
-def _request(key, raw, deadline):
-    connection = http.client.HTTPSConnection("openrouter.ai", timeout=_remaining(deadline))
+def _request(key, raw, deadline, recipient=None, session=None):
+    recipient = recipient or OPENROUTER_RECIPIENT
+    client = http.client.HTTPSConnection if recipient["scheme"] == "https" else http.client.HTTPConnection
+    connection = client(recipient["host"], recipient["port"], timeout=_remaining(deadline))
+    headers = {
+        "Authorization": "Bearer " + key,
+        "Content-Type": "application/json",
+        "anthropic-version": "2023-06-01",
+        "User-Agent": USER_AGENT,
+    }
+    if recipient["session_header"] and session is not None:
+        headers[recipient["session_header"]] = session
     try:
-        connection.request("POST", "/api/v1/messages", raw, {
-            "Authorization": "Bearer " + key,
-            "Content-Type": "application/json",
-            "anthropic-version": "2023-06-01",
-        })
+        connection.request("POST", recipient["path"], raw, headers)
         return connection, connection.getresponse()
     except BaseException:
         connection.close()
         raise
 
 
-def _read(response, deadline):
-    data = bytearray()
-    while len(data) <= MAX_RESPONSE:
-        _remaining(deadline)
-        part = response.read1(min(65536, MAX_RESPONSE + 1 - len(data)))
-        if not part:
-            return json.loads(data)
-        data.extend(part)
-    raise ValueError("response_size")
-
-
 class Call:
     """Record only allowlisted response attributes and bounded usage counters."""
 
-    def __init__(self, key, payload, budget, deadline, role, session=None, max_bytes=MAX_BYTES):
+    def __init__(self, key, payload, budget, deadline, role, session=None, max_bytes=MAX_BYTES, recipient=None):
         self.key = key
+        self.recipient = recipient or OPENROUTER_RECIPIENT
+        self.session = session
+        self.skipped = False       # a latch set by another request ended this one before anything was sent: it settles at 0
+        self.signalled = False     # this request's first exhaustion signal was seen and its one resend sent
         self.deadline = deadline
         self.budget = budget
         self.raw = _json(payload)
@@ -330,6 +361,8 @@ class Call:
         self.status = None
         self.provider = None
         self.usage = {}
+        self.figure = None        # the number at the recipient's `settled_cost` path, the last seen
+        self.allowance = None     # the number at its `drawn_allowance` path, the last seen
         self.stop_reason = None
         self.complete = False
         if not budget.rows:      # a `rows` budget has written the row itself, while it held its lock (part I-4)
@@ -337,7 +370,7 @@ class Call:
                     max_tokens=self.max_tokens, charged_upper_usd=self.upper, basis=self.basis)
 
     def open(self):
-        connection, response = _request(self.key, self.raw, self.deadline)
+        connection, response = _request(self.key, self.raw, self.deadline, self.recipient, self.session)
         self.status = response.status
         return connection, response
 
@@ -345,27 +378,46 @@ class Call:
         row = _object(value)
         for holder in (row, _object(row.get("message"))):
             claimed = holder.get("provider")
-            if claimed is not None:
+            if claimed is not None and self.recipient["upstream_pin"]:   # the upstream is judged only where the route pins it
                 provider = _provider(claimed)
                 if provider is None or self.provider not in (None, provider):
                     raise RuntimeError("provider")
                 self.provider = provider
-            self.usage.update({key: amount for key, amount in _object(holder.get("usage")).items()
+            usage = _object(holder.get("usage"))
+            self.usage.update({key: amount for key, amount in usage.items()
                                if key in ("input_tokens", "output_tokens", "cost", "cache_read_input_tokens")
                                and amount is not None})
+            for name, path in (("figure", self.recipient["settled_cost"]), ("allowance", self.recipient["drawn_allowance"])):
+                found = None if path is None else _at(usage, path)
+                if found is not None:
+                    setattr(self, name, found)
             delta = _object(holder.get("delta"))
             if isinstance(delta.get("stop_reason"), str):
                 self.stop_reason = delta["stop_reason"]
             if isinstance(holder.get("stop_reason"), str):
                 self.stop_reason = holder["stop_reason"]
 
+    def settled_cost(self):
+        """The request's spend: the number at the recipient's `settled_cost` path of the last `usage`, taken when it is a finite
+        number from 0 to below 10. For a recipient that declares another field than `usage.cost`, a figure of 0 while output
+        tokens were produced is unknown, never free (SPEC-064's zero rule). None when unknown."""
+        if not self.complete:
+            return None
+        cost = _number(self.figure)
+        if cost == 0 and self.recipient["settled_cost"] != ["cost"] and (_count(self.usage.get("output_tokens")) or 0) > 0:
+            return None
+        return cost
+
     def finish(self):
-        cost = _number(self.usage.get("cost")) if self.complete else None
+        cost = self.settled_cost()
+        # Without the upstream pin, a request answered with a status other than 200 before any body settles at 0 (SPEC-099, E3).
+        if self.skipped or (not self.recipient["upstream_pin"] and self.status is not None and self.status != 200):
+            cost = 0.
         short = self.budget.settle(self.upper, cost, self.ceiling, self.basis)
         if short:
             _record("reservation_short", role=self.role, request=self.request, cost_usd=cost, reserved_usd=self.upper)
         _record("outcome", role=self.role, request=self.request, status=self.status,
-                provider=self.provider, cost_usd=cost,
+                provider=self.provider, cost_usd=cost, allowance_usd=_number(self.allowance),
                 charged_upper_usd=(self.ceiling if cost is None else cost), reserved_usd=self.upper,
                 request_bytes=len(self.raw), max_tokens=self.max_tokens,
                 input_tokens=_count(self.usage.get("input_tokens")),
@@ -389,15 +441,38 @@ def _context_refusal(response):
     return any(isinstance(text, str) and any(word in text.lower() for word in CONTEXT_WORDS) for text in texts)
 
 
+def _cause(response):
+    """The error body's `code` (a string), else its `type`, lower-cased and kept when it is a bounded code, else `-`. Reads at most 16 KiB
+    and never the message; never raises (SPEC-099, E4)."""
+    try:
+        body = json.loads(response.read(MAX_CAUSE_BYTES))
+    except (OSError, ValueError, http.client.HTTPException):
+        return "-"
+    error = body.get("error") if isinstance(body, dict) else None
+    error = error if isinstance(error, dict) else {}
+    value = error.get("code") if isinstance(error.get("code"), str) else error.get("type")
+    value = value.lower() if isinstance(value, str) else ""
+    return value if CAUSE_FORM.fullmatch(value) else "-"
+
+
+def _retry_after(response):
+    """The `Retry-After` header as an integer number of seconds, or None when it is absent or not a plain integer."""
+    value = (response.getheader("Retry-After") or "").strip()
+    return int(value) if re.fullmatch(r"[0-9]{1,9}", value) else None
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def _reply(self, status, reason, permanent=False, recorded=False):
+    def _reply(self, status, reason, permanent=False, recorded=False, cause=None, retry_after=None):
         if not recorded:
-            _record("denied", role="generation", reason=reason, status=status, permanent=permanent)
+            extra = {} if cause is None else {"cause": cause}
+            _record("denied", role="generation", reason=reason, status=status, permanent=permanent, **extra)
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        if retry_after is not None:
+            self.send_header("Retry-After", str(retry_after))
         self.end_headers()
         kind = "invalid_request_error" if status == 400 and permanent else "api_error"
         self.wfile.write(_json({"type": "error", "error": {"type": kind, "message": reason}}))
@@ -413,15 +488,20 @@ class Handler(BaseHTTPRequestHandler):
             raw = self.rfile.read(size)
             if len(raw) != size:
                 return self._reply(400, "size")
-            payload = _generation_request(json.loads(raw), self.server.max_messages)
+            recipient = self.server.recipient
+            payload = _generation_request(json.loads(raw), self.server.max_messages, recipient)
             if self.server.first_request():
                 names = {tool["name"] for tool in payload.get("tools", [])}
                 if not self.server.required_tools <= names:
                     return self._reply(400, "tools", True)
-            if self.server.session_id is not None:
+            latched = self.server.latched()
+            if latched is not None:
+                # A latched refusal ends every later request of the attempt, before its reservation: no `request` row, no charge.
+                return self._reply(latched[0], latched[1], True, cause=latched[2])
+            if self.server.session_id is not None and not recipient["session_header"]:
                 payload["session_id"] = self.server.session_id
             call = Call(self.server.key, payload, self.server.budget, self.server.deadline, "generation",
-                        max_bytes=self.server.request_max_bytes)
+                        session=self.server.session_id, max_bytes=self.server.request_max_bytes, recipient=recipient)
         except (ValueError, TypeError, RecursionError) as error:
             reason = str(error)
             return self._reply(403, reason if reason in {
@@ -438,8 +518,25 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             return
         reply_started = False
+        connection = None
         try:
+            latched = self.server.latched()          # another request may have latched while this one was reserving
+            if latched is not None:
+                call.skipped = True
+                return self._reply(latched[0], latched[1], True, cause=latched[2])
             connection, response = call.open()
+            while response.status in (403, 429) and not call.recipient["upstream_pin"]:
+                # Without the upstream pin a 403 and a 429 are told apart (SPEC-099, E4). The resend of a first exhaustion signal
+                # is sent under the same reservation, and the answer to it is read the same way.
+                again = self._refusal(call, response)
+                if again is None:
+                    return
+                connection.close()
+                latched = self.server.latched()      # the wait was long: a request of another thread may have latched meanwhile
+                if latched is not None:
+                    call.skipped = True
+                    return self._reply(latched[0], latched[1], True, cause=latched[2])
+                connection, response = call.open()
             with response:
                 if response.status != 200:
                     if self.server.context_refusal and response.status == 400 and _context_refusal(response):
@@ -457,9 +554,44 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply(502, "upstream")
             _record("denied", role="generation", reason="upstream_stream")
         finally:
-            if call.status is not None:
+            if call.status is not None and connection is not None:
                 connection.close()
             call.finish()
+
+    def _refusal(self, call, response):
+        """Answer the worker for an upstream 403 or 429 of a recipient without the upstream pin, by SPEC-099's E4 table. Returns True
+        when the same body is to be sent once more (the first exhaustion signal, after the wait), else None (the worker was answered)."""
+        server, recipient = self.server, call.recipient
+        status = response.status
+        cause = _cause(response)
+        if status == 403:
+            server.latch_once((403, "provider_refused", cause))
+            _record("denied", role="generation", reason="provider_refused", status=403, permanent=True, cause=cause)
+            self._reply(403, "provider_refused", True, True)
+            return None
+        wait = _retry_after(response)
+        if wait is not None and 1 <= wait <= SHORT_RETRY_AFTER:
+            _record("denied", role="generation", reason="rate_limited", status=429, permanent=False, cause=cause)
+            self._reply(429, "rate_limited", False, True, retry_after=wait)
+            return None
+        exhausted = recipient["drawn_allowance"] is not None and (
+            (wait is not None and wait > SHORT_RETRY_AFTER) or cause in ALLOWANCE_CAUSES)
+        if not exhausted:
+            _record("denied", role="generation", reason="rate_limited", status=429, permanent=False, cause=cause)
+            self._reply(429, "rate_limited", False, True)
+            return None
+        # Only this request's own resend failing counts as the second signal: two simultaneous first signals each get one resend and
+        # neither latches the other (SPEC-099, E4 as corrected).
+        first, call.signalled = not call.signalled, True
+        if first and server.deadline - time.monotonic() >= ALLOWANCE_RETRY_SECONDS:
+            _record("denied", role="generation", reason="provider_allowance_signal", status=429, permanent=False,
+                    cause=cause)
+            time.sleep(ALLOWANCE_RETRY_SECONDS)
+            return True
+        server.latch_once((400, "provider_allowance", cause))
+        _record("denied", role="generation", reason="provider_allowance", status=429, permanent=True, cause=cause)
+        self._reply(400, "provider_allowance", True, True)
+        return None
 
     def _stream(self, response, call):
         total = 0
@@ -493,8 +625,11 @@ class UnixServer(ThreadingMixIn, HTTPServer):
     request_queue_size = 12
 
     def __init__(self, key, deadline, session_id=None, prices=None, required_tools=(), limit=None,
-                 request_max_bytes=None, max_requests=None, max_messages=None):
+                 request_max_bytes=None, max_requests=None, max_messages=None, recipient=None):
         self.key = key
+        self.recipient = recipient or OPENROUTER_RECIPIENT
+        self.latch = None              # (status, reason, cause) of a refusal that ends every later request of the attempt
+        self.latch_lock = threading.Lock()   # the latch is set and read by request threads: one lock
         self.deadline = deadline
         self.session_id = session_id
         self.required_tools = frozenset(required_tools)
@@ -516,6 +651,17 @@ class UnixServer(ThreadingMixIn, HTTPServer):
         with self._first_lock:
             first, self._first = self._first, False
             return first
+
+    def latched(self):
+        with self.latch_lock:
+            return self.latch
+
+    def latch_once(self, value):
+        """Set the latch when nothing has; the first refusal stays. Returns the latch in force."""
+        with self.latch_lock:
+            if self.latch is None:
+                self.latch = value
+            return self.latch
 
     def server_bind(self):
         self.socket.bind(self.server_address)
@@ -542,59 +688,35 @@ class UnixServer(ThreadingMixIn, HTTPServer):
         _record("denied", role="generation", reason="transport")
 
 
-def _review(key, deadline, prompt):
-    payload = _base_request([{"role": "user", "content": prompt}], REVIEW_OUTPUT, stream=False)
-    call = Call(key, payload, Budget(REVIEW_LIMIT, 1), deadline, "review")
-    try:
-        connection, response = call.open()
-        try:
-            with response:
-                if response.status != 200:
-                    raise RuntimeError("upstream")
-                value = _read(response, deadline)
-                call.observe(value)
-                call.complete = True
-                if value.get("stop_reason") != "end_turn":
-                    raise RuntimeError("review_incomplete")
-                blocks = value.get("content")
-                if not isinstance(blocks, list) or not blocks or any(
-                    not isinstance(block, dict) or block.get("type") != "text"
-                    or not isinstance(block.get("text"), str) for block in blocks
-                ):
-                    raise RuntimeError("review_shape")
-                _record("result", text="".join(block["text"] for block in blocks))
-        finally:
-            connection.close()
-    finally:
-        call.finish()
+def _segments(value, optional=False):
+    """A usage path's segments after `usage`: 1 to 3 of `[a-z_]{1,32}`; None when `optional` and absent."""
+    if value is None and optional:
+        return None
+    if (not isinstance(value, list) or not 1 <= len(value) <= 3
+            or any(not isinstance(item, str) or not USAGE_SEGMENT.fullmatch(item) for item in value)):
+        raise RuntimeError("input")
+    return list(value)
 
 
-def _structure(key, deadline, prompt):
-    """SPEC-093, part 2: `_review`'s single call, not streamed, for the section map; reserved at the ceiling price."""
-    payload = _base_request([{"role": "user", "content": prompt}], STRUCTURE_OUTPUT, stream=False)
-    call = Call(key, payload, Budget(STRUCTURE_LIMIT, 1), deadline, "structure")
-    try:
-        connection, response = call.open()
-        try:
-            with response:
-                if response.status != 200:
-                    raise RuntimeError("upstream")
-                value = _read(response, deadline)
-                call.observe(value)
-                call.complete = True
-                if value.get("stop_reason") != "end_turn":
-                    raise RuntimeError("review_incomplete")
-                blocks = value.get("content")
-                if not isinstance(blocks, list) or not blocks or any(
-                    not isinstance(block, dict) or block.get("type") != "text"
-                    or not isinstance(block.get("text"), str) for block in blocks
-                ):
-                    raise RuntimeError("review_shape")
-                _record("result", text="".join(block["text"] for block in blocks))
-        finally:
-            connection.close()
-    finally:
-        call.finish()
+def _recipient(value):
+    """The control line's recipient (the `harness_route` answer), checked against its forms; `RuntimeError("input")` otherwise."""
+    if not isinstance(value, dict):
+        raise RuntimeError("input")
+    scheme, host, port, path = value.get("scheme"), value.get("host"), value.get("port"), value.get("path")
+    header = value.get("session_header")
+    if (not isinstance(value.get("provider"), str) or not PROVIDER_FORM.fullmatch(value["provider"])
+            or scheme not in ("https", "http") or not isinstance(host, str)
+            or (scheme == "https" and not HOST_FORM.fullmatch(host)) or (scheme == "http" and host not in LOOPBACK)
+            or type(port) is not int or not 1 <= port <= 65535
+            or not isinstance(path, str) or not PATH_FORM.fullmatch(path)
+            or not isinstance(value.get("model"), str) or not MODEL_FORM.fullmatch(value["model"])
+            or type(value.get("upstream_pin")) is not bool
+            or (header is not None and (not isinstance(header, str) or not SESSION_HEADER_FORM.fullmatch(header)))):
+        raise RuntimeError("input")
+    return {"provider": value["provider"], "scheme": scheme, "host": host, "port": port, "path": path,
+            "model": value["model"], "upstream_pin": value["upstream_pin"], "session_header": header,
+            "settled_cost": _segments(value.get("settled_cost")),
+            "drawn_allowance": _segments(value.get("drawn_allowance"), True)}
 
 
 def _bootstrap(argv):
@@ -607,9 +729,14 @@ def _bootstrap(argv):
         raise RuntimeError("key")
     if type(seconds) not in (int, float) or not 0 < seconds <= 720:
         raise RuntimeError("timeout")
+    if argv != ["generation"]:
+        raise RuntimeError("input")     # the one mode: the dead `review` and `structure` are removed (SPEC-099, E2)
+    recipient = _recipient(control.get("recipient"))
     session_id = control.get("session_id")
     if session_id is not None and (not isinstance(session_id, str) or not re.fullmatch(
             r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", session_id)):
+        raise RuntimeError("input")
+    if recipient["session_header"] and session_id is None:
         raise RuntimeError("input")
     prices = None
     if "listed_prices" in control:
@@ -633,20 +760,13 @@ def _bootstrap(argv):
                 raise RuntimeError("input")
             passes[name] = control[name]
     deadline = time.monotonic() + seconds
-    if argv == ["generation"]:
-        with UnixServer(key, deadline, session_id, prices, tools, **({} if limit is None else {"limit": limit}),
-                        **passes) as server:
-            os.chmod(SOCKET, 0o666)
-            _record("ready")
-            server.timeout = .25
-            while time.monotonic() < deadline:
-                server.handle_request()
-    elif argv == ["review"] and isinstance(control.get("prompt"), str):
-        _review(key, deadline, control["prompt"])
-    elif argv == ["structure"] and isinstance(control.get("prompt"), str):
-        _structure(key, deadline, control["prompt"])
-    else:
-        raise RuntimeError("mode")
+    with UnixServer(key, deadline, session_id, prices, tools, **({} if limit is None else {"limit": limit}),
+                    recipient=recipient, **passes) as server:
+        os.chmod(SOCKET, 0o666)
+        _record("ready")
+        server.timeout = .25
+        while time.monotonic() < deadline:
+            server.handle_request()
 
 
 if __name__ == "__main__":
@@ -655,7 +775,6 @@ if __name__ == "__main__":
     except (KeyError, OSError, TypeError, ValueError, RuntimeError, http.client.HTTPException) as error:
         reason = str(error)
         _record("error", reason=reason if reason in {
-            "budget", "input", "key", "mode", "provider", "requests", "review_incomplete", "review_shape",
-            "size", "timeout", "upstream",
+            "budget", "input", "key", "mode", "provider", "requests", "size", "timeout", "upstream",
         } else "transport")
         raise SystemExit(1) from None

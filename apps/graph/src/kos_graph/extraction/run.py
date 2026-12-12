@@ -261,12 +261,13 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
         return _not_done(params, run, params.config_refusal, started, [])
     if params.source is None:
         return _not_done(params, run, "model_not_configured", started, [])
-    if hasattr(params.source, "eligible_sha256"):      # the real call's events name the run and the note's text
-        params.source.run, params.source.eligible_sha256 = run, read.eligible.sha256
+    session = str(uuid.uuid4())                         # one session per note run: the stages and the second look's source share it (j4)
+    if hasattr(params.source, "begin_run"):             # the real call's events name the run and the note's text
+        params.source.begin_run(run, read.eligible.sha256, session)
     elif hasattr(params.source, "run"):
         params.source.run = run
     if params.live_source is not None:
-        params.live_source.run, params.live_source.eligible_sha256 = run, read.eligible.sha256
+        params.live_source.begin_run(run, read.eligible.sha256, session)
     stage_stats = None
     published_info = []
     try:                                                # the allowance's counts are logged once the request(s) are done, whatever came of them

@@ -104,7 +104,7 @@ def test_the_key_a_cloud_provider_references_cannot_be_given_to_a_local_one(tmp_
 
 
 def test_the_launchers_cloud_key_names_are_refused_with_no_cloud_provider_to_compare(tmp_path):
-    assert model_config.CLOUD_KEY_NAMES == {"OPENAI_API_KEY", "OPENROUTER_API_KEY"}
+    assert model_config.CLOUD_KEY_NAMES == {"OPENAI_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY"}
     own = key_file(tmp_path, "own.env", "OPENAI_API_KEY")
     for reference in ('{ env = "OPENAI_API_KEY" }', '{ env = "OPENROUTER_API_KEY" }',
                       file_ref(own, "OPENAI_API_KEY")):

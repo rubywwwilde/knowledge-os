@@ -30,7 +30,8 @@ from kos_graph.harness.inputs import bundle_digest
 MAX_LINE = 2 * 1024 * 1024        # the export's line carries the answer (at most 1 MiB, several parts together) in base64
 MAX_PASS_LINES = 40_000                 # worker lines a pass may send (Enrich's `PASSES_MAX_STEPS`): a guard, time and money come first
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-CAP_REASONS = {"requests": "harness_attempt_requests", "share": "harness_budget", "budget": "harness_budget", "size": "harness_request_limit"}
+CAP_REASONS = {"requests": "harness_attempt_requests", "share": "harness_budget", "budget": "harness_budget", "size": "harness_request_limit",
+               "repeat": "harness_repeat"}
 MONEY_STOPS = ("share", "budget")         # Amendment (h): the pass's share (on settled spend) and the caps (on reservations); both are (g)'s (m1)
 INFRASTRUCTURE = ("harness_runtime_unavailable", "harness_sandbox_setup", "harness_broker_unavailable")
 
@@ -294,7 +295,12 @@ class Spec:
     limit: float = pins.NOTE_USD      # the broker's money for the pass, USD (0, 1.00]: the caps' budget, held on reservations
     share: float = pins.PASS_USD      # Amendment (h): the pass's own share, USD (0, 1.00], held on settled spend
     requests: int = pins.PASS_REQUESTS  # the broker's requests for the pass, 1 to 4,000 (a guard against a broken counter)
+    repeats: int = pins.REPEAT_LIMIT  # Amendment (k): the broker refuses a request after this many equal tool turns in a row (2 to 4,000)
+    repeat_cycles: int = pins.REPEAT_CYCLES        # Amendment (l): the full rounds of a cycle that stop a pass (2 to 1,000)
+    repeat_periods: int = pins.REPEAT_PERIOD_MAX   # Amendment (l): the longest cycle caught, 1 to 8; 1 is (k)'s rule
     broker_path: object = pins.BROKER_PATH
+    recipient: dict | None = None     # the route's recipient (`harness_route`'s answer), put on the broker's control line (SPEC-096 amendment (j), j1)
+    session: str | None = None        # the pass's session: one random UUID per pass (j1); None makes the runner draw one
     broker_extra: dict = field(default_factory=dict)   # a stub broker's script
     cancelled: object = None
     emit: object = None               # emit(kind, **fields): progress for the log
@@ -327,6 +333,8 @@ class Result:
     stop: str | None = None
     last_status: int | None = None
     quota: bool = False
+    allowance_cause: str = "-"        # the bounded error code of that latch (SPEC-099's `cause`)
+    allowance: bool = False           # the quota was the provider's exhausted subscription allowance, latched by the broker (amendment (j), j3)
     budget_waits: int = 0             # the broker's refusals for now: a budget refusal caused only by requests in flight (SPEC-096 F5)
     broker_rows: list = field(default_factory=list)
     limit: float = 0.0                # the broker's money the pass was given: a pass whose rows were lost counts at all of it
@@ -338,7 +346,9 @@ class Result:
     exit_stage: str = "-"             # setup | dsh | export, or `-` when the worker's exit row did not come
     final_kind: str = "none"          # the `final` row's `reason.kind`, or `none`
     stderr_cause: str = "unread"      # the closed cause of the worker's exit (`EXIT_CAUSES`), or `unread`
-    stop_kind: str | None = None      # Amendment (g): `time` (t), `money` (m1) or `budget_waits` (m2) when time or money ended the pass
+    stop_kind: str | None = None      # Amendment (g): `time` (t), `money` (m1) or `budget_waits` (m2) when time or money ended the pass; (k): `repeat`
+    repeat_max: int | None = 0        # Amendment (l), l2: the stop row's `repeats`, else the `repeats` of the request closest to its threshold; None is `-`
+    repeat_period: int | None = 0     # its `period`
     collect: str = "-"                # Amendment (g): `-` (no stop and collection), `ok`, `empty` or `failed`
     bound_reason: str | None = None   # Amendment (g): the stop's reason of a draft whose export goes on to the check (`harness_timeout`, `harness_budget`)
     bound: str = "-"                  # Amendment (g), g3: set by the route (`time`, `pass_usd`, `note_cap`, `command_cap`, `budget_waits`)
@@ -381,6 +391,15 @@ class Result:
         return sum(self.tool_calls.values())
 
 
+def control_of(spec: Spec, deadline: float) -> dict:
+    """The broker's control line for a pass: its caps, its recipient and its session."""
+    return {"key": spec.key, "seconds": max(1.0, deadline - time.monotonic()), "limit": spec.limit, "share": spec.share,
+            "requests": spec.requests, "repeats": spec.repeats,
+            "repeat_cycles": spec.repeat_cycles, "repeat_periods": spec.repeat_periods,
+            "recipient": spec.recipient if spec.recipient is not None else pins.OPENROUTER_RECIPIENT,
+            "session": spec.session or str(uuid.uuid4()), **spec.broker_extra}
+
+
 def _int(value, ceiling):
     return value if type(value) is int and 0 <= value <= ceiling else None
 
@@ -419,8 +438,9 @@ def strict_object(raw):
 class AttemptState:
     """What the event lines of one attempt came to. `receive_worker` and `receive_broker` take parsed lines; `result` is the end."""
 
-    def __init__(self, expected_digest: str, emit=None):
+    def __init__(self, expected_digest: str, emit=None, pinned: bool = True):
         self.expected = expected_digest
+        self.pinned = pinned              # the recipient is OpenRouter's pinned route: a reported 0 falls back to the reservation, as before
         self.emit = emit or (lambda kind, **fields: None)
         self.session = None
         self.finals = 0
@@ -438,11 +458,15 @@ class AttemptState:
         self.child_ends = 0
         self.answers = []                 # every exported answer line, as (bytes or None, attestation)
         self.requests = {}
+        self.repeat_closest = None        # Amendment (l), l2: (gap, repeats, period) of the forwarded request closest to its threshold, the earliest on a tie
+        self.repeat_stopped = None        # the stop row's checked `(repeats, period)`, None when either failed its check
         self.stop = None
         self.last_failed = False
         self.last_status = None
         self.quota = False
         self.provider_denied = False
+        self.latched_cause = "-"
+        self.latched = None               # `provider_refused` or `provider_allowance`: the broker's permanent refusal, which decides whatever the worker's exit status (j3)
         self.budget_waits = 0             # refusals for now (`denied` rows with `permanent` false)
         self.forwarded_since_wait = False # a `request` row came after the last refusal for now: the Harness's retry got past it
         self.broken = False
@@ -453,6 +477,13 @@ class AttemptState:
         self.rows_lost = False
 
     # ---- the worker's lines (dsh `--json`, the observer's, the exporter's)
+    def _charged(self, entry: dict, reported):
+        """What an outcome row books: for the pinned recipient today's rule (a missing or zero figure keeps the reservation); for a declared
+        recipient the reported figure as it is, so that a non-200 answered before any body settles at 0 (SPEC-096 amendment (j), j3)."""
+        if self.pinned:
+            return reported or entry["charged"]
+        return entry["charged"] if reported is None else reported
+
     def receive_worker(self, row: dict) -> None:
         self.rows += 1
         if self.rows > MAX_PASS_LINES:
@@ -541,36 +572,59 @@ class AttemptState:
         elif kind == "request" and n is not None:
             self.forwarded_since_wait = True
             self.refused_logged.clear()
-            entry = {"n": n, "bytes": _int(row.get("request_bytes"), pins.REQUEST_MAX_BYTES) or 0,
+            repeats, period = _int(row.get("repeats"), 4000), _int(row.get("period"), 8)
+            if repeats is not None and period:               # a row whose `repeats` or `period` failed its check, or with no turn (period 0), is left out
+                gap = repeats - max(pins.REPEAT_LIMIT, pins.REPEAT_CYCLES * period)
+                if self.repeat_closest is None or gap > self.repeat_closest[0]:
+                    self.repeat_closest = (gap, repeats, period)
+            entry = {"n": n, "repeats": repeats, "period": period, "bytes": _int(row.get("request_bytes"), pins.REQUEST_MAX_BYTES) or 0,
                      "temperature": row.get("temperature"), "thinking": row.get("thinking"), "status": None, "provider": None,
-                     "tokens_in": None, "tokens_out": None, "cost": None,
+                     "tokens_in": None, "tokens_out": None, "cost": None, "allowance": None,
                      "charged": _number(row.get("charged_upper_usd"), 10) or 0.0}
             self.requests[n] = entry
-            self.emit("model_request", **{k: entry[k] for k in ("n", "bytes", "temperature", "thinking")})
+            self.emit("model_request", **{k: entry[k] for k in ("n", "repeats", "period", "bytes", "temperature", "thinking")})
         elif kind == "outcome" and n in self.requests:
             entry = self.requests[n]
             provider = row.get("provider")
             entry.update(status=_int(row.get("status"), 599), provider=provider if provider in pins.PROVIDERS else None,
                          tokens_in=_int(row.get("input_tokens"), 2_000_000), tokens_out=_int(row.get("output_tokens"), 2_000_000),
-                         cost=_number(row.get("cost_usd"), 10),
-                         charged=_number(row.get("charged_upper_usd"), 10) or entry["charged"])
+                         cost=_number(row.get("cost_usd"), 10), allowance=_number(row.get("allowance_usd"), 10),
+                         charged=self._charged(entry, _number(row.get("charged_upper_usd"), 10)))
             self.last_status = entry["status"]
             self.last_failed = entry["status"] != 200 or self.broken
             self.broken = False
             self.quota = bool(row.get("quota")) and entry["status"] != 200
-            self.emit("model_outcome", **{k: entry[k] for k in ("n", "status", "provider", "tokens_in", "tokens_out", "cost", "charged")})
+            self.emit("model_outcome", **{k: entry[k] for k in ("n", "status", "provider", "tokens_in", "tokens_out", "cost", "allowance", "charged")})
         elif kind == "stop":
             reason = row.get("reason")
             if reason in CAP_REASONS and self.stop is None:
                 self.stop = reason
-                self.emit("cap", reason=reason)
+                fields = {}
+                if reason == "repeat":                         # Amendment (k), k3: each field is checked here, `-` when it fails
+                    repeats, period = _int(row.get("repeats"), 4000), _int(row.get("period"), 8)
+                    repeats, period = repeats or None, period or None       # 1 to 4,000 and 1 to 8: a zero fails
+                    calls, tool = _int(row.get("calls"), 64), row.get("tool")
+                    self.repeat_stopped = (repeats, period) if repeats and period else None
+                    fields = {"repeats": repeats, "period": period, "calls": calls if calls and calls >= 1 else None,
+                              "tool": tool if isinstance(tool, str) and re.fullmatch(r"[a-z][a-z0-9_.:-]{0,63}", tool) else None}
+                self.emit("cap", reason=reason, **fields)
         elif kind == "denied":
             reason = row.get("reason")
+            permanent = row.get("permanent")
             if reason == "provider":
                 self.provider_denied = True
+            elif reason in ("provider_refused", "provider_allowance") and permanent is True:
+                # The latch decides. The first exhaustion signal (`provider_allowance_signal`) decides nothing: a resend that succeeds leaves the pass as it was.
+                if self.latched is None:
+                    self.latched = reason
+                    cause = row.get("cause")
+                    self.latched_cause = cause if isinstance(cause, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,29}", cause) else "-"
+                if reason == "provider_refused":
+                    self.provider_denied = True
+                else:
+                    self.quota = True
             elif reason in ("upstream_stream", "response_size"):
                 self.broken = True
-            permanent = row.get("permanent")
             if reason == "budget" and permanent is False:
                 self.budget_waits += 1                        # every refusal for now is counted, so the count is exact whatever is logged
                 self.forwarded_since_wait = False
@@ -578,14 +632,17 @@ class AttemptState:
             kind = (shown, _int(row.get("status"), 599), permanent if isinstance(permanent, bool) else None)
             if kind not in self.refused_logged:               # the first of a kind until the next request: the server's log stays bounded
                 self.refused_logged.add(kind)
-                self.emit("refused", reason=kind[0], status=kind[1], permanent=kind[2])
+                cause = row.get("cause")
+                self.emit("refused", reason=kind[0], status=kind[1], permanent=kind[2],
+                          cause=cause if isinstance(cause, str) and re.fullmatch(r"[a-z][a-z0-9_.:-]{0,63}", cause) else "-")
 
     def result(self, *, returncode, timed_out=False, cancelled=False, seconds=0.0, broker_unavailable=False, exited=True,
                keep_parts=False, collect="-") -> Result:
         out = Result(seconds=round(seconds, 3), requests=[self.requests[k] for k in sorted(self.requests)],
                      tool_calls=dict(self.tools), child_tool_calls=dict(self.child_tools), child_tools_named=self.child_named,
                      delegations=self.delegations, child_starts=self.child_starts, child_ends=self.child_ends, steps=self.steps,
-                     stop=self.stop, last_status=self.last_status, quota=self.quota, budget_waits=self.budget_waits)
+                     stop=self.stop, last_status=self.last_status, quota=self.quota, allowance=self.latched == "provider_allowance",
+                     allowance_cause=self.latched_cause, budget_waits=self.budget_waits)
         out.rows_lost = self.rows_lost or broker_unavailable
         if exited and isinstance(returncode, int):           # (e): the host's own stop or a worker that never ran has no client code to log
             out.exit_status = returncode if returncode >= 0 else 128 - returncode
@@ -597,12 +654,20 @@ class AttemptState:
             out.stop_kind = "time"
         elif self.stop in MONEY_STOPS:
             out.stop_kind = "money"
+        elif self.stop == "repeat":
+            out.stop_kind = "repeat"
+        # Amendment (l), l2: a pass the rule stopped takes both from its `stop` row (`-` for both when either failed its check); any other
+        # pass from the forwarded request closest to its threshold, 0 and 0 when it forwarded none.
+        if self.stop == "repeat":
+            out.repeat_max, out.repeat_period = self.repeat_stopped or (None, None)
+        elif self.repeat_closest is not None:
+            out.repeat_max, out.repeat_period = self.repeat_closest[1:]
         out.reason = self._reason(returncode, timed_out, cancelled, broker_unavailable, out)
         if out.reason == "harness_budget" and out.stop_kind is None and self.budget_waits:
             out.stop_kind = "budget_waits"
         if out.reason == "answer_cut":                       # a cut pass with an export goes on to the host's check like any other answer
             out.cut, out.reason = True, None
-        elif out.reason in ("harness_timeout", "harness_budget") and keep_parts and out.stop_kind is not None \
+        elif out.reason in ("harness_timeout", "harness_budget", "harness_repeat") and keep_parts and out.stop_kind is not None \
                 and len(self.answers) == 1 and self.answers[0][0] is not None:    # Amendment (g): a stopped draft's export goes on to the check
             if self.answers[0][1] != (self.expected, self.answers[0][1][1]):
                 out.reason = "harness_attestation"
@@ -625,6 +690,10 @@ class AttemptState:
             return "harness_cancelled"
         exported = len(self.answers) == 1 and self.answers[0][0] is not None
         failed = returncode != 0
+        if self.latched == "provider_allowance":             # a latched refusal decides whatever the worker's exit status (j3)
+            return "quota_exhausted"
+        if self.latched == "provider_refused":
+            return "harness_provider"
         if failed or not exported:                           # a failed worker's faults are judged whatever was exported (Amendment (b))
             if self.quota:
                 return "quota_exhausted"
@@ -844,7 +913,7 @@ def run_attempt(spec: Spec) -> Result:
     deadline = started + min(spec.seconds, pins.PASS_SECONDS)
     emit = spec.emit or (lambda kind, **fields: None)
     digest = bundle_digest(spec.files)
-    state = AttemptState(digest, emit)
+    state = AttemptState(digest, emit, pinned=bool((spec.recipient or pins.OPENROUTER_RECIPIENT)["upstream_pin"]))
     docker = docker_command()
     identity = "graph-harness-" + uuid.uuid4().hex[:16]
     broker_name, input_name, setup_name, socket_name = identity + "-broker", identity + "-input", identity + "-setup", identity + "-socket"
@@ -869,8 +938,7 @@ def run_attempt(spec: Spec) -> Result:
         if _run_plain(docker, setup_args, archive(spec.files, spec.runtime_files), deadline, container=setup_name,
                       cancelled=spec.cancelled):
             raise InfraError("harness_sandbox_setup")
-        control = {"key": spec.key, "seconds": max(1.0, deadline - time.monotonic()), "limit": spec.limit, "share": spec.share, "requests": spec.requests,
-                   **spec.broker_extra}
+        control = control_of(spec, deadline)
         broker_args = [*trusted_flags(broker_name, spec.broker_path), "--mount", f"type=volume,src={socket_name},dst=/broker",
                        pins.IMAGE, "/carrier.py", "generation"]
         broker = _Pipe(docker, broker_args, json.dumps(control, separators=(",", ":")).encode() + b"\n")
@@ -914,7 +982,7 @@ def run_attempt(spec: Spec) -> Result:
             state.receive_broker(row)
             if spec.on_broker_row:
                 spec.on_broker_row(row)
-        if spec.keep_parts and (timed_out or state.stop in MONEY_STOPS):    # Amendment (g), g1: (t) or (m1) in a draft
+        if spec.keep_parts and (timed_out or state.stop in MONEY_STOPS or state.stop == "repeat"):    # Amendment (g), g1: (t), (m1) or, (k), (r) in a draft
             collect = _stop_and_collect(docker, identity, worker_pipe, broker, state, spec)
             host_stopped = True
         exited = worker_pipe.done and not host_stopped                    # a worker the host stopped logs no exit status

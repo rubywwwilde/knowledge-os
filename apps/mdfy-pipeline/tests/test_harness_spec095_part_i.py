@@ -989,11 +989,11 @@ def slow_upstream(first_delay):
     inner = Upstream()
     calls = []
 
-    def call(key, raw, deadline):
+    def call(key, raw, deadline, recipient=None, session=None):
         calls.append(1)
         if len(calls) == 1:
             time.sleep(first_delay)
-        return inner(key, raw, deadline)
+        return inner(key, raw, deadline, recipient, session)
     call.bodies = inner.bodies
     return call
 
@@ -1074,13 +1074,7 @@ def test_ac28_4_the_checked_routes_review_and_structure_calls_keep_todays_rows(m
     assert [r["event"] for r in rows] == ["request"] and rows[0]["role"] == "review" and list(rows[0]) == [
         "event", "role", "request", "request_bytes", "max_tokens", "charged_upper_usd", "basis"]
     assert call.request == 1
-    for name, limit in (("_review", harness_broker.REVIEW_LIMIT), ("_structure", harness_broker.STRUCTURE_LIMIT)):
-        monkeypatch.setattr(harness_broker.Budget, "reserve", lambda self, size, tokens, role=None, row=None: (_ for _ in ()).throw(
-            harness_broker.Refused("budget", True)))
-        with pytest.raises(harness_broker.Refused):
-            getattr(harness_broker, name)("k" * 8, time.monotonic() + 5, "prompt")
-        assert capsys.readouterr().out == ""
-        monkeypatch.undo()
+    assert not hasattr(harness_broker, "_review") and not hasattr(harness_broker, "_structure")      # the checked route's modes are removed (SPEC-099, E2)
     server_budget = harness_broker.UnixServer.__init__.__code__.co_names
     assert "Budget" in server_budget
 
