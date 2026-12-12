@@ -1,0 +1,366 @@
+# Install from scratch
+
+This is the order in which a person, or an agent working for one, installs Knowledge OS on a clean Mac and brings every stage to work: a file in a watched folder becomes a Markdown note, the note gets a description, search finds it by words and by meaning, and "Update graph" turns people, organisations and tasks in it into objects with links.
+
+[deployment.md](deployment.md) is the reference for running an installed copy: the LaunchAgent, HTTPS, the watched folders, updates and going back. This guide follows it where it already says enough, and adds what it doesn't: the large files, the Harness, Docling, the graph and the order of the first start. Paths below are examples: replace `/Users/USER`, `<DATA_DIR>` and the other placeholders with the machine's own, and keep those values on the machine, never in this repository.
+
+## What you need
+
+- **A Mac with Apple Silicon.** Node is installed as its `darwin-arm64` build, the Harness container image is `linux/arm64`, and Docling runs under macOS's `/usr/bin/sandbox-exec`.
+- **About 20 GB free disk** for the tools and models below: the search module's environment with torch (about 1 GB), the BGE-M3 model (about 2.3 GB), the Docling runtime and its weights (about 2 GB), the Whisper file (1.6 GB), the Harness image (about 2.3 GB), plus the Lake, the blobs and the notes, which grow with the watched folders.
+- **The network during the install.** After it, conversion, search by words and Whisper run on the Mac; the models declared `cloud` in the models file need the network.
+- **An administrator** for Homebrew, Docker and Full Disk Access.
+
+## Ask the human first
+
+Each item is the human's to decide or to give. Ask before you start, and write their answers only on the machine.
+
+| What | Why | Where it goes |
+|---|---|---|
+| **Whose material the instance holds**: `synthetic` (invented), `owner` (the person's own files) or `customer` (someone else's) | It decides what may leave the Mac. With `customer`, every provider declared `cloud` refuses the start: pictures are not read in the cloud, there is no description (the Harness runs only on `synthetic` and `owner`), search works by words and with a local BGE-M3, and the graph has no model. | `[instance] layer` in the models file |
+| **Consent to send material to each model**, for `owner`: which material (`text`, `pages`, `transcripts`, `queries`) may go to which model | Every rule that lets material leave names where the person's consent is written | `[[egress]]` rules, `recorded = "..."` |
+| **An OpenRouter key** | One key serves every cloud job: reading pictures, both Harness passes of a description, search's vectors, reranking and short answers, and the graph's extraction | A key file of mode 600 or a Keychain item (see "Keys") |
+| **A ceiling for descriptions, in USD** | The Harness refuses to describe without it: a day's ceiling under `owner`, the total of one start of the pipeline under `synthetic` | `MEMORY_OS_DSH_PILOT_CAP_USD` |
+| **The owner's full name and other forms of it** | The graph records the owner as the first person; mentions of these names become that person | `kos_graph owner --name ... --alias ...` |
+| **The name the other devices will use**, and the private network that reaches it | There is no sign-in yet: whoever reaches the address reads and changes everything ([deployment.md](deployment.md), "Before you start") | `ALLOWED_HOST`, the reverse proxy |
+| **Where the data and the file copies live** | They can't move easily once folders are watched | `DATA_DIR`, `BLOB_DIR` |
+| **The Harness image**, as an archive from the people who maintain the install, or their agreement to build a new one | The code runs only the image it pins (see "The Harness image") | `docker load` |
+
+## Tools
+
+1. **Node and pnpm**: [deployment.md](deployment.md), "Node and pnpm".
+2. **Homebrew** ([brew.sh](https://brew.sh)), then the command-line tools the stages call:
+
+   ```sh
+   brew install uv ffmpeg pandoc python@3.12
+   ```
+
+   `uv` runs the pipeline and the search module, `ffmpeg` (with `ffprobe`) reads audio and video, Pandoc reads HTML and EPUB, and Python 3.12 is the base of the Docling runtime below.
+3. **Docker** for the Harness: Docker Desktop for Mac, or another Docker for Apple Silicon. Its current context must be a local socket: `docker context inspect --format '{{.Endpoints.docker.Host}}'` prints an address that starts with `unix://`. Turn on "Start Docker Desktop when you sign in", so that it is there when the server starts.
+4. Print the folder of each program, for the LaunchAgent's `PATH`. A `.` means the program isn't installed:
+
+   ```sh
+   for p in uv ffmpeg docker; do dirname "$(command -v $p)"; done
+   command -v pandoc            # the absolute path, for MEMORY_OS_LOCAL_DOCUMENT_PANDOC
+   ```
+
+## Clone and build
+
+Follow [deployment.md](deployment.md): "The app" (clone, `pnpm install --frozen-lockfile`, `pnpm build`), then `uv sync --locked` in `apps/mdfy-pipeline` ("The pipeline's tools") and in `apps/search` ("The search module"). Each sync downloads its packages once and takes minutes.
+
+## Large files
+
+The commands use one folder for the install's own files, as deployment.md does:
+
+```sh
+D=~/.local/share/knowledge-os
+mkdir -p "$D/models"
+```
+
+### Whisper
+
+Speech recognition for audio and video: [deployment.md](deployment.md), "Conversion settings", the Whisper download with its digest.
+
+### The Docling runtime
+
+Docling converts PDF, DOCX, PPTX, XLSX, CSV and TSV, HTML, EPUB and pictures by default: headings, columns, tables and scanned pages are read by one tool, and each note is cut into sections. It runs in a Python environment of its own, outside the pipeline's lock, which the pipeline starts as a worker with the network denied. On an instance that describes notes (the Harness profile is set) there is no other way to convert these kinds: if the runtime is missing or broken, such a file fails (`UNIT_FAILED reason=docling_...`). Only without the profile do the earlier readers take over (`DOCLING_FALLBACK`).
+
+1. The environment, with the exact versions the route was accepted with ([`apps/mdfy-pipeline/docling-runtime/requirements.txt`](../apps/mdfy-pipeline/docling-runtime/requirements.txt)). The route compares `docling` and `docling-core` (and `docling-parse` for HTML and EPUB) with the versions it expects, and the tokenizer by its digest; the rest are the versions it was accepted with:
+
+   ```sh
+   cd ~/Applications/knowledge-os
+   "$(brew --prefix python@3.12)/bin/python3.12" -m venv "$D/docling/venv"
+   "$D/docling/venv/bin/pip" install -r apps/mdfy-pipeline/docling-runtime/requirements.txt
+   ```
+
+2. The layout and table weights, into the Hugging Face cache of the user who runs the server (`~/.cache/huggingface/hub`, the only place the worker reads them from). The layout model is read under the name `main`, so after a download by revision that name is written by hand:
+
+   ```sh
+   export HF_HUB_CACHE=~/.cache/huggingface/hub
+   H="$HF_HUB_CACHE"
+   "$D/docling/venv/bin/hf" download docling-project/docling-layout-heron --revision 8f39ad3c0b4c58e9c2d2c84a38465abf757272d8
+   mkdir -p "$H/models--docling-project--docling-layout-heron/refs"
+   printf 8f39ad3c0b4c58e9c2d2c84a38465abf757272d8 > "$H/models--docling-project--docling-layout-heron/refs/main"
+   "$D/docling/venv/bin/hf" download docling-project/docling-models --revision v2.3.0
+   cat "$H/models--docling-project--docling-models/refs/v2.3.0"   # prints fc0f2d45e2218ea24bce5045f58a389aed16dc23
+   ```
+
+3. The OCR models of RapidOCR. They live in the package's own folder and are fetched once, while the Mac is online:
+
+   ```sh
+   "$D/docling/venv/bin/python" -c "from rapidocr import RapidOCR; RapidOCR()"
+   shasum -a 256 "$D"/docling/venv/lib/python3.12/site-packages/rapidocr/models/*.onnx
+   ```
+
+4. Check every weight against the digests the route was accepted with:
+
+   ```sh
+   shasum -a 256 "$H"/models--docling-project--docling-layout-heron/snapshots/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/model.safetensors \
+     "$H"/models--docling-project--docling-models/snapshots/fc0f2d45e2218ea24bce5045f58a389aed16dc23/model_artifacts/tableformer/accurate/tableformer_accurate.safetensors
+   ```
+
+
+   | File | SHA-256 |
+   |---|---|
+   | `models--docling-project--docling-layout-heron/snapshots/8f39…/model.safetensors` | `00333a43451945aaf89db8ca9c0a17e75d1537c17db60fdb91aa95f4c7929e0c` |
+   | `models--docling-project--docling-models/snapshots/fc0f…/model_artifacts/tableformer/accurate/tableformer_accurate.safetensors` | `2a7d6c924b3cd12fb99a09280ca9c33a89c5d60b93253617d2e088c1a40374d9` |
+   | `rapidocr/models/PP-OCRv6_det_small.onnx` | `090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f` |
+   | `rapidocr/models/PP-OCRv6_rec_small.onnx` | `6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884` |
+   | `rapidocr/models/ch_ppocr_mobile_v2.0_cls_mobile.onnx` | `e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c` |
+
+Then `MEMORY_OS_DOCLING_PYTHON` is `/Users/USER/.local/share/knowledge-os/docling/venv/bin/python`, and its tokenizer comes with BGE-M3, next.
+
+### BGE-M3
+
+The multilingual model BAAI/bge-m3 serves two stages: its `tokenizer.json` is the tokenizer that Docling cuts notes into fragments with (every install), and its whole folder is search's local embedder (only an install without a cloud `embed` job, such as a `customer` one). With a cloud `embed` job, download `tokenizer.json` alone: give `hf` that one file name instead of the list. The Docling route checks the tokenizer's digest, so the revision is fixed. The `hf` command comes with the Docling runtime above.
+
+```sh
+HF="$D/docling/venv/bin/hf"
+"$HF" download BAAI/bge-m3 --revision 5617a9f61b028005a4858fdac845db406aefb181 \
+  --local-dir "$D/models/bge-m3" \
+  config.json config_sentence_transformers.json modules.json sentence_bert_config.json \
+  1_Pooling/config.json pytorch_model.bin sentencepiece.bpe.model special_tokens_map.json \
+  tokenizer.json tokenizer_config.json
+echo "21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08  $D/models/bge-m3/tokenizer.json" | shasum -a 256 -c -
+```
+
+The last line prints `OK`. Then, only without a cloud `embed` job, `SEARCH_EMBEDDING_MODEL` is `/Users/USER/.local/share/knowledge-os/models/bge-m3`; and `MEMORY_OS_DOCLING_TOKENIZER` is that folder's `tokenizer.json`.
+
+### The Harness image
+
+A description of each note is written by DeepSeek Harness, an agent that runs in a Docker container with no network; its only way out is a broker that forwards its model requests to OpenRouter with the key, which the container never sees. The code runs exactly one image, pinned by its ID in `apps/mdfy-pipeline/src/memory_os/harness_worker.py` (`IMAGE`), and checks before the first description that the image with that ID is on a local Docker and is `linux/arm64`. Without it every description ends "Not enriched" with the reason `sandbox_unverified`.
+
+The recipe of that image is [`apps/mdfy-pipeline/harness-image/`](../apps/mdfy-pipeline/harness-image/README.md). A build is not reproducible to the byte, so building it again gives another ID. There are two ways to get the pinned one:
+
+- **Load the archive** that the people who maintain the install made of the pinned image with `docker save`. Loading keeps the ID:
+
+  ```sh
+  docker load -i <archive>
+  docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$(sed -n 's/^IMAGE = "\(.*\)"/\1/p' apps/mdfy-pipeline/src/memory_os/harness_worker.py)"
+  ```
+
+  The last line prints the pinned ID and `linux/arm64`.
+- **Build it** with the recipe and pin the new ID in `harness_worker.py`. That is a change of the code: it is reviewed and checked like any update of the Harness, with descriptions of a set of known files compared before and after.
+
+The image carries third-party components under several licences, LGPL and MPL among them; ship their notices with the install ([`harness-image/README.md`](../apps/mdfy-pipeline/harness-image/README.md)).
+
+## Keys
+
+Keys are never written in the models file, the plist or a command line. Put the OpenRouter key in a file of mode 600 outside the clone, asking for it without showing it, as [deployment.md](deployment.md) ("Conversion settings", the keys) does for its example:
+
+```sh
+mkdir -p ~/.config/knowledge-os
+printf 'Key: '; read -rs KEY; echo
+(umask 077; printf 'OPENROUTER_API_KEY="%s"\n' "$KEY" > ~/.config/knowledge-os/models.env)
+chmod 600 ~/.config/knowledge-os/models.env
+unset KEY
+```
+
+Or keep it in the Keychain ([deployment.md](deployment.md), the same section). Search, the graph and the Update graph button take a key only from a file or the Keychain, never from a variable.
+
+## The models file
+
+`<DATA_DIR>/models.toml` says which model does each job, with which key, and what may leave the Mac. [models.example.toml](models.example.toml) explains every section; the file below is a complete working one for an `owner` instance with every stage on, with the provider orders every stage was checked with. The search index keeps the size of the vectors it was built with: change the `embed` model, or set its `dimensions`, only on an empty index ([deployment.md](deployment.md), "The search module", how to delete it). Create `DATA_DIR` first (`mkdir -p "<DATA_DIR>"`), write the file there and `chmod 600` it.
+
+```toml
+version = 1
+
+[instance]
+layer = "owner"
+
+[providers.openrouter]
+protocol = ["chat-completions", "embeddings", "rerank"]
+locality = "cloud"
+base_url = "https://openrouter.ai/api/v1"
+key = { file = "/Users/USER/.config/knowledge-os/models.env", var = "OPENROUTER_API_KEY" }
+
+[providers.whisper_local]
+protocol = "whisper-cpp"
+locality = "local"
+weights = "/Users/USER/.local/share/knowledge-os/models/ggml-large-v3-turbo.bin"
+gpu = true
+
+# Pictures: scans, photos and drawings in documents.
+[jobs.read_pages]
+use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+
+[jobs.read_pages.request]
+provider = { order = ["wafer", "deepinfra"], allow_fallbacks = false, require_parameters = true }
+
+[jobs.recognize_speech]
+use = ["whisper_local"]
+
+# The description: both passes of the Harness. The code accepts exactly this model, address and provider order.
+[jobs.harness_generate]
+use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+
+[jobs.harness_generate.request]
+provider = { order = ["Wafer", "DeepInfra"], allow_fallbacks = true }
+
+[jobs.harness_review]
+use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+
+[jobs.harness_review.request]
+provider = { order = ["Wafer", "DeepInfra"], allow_fallbacks = true }
+
+# Search: vectors, reranking and the short answer.
+[jobs.embed]
+use = ["openrouter:qwen/qwen3-embedding-8b"]
+
+[jobs.embed.request]
+provider = { order = ["Nebius", "DeepInfra"], allow_fallbacks = false }
+
+[jobs.rerank]
+use = ["openrouter:qwen/qwen3-reranker-8b"]
+
+[jobs.rerank.request]
+provider = { order = ["PrimeIntellect", "Fireworks"], allow_fallbacks = false }
+
+[jobs.answer]
+use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+spend_cap_per_answer = 0.02
+spend_cap_per_day = 1.00
+
+[jobs.answer.request]
+provider = { order = ["wafer", "deepinfra"], allow_fallbacks = false, require_parameters = true }
+reasoning = { enabled = false }
+temperature = 0
+
+# The graph: objects and links from each described note. With `app_spend_cap` the Update graph button runs
+# the Harness route, at most that many USD a run.
+[jobs.extract_graph]
+use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+
+[jobs.extract_graph.request]
+provider = { order = ["wafer", "deepinfra"], allow_fallbacks = false, require_parameters = true }
+reasoning = { enabled = false }
+temperature = 0
+
+[jobs.extract_graph_harness]
+use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+app_spend_cap = 1.00
+
+[jobs.extract_graph_harness.request]
+provider = { order = ["wafer", "deepinfra"], allow_fallbacks = false }
+
+# What may leave the Mac. Each rule says where the owner's consent is written.
+[[egress]]
+to = "openrouter"
+layers = ["owner"]
+material = ["pages"]
+models = ["deepseek/deepseek-v4.1-flash"]
+sources = "all"
+recorded = "<where the owner's consent for pictures is written>"
+
+[[egress]]
+to = "openrouter"
+layers = ["owner"]
+material = ["text", "transcripts"]
+models = ["deepseek/deepseek-v4.1-flash"]
+sources = "all"
+recorded = "<where the owner's consent for descriptions and the graph is written>"
+
+[[egress]]
+to = "openrouter"
+layers = ["owner"]
+material = ["text", "transcripts", "queries"]
+models = ["qwen/qwen3-embedding-8b", "qwen/qwen3-reranker-8b"]
+sources = "all"
+recorded = "<where the owner's consent for search is written>"
+
+[[egress]]
+to = "openrouter"
+layers = ["owner"]
+material = ["text", "transcripts", "queries"]
+models = ["deepseek/deepseek-v4.1-flash"]
+sources = "all"
+recorded = "<where the owner's consent for answers is written>"
+```
+
+- **A stage the human didn't consent to**: delete its job, or write `use = []`, and its rule. The log names each job that is off (`MODEL_JOB_NOT_CONFIGURED`).
+- **On invented material**: `layer = "synthetic"`, `layers = ["synthetic"]` in each rule, and no `recorded`.
+- **For a customer's material**: `layer = "customer"`, no cloud provider and no `[[egress]]`; search with the local BGE-M3 (`SEARCH_EMBEDDING_MODEL`), and no description or graph.
+
+Check it before the first start; it sends nothing and prints what leaves the Mac:
+
+```sh
+cd ~/Applications/knowledge-os/apps/mdfy-pipeline
+uv run --locked memory-os config check --config "<DATA_DIR>/models.toml"
+```
+
+## The service's environment
+
+Write the LaunchAgent as in [deployment.md](deployment.md), "The LaunchAgent", with these entries in `EnvironmentVariables`. All paths are absolute: launchd expands neither `~` nor `$HOME`.
+
+| Variable | Value | Stage |
+|---|---|---|
+| `PORT`, `DATA_DIR`, `WEB_DIR`, `ALLOWED_HOST` | [deployment.md](deployment.md), "What runs" | the server |
+| `BLOB_DIR` | the folder of the file copies; set it before the first folder, or leave it out for `<DATA_DIR>/blobs` | the server |
+| `PATH` | the folders printed in "Tools", then `/usr/bin:/bin:/usr/sbin:/sbin` | everything the server starts |
+| `SEARCH_EMBEDDING_MODEL` | `/Users/USER/.local/share/knowledge-os/models/bge-m3`, **only** when the models file has no cloud `embed` job (a `customer` instance); beside one it refuses search's jobs (`override_provider_mismatch`) | search by meaning on the Mac |
+| `MEMORY_OS_LOCAL_DOCUMENT_PANDOC` | the path `command -v pandoc` printed | HTML and EPUB |
+| `MEMORY_OS_DOCLING_PYTHON` | `/Users/USER/.local/share/knowledge-os/docling/venv/bin/python` | Docling |
+| `MEMORY_OS_DOCLING_TOKENIZER` | `/Users/USER/.local/share/knowledge-os/models/bge-m3/tokenizer.json` | Docling |
+| `MEMORY_OS_DSH_PROFILE` | the models file's layer: `owner` or `synthetic` | descriptions |
+| `MEMORY_OS_DSH_PILOT_CAP_USD` | the human's ceiling, such as `2.00` (a UTC day under `owner`, one start of the pipeline under `synthetic`) | descriptions |
+| `MEMORY_OS_HARNESS_NOTE_FORMAT` | `2`: notes with mentions, sections and navigation for the graph; left out, the earlier format 1 | descriptions |
+| `MEMORY_OS_MENTION_TYPES_FILE` | `<GRAPH_DATA_DIR>/mention-types.json`, made in "First start" | descriptions of format 2 |
+| `GRAPH_DATA_DIR` | the graph's store, such as `<DATA_DIR>/graph` (the default when left out) | the graph |
+
+Variables that the [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) call retired (`MEMORY_OS_TEXT_MODEL` and the others) are not set: beside a models file some of them refuse the start.
+
+## First start, in order
+
+1. **Load the agent** and read the log: [deployment.md](deployment.md), "Create the log folder, then load the agent", and the start lines in "Check it before the other devices use it". Each stage writes one line at the start:
+   - `CONFIG_CHECKED`, then `MODEL_JOB_CONFIGURED` for each job of the models file;
+   - `DOCLING_RUNTIME_CHECKED outcome=available`;
+   - `READY_VALIDATED`.
+2. **Set up the graph before any folder is added.** The graph writes only into a Lake it marked itself while the Lake was new and empty; a folder added first makes the mark impossible until the data is reset ([deployment.md](deployment.md), the reset after "Check it before the other devices use it"). From the clone, with the server running:
+
+   ```sh
+   G="<GRAPH_DATA_DIR>"
+   run() { PYTHONPATH=apps/graph/src apps/mdfy-pipeline/.venv/bin/python -B -m kos_graph "$@"; }
+   run prepare --data "$G"
+   run owner --data "$G" --name "<the owner's full name>" --alias "<another form of it>"
+   run lake mark-test --url http://127.0.0.1:<PORT>/mcp --data "$G" --new-empty-lake
+   run registry show --data "$G" --json > "$G/mention-types.json"
+   ```
+
+   The last line writes the list of types that format-2 descriptions sort mentions into. Write it again after each release of new types applied from the inbox; each description reads it anew.
+3. **Add the watched folders**, in the web app: [deployment.md](deployment.md), "The watched folders". Give the `node` binary Full Disk Access first if a folder is in Documents, Desktop, Downloads or iCloud Drive.
+
+## Check each stage
+
+Add a folder that holds one small PDF, one scanned page, one DOCX and one short recording, then:
+
+| Stage | Done when |
+|---|---|
+| Conversion | The file's page shows the note; the log has `CONVERT_ROUTE_FINISHED route=docling` for the PDF and the DOCX and `fallback=none` |
+| Pictures | The scanned page's note holds its text; no `MODEL_JOB_NOT_RUN` for `read_pages` |
+| Description | The row reaches "Ready", and the file's page shows the summary and sections. The log has `HARNESS_SANDBOX_CHECKED` without a refusal and `HARNESS_PASSES_DECIDED`; "Not enriched" shows its reason on hover (see below) |
+| Recording | A transcript, then a description, when a `transcripts` rule allows its model |
+| Search | `pnpm --silent run search "<a word from the PDF>"` in the clone finds the file ([development.md](development.md), "Search by hand"); the search page finds it by a phrase it does not contain word for word |
+| Graph | In the Library, "Update graph" is offered; after a run the owner and the people named in the files are objects with links |
+
+## Update
+
+[deployment.md](deployment.md), "Update", then the parts that changed:
+
+- `apps/search/uv.lock`: `(cd apps/search && uv sync --locked)`.
+- `apps/mdfy-pipeline/docling-runtime/requirements.txt`: install it again into the Docling runtime, then convert one PDF and check `CONVERT_ROUTE_FINISHED route=docling`.
+- The image ID, pinned twice (`IMAGE` in `apps/mdfy-pipeline/src/memory_os/harness_worker.py` and in `apps/graph/src/kos_graph/harness/pins.py`): load the new image first; until it is loaded, descriptions end `sandbox_unverified`.
+
+## When a stage does not run
+
+| What the log or the hover says | What to do |
+|---|---|
+| `STARTUP_FAILED` with `environment_sync_failed`, `invalid_model_config` and the rest | [deployment.md](deployment.md), "Check it before the other devices use it" |
+| `DOCLING_RUNTIME_CHECKED outcome=unavailable` with `not_configured`, `interpreter_missing`, `interpreter_broken`, `tokenizer_missing`, `sandbox_missing` or `runtime_unavailable` | The two Docling variables, the runtime, `/usr/bin/sandbox-exec`; then load the agent again |
+| `UNIT_FAILED reason=docling_...` (with the profile) or `DOCLING_FALLBACK` (without it), with a `docling_reason` such as `docling_worker_modulenotfounderror`, `docling_worker_packagenotfounderror` or `docling_model_weights_unavailable` | Install the runtime again from `requirements.txt`; check the weights' digests |
+| "Not enriched", `model_not_configured`, `profile_missing` | `MEMORY_OS_DSH_PROFILE` is not set |
+| `egress_not_allowed`, `profile_refused` | `MEMORY_OS_DSH_PROFILE` is not `synthetic` or `owner`, or differs from the models file's layer |
+| `model_not_configured`, `pilot_cap_unset` or `harness_budget_config` | `MEMORY_OS_DSH_PILOT_CAP_USD` is not set, or is not a positive number |
+| `model_not_configured`, `sandbox_unverified` | Docker is not running, its folder is not on `PATH`, its context is not a `unix://` socket, or the pinned image is missing |
+| `egress_not_allowed`, `route_refused` | The Harness jobs differ from the models file above (model, address or provider order), or no `[[egress]]` rule matches their model |
+| `egress_not_allowed`, `source_refused` | No `[[egress]]` rule lets this material go to that model |
+| Update graph not offered: `graph_not_set_up`, `key_by_variable`, `key_missing`, `pipeline_not_ready` | "First start", step 2; a key from a file or the Keychain; wait for `READY_VALIDATED` |

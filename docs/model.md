@@ -446,10 +446,10 @@ The app uses the one word for the property in the schema and for the property as
 
 ## Search
 
-**Search index.** The search index is the copy of the searchable text that Qdrant holds and that is derived from the Lake's tables.
+**Search index.** *Planned, not built.* The search index is a copy of the searchable text derived from the Lake's tables. What is built today searches the pipeline's notes, which are outside the Lake, with an index of its own ([architecture.md](architecture.md), "The search module").
 
 - A sync reads new events and re-indexes each affected object from its current state. An object in the trash has nothing in the index.
-- If Qdrant is down, changes still succeed, and the index catches up once Qdrant is back.
+- If the index is down, changes still succeed, and the index catches up once it is back.
 - The index can be rebuilt from the tables at any time.
 
 **Keyword search.** Keyword search is search that matches words and their forms, ranked by BM25 (a score of how often and how distinctively a word occurs), with Russian and English stemming, so "книги" finds "книга". *Not to be confused with:* semantic search.

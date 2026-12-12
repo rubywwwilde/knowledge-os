@@ -16,7 +16,7 @@ Terms, and the rules that come with them, are defined in [model.md](model.md).
 In use, Knowledge OS runs as an application deployed on a remote server.
 
 - **Storage.** The history of changes is the source of truth ([events.md](events.md)). Every device keeps a copy in LiveStore and builds its tables from it: the web app keeps one in the browser, and the server is one more device that is always running and answers MCP agents and quarries.
-- **Search.** Qdrant holds a search index derived from the tables. It can be rebuilt from them at any time.
+- **Search.** Planned: a search index derived from the tables, which can be rebuilt from them at any time. Built today: search over the pipeline's Markdown notes with an index of its own, derived from the notes and rebuilt from them ([architecture.md](architecture.md), "The search module").
 
 The system's interfaces with the outside world:
 

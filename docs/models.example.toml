@@ -21,7 +21,8 @@ layer = "synthetic"
 
 # A cloud provider, key from an environment variable of the server. A name must match [a-z][a-z0-9_]{0,29}.
 # Provider names `env_embed`, `env_rerank`, `env_whisper` and any beginning `legacy_` are reserved (the variables make them).
-# A rule that names `queries` (below) applies to the search jobs only; chat jobs on the same provider need their own rules.
+# A rule that names `queries` (below) serves only the search jobs and the answer job; the other chat jobs on the same
+# provider need their own rules. The graph's `extract_graph` button refuses a key given this way (`key_by_variable`).
 [providers.openai]
 protocol = "chat-completions"
 locality = "cloud"
@@ -77,21 +78,34 @@ use = ["openai:gpt-6.1-terra"]
 language = "ru"            # "ru", "kk" or "en": the language used when a document's text gives none
 
 # Enrichment (the header and the summary of a note) is done by the Harness, in two steps: `harness_generate` writes the draft
-# and `harness_review` reads it again against the source. They run only when the server is started under a Harness profile.
-# The earlier jobs `enrich_text`, `summarize_speech` and `direct_summary` are retired: a file may still name them, and they
-# are skipped with the reason `job_retired`.
+# and `harness_review` reads it again against the source. Both are required, and they run only when the server is started
+# with `MEMORY_OS_DSH_PROFILE` equal to this file's layer (`synthetic` or `owner`). Both jobs must say exactly what is written
+# here: the model `deepseek/deepseek-v4.1-flash` on a cloud provider at `https://openrouter.ai/api/v1` (no `forwards_to`),
+# one `use` entry, and a `request` that is this provider table and nothing else. Anything else ends every description
+# `egress_not_allowed` (`route_refused` in the log). The earlier jobs `enrich_text`, `summarize_speech` and `direct_summary`
+# are retired: a file may still name them, and they are skipped with the reason `job_retired`.
 [jobs.harness_generate]
 use = ["openrouter:deepseek/deepseek-v4.1-flash"]
 
-# Extra parameters of the Chat Completions body for every request of this job. A closed set: reasoning,
-# reasoning_effort, provider, chat_template_kwargs, temperature (an integer 0 to 2). model, messages and response_format are set by the pipeline.
 [jobs.harness_generate.request]
-reasoning = { enabled = false }
-provider = { order = ["example-upstream"], allow_fallbacks = false }
-temperature = 0            # an integer 0, 1 or 2 only; a model that rejects temperature fails every request of this job
+provider = { order = ["Wafer", "DeepInfra"], allow_fallbacks = true }
+
+# Optional: each generation request is reserved at the highest listed price of the pinned providers instead of the broker's
+# `max_price` ceiling. One row per provider of `request.provider.order` (lower case), `input` and `output` in USD per million
+# tokens (positive, finite, not above the ceiling of 0.30 and 1.20), and `listed_on`, the date the listing was read.
+# [jobs.harness_generate.listed_prices]
+# wafer = { input = 0.19, output = 0.65, listed_on = "2026-12-07" }
+# deepinfra = { input = 0.21, output = 0.63, listed_on = "2026-12-07" }
 
 [jobs.harness_review]
 use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+
+[jobs.harness_review.request]
+provider = { order = ["Wafer", "DeepInfra"], allow_fallbacks = true }
+
+# Other chat jobs (`read_pages`, `answer`, the graph's jobs) may carry extra parameters of the Chat Completions body for every
+# request, from a closed set: reasoning, reasoning_effort, provider, chat_template_kwargs, temperature (an integer 0, 1 or 2;
+# a model that rejects temperature fails every request of its job). model, messages and response_format are set by the caller.
 
 # A transcript reaches any model, local or cloud, only by a rule below that names "transcripts".
 
@@ -124,31 +138,19 @@ spend_cap_per_day = 1.00
 [jobs.answer.request]
 reasoning = { effort = "low" }
 
-# The harness enrichment (SPEC-081) reserves each generation request at the highest listed price of its pinned
-# providers instead of the `max_price` ceiling. `listed_prices` is a closed table of `[jobs.harness_generate]`: one row
-# per provider named in its `request.provider.order` (lower case), `input` and `output` in USD per million tokens
-# (positive, finite, not above the ceiling of 0.30 and 1.20), and `listed_on`, the date the listing was read.
-# [jobs.harness_generate]
-# use = ["openrouter:deepseek/deepseek-v4.1-flash"]
-# [jobs.harness_generate.request]
-# provider = { order = ["Wafer", "DeepInfra"], allow_fallbacks = true }
-# [jobs.harness_generate.listed_prices]
-# wafer = { input = 0.19, output = 0.65, listed_on = "2026-12-07" }
-# deepinfra = { input = 0.21, output = 0.63, listed_on = "2026-12-07" }
-
 # The graph module's extraction of objects and links from an enriched note (a chat job on the `text` material). The
-# pipeline neither runs it nor resolves its key: the graph module asks for the job and the key itself, and takes a key
-# named by `{ env = "NAME" }` from that one variable. The module accepts only the models gpt-6.1-terra and gpt-6-luna
-# at https://api.openai.com/v1, on the synthetic layer, or on the owner's layer with gpt-6.1-terra alone; the `text`
-# rule below is what lets the text go.
+# pipeline neither runs it nor resolves its key: the graph module asks for the job and the key itself. The module takes
+# any model the file's egress rules allow, on an `https` address (a `local` provider: on loopback), on the `synthetic` or
+# the `owner` layer; the `text` rule below is what lets the text go. The app's Update graph button refuses a key given by
+# `{ env = "NAME" }` (`key_by_variable`): reference it by a file or the Keychain, as here.
 [jobs.extract_graph]
-use = ["openai:gpt-6.1-terra"]
+use = ["openrouter:deepseek/deepseek-v4.1-flash"]
 
-# The second route of the same step (`process --route harness`, an experiment on the synthetic layer): the extraction
-# requests are answered by an agent running in a sealed container, whose only way out is a broker that forwards to
-# OpenRouter. The job must name this model, the OpenRouter base URL and exactly this provider table; `extract_graph`
-# above stays required (the second look uses it). Needs its own `text` egress rule to the provider, and the instance's
-# layer must be `synthetic`. The optional `app_spend_cap` (a number above 0 and at most 1.00, USD) moves the app's
+# The second route of the same step (`process --route harness`): the extraction requests are answered by an agent running
+# in a sealed container, whose only way out is a broker that forwards to OpenRouter. The job must name this model, the
+# OpenRouter base URL and exactly this provider table; `extract_graph` above stays required (the second look uses it).
+# Needs a `text` egress rule to the provider, its key by a file or the Keychain, and the instance's layer `synthetic` or
+# `owner`. The optional `app_spend_cap` (a number above 0 and at most 1.00, USD) moves the app's
 # Update graph button to this route with that cap for one run; without it the button runs the direct route.
 # [jobs.extract_graph_harness]
 # use = ["openrouter:deepseek/deepseek-v4.1-flash"]
@@ -159,8 +161,8 @@ use = ["openai:gpt-6.1-terra"]
 
 # ---- egress: what may leave this Mac, to which provider and model ---------------------------------------------
 
-# Material: "pages" (page and picture images), "text", "transcripts". A job on a cloud provider needs a rule that
-# can match it, or the start is refused.
+# Material: "pages" (page and picture images), "text", "transcripts", and "queries" (the search jobs and the answer job
+# only). A job on a cloud provider needs a rule that can match it, or the start is refused.
 [[egress]]
 to = "openai"
 layers = ["synthetic"]

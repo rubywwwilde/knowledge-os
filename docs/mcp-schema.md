@@ -1,6 +1,6 @@
 # MCP tools
 
-An agent over MCP reads and changes the same Knowledge Lake as the web app, through the same operations (`packages/lake/src/operations/`): each tool that changes the Lake calls one, and where the web app makes the same change, its screen command calls the same one ([architecture.md](architecture.md)). The tools work on the server's own copy of the Lake, which syncs with the browsers like any device, so an agent's change shows in every browser and a browser's change shows in the agent's next read. Three tools, `processing`, `read_note` and `search`, read what the file pipeline makes of the files, which is outside the Lake: where the pipeline stands with each file, the Markdown note it made, and the notes found by words and meaning. They only read, `processing` and `read_note` through the pipeline's view (`PipelineView`) and `search` through the search module (below). The words below are the ones in [the model](model.md).
+An agent over MCP reads and changes the same Knowledge Lake as the web app, through the same operations (`packages/lake/src/operations/`): each tool that changes the Lake calls one, and where the web app makes the same change, its screen command calls the same one ([architecture.md](architecture.md)). The tools work on the server's own copy of the Lake, which syncs with the browsers like any device, so an agent's change shows in every browser and a browser's change shows in the agent's next read. Four tools, `processing`, `read_note`, `search` and `answer`, read what the file pipeline makes of the files, which is outside the Lake: where the pipeline stands with each file, the Markdown note it made, the notes found by words and meaning, and a short answer written by a model from the passages found. They change nothing, `processing` and `read_note` through the pipeline's view (`PipelineView`), `search` and `answer` through the search module (below). The words below are the ones in [the model](model.md).
 
 The endpoint and the Claude Code setup are in [development.md](development.md#connect-claude-code).
 
@@ -43,6 +43,7 @@ Tools take IDs, never names. Names may repeat; an ID identifies exactly one obje
 | `processing` | `fileIds` and/or `contentIds`: 1 to 200 IDs in all | `pipeline`, and per version its `state`, `final`, `note` and `stages`; `notHeld` (below) |
 | `read_note` | `fileId` or `contentId`; optional `offset`, `maxBytes`, `noteContentId` | The answer as JSON, then one page of the pipeline's note as text (below) |
 | `search` | `query`; optional `limit`, `unitsPerNote`, `versions`, `filters` | `search`, `index`, `engines`, and the best `notes`, each with its best passages (below) |
+| `answer` | as `search` | `answer`: a short answer whose statements cite numbered `passages`, with the search's `index` and `engines` (below) |
 
 An object in a result has its `id`, `name`, `typeIds` in order, `supertypeId` (set for types only), `text` (set for texts only), `file` (set for files only) and `trashed`. A property has its `propertyId`, `name` and `expectedTypeIds`; with values, each value has the `relationId` that links it and the value's object.
 
@@ -232,6 +233,19 @@ and its answer:
 
 **Searching within one note.** Send `filters.contentIds` with that note's content ID, `limit: 1` and `unitsPerNote` up to 10: the answer holds up to 10 passages of that note.
 
+## Answering from the notes
+
+**`answer`** (`apps/server/src/McpAnswer.ts`) runs the same search as `search`, with the same input (`limit` 8 and `unitsPerNote` 3 unless given), and has one model write a short answer from at most 8 of the passages found, in the question's language. Every statement cites the numbers of the passages that support it; a statement the passages do not support is removed before anything is shown. The web app's search page asks the same through `POST /notes/answer`, and `GET /notes/answer` says whether this instance can answer.
+
+The answer:
+
+- `operationId`, `searchOperationId` (the search the passages came from) and `searchReused`; `search`, `index` and `engines` as in `search`.
+- `answer.state`: `answered` (statements follow), `not_found` (the passages do not answer; `missing` says what they lack), `rejected` (the statements failed the check against the passages, so none is shown), `timed_out`, `unavailable` or `failed` (the model gave no answer; the passages are still there), `no_passages` or `search_not_ready` (nothing to write from).
+- `answer.statements`: each a plain `text` and its `cites`; `missing`, one sentence or `null`; `removed`, how many statements the check removed.
+- `answer.passages`: numbered as the model saw them, each with `cited`, its note's `contentId`, `range` (for `read_note`, as in `search`), `fileIds`, `kind`, `topic`, its place (`page`, `time`, `slide` or `sheet`), `text` (at most 800 characters) and how much of it the model was given (`sentBytes`, `sentWhole`); `passagesWithheld`; `model` (`provider`, `model`, `locality`).
+
+It needs the models file's `answer` job ([models.example.toml](models.example.toml)). Without it, the call is a tool error that starts with `answer_not_configured`, and `search` still works; a job the file's rules refuse starts with its reason. Spending is capped by the job's `spend_cap_per_answer` (above 0 and at most 0.10 USD, default 0.02) and `spend_cap_per_day` (above 0 and at most 10 USD, default 1.00); once the day's spend is used up the call is a tool error that starts with `daily_cap_reached`. A file ID in `filters.fileIds` that is unknown or not a file is refused, as in `search`. Each call is one operation in the server's log, function `McpAnswer`, with counts, states and reason codes, never the question, a passage or a statement. The tool is marked read-only and open world, and not idempotent: each call writes anew and spends money.
+
 ## The owner's inbox of proposed types
 
 The graph reads notes and proposes types and link types the registry lacks; the owner's inbox holds them until they are decided ([SPEC-101](../apps/mdfy-pipeline/docs/specs/SPEC-101-the-inbox-of-proposed-types-is-a-page-of-the-app-and-tools-of-its-mcp.md)). These tools relay the graph module's own inbox tools under its names and properties and return its `structuredContent` as it is, `run_id` included. Each call asks the module in a short-lived child process, one at a time.
@@ -267,7 +281,7 @@ Every event an MCP call commits records the channel `mcp`, the client's name as 
 
 ## Repeating a call
 
-The tool hints say which tools only read, which only add, and which change nothing more when repeated. The read tools, `read_file`, `processing`, `read_note` and `search` among them, change nothing. `add_property`, `rename`, `set_type`, `remove_value`, `set_text`, `trash` and `restore` can be repeated safely: renaming to the current name, or setting the words a text has, commits nothing. `replace_value` isn't marked so: after it, the old relation is in the trash, and a second call is refused. Nor is `add_value`: adding an object, a number or a date the property already has where it stands commits nothing, but a text is new on every call.
+The tool hints say which tools only read, which only add, and which change nothing more when repeated. The read tools, `read_file`, `processing`, `read_note` and `search` among them, change nothing. `answer` changes nothing either, but it is not marked idempotent: each call asks the model again and spends. `add_property`, `rename`, `set_type`, `remove_value`, `set_text`, `trash` and `restore` can be repeated safely: renaming to the current name, or setting the words a text has, commits nothing. `replace_value` isn't marked so: after it, the old relation is in the trash, and a second call is refused. Nor is `add_value`: adding an object, a number or a date the property already has where it stands commits nothing, but a text is new on every call.
 
 `create_object`, `create_type` and `create_property` make a new object each time, and so does `add_value` with a text. So an agent looks before it creates: `list_objects` for a record of the same thing, `list_types` for the type, `get_properties` for the property. Each thing has at most one record ([model.md](model.md), under Object), nothing refuses a second one, and no tool merges two. After an unclear result, read the same way before creating again.
 
