@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-12
+updated: 2026-12-13
 audited: 2026-11-24
 ---
 
@@ -28,6 +28,8 @@ Host: the folder watch never waits for conversion and loses no version ([T-032](
 Flash jobs on a declared provider: the models file may move every DeepSeek V4.1 Flash job (Harness Enrich, both graph routes, page reading, search's answer) to a provider it declares, such as a subscription on Anthropic Messages or Chat Completions, while embed and rerank stay where they are; spend settles on the provider's declared figure, a 403 or an exhausted allowance ends the item with its own reason, and switching back is a change of the file only. The graph's Harness pass stops when the agent repeats the same step, or a cycle of up to four steps, with the same results (SPEC-096 amendments (k) and (l)). Accepted live on the synthetic stand on Go and on OpenRouter ([T-113](../tasks/done/T-113-flash-jobs-run-on-the-provider-the-models-file-declares.md), [DEC-085](decisions/DEC-085-flash-jobs-follow-the-provider-the-models-file-declares-and-caps-settle-on-its-declared-cost.md)).
 
 Models and search: one `models.toml` per instance names each job's model, key reference and egress ([T-082](../tasks/done/T-082-one-models-file-per-instance.md)). Agents and people search the notes by words and meaning over MCP, the console and the web app ([T-081](../tasks/done/T-081-search-notes-by-words-and-meaning-over-mcp.md), [T-084](../tasks/done/T-084-a-person-searches-the-notes-from-the-console-and-the-web-app.md), [T-086](../tasks/done/T-086-a-smaller-limit-gives-the-top-of-the-larger-answer.md)); the `answer` job writes a short answer from the passages found, within its spend caps ([SPEC-091](specs/SPEC-091-search-gets-a-short-answer-written-from-the-found-passages.md)).
+
+**Local OCR reads Cyrillic** ([T-114](../tasks/done/T-114-local-ocr-reads-cyrillic-scans.md), [DEC-086](decisions/DEC-086-local-ocr-reads-cyrillic-and-a-scanned-page-keeps-one-reading.md), SPEC-090 amendment 2). The Docling worker's OCR uses RapidOCR's `cyrillic_PP-OCRv5_rec_mobile` recognizer with the orientation classifier off, so a Russian or Kazakh scan gives readable text with no cloud model (measured on invented scans: 96 % of the words, English 100 %); the install fetches that file (`docs/install.md`, step 3). On a PDF full-page scan the page model read, the OCR items of that page leave the note and the page keeps one reading (`DOCLING_SCAN_OCR_DROPPED`). An upside-down scan gives no local text, and a photographed page on the image route keeps both readings.
 
 ## What is broken or missing
 

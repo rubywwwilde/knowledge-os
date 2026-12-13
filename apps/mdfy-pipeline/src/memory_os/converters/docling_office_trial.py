@@ -1427,6 +1427,36 @@ def read_office_slots(admission, kind, roles, digest, verify, event, default=Fal
     return readings, unread, ledger
 
 
+def keep_one_reading(items, kind, admission):
+    """SPEC-090 amendment 2 (DEC-086): on a PDF, a full-page scan whose picture the page model read stands for its
+    page, and the page's other items, all made by OCR, leave the body. Returns the kept items, each left-out id mapped
+    to the id of its page's scan (a chunk proposal names the scan instead), and the counts of the log line, or None
+    when the file has no full-page scan."""
+    if kind != "pdf":
+        return items, {}, None
+    outcomes = {slot["picture"]: slot.get("outcome") for slot in admission.pictures}
+    scans = {
+        item["location"]["page"]: item
+        for item in items
+        if item["kind"] == "picture" and item["id"].startswith("full-page-scan:")
+    }
+    if not scans:
+        return items, {}, None
+    read = {
+        page: item["id"]
+        for page, item in scans.items()
+        if outcomes.get(item["location"].get("picture")) == "read"
+    }
+    kept, replaced = [], {}
+    for item in items:
+        page = item["location"].get("page")
+        if item["kind"] != "picture" and page in read:
+            replaced[item["id"]] = read[page]
+        else:
+            kept.append(item)
+    return kept, replaced, {"pages": len(read), "items": len(replaced), "unread": len(scans) - len(read)}
+
+
 def render_office(items, kind, admission, readings, directory):
     from . import docling_comparison as cmp
     from ..markdown_escape import escape_inline, escape_block

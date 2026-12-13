@@ -26,7 +26,7 @@ SECONDS = 240  # the default of `MEMORY_OS_DOCLING_TIMEOUT_SECONDS`; the attempt
 PINS = {"docling": "2.99.0", "docling-core": "2.82.0",
         "tokenizer_sha256": "21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08"}
 # Fingerprint of the verified local IMAGE probe's package, revision and weight manifest.
-LAYOUT_OCR = "fa4c7f02467088463f2944da1aef467cfe684a06a20c716414c3a9b23b835bd8"
+LAYOUT_OCR = "8e8d05286a50f01178e9c5d76180a79ff138f9b9cb11887c1779c2ad9d415dad"
 PNG = b"\x89PNG\r\n\x1a\n"
 
 

@@ -57,6 +57,17 @@ def local_snapshot(repo, ref):
     return repo / "snapshots" / revision
 
 
+# The RapidOCR models, in the `rapidocr` package's own folder. SPEC-090 amendment 2 (DEC-086): the Cyrillic recognizer
+# of rapidocr 3.10.0 reads Russian, Kazakh and Latin text, where the earlier Chinese one read no Cyrillic letter, and
+# the orientation classifier is off, since it turned ordinary Cyrillic lines by 180 degrees.
+OCR_MODELS = {
+    "det_model_path": "PP-OCRv6_det_small.onnx",
+    "cls_model_path": "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+    "rec_model_path": "cyrillic_PP-OCRv5_rec_mobile.onnx",
+}
+OCR_ORIENTATION_CLASSIFIER = False
+
+
 def pdf_options(artifacts, versions):
     from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
     from docling.datamodel.pipeline_options import (
@@ -82,12 +93,7 @@ def pdf_options(artifacts, versions):
         "table_config": table_artifacts / "tm_config.json",
     }
     ocr_directory = files("rapidocr") / "models"
-    ocr_names = {
-        "det_model_path": "PP-OCRv6_det_small.onnx",
-        "cls_model_path": "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
-        "rec_model_path": "PP-OCRv6_rec_small.onnx",
-    }
-    ocr_paths = {key: Path(str(ocr_directory / value)) for key, value in ocr_names.items()}
+    ocr_paths = {key: Path(str(ocr_directory / value)) for key, value in OCR_MODELS.items()}
     versions.update({
         "docling-parse": version("docling-parse"),
         "onnxruntime": version("onnxruntime"),
@@ -109,6 +115,7 @@ def pdf_options(artifacts, versions):
             backend="onnxruntime",
             bitmap_area_threshold=0.02,
             force_full_page_ocr=False,
+            use_cls=OCR_ORIENTATION_CLASSIFIER,
             **{key: str(path) for key, path in ocr_paths.items()},
         ),
         do_table_structure=True,

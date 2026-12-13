@@ -103,12 +103,20 @@ Docling converts PDF, DOCX, PPTX, XLSX, CSV and TSV, HTML, EPUB and pictures by 
    cat "$H/models--docling-project--docling-models/refs/v2.3.0"   # prints fc0f2d45e2218ea24bce5045f58a389aed16dc23
    ```
 
-3. The OCR models of RapidOCR. They live in the package's own folder and are fetched once, while the Mac is online:
+3. The OCR models of RapidOCR. They live in the package's own folder: the detector and the classifier come with the
+   package, and the recognizer that reads Cyrillic, Kazakh and Latin text is fetched once, while the Mac is online, by
+   the package's own downloader, which checks its digest:
 
    ```sh
-   "$D/docling/venv/bin/python" -c "from rapidocr import RapidOCR; RapidOCR()"
+   "$D/docling/venv/bin/python" -I -c "
+   from rapidocr.inference_engine.base import FileInfo
+   from rapidocr.utils.download_models import download_task, root_dir
+   from rapidocr.utils.typings import EngineType, LangRec, ModelType, OCRVersion, TaskType
+   download_task(root_dir / 'models', FileInfo(EngineType.ONNXRUNTIME, OCRVersion.PPOCRV5, TaskType.REC, LangRec.CYRILLIC, ModelType.MOBILE))"
    shasum -a 256 "$D"/docling/venv/lib/python3.12/site-packages/rapidocr/models/*.onnx
    ```
+
+   The package also holds `PP-OCRv6_rec_small.onnx`, which the route does not read; its digest is not in the table.
 
 4. Check every weight against the digests the route was accepted with:
 
@@ -123,7 +131,7 @@ Docling converts PDF, DOCX, PPTX, XLSX, CSV and TSV, HTML, EPUB and pictures by 
    | `models--docling-project--docling-layout-heron/snapshots/8f39…/model.safetensors` | `00333a43451945aaf89db8ca9c0a17e75d1537c17db60fdb91aa95f4c7929e0c` |
    | `models--docling-project--docling-models/snapshots/fc0f…/model_artifacts/tableformer/accurate/tableformer_accurate.safetensors` | `2a7d6c924b3cd12fb99a09280ca9c33a89c5d60b93253617d2e088c1a40374d9` |
    | `rapidocr/models/PP-OCRv6_det_small.onnx` | `090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f` |
-   | `rapidocr/models/PP-OCRv6_rec_small.onnx` | `6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884` |
+   | `rapidocr/models/cyrillic_PP-OCRv5_rec_mobile.onnx` | `90f761b4bfcce0c8c561c0cb5c887b0971d3ec01c32164bdf7374a35b0982711` |
    | `rapidocr/models/ch_ppocr_mobile_v2.0_cls_mobile.onnx` | `e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c` |
 
 Then `MEMORY_OS_DOCLING_PYTHON` is `/Users/USER/.local/share/knowledge-os/docling/venv/bin/python`, and its tokenizer comes with BGE-M3, next.
@@ -393,6 +401,7 @@ The parts that changed:
 
 - `apps/search/uv.lock`: `(cd apps/search && uv sync --locked)`.
 - `apps/mdfy-pipeline/docling-runtime/requirements.txt`: install it again into the Docling runtime, then convert one PDF and check `CONVERT_ROUTE_FINISHED route=docling`.
+- `OCR_MODELS` in `apps/mdfy-pipeline/src/memory_os/converters/docling_structured_child.py`: fetch the OCR model it names as in "The Docling runtime", step 3, and check its digest against the table, before the service restarts; until the file is there, every PDF and picture ends `docling_model_weights_unavailable`.
 - The image ID (`IMAGE` in `apps/mdfy-pipeline/src/memory_os/harness_worker.py` and in `apps/graph/src/kos_graph/harness/pins.py`, and `ACCEPTED_RUNTIME_IMAGE` in `pins.py`; see `harness-image/README.md`): run `harness-image/build.sh` before the service restarts; until the image is there, descriptions end `sandbox_unverified`. When `ACCEPTED_RUNTIME_IMAGE` in `pins.py` changed too, the next "Update graph" press reads every note again, at a price.
 
 ## When a stage does not run

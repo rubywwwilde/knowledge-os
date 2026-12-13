@@ -1027,3 +1027,92 @@ Implementer fixes them, and the next acceptance pass checks them under the crite
   - Today only `function` arrives, and only from the office route.
 - 2026-12-07 · Amendment 1 read once by an independent Verifier (Opus), its corrected lines then re-read. Corrected by 4 blocking findings: the cause of the host's dropped lines (H), the image route's worker-time line (I), AC-3(d)'s note comparison, and AC-9's picture-read rule; none remains open.
 - 2026-12-10 · Amendment: the interpreter probe. Once at service start, after the file checks pass, the Door runs the configured interpreter (`-I`, a clean environment) with a 10-second limit to import `docling` and `docling_core`. The import is of the top-level packages only, so it proves the packages are present and runnable, not that a heavy dependency such as torch works; a later failure there still takes the per-file fallback. A non-zero exit, a timeout or a failure to start gives `DOCLING_RUNTIME_CHECKED outcome=unavailable reason=interpreter_broken`, and the route is unavailable until restart, so files take the same fallback as for any unavailable runtime. A passing probe changes nothing. The probe runs once, never per file, and logs only the outcome and the reason. This supersedes the earlier line "nothing is imported at start" for this one check.
+
+## Amendment 2 · 2026-12-13 · Local OCR reads Cyrillic; a scanned page the page model read keeps one reading
+
+The owner's decision of 2026-12-13, [DEC-086](../decisions/DEC-086-local-ocr-reads-cyrillic-and-a-scanned-page-keeps-one-reading.md),
+on the measurements of [T-114](../../tasks/done/T-114-local-ocr-reads-cyrillic-scans.md). Two defects on a Cyrillic
+scan: the pinned recognizer `PP-OCRv6_rec_small` reads no Cyrillic letter, and the orientation classifier turns some
+ordinary Cyrillic lines by 180°. The OCR text then sits in the note body after the page model's reading, as a tail of
+digits and punctuation. This amendment changes the paragraph "The layout and TableFormer weights come from the local
+Hugging Face cache. The RapidOCR ONNX models come from the `rapidocr` package's own folder" by what follows, and adds
+nothing else to the criteria above.
+
+### A · The OCR models
+
+- `pdf_options` of `docling_structured_child.py` takes the recognizer `cyrillic_PP-OCRv5_rec_mobile.onnx` from the
+  `rapidocr` package's own folder, beside the detector `PP-OCRv6_det_small.onnx` and the classifier
+  `ch_ppocr_mobile_v2.0_cls_mobile.onnx`, which stay. The names are the module constant `OCR_MODELS`, and
+  `RapidOcrOptions` gets `use_cls=OCR_ORIENTATION_CLASSIFIER` (false); nothing else in the options changes.
+- `lang` stays `["chinese"]`. With the three model paths given, it still makes Docling name a dictionary and a font
+  file under the artifacts folder that do not exist (RapidOCR logs that they are not found); the recognizer then takes
+  its alphabet from the dictionary embedded in the ONNX file (850 entries, Cyrillic and Latin included). That embedded
+  dictionary is required: without it RapidOCR would try to download one, and the worker has no network.
+- The worker's `pdf_artifact_sha256` keeps naming the three paths it uses, now with the Cyrillic recognizer under
+  `rec_model_path`. A missing file fails as today (`docling_model_weights_unavailable`).
+- The image route checks a digest of those pins (`LAYOUT_OCR` of `docling_image_trial.py`, and the same constant in
+  `scenarios/check_docling_image_comparison.py`): the SHA-256 of the pins `pdf_options` writes, as compact JSON with
+  sorted keys. Both take the new value `8e8d05286a50f01178e9c5d76180a79ff138f9b9cb11887c1779c2ad9d415dad` (the same
+  computation gives today's `fa4c7f02…` on the earlier code).
+- The recognizer's identity: 8,074,092 bytes, SHA-256
+  `90f761b4bfcce0c8c561c0cb5c887b0971d3ec01c32164bdf7374a35b0982711`, the file `rapidocr` 3.10.0 lists as
+  `cyrillic_PP-OCRv5_rec_mobile` in its `default_models.yaml`. No package is added or changed.
+- The install guide (`docs/install.md` of the repository, "The Docling runtime", step 3) fetches it with the pinned
+  package's own downloader, which checks the digest `default_models.yaml` gives: `download_task(root_dir / 'models',
+  FileInfo(EngineType.ONNXRUNTIME, OCRVersion.PPOCRV5, TaskType.REC, LangRec.CYRILLIC, ModelType.MOBILE))` from
+  `rapidocr.utils.download_models`. (`RapidOCR()` alone fetches nothing: its models load lazily, and the default ones
+  come inside the wheel.) The table lists the new digest; the row of `PP-OCRv6_rec_small.onnx` goes, since the route no
+  longer reads it, though the file stays in the package. The guide's "Update" list says that an install updating to
+  this version fetches the file before the restart: until it is there, every PDF and picture ends
+  `docling_model_weights_unavailable`.
+
+### B · One reading of a scanned page
+
+- On the PDF office route, on the host after the windows are joined and reconciled, after the page model's reads and
+  before the final render (`keep_one_reading` of `docling_office_trial.py`, called from `prepare_office`), the route
+  finds every page that has a full-page scan item (`full-page-scan:<page>`, made only for a page without native text)
+  whose picture slot ended `read`. Every non-picture item of that page (paragraphs, list items, headings, tables and
+  captions, all made by OCR) is left out of the body and of the receipt's `items`. Picture items stay, the scan and any
+  figure Docling's layout found inside it, with their assets, slots and readings, so `asset_count` does not change.
+- Chunks: Docling's chunks never name a scan item, so dropping ids alone would leave a one-page scan with no proposal
+  and the receipt `failed / comparison_chunks_missing`. Instead, in each projected proposal every left-out id is
+  replaced by its page's scan id, kept once per proposal; proposals stay in number and order. `docling_proposals`
+  keeps the worker's raw chunks, `projected_proposals` holds the replaced ones. A read one-page scan thus gets one chunk
+  over the scan and its reading, and the receipt stays `ready`.
+- What else stays: the receipt's `metrics.ocr_regions` and `ocr_pages` (the worker's measurements, not the body),
+  `office.slots` and `office.requests`. `DOCLING_COMPARISON_EXTRACTED items=` counts the items after the drop.
+- A scan whose read ended otherwise (refused, not issued, no page model) keeps its OCR items, as today.
+- Mixed pages, figures inside a page and the image route are unchanged; on the image route a picture the page model
+  read keeps both readings (DEC-086, consequences).
+- The Harness's masking of duplicate readings (`_duplicate_readings`) stays; on such a page it now finds nothing to
+  mask.
+- The log line, once per PDF that has at least one full-page scan, at importance 8:
+  `DOCLING_SCAN_OCR_DROPPED pages=<scanned pages read> items=<items left out> unread=<scanned pages whose OCR stays>`.
+  The three keys already exist in the host's vocabulary.
+
+### Criteria of this amendment
+
+- **A2-1 · The models.** A unit test reads the worker's options without Docling: the recognizer path ends in
+  `cyrillic_PP-OCRv5_rec_mobile.onnx` and `use_cls` is false. The suite passes as in AC-10.
+- **A2-2 · A Russian scan without a page model.** On a running service with the Docling route and no page job, an
+  invented one-page Russian scan (persona Dauren Alzhanov, at least 70 words) converts `route=docling fallback=none`;
+  the note body holds at least 90 % of the scan's distinct words, and no OCR paragraph of it lacks a letter.
+- **A2-3 · The same scan with a page model.** With a page job on the synthetic layer, the receipt's items are
+  `[full-page-scan:1]`, its status is `ready` and its chunks are not null; the body is the scan's picture link and the
+  page model's reading only; the log has `DOCLING_SCAN_OCR_DROPPED pages=1 items=<n> unread=0` with n > 0 and
+  `CONVERT_ROUTE_FINISHED route=docling fallback=none`. Without the Harness profile, describe ends
+  `skipped / model_not_configured` as for any note.
+- **A2-4 · Unit tests of B.** A read scan drops its page's non-picture items and maps their ids to the scan; a scan not
+  read keeps them; a PDF without a full-page scan and the other kinds are untouched. With the real worker and a stubbed
+  page job, a read one-page scan gives the receipt of A2-3.
+- **A2-5 · English is not worse.** An invented English scan converted with no page job, before and after the change
+  (the earlier code from the commit before it): the share of its distinct words found in the body does not fall.
+- **A2-6 · The install.** Following the guide's step 3 in the existing runtime fetches the file, and its digest equals
+  the table.
+
+### Readings of this amendment
+
+- 2026-12-13 · Read once by an independent Verifier (Opus): 2 blocking findings (empty chunk proposals after the drop;
+  which items leave, given figures inside a scan) and 7 non-blocking (the `lang` statement, unstated effects, the
+  `LAYOUT_OCR` value, the install command, the observables of A2-3, the page job of A2-5). The text above answers all of
+  them; none remains open.

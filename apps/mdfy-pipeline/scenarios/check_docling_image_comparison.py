@@ -34,7 +34,7 @@ from image_fixtures import CAPTURED, PLANTED, build, encode, font, gradient, pla
 CANDIDATE = "docling-comparison"
 MODEL = "image-loopback-ledger"
 FRAME_LIMIT = 300_000_000
-PINNED_LAYOUT_OCR = "fa4c7f02467088463f2944da1aef467cfe684a06a20c716414c3a9b23b835bd8"
+PINNED_LAYOUT_OCR = "8e8d05286a50f01178e9c5d76180a79ff138f9b9cb11887c1779c2ad9d415dad"
 ALIASES = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif"}
 OLD_NAMES = {
     "rotated.jpg": "rotated.JPG", "still.png": "still.PNG", "anim.gif": "anim.GIF", "anim.webp": "anim.WeBP",

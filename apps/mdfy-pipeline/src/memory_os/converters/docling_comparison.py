@@ -1002,6 +1002,9 @@ def prepare_office(
         note_unread_crops(trial, kind, unread)
         for reason, count in admission.pruned.items():
             note_not_run(reason, count)
+        items, replaced, scan_facts = office.keep_one_reading(items, kind, admission)
+        if scan_facts:
+            trace(8, "DOCLING_SCAN_OCR_DROPPED", **scan_facts)
         body, records, assets = office.render_office(
             items, kind, admission, readings, directory
         )
@@ -1047,6 +1050,9 @@ def prepare_office(
         ) from None
     trace(8, "DOCLING_COMPARISON_EXTRACTED", items=len(items), duration_ms=duration)
     proposals = [[aliases.get(ref, ref) for ref in chunk] for chunk in reply["chunks"]]
+    if replaced:
+        # A proposal that named a left-out OCR item names its page's scan instead, once (SPEC-090 amendment 2).
+        proposals = [list(dict.fromkeys(replaced.get(ref, ref) for ref in chunk)) for chunk in proposals]
     chunks = None
     reason = None
     try:
