@@ -1894,6 +1894,20 @@ def harness_recipient(eff, name):
         if job is None or job.state != "configured" or job.bad or len(job.uses) != 1:
             return refused
         provider = eff.providers.get(job.provider)
+        if (provider is not None and not provider.bad and provider.http and provider.locality == "local"
+                and provider.loopback and not provider.forwards_to and provider.base_url):
+            # The local branch (seventh amendment): a model on this Mac, by its address, key and model id, like a cloud one.
+            # Nothing leaves loopback, it reports no cost and is settled at 0; no upstream pin and no request table.
+            parts = urlsplit(provider.base_url)
+            # http only: the broker's container reaches the Mac by Docker's host name, which no local certificate names; and the
+            # broker always speaks Anthropic Messages, so the provider must declare `messages`.
+            if job.request or not job.model or parts.scheme != "http" or not provider.speaks("messages"):
+                return refused
+            wire = _wire(provider)
+            return {"provider": provider.name, "scheme": "http", "host": parts.hostname, "port": parts.port or 80,
+                    "path": parts.path.rstrip("/") + "/messages", "model": job.model, "upstream_pin": False,
+                    "session_header": wire["session_header"], "settled_cost": ["cost"], "drawn_allowance": None,
+                    "free": True}
         if (provider is None or provider.bad or not provider.http or provider.locality != "cloud" or provider.forwards_to
                 or not provider.base_url):
             return refused
@@ -1916,7 +1930,8 @@ def harness_recipient(eff, name):
                 "path": parts.path.rstrip("/") + "/messages", "model": job.model, "upstream_pin": pin,
                 "session_header": wire["session_header"],
                 "settled_cost": wire["settled_cost"].split(".")[1:],
-                "drawn_allowance": wire["drawn_allowance"].split(".")[1:] if wire["drawn_allowance"] else None}
+                "drawn_allowance": wire["drawn_allowance"].split(".")[1:] if wire["drawn_allowance"] else None,
+                "free": False}
     except Exception:
         return refused
 

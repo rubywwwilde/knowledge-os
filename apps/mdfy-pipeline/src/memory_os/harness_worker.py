@@ -1321,6 +1321,7 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
             _guard(deadline, cancelled, event)
             broker_args = [
                 *_trusted(broker_name),
+                *(["--add-host", "host.docker.internal:host-gateway"] if recipient.get("free") else []),
                 "--mount", f"type=volume,src={socket_name},dst=/broker",
                 IMAGE, "/carrier.py", "generation",
             ]

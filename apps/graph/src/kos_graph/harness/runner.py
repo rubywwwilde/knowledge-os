@@ -939,7 +939,8 @@ def run_attempt(spec: Spec) -> Result:
                       cancelled=spec.cancelled):
             raise InfraError("harness_sandbox_setup")
         control = control_of(spec, deadline)
-        broker_args = [*trusted_flags(broker_name, spec.broker_path), "--mount", f"type=volume,src={socket_name},dst=/broker",
+        local = ["--add-host", "host.docker.internal:host-gateway"] if (control.get("recipient") or {}).get("free") else []
+        broker_args = [*trusted_flags(broker_name, spec.broker_path), *local, "--mount", f"type=volume,src={socket_name},dst=/broker",
                        pins.IMAGE, "/carrier.py", "generation"]
         broker = _Pipe(docker, broker_args, json.dumps(control, separators=(",", ":")).encode() + b"\n")
         while not state.ready:

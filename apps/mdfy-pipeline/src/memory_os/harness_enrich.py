@@ -89,6 +89,9 @@ class HarnessFailure(Exception):
 
 
 
+LOCAL_WITHOUT_KEY = "local-model-without-key"
+
+
 class Keys(tuple):
     """The two keys (generation, review) and the models file's `listed_prices` rows of the generation job."""
 
@@ -122,21 +125,24 @@ def authorize(roles, profile, digest, material="text"):
         provider = eff.providers.get(job.provider)
         # The route is the pinned OpenRouter one or the declared one, as the start-time load of the file judged it (E1): never read again.
         recipient = (getattr(roles, "harness_recipients", None) or {}).get(name) or {"refused": "route_refused"}
+        local = recipient.get("free") is True   # a model on loopback (seventh amendment): nothing leaves this Mac
         if (provider is None or len(job.uses) != 1 or "refused" in recipient or recipient["provider"] != job.provider
                 or recipient["model"] != job.model
-                or model_config.egress_summary(eff, job)[0] not in ("listed", "all")):
+                or model_config.egress_summary(eff, job)[0] not in (("local",) if local else ("listed", "all"))):
             raise HarnessFailure("egress_not_allowed", "route_refused")
         recipients.append(recipient)
         if material == "transcripts":
             if not policy.transcript_consent(job.provider, job.model, digest):
                 raise HarnessFailure("egress_not_allowed", "source_refused")
-            kinds.append(_transcript_egress(eff, job))
+            kinds.append("all" if local else _transcript_egress(eff, job))
         else:
             grant = policy.decide(job.provider, "text", job.model, digest)
             if not grant.allowed or grant.pages is not None:
                 raise HarnessFailure("egress_not_allowed", "source_refused")
-            kinds.append(model_config.egress_summary(eff, job)[0])
+            kinds.append("all" if local else model_config.egress_summary(eff, job)[0])
         key = eff.keys.get(recipient["provider"])      # the key of the recipient's provider, from the same load
+        if not key and local and provider.key_ref is None:
+            key = LOCAL_WITHOUT_KEY     # a local server that takes no key: the broker still sends a bearer, which it ignores
         if not key:
             raise HarnessFailure("model_not_configured", name)
         keys.append(key)

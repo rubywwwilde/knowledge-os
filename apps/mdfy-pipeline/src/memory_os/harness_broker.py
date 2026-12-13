@@ -64,6 +64,7 @@ PATH_FORM = re.compile(r"/[!-~]{0,254}/messages")
 SESSION_HEADER_FORM = re.compile(r"x-[a-z0-9-]{1,40}")
 USAGE_SEGMENT = re.compile(r"[a-z_]{1,32}")
 LOOPBACK = ("127.0.0.1", "::1")
+DOCKER_HOST_NAME = "host.docker.internal"   # the broker container's name for the Mac (Docker Desktop; `host-gateway` elsewhere)
 
 
 # What `harness_route` answers for today's OpenRouter route: the body helper's default, and nothing else.
@@ -258,8 +259,9 @@ class Budget:
     With the models file's listed prices a request is reserved at the highest listed price of the pinned providers;
     without them, or after a settlement above a reservation, at the ceiling price (`max_price`)."""
 
-    def __init__(self, limit, max_requests, prices=None, rows=False):
+    def __init__(self, limit, max_requests, prices=None, rows=False, free=False):
         self.limit = limit
+        self.free = free       # a local recipient on loopback: no price, every request reserved and settled at 0 (SPEC-064 seventh amendment)
         self.max_requests = max_requests
         self.prices = prices
         self.short = False
@@ -274,9 +276,11 @@ class Budget:
         """Returns (request number, reservation, ceiling-formula amount, basis). With `rows` it also writes, before it returns or
         raises and while it holds the lock, the `request` row of a reservation (with `role` and the fields of `row`, if any) or the
         `denied` row of a refusal."""
-        ceiling = ceiling_reservation(size, max_tokens)
+        ceiling = 0. if self.free else ceiling_reservation(size, max_tokens)
         with self.lock:
-            if self.prices is None or self.short:
+            if self.free:
+                upper, basis = 0., "free"
+            elif self.prices is None or self.short:
                 upper, basis = ceiling, "ceiling"
             else:
                 upper = (((size + 4096) / BYTES_PER_TOKEN) * self.prices[0] + max_tokens * self.prices[1]) / 1_000_000
@@ -324,7 +328,10 @@ def _remaining(deadline):
 def _request(key, raw, deadline, recipient=None, session=None):
     recipient = recipient or OPENROUTER_RECIPIENT
     client = http.client.HTTPSConnection if recipient["scheme"] == "https" else http.client.HTTPConnection
-    connection = client(recipient["host"], recipient["port"], timeout=_remaining(deadline))
+    # The broker runs in its own container: a local model on this Mac's loopback is reached through Docker's name for the
+    # host (SPEC-064 seventh amendment); the container's own 127.0.0.1 is not the Mac's.
+    host = DOCKER_HOST_NAME if recipient.get("free") else recipient["host"]
+    connection = client(host, recipient["port"], timeout=_remaining(deadline))
     headers = {
         "Authorization": "Bearer " + key,
         "Content-Type": "application/json",
@@ -403,6 +410,8 @@ class Call:
         tokens were produced is unknown, never free (SPEC-064's zero rule). None when unknown."""
         if not self.complete:
             return None
+        if self.recipient.get("free"):
+            return 0.     # a local model on loopback costs nothing; it reports no cost
         cost = _number(self.figure)
         if cost == 0 and self.recipient["settled_cost"] != ["cost"] and (_count(self.usage.get("output_tokens")) or 0) > 0:
             return None
@@ -642,7 +651,8 @@ class UnixServer(ThreadingMixIn, HTTPServer):
         # else the checked route's 256.
         self.max_messages = MAX_MESSAGES if max_messages is None else max_messages
         self.budget = Budget(GENERATION_LIMIT if limit is None else limit,
-                             MAX_GENERATION_REQUESTS if max_requests is None else max_requests, prices, rows=True)
+                             MAX_GENERATION_REQUESTS if max_requests is None else max_requests, prices, rows=True,
+                             free=bool(self.recipient.get("free")))
         self._threads_available = threading.BoundedSemaphore(12)
         super().__init__(SOCKET, Handler)
 
@@ -704,6 +714,7 @@ def _recipient(value):
         raise RuntimeError("input")
     scheme, host, port, path = value.get("scheme"), value.get("host"), value.get("port"), value.get("path")
     header = value.get("session_header")
+    free = value.get("free", False)
     if (not isinstance(value.get("provider"), str) or not PROVIDER_FORM.fullmatch(value["provider"])
             or scheme not in ("https", "http") or not isinstance(host, str)
             or (scheme == "https" and not HOST_FORM.fullmatch(host)) or (scheme == "http" and host not in LOOPBACK)
@@ -711,12 +722,13 @@ def _recipient(value):
             or not isinstance(path, str) or not PATH_FORM.fullmatch(path)
             or not isinstance(value.get("model"), str) or not MODEL_FORM.fullmatch(value["model"])
             or type(value.get("upstream_pin")) is not bool
-            or (header is not None and (not isinstance(header, str) or not SESSION_HEADER_FORM.fullmatch(header)))):
+            or (header is not None and (not isinstance(header, str) or not SESSION_HEADER_FORM.fullmatch(header)))
+            or type(free) is not bool or (free and (scheme != "http" or host not in LOOPBACK or value["upstream_pin"]))):
         raise RuntimeError("input")
     return {"provider": value["provider"], "scheme": scheme, "host": host, "port": port, "path": path,
             "model": value["model"], "upstream_pin": value["upstream_pin"], "session_header": header,
             "settled_cost": _segments(value.get("settled_cost")),
-            "drawn_allowance": _segments(value.get("drawn_allowance"), True)}
+            "drawn_allowance": _segments(value.get("drawn_allowance"), True), "free": free}
 
 
 def _bootstrap(argv):

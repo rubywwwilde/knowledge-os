@@ -24,6 +24,9 @@ def _same_place(recipient: dict, base_url) -> bool:
     return parts.hostname == recipient.get("host") and parts.path.rstrip("/") + "/messages" == recipient.get("path")
 
 
+LOCAL_WITHOUT_KEY = "local-model-without-key"
+
+
 def configure(environ: dict, *, injected: bool, module=None) -> model_mod.Setup:
     """The job and, for a real run, its key; raises `ConfigRefused(reason)`: `model_not_configured` (or the file's own reason),
     `harness_route_refused`, `harness_profile_refused` (a layer other than `synthetic`), `key_missing` and the like."""
@@ -53,9 +56,12 @@ def configure(environ: dict, *, injected: bool, module=None) -> model_mod.Setup:
     if name and environ.get(name):
         given[name] = environ[name]
     key = module.resolve_key(job, given)
+    local = recipient.get("free") is True      # a model on this Mac's loopback (SPEC-064 seventh amendment)
+    if isinstance(key, dict) and local and key.get("refused") == "key_not_referenced":
+        key = LOCAL_WITHOUT_KEY                # a local server that takes no key: the broker's bearer is ignored
     if isinstance(key, dict):
         raise model_mod.ConfigRefused(key.get("refused", "key_missing"))
-    host = model_mod.https_host(job.get("base_url"))
+    host = recipient["host"] if local else model_mod.https_host(job.get("base_url"))
     if host is None:
         raise model_mod.ConfigRefused("base_url_not_https")
     return model_mod.Setup(job, key, job["model"], host, job["layer"], job["base_url"], module, dict(base), recipient)

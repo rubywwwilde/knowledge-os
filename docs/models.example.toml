@@ -162,6 +162,28 @@ use = ["openrouter:deepseek/deepseek-v4.1-flash"]
 # [jobs.extract_graph_harness.request]
 # provider = { order = ["wafer", "deepinfra"], allow_fallbacks = false }
 
+# ---- a model on this Mac for the Harness jobs (SPEC-064, seventh amendment) -----------------------------------
+# A model server on this Mac's loopback serves the description and the graph's Harness like a cloud provider: the address, the
+# key (or none) and the model id are the only difference. The server must speak Anthropic Messages (`<base_url>/messages`) and
+# listen where Docker's containers reach the Mac (127.0.0.1 on Docker Desktop): the Harness broker runs in a container and
+# reaches it as `host.docker.internal`. http only, any port; no `request` table; any model id. It reports no cost and is
+# settled at 0; `MEMORY_OS_DSH_PILOT_CAP_USD` is still required and reserved per pass, nothing is spent. No egress rule is
+# needed for text; a recording's transcript still needs a rule that names `transcripts`.
+#
+# [providers.local_flash]
+# protocol = ["chat-completions", "messages"]
+# locality = "local"
+# base_url = "http://127.0.0.1:1234/v1"
+# key = { file = "/Users/USER/path/to/local-model.env", var = "LOCAL_MODEL_KEY" }   # omit when the server takes no key
+#
+# [jobs.harness_generate]
+# use = ["local_flash:your-local-model-id"]
+# [jobs.harness_review]
+# use = ["local_flash:your-local-model-id"]
+# [jobs.extract_graph_harness]
+# use = ["local_flash:your-local-model-id"]
+# app_spend_cap = 1.00
+
 # ---- Flash on another provider (an example; the owner's layer keeps its own file) -----------------------------------
 #
 # A provider declares what differs from OpenRouter: `session_header` (the header a unit's session id goes in),
