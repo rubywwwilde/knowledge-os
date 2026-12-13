@@ -48,6 +48,24 @@ Each item is the human's to decide or to give. Ask before you start, and write t
 
 Follow [deployment.md](deployment.md): "The app" (clone, `pnpm install --frozen-lockfile`, `pnpm build`), then `uv sync --locked` in `apps/mdfy-pipeline` ("The pipeline's tools") and in `apps/search` ("The search module"). Each sync downloads its packages once and takes minutes.
 
+### Without access to the repository
+
+When the Mac can't clone the repository, the code comes as a git bundle: one file that holds the history of `main`. Whoever gives it works on a machine with the repository, with `main` at the commit to install (a bundle holds `main` as it is when made). They name `main` so that the clone has a branch, and tag what they gave, so that the next update knows where that Mac stands. `<install>` names the receiving Mac in a word of their own, and `<n>` counts the bundles it got, from 1:
+
+```sh
+git bundle create knowledge-os-1.bundle main
+shasum -a 256 knowledge-os-1.bundle > knowledge-os-1.bundle.sha256
+git tag delivered/<install>/1 main
+```
+
+The tags stay on the giver's machine; push them if more than one person gives bundles. On the Mac, with both files in the current folder:
+
+1. `shasum -a 256 -c knowledge-os-1.bundle.sha256` prints `OK` when the file arrived whole.
+2. `git bundle list-heads knowledge-os-1.bundle` prints `refs/heads/main` and its commit. (`git bundle verify` needs a repository, so it serves updates, not this first install.)
+3. `git clone -b main knowledge-os-1.bundle ~/Applications/knowledge-os` takes the place of `git clone` in [deployment.md](deployment.md), "The app". Skip its `git checkout <commit>`: the clone is at the bundle's commit. Go on from `cd ~/Applications/knowledge-os`.
+
+The bundle carries the code only: the packages, the Docling runtime and the models below still come from the network. The Harness image can come as a file too ("The Harness image"). An update comes as a smaller bundle ("Update").
+
 ## Large files
 
 The commands use one folder for the install's own files, as deployment.md does:
@@ -136,7 +154,7 @@ Build it from its recipe, [`apps/mdfy-pipeline/harness-image/`](../apps/mdfy-pip
 apps/mdfy-pipeline/harness-image/build.sh
 ```
 
-The script prints the image's ID, checks that its Debian packages are the accepted ones, and ends with `matches the pin` when the ID is the one in `harness_worker.py`. If it ends with `differs from the pin` instead (another BuildKit version can do that), do not change the pin to make it pass: compare the image with the pinned one as [`harness-image/README.md`](../apps/mdfy-pipeline/harness-image/README.md) describes, or load an archive of the pinned image (`docker save` on a machine that has it, `docker load -i <archive>` here; loading keeps the ID).
+The script prints the image's ID, checks that its Debian packages are the accepted ones, and ends with `matches the pin` when the ID is the one in `harness_worker.py`. If it ends with `differs from the pin` instead (another BuildKit version can do that), do not change the pin to make it pass: compare the image with the pinned one as [`harness-image/README.md`](../apps/mdfy-pipeline/harness-image/README.md) describes, or load an archive of the pinned image (`docker save` on a machine that has it, `docker load -i <archive>` here; loading keeps the ID). The archive is also the way for a Mac that can't reach the build's sources: `docker save <IMAGE> -o harness-image.tar` (about 330 MB), with `<IMAGE>` the ID in `harness_worker.py`.
 
 The image carries third-party components under several licences, LGPL and MPL among them; ship their notices with the install ([`harness-image/README.md`](../apps/mdfy-pipeline/harness-image/README.md)).
 
@@ -340,7 +358,38 @@ Add a folder that holds one small PDF, one scanned page, one DOCX and one short 
 
 ## Update
 
-[deployment.md](deployment.md), "Update", then the parts that changed:
+[deployment.md](deployment.md), "Update", then the parts below that changed.
+
+A Mac installed from a bundle takes the git step from a bundle of the commits since the last one it got. Whoever gives it, with `main` at the commit to install (with nothing new since the last bundle, git refuses to make an empty one):
+
+```sh
+git bundle create knowledge-os-<n>.bundle delivered/<install>/<n-1>..main
+shasum -a 256 knowledge-os-<n>.bundle > knowledge-os-<n>.bundle.sha256
+git tag delivered/<install>/<n> main
+```
+
+On the Mac, in place of `git fetch && git checkout <commit>` in deployment.md's "Update", with both files in one folder outside the clone:
+
+```sh
+B=~/Downloads                                        # the folder with the two files
+(cd "$B" && shasum -a 256 -c knowledge-os-<n>.bundle.sha256)   # OK
+cd ~/Applications/knowledge-os
+git log --oneline -1                                 # the running commit: write it down, it is the way back
+git switch main
+git status --short                                   # prints nothing
+git bundle verify "$B/knowledge-os-<n>.bundle"
+git pull --ff-only "$B/knowledge-os-<n>.bundle" main
+git log --oneline -1                                 # the commit now running: tell the giver
+```
+
+- `git switch main` matters after a way back: `git checkout <commit>` leaves the clone on no branch, and a pull there moves only that loose position and leaves `main` behind.
+- `git status --short` must print nothing: an edit on the Mac can stop the pull. Don't force it; ask the giver.
+- `git bundle verify` ends with "Repository lacks these prerequisite commits" when the Mac misses an earlier bundle: ask for one made from the tag of the commit the Mac is at. Stop there if it fails; don't run the pull.
+- The last line lets the giver check that the Mac is at the tag they made, before they cut the next bundle.
+
+Then run the commands of deployment.md's "Update" after its `git fetch` line.
+
+The parts that changed:
 
 - `apps/search/uv.lock`: `(cd apps/search && uv sync --locked)`.
 - `apps/mdfy-pipeline/docling-runtime/requirements.txt`: install it again into the Docling runtime, then convert one PDF and check `CONVERT_ROUTE_FINISHED route=docling`.
