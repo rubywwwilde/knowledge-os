@@ -53,3 +53,4 @@ reading reach the note, and lines that still do not fit are said in the item's c
   889; web 299; Playwright 83). Task done.
 - 2026-12-14, Orchestrator. Deviations: none from SPEC-108 as amended after the reviews (R1 accepts any list of strings; R2's merge, text-first
   and past-200 rules; D1's conversion bound). Not seen live: the loss mark (no line was left out on the stand).
+- 2026-12-14, Orchestrator. Implementation: the Orchestrator (Opus) wrote the code itself, not a Sonnet Implementer.

@@ -42,3 +42,4 @@ removes whatever containers and volumes an earlier process of the same instance 
   889; web 299; Playwright 83). Task done.
 - 2026-12-14, Orchestrator. Deviations: none from SPEC-109 part C. Not isolated live: that the broker stopped because its stdin closed (the
   timing matches; AC-4's test covers the cause).
+- 2026-12-14, Orchestrator. Implementation: the Orchestrator (Opus) wrote the code itself, not a Sonnet Implementer.

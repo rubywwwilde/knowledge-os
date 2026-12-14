@@ -46,3 +46,4 @@ request, not as `model_answer_invalid` after 18; three passes of upstream faults
   889; web 299; Playwright 83). Task done.
 - 2026-12-14, Orchestrator. Deviations: none from SPEC-109 part K as amended (K4 forgets only an upstream fault, only after a finished answer).
   Named, not changed: a parallel request's finished answer can clear another request's upstream fault.
+- 2026-12-14, Orchestrator. Implementation: the Orchestrator (Opus) wrote the code itself, not a Sonnet Implementer.

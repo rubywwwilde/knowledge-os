@@ -35,7 +35,13 @@ Models and search: one `models.toml` per instance names each job's model, key re
 
 **Workspaces on one server** ([T-115](../tasks/done/T-115-workspaces-are-kept-apart-on-one-server.md), [SPEC-102](specs/SPEC-102-workspaces-are-kept-apart-on-one-server.md)). One server holds the default workspace at today's addresses and others at `/w/<id>/`, each with its own Lake, files, folders, pipeline and search children, graph, inbox, models file and spending, chosen in the web app's workspace menu; nothing of one is visible from another over the pages, the routes or the MCP tools. The live check on invented data passed, the answer's graph included: each workspace's search reads its own graph store. Search now waits for a starting pipeline before it prepares, which ends an earlier restart of search right after a start.
 
+**Three defects of the acceptance fixed** ([T-122](../tasks/done/T-122-a-picture-reading-keeps-its-text.md), [T-123](../tasks/done/T-123-a-refused-key-is-reported-as-a-refused-key.md), [T-124](../tasks/done/T-124-no-harness-container-outlives-the-service.md); [SPEC-108](specs/SPEC-108-a-picture-reading-keeps-the-text-the-model-quoted-and-says-when-text-is-missing.md), [SPEC-109](specs/SPEC-109-a-refused-key-is-named-and-no-harness-container-outlives-the-service.md)). A picture's answer lists its printed lines, and those lines and the quotes its text lacks complete the reading; a line that cannot be added is said (`PAGE_TEXT_INCOMPLETE`, `text_incomplete` in `jobs_not_run`). An upstream 401 ends the description `failed / model_key_refused` after one request; passes that all ended on upstream faults end `model_unreachable`. A Harness call's broker ends with the service's pipe, its worker by its own clock, and each start sweeps this instance's labelled leftovers. Accepted live on the synthetic stand (scenarios `SPEC-108-a-picture-keeps-its-text.md`, `SPEC-109-a-refused-key-and-a-hard-kill.md`).
+
 ## What is broken or missing
+
+- A local HTML page whose picture is a separate file beside it is converted without the picture, and on the Docling route nothing says so ([T-125](../tasks/active/T-125-a-picture-beside-an-html-page-is-read-or-said.md), in progress).
+- The web app does not show `text_incomplete`, and shows the key refusal only in a tooltip ([T-126](../tasks/backlog/T-126-the-web-app-shows-text-left-out-and-a-refused-key.md)).
+- The graph module's own Harness broker still reports a 401 as an invalid answer and leaves containers after a hard stop ([T-127](../tasks/backlog/T-127-the-graph-broker-names-a-refused-key-and-leaves-no-container.md), after the graph broker change of the parallel line lands).
 
 - A file of a Docling kind that an earlier reader converted (without the profile: no runtime, or a fallback) keeps its note without a description (`section_map_unavailable`); under the profile a Docling failure fails the unit (`docling_<what happened>`) and no earlier reader converts it.
 - A page reading that loses lines or inserts junk tokens passes the checks; seen on invented pages (T-091).
@@ -60,6 +66,7 @@ Models and search: one `models.toml` per instance names each job's model, key re
 - [T-033](../tasks/active/T-033-connect-the-new-formats-to-the-watched-folder.md), [T-034](../tasks/active/T-034-read-text-in-an-older-encoding.md), [T-047](../tasks/active/T-047-hand-uploaded-files-to-the-pipeline.md), [T-061](../tasks/active/T-061-process-a-file-uploaded-in-the-web-app.md): published; their recorded criteria remain.
 - [T-085](../tasks/active/T-085-search-takes-its-models-from-the-models-file.md): search takes its models from `models.toml`; the latency part of AC-3 is open.
 - [T-102](../tasks/active/T-102-enrich-on-flash-the-next-round.md): frozen by product decision 351; no work is done on it.
+- [T-125](../tasks/active/T-125-a-picture-beside-an-html-page-is-read-or-said.md): a picture stored beside a local HTML page; the cause is being found.
 - [T-116](../tasks/active/T-116-graph-objects-and-the-inbox-made-trustworthy.md): the graph keeps a Task only with its doer, asks about a spelling variant of a person, names no object by a hash, links a named file, and the inbox reads plainly (SPEC-103); built and accepted on invented data on its own branch, except the Harness task counts of
   AC-3 and AC-4 (model judgment), AC-11 live and AC-12 (waits for line 2's months graph).
 
