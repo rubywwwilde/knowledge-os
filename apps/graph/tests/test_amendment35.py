@@ -59,8 +59,8 @@ def test_the_harness_registry_file_shows_the_new_task_line(tmp_path):
 
 
 def test_the_extractor_versions_rose_so_every_note_runs_again_once():
-    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION) == ("2.11", "3.11")
-    assert extractor_version(True, "harness") == "3.11.7"
+    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION) == ("2.12", "3.12")
+    assert extractor_version(True, "harness") == "3.12.8"
 
 
 # ---- part 3: the source node's name -----------------------------------------------------------------------------------------
@@ -179,7 +179,8 @@ def facts_of(outcome, raw, reader, *, file_name):
                                file_name=file_name)
 
 
-def test_a_fill_or_backfill_batch_never_renames_and_names_a_content_it_makes_by_its_id(env):
+def test_a_fill_or_backfill_batch_never_renames_and_names_a_content_it_makes_by_its_file_when_the_lake_knows_it(env):
+    """SPEC-103 C supersedes `by its ID`: a fill or backfill still never renames, but a content it makes takes the file's name when it is given."""
     reader = StubReader()
     raw = note(reader, "n8", title=None)
     outcome = run_and_enter(env, reader, raw)                               # the content's object is named by its ID
@@ -191,12 +192,16 @@ def test_a_fill_or_backfill_batch_never_renames_and_names_a_content_it_makes_by_
     assert not [d for d in built.batch["objects"] if "rename_from" in d or d.get("lake_id") == lake_id]
     env.enter([built.batch], today=TODAY, run=outcome.run)                 # the entry gets nothing to rename
     assert not [c for c in env.lake.calls if c[0] == "rename"] and env.lake.objs[lake_id]["name"] == CID
-    # a content with no Lake object yet: a fill or backfill names it by its ID, whatever file name or title it is given
+    # a content with no Lake object yet: a fill or backfill names it by its file when the Lake knows it (SPEC-103 C), never by the note's title
     with env.store.tx():
         env.store.conn.execute("UPDATE idx_contents SET lake_id=NULL WHERE content_id=?", (CID,))
     titled = note(reader, "n8b")
     built = batch_mod.build(facts_of(outcome, titled, reader, file_name=FILE_NAME), outcome.draft, ObjectIndex(env.store), view,
                             complete=False, header=False)
+    declared = next(d for d in built.batch["objects"] if d.get("ref") == f"content:{CID}")
+    assert (declared["name"], declared["aliases"]) == (FILE_NAME, [CID])
+    built = batch_mod.build(facts_of(outcome, titled, reader, file_name=None), outcome.draft, ObjectIndex(env.store), view,
+                            complete=False, header=False)                      # no file name at hand: the content ID, as before
     declared = next(d for d in built.batch["objects"] if d.get("ref") == f"content:{CID}")
     assert (declared["name"], declared["aliases"]) == (CID, [])
 

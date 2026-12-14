@@ -134,6 +134,9 @@ class FakeLake:
                 out.append(self._view(o["id"]))
         return {"objects": out}
 
+    def t_processing(self, fileIds=None, contentIds=None):
+        return {"versions": []}                      # no file holds any content here: a fill or backfill finds no file name (SPEC-103 C)
+
     def t_list_types(self):
         return {"types": [self._view(o["id"]) for o in self.objs.values()
                           if "system:type" in o["typeIds"] and not o["trashed"]]}

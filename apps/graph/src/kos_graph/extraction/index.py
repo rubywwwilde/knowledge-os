@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from kos_graph.extraction import mergeguard
-from kos_graph.extraction.normalize import keys_of, normalise, similarity, stem_match, stems
+from kos_graph.extraction.normalize import keys_of, normalise, similarity, spelling_variant, stem_match, stems
 
 NEAR_THRESHOLD = 0.6
 
@@ -341,6 +341,16 @@ class ObjectIndex:
         self._add_form(object_id, "alias", form, run)
         return True
 
+    def rename(self, object_id: str, name: str, run: str | None) -> None:
+        """SPEC-103 C: sets the object's name and replaces its one `idx_keys` row of kind `name` by the new name's row (its keys); the word
+        map is reset. The old form is dropped, not kept as an alias."""
+        self._words = None
+        n, latin = keys_of(name)
+        self.conn.execute("UPDATE idx_objects SET name=? WHERE object_id=?", (name, object_id))
+        self.conn.execute("DELETE FROM idx_keys WHERE object_id=? AND form_kind='name'", (object_id,))
+        self.conn.execute("INSERT INTO idx_keys (object_id, form_kind, form, norm_key, latin_key, run) VALUES (?,?,?,?,?,?)",
+                          (object_id, "name", name, n, latin, run))
+
     def set_lake_id(self, object_id: str, lake_id: str) -> None:
         self.conn.execute("UPDATE idx_objects SET lake_id=? WHERE object_id=?", (lake_id, object_id))
 
@@ -419,6 +429,7 @@ class ObjectIndex:
         if not latin:
             return []
         words = set(latin.split(" "))
+        person = type_key == "person"
         best: dict[str, float] = {}
         order: list[str] = []
         rows = self.conn.execute("SELECT k.object_id, k.latin_key FROM idx_keys k JOIN idx_objects o ON o.object_id=k.object_id "
@@ -428,7 +439,8 @@ class ObjectIndex:
                 continue
             score = similarity(latin, other)
             shared = bool(words & set(other.split(" ")))
-            if shared or score >= NEAR_THRESHOLD:
+            variant = person and spelling_variant(latin, other)         # SPEC-103 B: a spelling variant of a known person
+            if shared or score >= NEAR_THRESHOLD or variant:
                 score = max(score, 0.0)
                 if object_id not in best:
                     order.append(object_id)

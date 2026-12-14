@@ -102,7 +102,7 @@ def test_the_backfill_adds_only_the_new_types_drops_the_rest_one_by_one_and_is_n
     assert "type_not_new=1" in err and "link_type_not_shown=1" in err and "endpoint_unknown=1" in err
     assert "LINKS_CHECKED" in err and "links=2 ok=1 out_of_range=0 proposed=0 endpoint_unknown=1 outside_backfill=0" in err
     run_row = rows(data, "SELECT * FROM run_runs WHERE mode='backfill'")[0]
-    assert run_row["result"] == "done" and run_row["from_run"] and run_row["extractor_version"] == "3.11"
+    assert run_row["result"] == "done" and run_row["from_run"] and run_row["extractor_version"] == "3.12"
     assert run_row["registry_version"] == "0.1.1" and run_row["registry_release"] == 1
     by = {r["type_key"]: r["n"] for r in rows(data, "SELECT type_key, COUNT(*) AS n FROM idx_objects GROUP BY type_key")}
     assert by["supplier"] == 1 and by["organization"] == 2 and by.get("person") == 1          # the owner only: no Person was made

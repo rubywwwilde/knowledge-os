@@ -1,5 +1,5 @@
 {
-  "about": "SPEC-069 amendment 35, AC-28 live (a): invented case notes. Tasks are counted after a graph run on the note. A listed doer must be among a task's assigned_to links where the row names a person; the owner's to-dos need no assigned_to link (amendment 35 changes no assigned_to behaviour).",
+  "about": "SPEC-069 amendment 35, AC-28 live (a): invented case notes. Tasks are counted after a graph run on the note. A listed doer must be among a task's assigned_to links where the row names a person; the owner's to-dos each have an assigned_to link to the owner (SPEC-103).",
   "notes": {
     "meeting-promise.md": {
       "tasks_min": 2,
@@ -23,7 +23,7 @@
         "call the notary (the owner)",
         "return the projector (the owner)"
       ],
-      "note": "the owner's own to-dos: tasks, with or without an assigned_to link"
+      "note": "the owner's own to-dos: tasks, each with an assigned_to link to the owner (SPEC-103: a Task has a doer, and the host drops a new Task with none)"
     },
     "retold-dialogue.md": {
       "tasks_min": 0,

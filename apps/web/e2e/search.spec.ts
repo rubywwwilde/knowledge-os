@@ -53,7 +53,7 @@ const answerFor = (fileId: string, noteBytes: Buffer) => ({
 
 // Uploads the invented file and returns its file ID, read from its page's address.
 const upload = async (page: Page): Promise<string> => {
-  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
   const [chooser] = await Promise.all([
     page.waitForEvent("filechooser"),
     page.getByRole("button", { name: "Upload file" }).click()

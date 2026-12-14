@@ -328,7 +328,7 @@ def test_the_call_typed_meeting_notes_makes_one_meeting_and_the_others_make_none
     assert code == 0 and last(out)["done"] == 1
     assert "class=records" in err and "class=mentioned_in" in err
     draft = drafts_of(data, CALL)
-    assert draft["extractor_version"] == "2.11" and draft["source"]["eligible_sha256"] == READER.read_speech_note(NOTES["call.md"])["header"]["transcript_sha256"]
+    assert draft["extractor_version"] == "2.12" and draft["source"]["eligible_sha256"] == READER.read_speech_note(NOTES["call.md"])["header"]["transcript_sha256"]
     by_name = {i["name"]: i for i in draft["items"] if i["kind"] == "object"}
     assert by_name["Тимур Касенов"]["unit"] == "segment:4" and by_name["Ильяс Галиев"]["unit"] == "segment:3"
     transcript = transcript_of("call.md")
@@ -488,7 +488,7 @@ def test_the_servers_relay_lists_material_among_its_code_keys():
 
 def test_the_extractor_versions_and_the_pinned_digests_do_not_move():
     from kos_graph import extraction
-    assert (extraction.EXTRACTOR_VERSION, extraction.STAGED_EXTRACTOR_VERSION) == ("2.11", "3.11")
+    assert (extraction.EXTRACTOR_VERSION, extraction.STAGED_EXTRACTOR_VERSION) == ("2.12", "3.12")
 
 
 def test_the_script_writes_the_five_notes_each_read_by_the_pipelines_reader_and_nothing_with_a_real_address(tmp_path):

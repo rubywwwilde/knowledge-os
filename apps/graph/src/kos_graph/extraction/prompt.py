@@ -9,6 +9,49 @@ from __future__ import annotations
 
 import hashlib
 
+# SPEC-103 part A1: the Task rule, in prose, for both routes. `TASKS_WHAT` is what a Task is; `TASKS_LINK` asks for the doer's link, which the
+# roots stage is not asked for (it is told links come in a later step). `TASKS` is the one paragraph the single prompt, the links prompt and the
+# Harness template carry; `ROOTS_PROMPT` takes `TASKS_WHAT` alone.
+TASKS_WHAT = (
+    "Tasks. A Task is one action that a definite doer took on, promised, was asked or agreed to do, or that the owner of the notes set "
+    "himself as a to-do; it is a task whether still open or already done. Its doer is a person, or the organisation or team the note "
+    "tasks. These are not tasks: advice, a suggestion, a recommendation, an option or a plan of steps that an assistant, an author or "
+    "anyone offers the reader, unless the note shows that a doer took that step on (then quote where he takes it on); a heading, a "
+    "topic, a list title or a section of a plan; a deal, a round, an investment or a decision; an action only reported as done that the "
+    "note does not say was promised, asked or agreed; waiting for what someone else will deliver, whose doer is the one who delivers it. "
+    "When the note names no doer, give no Task item.")
+TASKS_LINK = (
+    "Every Task item has an assigned_to link to its doer, K-0000 for the owner's own to-do or promise, and the quote of that link shows "
+    "who is tasked: it names the doer, or it is the doer's own words in a chat or words said to him there, or, for K-0000, the owner's "
+    "own words or his to-do list.")
+TASKS = TASKS_WHAT + " " + TASKS_LINK
+
+# SPEC-103 part D(d): what deserves a new type; inserted after the paragraph that offers a type proposal in the single, roots and Harness prompts.
+TYPE_WORTH = (
+    "A new type is for a kind of thing with its own identity that notes name again and of which there can be many, such as a kind of "
+    "document, event, place, group or tool. An amount, a price, a valuation, a figure, a share, a condition, a term, a risk, a lesson, "
+    "a topic, a format or an opinion is not a kind of thing but a value or a statement about one: propose no type for it.")
+
+
+def _paragraph_at(text: str, start: str) -> tuple:
+    blocks = text.split("\n\n")
+    places = [n for n, block in enumerate(blocks) if block.startswith(start)]
+    if len(places) != 1:
+        raise RuntimeError(f"a prompt holds {len(places)} paragraphs starting {start!r}")
+    return blocks, places[0]
+
+
+def _after(text: str, start: str, add: str) -> str:
+    """`text` with the paragraph `add` right after the one paragraph that starts `start`."""
+    blocks, at = _paragraph_at(text, start)
+    return "\n\n".join([*blocks[:at + 1], add, *blocks[at + 1:]])
+
+
+def _before(text: str, start: str, add: str) -> str:
+    blocks, at = _paragraph_at(text, start)
+    return "\n\n".join([*blocks[:at], add, *blocks[at:]])
+
+
 # The slot, filled by product decision 333 (variant t1; product decision 333): the measurement's t1 prompt verbatim, its block of
 # known objects replaced by the candidate block, with one paragraph for `value` items and the recorded meeting `M-REC`.
 PROMPT = """You read one note and extract the objects it names and the links between them. Reply with one JSON object and nothing else.
@@ -309,6 +352,12 @@ Three invented examples. A known product "notebook", named before in "students b
 
 {{NOTE}}
 """
+
+# SPEC-103 parts A1 and D(d): the Task rule and the type-worth paragraph join the three prompts that carry them (the single request's, the
+# roots stage's and the links stage's); the Harness template adds them in `harness/passes.py`. The subtypes, backfill and second-look prompts stay.
+PROMPT = _after(_after(PROMPT, "Names. ", TASKS), "If nothing fits", TYPE_WORTH)
+ROOTS_PROMPT = _after(_after(ROOTS_PROMPT, "Names. ", TASKS_WHAT), "If the note names a thing that matters", TYPE_WORTH)
+LINKS_PROMPT = _before(LINKS_PROMPT, "Every item has a `quote`", TASKS)
 
 SYSTEM_LINES = {
     "roots": "You extract objects from one note. Reply with JSON only.",

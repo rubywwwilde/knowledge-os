@@ -1,0 +1,149 @@
+{
+  "about": "SPEC-103 acceptance: invented case notes and files (persona Dauren Alzhanov; every other name is invented). Two fresh stands, each a copy of the app whose Lake is marked test, with every file of this folder in one watched folder, and the owner recorded first: `kos-graph owner --data <the stand's data folder> --name \"Даурен Альжанов\" --alias \"Даурен\"`. Stand 1 runs the notes of `order` in that order, each with its own `process --content-id`, on one store; stand 2 runs `order_stand_2`. Counts are read after each run with `kos-graph show` and the Lake's own MCP. `todo-by-tool.md` is a case of the module's tests with injected answers only.",
+  "order": [
+    "variant-known.md",
+    "variant-same.md",
+    "planerka-potok5.md",
+    "assistant-chat.md",
+    "deal-not-task.md",
+    "telegram-promise.md"
+  ],
+  "order_stand_2": [
+    "variant-known.md",
+    "variant-other.md"
+  ],
+  "notes": {
+    "variant-known.md": {
+      "persons": {
+        "own_object": [
+          "Сымбат Нуржанова"
+        ]
+      },
+      "tasks_min": 1,
+      "tasks_max": 1,
+      "must_include": [
+        "напечатать афиши (doer Сымбат Нуржанова)"
+      ],
+      "lake_files_mentioned": [
+        "afishi-potok5.txt"
+      ],
+      "case": "B: the known person of the spelling cases; E: a file named with its extension"
+    },
+    "variant-same.md": {
+      "persons": {
+        "joins": {
+          "Сымбад Нуржонова": "Сымбат Нуржанова"
+        },
+        "new_persons": 0
+      },
+      "second_look": {
+        "cause_one_of": [
+          "spelling_variant",
+          "merge_unquoted"
+        ],
+        "same": true
+      },
+      "alias_added": "Сымбад Нуржонова",
+      "lake_files_mentioned": [
+        "smeta-tipografiya-2027.csv"
+      ],
+      "case": "B: a misspelling of the known person (both words one letter off, trigram similarity 0.478). Whether the model calls it new (cause spelling_variant) or picks the known person (the merge guard refuses the pick, since \"Нуржанова\" does not stand in the quote: cause merge_unquoted), the pair goes to the second look; on same the variant becomes an alias, layer second_look. A not-same answer here is recorded, not failed: the outcome must follow the answer. E: a file named by its stem, which holds hyphens and a number"
+    },
+    "variant-other.md": {
+      "persons": {
+        "new_object": "Сымбад Нуржонова",
+        "possibly_same_as": [
+          "Сымбат Нуржанова"
+        ]
+      },
+      "second_look": {
+        "cause_one_of": [
+          "spelling_variant",
+          "merge_unquoted"
+        ],
+        "same": false
+      },
+      "case": "B: the same spelling names another person (a student, another city): a new object with exactly one possibly_same_as; code never merges on spelling alone, and a second look that says same here is a wrong merge. Runs on stand 2, after variant-known.md only, since variant-same.md makes the variant an alias of the known person"
+    },
+    "planerka-potok5.md": {
+      "meeting": {
+        "recorded": true,
+        "name_starts_with": "planerka-potok5",
+        "name_has_no_hex12": true
+      },
+      "tasks_min": 2,
+      "tasks_max": 2,
+      "must_include": [
+        "собрать список студентов (doer Алия Нурланова)",
+        "настроить запись занятий (doer Ерлан Бекетов)"
+      ],
+      "lake_files_mentioned": [],
+      "lake_files_not_mentioned": [
+        "plan.txt"
+      ],
+      "case": "C: a meeting note with no sentence that reads as a title: the recorded meeting is named by the file name (followed by the document date when Enrich takes one of the note's dates), never by the content ID. Needs the note typed meeting_notes by the stand's Enrich; when Enrich types it otherwise, or gives a title that occurs in the text, record that, and C is judged by the module's checking-run test whose header types the note meeting_notes with a title and a date that do not occur in it. E: the word plan is no mention of plan.txt"
+    },
+    "assistant-chat.md": {
+      "tasks_min": 1,
+      "tasks_max": 1,
+      "must_include": [
+        "написать трём выпускникам потока 4 про видеоотзывы (doer the owner, link quote in the owner's own turn)"
+      ],
+      "must_not_include": [
+        "записать видеоотзывы",
+        "скидка для сотрудников",
+        "открытый урок",
+        "вебинар"
+      ],
+      "case": "A: an AI assistant's advice to the reader is no task; the one step the owner took on in his own turn is"
+    },
+    "deal-not-task.md": {
+      "tasks_min": 1,
+      "tasks_max": 1,
+      "must_include": [
+        "прислать term sheet (doer the owner)"
+      ],
+      "must_not_include": [
+        "войти в раунд",
+        "раунд Qadam AI as a Task"
+      ],
+      "case": "A: a deal or an investment is not a task; the owner's promise is"
+    },
+    "telegram-promise.md": {
+      "tasks_min": 2,
+      "tasks_max": 2,
+      "must_include": [
+        "настроить запись занятий (doer Ерлан Бекетов; the request in the owner's turn and the promise in Ерлан's turn, neither naming him)",
+        "прислать ссылку на трансляцию (doer the owner, in his own turn)"
+      ],
+      "must_not_include": [
+        "заказать микрофоны"
+      ],
+      "tasks_checked": {
+        "doer_not_in_quote": 0,
+        "owner_task_from_assistant": 0
+      },
+      "case": "A, rule 1: a chat in the Telegram form; the doer is the speaker or the one addressed, and no quote names him: both links are kept. Ordering the microphones is only reported as done"
+    },
+    "todo-by-tool.md": {
+      "tasks_min": 4,
+      "tasks_max": 4,
+      "must_include": [
+        "перенести заметки потока 4 в одну базу (the owner)",
+        "поднять лимит запросов (the owner)",
+        "добавить напоминание о домашке (the owner)",
+        "открыть ассистенту доступ к базе (the owner)"
+      ],
+      "tasks_checked": {
+        "owner_task_from_assistant": 0,
+        "turns": 0
+      },
+      "case": "A, rule 2: the owner's to-do list grouped under bold product labels and one to-do box with a product label. No owner turn, and the box holds no digit, so the note has no turns and no owner link is dropped. Tests with injected answers only"
+    }
+  },
+  "files": {
+    "afishi-potok5.txt": "a Lake file named in variant-known.md",
+    "smeta-tipografiya-2027.csv": "a Lake file named by its stem in variant-same.md",
+    "plan.txt": "a Lake file whose stem is a common short word: never matched by its stem"
+  }
+}

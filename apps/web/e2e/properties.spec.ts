@@ -19,8 +19,8 @@ test("Enter on 'Create' makes the property and opens its type picker in its row"
   await expect(picker).toBeFocused()
   await expect.poll(valuesOf(propertyNames(page))).toEqual(["Author"])
   // The list holds every type a property can have, the current one (#thing) marked.
-  await expect(choice(page, "Type of Author", "#thing")).toHaveAttribute("aria-selected", "true")
-  await expect(choices(page, "Type of Author")).toHaveText(["#thing", "#books", "#text", "#date", "#number"])
+  await expect(choice(page, "Type of Author", "#Thing")).toHaveAttribute("aria-selected", "true")
+  await expect(choices(page, "Type of Author")).toHaveText(["#Thing", "#books", "#Text", "#Date", "#Number"])
   // The new property's name row is gone; the property's own row took its place.
   await expect(page.getByRole("combobox", { name: "Name of the new property" })).toHaveCount(0)
 })
@@ -144,7 +144,7 @@ test("a property added on a type's Settings shows on its objects and as a column
   await page.keyboard.press("Enter")
   const card = page.getByRole("listitem", { name: "Properties of #books" })
   await expect.poll(valuesOf(card.getByRole("textbox", { name: "Property name" }))).toEqual(["Published"])
-  await expect(card).toContainText("date")
+  await expect(card).toContainText("Date")
   await page.getByRole("link", { name: /^Objects/ }).click()
   await expect(page.getByRole("columnheader", { name: /Published/ })).toBeVisible()
   await openObject(page, "Dune")

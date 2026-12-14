@@ -11,6 +11,7 @@ import { graphRunStore, useGraphRun } from "./graphRun.ts"
 import { countLines, type LastRun, lastLine, type RunningRun, runningLine } from "./graphRunWords.ts"
 import {
   applyButtonWords,
+  chooseWayHint,
   backfillLines,
   backfillTitle,
   countsLine,
@@ -871,7 +872,15 @@ function ApplyContent(props: { readonly close: () => void; readonly done: () => 
                 <Show when={problem()}>{(words) => <p role="alert" class="kos-error">{words()}</p>}</Show>
                 <div class="kos-dialog-foot">
                   <Button type="button" variant="ghost" onClick={props.close}>Cancel</Button>
-                  <Button type="button" disabled={way() === undefined || sending() || stale() || props.busy} onClick={() => void confirm()}>
+                  <Show when={way() === undefined}>
+                    <span id="kos-inbox-choose-way" class="kos-hint">{chooseWayHint}</span>
+                  </Show>
+                  <Button
+                    type="button"
+                    disabled={way() === undefined || sending() || stale() || props.busy}
+                    aria-describedby={way() === undefined ? "kos-inbox-choose-way" : undefined}
+                    onClick={() => void confirm()}
+                  >
                     {applyButtonWords(way(), preview())}
                   </Button>
                 </div>

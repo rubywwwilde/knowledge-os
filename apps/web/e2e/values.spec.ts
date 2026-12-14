@@ -153,9 +153,9 @@ test("Create in the value picker makes an object of the expected type", async ({
 
 test("Create in the value picker of a property that expects a type under #text makes a note", async ({ open, page }) => {
   await open("/library/types")
-  await page.getByRole("button", { name: "Subtypes of #text" }).click()
-  await page.getByRole("button", { name: "New subtype of #text" }).click()
-  await page.getByLabel("Name of the new subtype of #text").fill("notes")
+  await page.getByRole("button", { name: "Subtypes of #Text" }).click()
+  await page.getByRole("button", { name: "New subtype of #Text" }).click()
+  await page.getByLabel("Name of the new subtype of #Text").fill("notes")
   await page.keyboard.press("Enter")
   await expect(page.getByLabel("Name of #notes")).toBeVisible()
   await createType(page, "books")
@@ -176,7 +176,7 @@ test("Create in the value picker of a property that expects a type under #text m
   await expect(page.getByRole("textbox", { name: "Text", exact: true })).toHaveValue("")
   const type = page.getByLabel("Type", { exact: true })
   await expect(type.getByRole("option", { name: "#notes" })).toHaveCount(1)
-  await expect(type.getByRole("option", { name: "#thing" })).toHaveCount(0)
+  await expect(type.getByRole("option", { name: "#Thing" })).toHaveCount(0)
   await openType(page, "notes")
   await expect(page.getByRole("link", { name: "Open Thoughts on Dune", exact: true })).toBeVisible()
 })

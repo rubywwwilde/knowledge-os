@@ -640,7 +640,7 @@ def run_backfill(ctx: fill_mod.Context, item: BackfillItem, mem: MemIndex, *, so
               type_proposal=0, failures=len(passes.failures))
     facts = batch_mod.NoteFacts(fill_mod.full_file(store, item.run, item.content_id), item.content_id, item.epoch,
                                 item.note_content_id, fill_mod._references(item.draft), read.seeds, read.records_meeting,
-                                meeting_id)
+                                meeting_id, file_name=fill_mod.lake_file_name(client or fill_mod.ctx_client(ctx), item.content_id))
     built = batch_mod.build(facts, draft, index, view, complete=False, header=False)
     s = built.stats
     log.event(7, "handoff", "BATCH_BUILT", run=run, objects=s["objects"], claims=s["claims"], by_model=s["by_model"],

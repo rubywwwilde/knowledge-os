@@ -115,7 +115,7 @@ def test_the_single_run_applies_the_guard_and_the_alias_rule_too(tmp_path, capsy
     assert item["pairs"] == [owner_id] and index_has_pair(env.store, item["object_id"], owner_id)
     line = err.split("MATCHES_DECIDED")[1].split("\n")[0]
     assert "owner_guard=1" in line and "owner_aliases_dropped=0" in line
-    assert outcome.draft["extractor_version"] == "2.11"
+    assert outcome.draft["extractor_version"] == "2.12"
 
 
 def test_the_single_run_removes_the_owners_forms_from_another_objects_aliases(tmp_path, capsys):
@@ -160,7 +160,7 @@ def test_a_staged_run_applies_the_guard_and_the_alias_rule(tmp_path, capsys):
     assert (by["b"]["decision"], by["b"]["layer"]) == ("enriched", "model")                    # a first-person word is the owner
     assert "owner_guard=1" in err.split("MATCHES_DECIDED")[1].split("\n")[0]
     assert "owner_aliases_dropped=1" in err.split("MATCHES_DECIDED")[1].split("\n")[0]
-    assert outcome.counts["owner_aliases_dropped"] == 1 and outcome.draft["extractor_version"] == "3.11"
+    assert outcome.counts["owner_aliases_dropped"] == 1 and outcome.draft["extractor_version"] == "3.12"
     staged_hand_off(env, p, outcome)
     # nothing the Lake holds gives another person the owner's forms
     assert env.store.q("SELECT form FROM idx_keys WHERE object_id=? AND form_kind='alias'", (by["a"]["object_id"],)) == [{"form": "Ас"}]

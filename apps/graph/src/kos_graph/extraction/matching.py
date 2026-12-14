@@ -14,10 +14,11 @@ from dataclasses import dataclass, field
 from kos_graph.extraction.draft import M_REC, OWNER_LABEL, ikey
 from kos_graph import retype as retype_mod
 from kos_graph.extraction import givenname, mergeguard, quotes, scriptguard
-from kos_graph.extraction.normalize import keys_of, normalise, stem_match, stems
+from kos_graph.extraction.normalize import keys_of, normalise, spelling_variant, stem_match, stems
 from kos_graph.extraction.registry_view import RESERVED_OBJECT_TYPES
 
 PER_MENTION = 5
+VARIANT_CAUSE = "spelling_variant"       # SPEC-103 B: the cause of a second-look pair made by a spelling variant of a known person
 IN_ALL = 60
 # SPEC-074 step 11, the owner's guard: the closed list of first-person words that may name the owner.
 FIRST_PERSON = frozenset("я меня мне мной мой моя моё мои мен маған мені менің i me my myself".split())
@@ -219,8 +220,9 @@ class Decision:
 
     @property
     def unquoted(self) -> bool:
-        """The merge guard's predicate refused the item's pick in this round, restored by the second look or not."""
-        return self.merge_refused is not None or self.restored is not None
+        """The merge guard's predicate refused the item's pick in this round, restored by the second look or not. A spelling variant of a
+        known person (SPEC-103 B) is asked without any pick, so it is not a refused pick."""
+        return (self.merge_refused is not None or self.restored is not None) and self.cause != VARIANT_CAUSE
 
 
 @dataclass
@@ -352,6 +354,22 @@ def given_name_hits(item: dict, persons: list, *, text: str | None, answer_items
 
 def _person_items(items: list, registry) -> list:
     return [i for i in items if i["kind"] == "object" and not i.get("dropped") and scriptguard.is_person(registry, i.get("type") or "")]
+
+
+def _variant_target(item: dict, persons: list, registry) -> str | None:
+    """SPEC-103 B: the first known person (creation order, the owner excepted) one of whose strong forms' Latin keys is a spelling variant
+    of the item's name's, for an item of type person or under it; else None."""
+    if not persons or registry is None or not scriptguard.is_person(registry, item.get("type") or ""):
+        return None
+    latin = keys_of(item["name"])[1]
+    if not latin:
+        return None
+    for person in persons:
+        if person.owner:
+            continue
+        if any(spelling_variant(latin, keys_of(form)[1]) for form in person.forms):
+            return person.object_id
+    return None
 
 
 def decide(items: list, block: CandidateBlock, index, *, has_meeting: bool, registry=None, compat: bool = False,
@@ -505,18 +523,32 @@ def decide(items: list, block: CandidateBlock, index, *, has_meeting: bool, regi
             pairs = list(dict.fromkeys([refused_pick, target] if refused_pick is not None else [target]))
             decisions[ident] = Decision(ident, "unsure", "none", made, pairs, target, cause=shape)
             continue
+        if merge_refused is not None or refused_pick is not None or len(hits) >= 2:
+            made = str(uuid.uuid7())
+            overlay.add(made, type_key, item["name"])
+            if merge_refused is not None:       # amendment 28: no rule hit makes a new object with one pair to the refused pick; two or more add a pair to each hit
+                decisions[ident] = Decision(ident, "unsure", "none", made, list(dict.fromkeys([merge_refused, *hits])), merge_refused,
+                                            cause=cause)
+            elif refused_pick is not None:      # as if `new`: not one rule hit, so unsure, with a pair to the refused pick and to each hit
+                decisions[ident] = Decision(ident, "unsure", "none", made, list(dict.fromkeys([refused_pick, *hits])))
+            else:
+                decisions[ident] = Decision(ident, "unsure", "none", made, hits)
+            continue
+        variant = _variant_target(item, persons, registry) if not hits else None
+        if variant is not None:       # SPEC-103 B: asked, never merged by code; decided before `made` is minted, so a "same" leaves no dangling object in the overlay
+            if refusals is not None and (ident, variant) not in refusals:
+                refusals.append((ident, variant))
+            if causes is not None:
+                causes.setdefault((ident, variant), VARIANT_CAUSE)
+            if (ident, variant) in confirmed:
+                decisions[ident] = Decision(ident, "enriched", "second_look", variant, restored=variant, cause=VARIANT_CAUSE)
+            else:
+                made = str(uuid.uuid7())
+                overlay.add(made, type_key, item["name"])
+                decisions[ident] = Decision(ident, "unsure", "none", made, [variant], variant, cause=VARIANT_CAUSE)
+            continue
         made = str(uuid.uuid7())
         overlay.add(made, type_key, item["name"])
-        if merge_refused is not None:       # amendment 28: no rule hit makes a new object with one pair to the refused pick; two or more add a pair to each hit
-            decisions[ident] = Decision(ident, "unsure", "none", made, list(dict.fromkeys([merge_refused, *hits])), merge_refused,
-                                        cause=cause)
-            continue
-        if refused_pick is not None:        # as if `new`: not one rule hit, so unsure, with a pair to the refused pick and to each hit
-            decisions[ident] = Decision(ident, "unsure", "none", made, list(dict.fromkeys([refused_pick, *hits])))
-            continue
-        if len(hits) >= 2:
-            decisions[ident] = Decision(ident, "unsure", "none", made, hits)
-            continue
         cut = _cut_matches(item, block, index, registry)
         if cut:
             decisions[ident] = Decision(ident, "unsure", "none", made, cut)
@@ -613,7 +645,7 @@ def counts(decisions: dict, items: list, by_stem: int = 0, aliases_kept: int = 0
             "proposals": sum(1 for i in items if i["kind"] == "type_proposal"),
             "by_stem": by_stem, "aliases_kept": aliases_kept, "owner_aliases_dropped": owner_aliases_dropped,
             "aliases_script_refused": aliases_script_refused,
-            "merges_unquoted": sum(1 for d in values if d.unquoted),
+            "merges_unquoted": sum(1 for d in values if d.unquoted), "spelling_variants": sum(1 for d in values if d.cause == VARIANT_CAUSE),
             "merges_hint_only": sum(1 for d in values if d.unquoted and d.cause == "alias_hint"),
             "form_weak": sum(1 for d in values if d.unquoted and d.cause == "form_weak"), "by_second_look": sum(1 for d in values if d.layer == "second_look"),
             "by_placeholder": sum(1 for d in values if d.layer == "placeholder"),

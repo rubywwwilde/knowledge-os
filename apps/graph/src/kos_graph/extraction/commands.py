@@ -284,6 +284,8 @@ def _process(run) -> int:
     client = run.client
     params = run_mod.Params(store=store, index=index, registry=registry, run_id=run.run_id, source=source, setup=setup,
                             config_refusal=refusal, passes=a.passes, live_source=live, harness=harness_route)
+    params.lake_files = [(o["id"], o["name"]) for o in client.list_objects("system:file")      # SPEC-103 E: once per command
+                         if not o.get("trashed") and isinstance(o.get("id"), str) and isinstance(o.get("name"), str)]
     totals = {"notes": 0, "done": 0, "unchanged": 0, "skipped": 0, "not_done": 0, "claims_refused": 0}
     cost, cost_unknown = 0.0, 0
     plan = _plan(client, a, params, registry)

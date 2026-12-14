@@ -88,7 +88,7 @@ def test_a_second_look_answer_file_restores_the_merge_and_the_counts_reach_the_r
     draft = draft_of(data, CIDS[1])
     item = next(i for i in draft["items"] if i["id"] == "p")
     assert (item["decision"], item["layer"]) == ("enriched", "second_look") and item["second_look"]["outcome"] == "merged"
-    assert draft["second_look_digest"] == prompt_mod.stage_digest("second_look") and draft["extractor_version"] == "2.11"
+    assert draft["second_look_digest"] == prompt_mod.stage_digest("second_look") and draft["extractor_version"] == "2.12"
     assert draft["prompt_digest"] == prompt_mod.digest()                                      # the shortcut's key is not changed
     finished = [l for l in err.splitlines() if "NOTE_RUN_FINISHED" in l][-1]
     assert "merges_unquoted=1 second_look_asked=1 second_look_same=1 second_look_refused=0" in finished
@@ -117,7 +117,7 @@ def test_a_staged_run_takes_the_second_look_file_and_keeps_its_digest_beside_the
                              "--today", "2027-02-01")
     assert code == 0, err[-600:]
     draft = draft_of(data, CIDS[1])
-    assert draft["extractor_version"] == "3.11" and draft["prompt_digests"]["second_look"] == prompt_mod.stage_digest("second_look")
+    assert draft["extractor_version"] == "3.12" and draft["prompt_digests"]["second_look"] == prompt_mod.stage_digest("second_look")
     assert set(draft["prompt_digests"]) == {"roots", "subtypes", "links", "second_look"}
     assert next(i for i in draft["items"] if i["id"] == "p")["layer"] == "second_look"
     stages = json.loads(run_rows(data, "SELECT stages_json FROM run_runs ORDER BY started_at DESC, rowid DESC")[0]["stages_json"])

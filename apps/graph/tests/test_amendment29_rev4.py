@@ -47,7 +47,7 @@ def test_revision_threes_guards_still_stand_and_the_system_line_is_unchanged():
 
 
 def test_the_versions_are_2_10_and_3_10_and_the_gate_compares_numbers():
-    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION) == ("2.11", "3.11")
+    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION) == ("2.12", "3.12")
     assert secondlook.VERSION_FLOOR == {2: (2, 5), 3: (3, 5)} and secondlook.SECOND_LOOK_MAX_PAIRS == 20
 
 
@@ -56,7 +56,7 @@ def test_a_note_whose_latest_done_run_is_3_9_is_extracted_again(env):
     raw = note(reader)
     p, first = staged_note(env, reader, raw, CID, basic_answers())
     hand_off(env, p, first)
-    assert env.store.one("SELECT extractor_version FROM run_runs WHERE run=?", (first.run,)) == {"extractor_version": "3.11"}
+    assert env.store.one("SELECT extractor_version FROM run_runs WHERE run=?", (first.run,)) == {"extractor_version": "3.12"}
     p2, same_version = staged_note(env, reader, raw, CID, {})
     assert (same_version.result, same_version.reason) == ("unchanged", "unchanged")
     with env.store.tx():

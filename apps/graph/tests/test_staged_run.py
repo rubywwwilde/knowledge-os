@@ -69,7 +69,7 @@ def test_a_staged_run_makes_a_roots_request_a_subtypes_request_for_work_and_a_li
     calls = env.store.q("SELECT attempt, stage, rejection FROM draft_calls WHERE run=? ORDER BY attempt", (run,))
     assert [(c["attempt"], c["stage"]) for c in calls] == [(1, "roots"), (2, "subtypes:work"), (3, "links")]
     row = env.store.one("SELECT * FROM run_runs WHERE run=?", (run,))
-    assert (row["mode"], row["extractor_version"], row["registry_release"], row["registry_version"]) == ("staged", "3.11", 0, "0.1")
+    assert (row["mode"], row["extractor_version"], row["registry_release"], row["registry_version"]) == ("staged", "3.12", 0, "0.1")
     assert row["prompt_digest"] == prompt_mod.staged_digest()
     assert set(json.loads(row["stages_json"])) == {"passes", "total"}
     assert set(json.loads(row["stages_json"])["passes"]) == {"roots", "subtypes:work", "links"}
@@ -154,7 +154,7 @@ def test_subtypes_are_decided_by_code_then_the_pass_names_by_name_and_one_droppe
         "subtypes:work": subtypes(subtype("s1", "Свести отчёт", "Milestone"), subtype("s2", "y", "tp1"),
                                   subtype("s3", "Неизвестный объект", "Task"),
                                   proposal("tp1", "subtype", "Площадка", "A place where an event is held.", Q4["y"], parent="Work")),
-        "links": links(),
+        "links": links(link("lt", "assigned_to", "t", "K-0000", Q4["t"])),      # SPEC-103: a Task has a doer
     }
     p, outcome = staged_note(env, reader, raw, CID, answers)
     err = capsys.readouterr().err
@@ -360,7 +360,7 @@ def test_a_new_registry_version_leaves_a_read_note_unchanged_and_the_run_records
     s_out = run_mod.process_note(single, content_id=CID, note=raw, epoch=1, file="F", modified_at="2026-11-03T12:00:00.000Z")
     assert s_out.result == "handoff"
     assert env.store.one("SELECT mode, extractor_version FROM run_runs WHERE run=?", (s_out.run,)) == {
-        "mode": "single", "extractor_version": "2.11"}
+        "mode": "single", "extractor_version": "2.12"}
 
 
 def test_a_fill_or_a_backfill_run_is_never_the_run_the_shortcut_compares(env):
@@ -510,8 +510,8 @@ def test_the_single_run_is_kept_exactly_one_request_its_system_line_its_digest_a
     body = json.loads(transport.calls[0][2])
     assert body["messages"][0]["content"] == model_mod.SYSTEM_LINE == "You extract objects and links from one note. Reply with JSON only."
     row = env.store.one("SELECT * FROM run_runs WHERE run=?", (outcome.run,))
-    assert (row["mode"], row["extractor_version"], row["registry_release"]) == ("single", "2.11", 0)
-    assert row["prompt_digest"].startswith("897d8154") and row["prompt_digest"] == prompt_mod.digest()
+    assert (row["mode"], row["extractor_version"], row["registry_release"]) == ("single", "2.12", 0)
+    assert row["prompt_digest"].startswith("027756e1") and row["prompt_digest"] == prompt_mod.digest()
     draft = env.store.one("SELECT * FROM draft_drafts WHERE run=?", (outcome.run,))
     assert draft["draft_version"] == 2 and "key" not in json.loads(draft["draft_json"])["items"][0]
     assert env.store.q("SELECT * FROM draft_stage_blocks") == [] and env.store.q("SELECT stage FROM draft_calls") == [{"stage": None}]

@@ -92,6 +92,7 @@ def ended(err):
 def test_20_i_ii_every_review_is_whole_and_no_pass_is_refused_sliced_or_planned(stand, capsys, monkeypatch, name, source, header_rows, roots, links):
     lake, data, tmp = stand
     padded(monkeypatch, source=source, header_rows=header_rows)
+    monkeypatch.setattr("kos_graph.harness.route.REVIEW_TWO_MAX_CHARS", 10**9)      # SPEC-103 F2 would end a kept pass 2 of a large note: this test is about three whole reviews
     answer = draft(roots, links)
     script = Steps(answered(items(*answer)), answered(items(*answer, changed=True)), answered(items(changed=False)))
     code, out, err = process(lake, data, capsys, monkeypatch, script, CIDS[0])
@@ -717,11 +718,11 @@ def test_22_the_digest_of_the_passes_changed_and_the_direct_routes_digests_did_n
     # SPEC-069 amendments 37 and 38 and SPEC-074 Amendment 6 pin the Harness prompts again, literally (review R5-2): a silent change of
     # a pass's text fails here. Re-pinned with SPEC-097 part 9, whose DRAFT paragraph (summary points, sections, the ranges of quotes, no
     # "facts") is in all four templates; with the earlier DRAFT the digests are those of the amendments above
-    assert passes.passes_digest() == "9d5a1b1a758f62da8845321cf9d5a555a04fb214244a122b679089a4ec3f078a"
-    assert passes.template_digests() == ["dbd2624fb166b8ba8be026423fb2124ef296dc7ee66d9ba518efbc5253066b56",
-                                         "a337fb20651252e1945ded09a57d8b061a905b97b9dda3fd2b81ab40dcdddea3",
+    assert passes.passes_digest() == "184c5e2c7c8622a86fda3e1bb3b2ac9382b8ebc2287f7cac64e259af1fac0f1e"
+    assert passes.template_digests() == ["0660cc7bfeccf7d5374aabe868a212dc6f6cdcdd344d162ad60f9d41c11651ce",
+                                         "054c5df66d1448e4b57747111c1b3dbd1267eaff485a771d9497ef227284aa00",
                                          "428e5f02176cbfd74599018f7f6720c37ea8eac6e493a7b71b88beb1fc0ade9c",
-                                         "cd0b4cad957dd79b10bb256686422df882ca7dc19920855c6f42a809672bd153"]
+                                         "bdfe0648a681d9da3a9e5533774f59383cd278f1908e2db6a508136f5afdf4a2"]
 
 
 def test_22_the_prompt_start_event_carries_the_new_digest(stand, capsys, monkeypatch):
@@ -735,13 +736,13 @@ def test_22_the_prompt_start_event_carries_the_new_digest(stand, capsys, monkeyp
 
 def test_23_prompt_py_is_byte_for_byte_the_one_before_the_amendment():
     path = SRC / "kos_graph" / "extraction" / "prompt.py"
-    # re-pinned with SPEC-069 amendments 37 and 38 (task names, deadlines, `given`) and SPEC-074 Amendment 6 (the backfill's exception)
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == "85f93f2f9b4f07647fce857e28e6a00506087dcbc0c08809f919dc0e1619d202"
+    # re-pinned with SPEC-069 amendments 37 and 38 (task names, deadlines, `given`), SPEC-074 Amendment 6 (the backfill's exception) and SPEC-103 (the Tasks and type-worth paragraphs)
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == "1ebff2de791055c02378e9256c39f52d589989f327373089109eb02e173bf43d"
 
 
 def test_23_the_extractor_versions_are_3_10_5_on_the_harness_route_and_the_direct_ones_are_unchanged():
     from kos_graph.extraction import extractor_version
-    assert (extractor_version(True, "harness"), extractor_version(True, "direct"), extractor_version(False, "direct")) == ("3.11.7", "3.11", "2.11")
+    assert (extractor_version(True, "harness"), extractor_version(True, "direct"), extractor_version(False, "direct")) == ("3.12.8", "3.12", "2.12")
 
 
 # ---- Round 2 of the review: rows in the order of the decisions, one write a row, long lines, context refusals, early money ------------

@@ -142,7 +142,7 @@ def test_a_done_run_carries_its_version_digests_route_and_one_row_per_pass(stand
     code, out, err = process(lake, data, capsys, tmp, {1: good(), 2: bad, 3: items(changed=False)})
     store = Store.open(data, write=False)
     row = store.one("SELECT * FROM run_runs WHERE trigger='cli'")
-    assert row["route"] == "harness" and row["extractor_version"] == "3.11.7" == extractor_version(True, "harness")
+    assert row["route"] == "harness" and row["extractor_version"] == "3.12.8" == extractor_version(True, "harness")
     assert row["prompt_digest"] == passes.passes_digest() and row["mode"] == "staged"
     draft = json.loads(store.one("SELECT draft_json FROM draft_drafts")["draft_json"])
     assert set(draft["prompt_digests"]) == {"harness_passes", "harness_runtime"} and draft["prompt_digests"]["harness_passes"] == passes.passes_digest()
@@ -282,8 +282,8 @@ def test_pins_hold_the_numbers_of_part_7():
 
 
 def test_the_two_routes_have_their_own_extractor_versions():
-    assert extractor_version(True, "direct") == "3.11" and extractor_version(True, "harness") == "3.11.7"
-    assert extractor_version(False, "direct") == "2.11"
+    assert extractor_version(True, "direct") == "3.12" and extractor_version(True, "harness") == "3.12.8"
+    assert extractor_version(False, "direct") == "2.12"
 
 
 # ---- the refusals of step 1 and the layers ----------------------------------------------------------------------------------------

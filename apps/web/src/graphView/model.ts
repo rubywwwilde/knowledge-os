@@ -158,7 +158,7 @@ export interface NodeSource {
 }
 
 const BUILT_INS: ReadonlyMap<string, string> = new Map([
-  [SystemTypeId.text, "text"], [SystemTypeId.file, "file"], [SystemTypeId.folder, "folder"]
+  [SystemTypeId.text, "Text"], [SystemTypeId.file, "File"], [SystemTypeId.folder, "Folder"]
 ])
 
 // The type an object shows: the first type people made, else a built-in one, else none.
@@ -402,7 +402,7 @@ export const buildGraphModel = (input: ModelInput): GraphModel => {
   const nodes = new Map<string, GraphNode>()
   const typeCounts = new Map<string, { name: string; system: boolean; count: number }>()
   const hiddenType = hiddenRule(input.thingTypes)
-  const builtIns = new Map<string, string>([[SystemTypeId.text, "text"], [SystemTypeId.file, "file"], [SystemTypeId.folder, "folder"]])
+  const builtIns = new Map<string, string>([[SystemTypeId.text, "Text"], [SystemTypeId.file, "File"], [SystemTypeId.folder, "Folder"]])
   for (const object of input.individuals) {
     if (object.trashed) continue
     const made = object.typeIds.find((typeId) => thingTypeNames.has(typeId))

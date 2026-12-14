@@ -101,7 +101,7 @@ export function ValueTypeMark(props: { readonly propertyId: string; readonly lin
     const id = kind() === "objects" ? expectedTypeOf(props.propertyId) : undefined
     return id === undefined ? undefined : typeById(id)
   }
-  const systemName = () => ({ dates: "date", numbers: "number", texts: "text", objects: "thing" })[kind()]
+  const systemName = () => ({ dates: "Date", numbers: "Number", texts: "Text", objects: "Thing" })[kind()]
   return <TypeMark type={expected()} systemName={systemName()} link={props.link} />
 }
 
@@ -112,7 +112,7 @@ export function ObjectTypeMark(props: { readonly typeIds: ReadonlyArray<string> 
     const id = shownTypeOf(props.typeIds)
     return id === undefined ? undefined : typeById(id)
   }
-  return <TypeMark type={type()} systemName="thing" />
+  return <TypeMark type={type()} systemName="Thing" />
 }
 
 // The icon that says what a property holds: objects, numbers, dates or texts. Beside a property's name

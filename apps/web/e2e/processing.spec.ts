@@ -34,9 +34,9 @@ const aLabel = new RegExp(`^(${labels.map((label) => label.replace(/[.*+?^${}()|
 // The files of the watched folder, in the Files section of its page, once the folder has been
 // recorded by a pass.
 const openFolder = async (page: Page, file: string) => {
-  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
   await expect(page.getByRole("link", { name: `Open ${file}`, exact: true })).toBeVisible(afterAPass)
-  await sidebar(page).getByRole("link", { name: "folder", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "Folder", exact: true }).click()
   await openObject(page, "folder")
   return page.getByRole("region", { name: "Files", exact: true })
 }

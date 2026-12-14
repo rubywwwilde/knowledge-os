@@ -8,7 +8,7 @@ from kos_graph.extraction.index import ObjectIndex
 from kos_graph.extraction.normalize import normalise, sentences, stem_match, stem_word, stems
 from kos_graph.extraction.note import read_note_bytes
 
-from extraction_support import StubReader, answer, make_note, obj, params, value
+from extraction_support import StubReader, answer, link, make_note, obj, params, value
 from helpers import Env
 
 CIDS = ["sha256:" + c * 64 for c in "abcdef0"]
@@ -43,7 +43,8 @@ def block_for(env, reader, raw):
 
 def note_a(env, reader):
     raw = make_note(reader, "A", NOTE_A, people=["Бекзат"])
-    run_note(env, reader, raw, CIDS[0], [answer(obj("p", "person", "Бекзат", NOTE_A), obj("t", "task", TASK, NOTE_A))])
+    run_note(env, reader, raw, CIDS[0], [answer(obj("p", "person", "Бекзат", NOTE_A), obj("t", "task", TASK, NOTE_A),
+                                                           link("a", "assigned_to", "t", "p", NOTE_A))])
 
 
 def tasks(env):
@@ -102,7 +103,8 @@ def test_note_b_saying_new_makes_a_second_task_and_no_pair_because_the_model_saw
     note_a(env, reader)
     give_the_person_a_fuller_name(env)
     raw = make_note(reader, "B", NOTE_B, people=["Бекзат"])
-    out = run_note(env, reader, raw, CIDS[1], [answer(obj("p", "person", "Бекзат", NOTE_B), obj("t", "task", PAST, NOTE_B))])
+    out = run_note(env, reader, raw, CIDS[1], [answer(obj("p", "person", "Бекзат", NOTE_B), obj("t", "task", PAST, NOTE_B),
+                                                           link("a", "assigned_to", "t", "p", NOTE_B))])
     assert len(tasks(env)) == 2 and ObjectIndex(env.store).pairs() == []
     assert next(i for i in out.draft["items"] if i["id"] == "t")["decision"] == "new"
     # the event line carries both new counters
@@ -180,7 +182,7 @@ def test_an_object_cut_from_the_block_by_the_bounds_gets_one_possibly_same_as(en
     raw = make_note(reader, "cut", body, people=names)
     block = block_for(env, reader, raw)
     assert block.count == 60 and known.object_id not in block.labels.values()
-    out = run_note(env, reader, raw, CIDS[6], [answer(obj("t", "task", PAST, NOTE_B))])
+    out = run_note(env, reader, raw, CIDS[6], [answer(obj("t", "task", PAST, NOTE_B), link("a", "assigned_to", "t", "K-0000", NOTE_B))])
     item = next(i for i in out.draft["items"] if i["id"] == "t")
     assert item["decision"] == "unsure" and item["pairs"] == [known.object_id]
     pairs = [c for c in out.batch["claims"] if c["relation"] == "possibly_same_as"]

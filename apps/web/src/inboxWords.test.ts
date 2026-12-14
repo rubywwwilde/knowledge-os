@@ -10,6 +10,7 @@ import {
   mergedWords,
   quotesEarlier,
   applyButtonWords,
+  chooseWayHint,
   applyOutcomeWords,
   applyPhaseWords,
   applyResultLines,
@@ -297,7 +298,8 @@ describe("the Apply words", () => {
   })
 
   it("names the price on the confirming button, and has none to press before a way is chosen", () => {
-    assert.strictEqual(applyButtonWords(undefined, preview()), "Apply")
+    assert.strictEqual(applyButtonWords(undefined, preview()), "Choose how to apply")
+    assert.strictEqual(chooseWayHint, "Choose one of the ways above. Nothing is spent until you confirm.")
     assert.strictEqual(applyButtonWords("no_backfill", preview()), "Apply (free)")
     assert.strictEqual(applyButtonWords("backfill", preview()), "Apply and spend about $0.42")
   })

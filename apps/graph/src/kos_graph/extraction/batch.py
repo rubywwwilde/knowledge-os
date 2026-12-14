@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import datetime as dt
+import re
 
 from kos_graph import dates as dates_mod
 from kos_graph.extraction import normalize, quotes, reference as reference_mod
@@ -33,6 +34,7 @@ class NoteFacts:
     records_meeting: bool
     meeting_object_id: str | None = None   # our object ID of the recorded meeting (known or new), when the note records one
     file_name: str | None = None           # the file's name as the app shows it, when the run read one (SPEC-069 amendment 35)
+    file_mentions: list = field(default_factory=list)   # SPEC-103 E: `[(Lake ID of a file, (unit, byte range, text))]`, from `lake_file_mentions`
 
 
 @dataclass
@@ -70,12 +72,79 @@ def _resolvable(as_written: str, ref) -> bool:
     return True
 
 
-def meeting_name(seeds, content_id: str) -> str:
+HASH_MEETING = re.compile(r"^Meeting [0-9a-f]{12}$")        # the name a recorded meeting had before SPEC-103 C: never a name again
+
+
+def hash_meeting_name(content_id: str) -> str:
+    """The name an old run gave the note's recorded meeting: `Meeting` and the first 12 characters of the content ID's hash."""
+    return f"Meeting {content_id.split(':', 1)[-1][:12]}"
+
+
+def _file_stem(file_name) -> str:
+    """The file's name without its last extension (a name that is only an extension, or has none, is kept whole)."""
+    if not isinstance(file_name, str):
+        return ""
+    name = file_name.strip()
+    dot = name.rfind(".")
+    return (name[:dot] if dot > 0 else name).strip()
+
+
+def meeting_name(seeds, content_id: str, file_name: str | None = None) -> str:
+    """SPEC-103 C: the title; else the file's name without its last extension, then one space and the document date as written when there
+    is one; else `Meeting <date>`; else `Untitled meeting`. Never the content ID (`content_id` stays in the signature for the callers)."""
     if seeds.title and seeds.title.value.strip():
         return seeds.title.value.strip()[:MAX_NAME]
-    if seeds.date and seeds.date.value.strip():
-        return f"Meeting {seeds.date.value.strip()}"[:MAX_NAME]
-    return f"Meeting {content_id.split(':', 1)[-1][:12]}"
+    date = seeds.date.value.strip() if seeds.date and seeds.date.value.strip() else ""
+    stem = _file_stem(file_name)
+    if stem:
+        return (f"{stem} {date}" if date else stem)[:MAX_NAME]
+    if date:
+        return f"Meeting {date}"[:MAX_NAME]
+    return "Untitled meeting"
+
+
+LAKE_FILES_MAX = 20           # SPEC-103 E: the most Lake files one note links to
+_FORM_MIN = 4
+
+
+def _file_forms(name: str) -> list:
+    """The forms of a Lake file's name that may be found in a text: the whole name and the name without its last extension, each of at least
+    4 characters that holds `-`, `_`, `.` or a digit (so "plan" and "Договор аренды" are never forms; "plan.txt" is)."""
+    forms = [name.strip()]
+    dot = forms[0].rfind(".")
+    if dot > 0:
+        forms.append(forms[0][:dot])
+    return [f for f in dict.fromkeys(forms) if len(f) >= _FORM_MIN and (any(c in f for c in "-_.") or any(c.isdigit() for c in f))]
+
+
+def lake_file_mentions(eligible, fragments: list, lake_files, own_file: str | None) -> tuple:
+    """SPEC-103 E: `(mentions, listed, cut)`, `listed` being the number of files given. `lake_files` is `[(Lake ID, name)]`; the note's own file is left out. A form occurs when its
+    case-folded text is found in the eligible text with no letter, digit, `_` or `-` right before or after it. The files whose forms occur,
+    in the order of their first occurrence, at most `LAKE_FILES_MAX`, each give `(Lake ID, (unit, byte range, the note's own text there))`
+    at the first occurrence; `cut` counts those over the bound."""
+    found = []
+    candidates = [(lake_id, name) for lake_id, name in lake_files if lake_id != own_file and isinstance(name, str) and name.strip()]
+    for order, (lake_id, name) in enumerate(candidates):
+        best = None
+        for form in _file_forms(name):
+            pattern = re.compile(r"(?<![\w-])" + re.escape(form) + r"(?![\w-])", re.IGNORECASE)
+            for n, segment in enumerate(eligible.segments):
+                hit = pattern.search(segment.text)
+                if hit and (best is None or (n, hit.start()) < best[:2]):
+                    best = (n, hit.start(), hit.end(), segment)
+                if hit:
+                    break
+        if best is not None:
+            found.append((best[0], best[1], order, lake_id, best))
+    found.sort(key=lambda t: t[:3])
+    mentions = []
+    for _, _, _, lake_id, (_, start, end, segment) in found[:LAKE_FILES_MAX]:
+        lo = segment.byte_lo + len(segment.text[:start].encode("utf-8"))
+        hi = segment.byte_lo + len(segment.text[:end].encode("utf-8"))
+        fragment = quotes.fragment_of(fragments, lo)
+        unit = (fragment.get("unit") or f"fragment:{fragment['id']}") if fragment else None
+        mentions.append((lake_id, (unit, (lo, hi), segment.text[start:end])))
+    return mentions, len(list(lake_files)), max(0, len(found) - LAKE_FILES_MAX)
 
 
 def content_name(facts: NoteFacts) -> str:
@@ -250,8 +319,9 @@ def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, 
         declarations.append({"ref": known.ref, "type": known.type_key, "name": known.name[:MAX_NAME],
                              "aliases": _clean(known.aliases)})
     content_type = "meeting_recording" if has_meeting else "content"
-    # a fill or a backfill (`header=False`) names a content it would make by its ID, so the next full run gives it its file's name
-    source_name = content_name(facts) if header else facts.content_id
+    # SPEC-103 C: a fill or a backfill (`header=False`) names a content it makes by its file when the Lake knows it, else by its ID (the next
+    # full run then gives it its file's name); it never renames
+    source_name = content_name(facts) if (header or facts.file_name) else facts.content_id
     id_alias = [facts.content_id] if source_name != facts.content_id else []      # the content ID stays findable as an alias
     if not (content_row and content_row["lake_id"]):
         declarations.append({"ref": f"content:{facts.content_id}", "type": content_type, "name": source_name, "aliases": id_alias})
@@ -259,6 +329,10 @@ def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, 
         # a content named by its ID before amendment 35 takes the name on its note's next full run; a name it has otherwise stays
         declarations.append({"lake_id": content_row["lake_id"], "name": source_name, "rename_from": facts.content_id,
                              "aliases": id_alias})
+    if (header and meeting is not None and meeting.lake_id and meeting.ref == f"meeting:{facts.content_id}"
+            and not HASH_MEETING.match(meeting.name)):
+        # SPEC-103 C: the Lake follows the index on every full run, while the Lake name is still the hash form (`enter._rename`)
+        declarations.append({"lake_id": meeting.lake_id, "name": meeting.name[:MAX_NAME], "rename_from": hash_meeting_name(facts.content_id)})
     mention_target = _sub(meeting) if meeting else content_sub
     meeting_object = meeting.object_id if meeting else None
     written = [i for i in items if i["kind"] == "object" and i.get("decision") in WRITTEN and i.get("quote_found")]
@@ -274,6 +348,10 @@ def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, 
             continue
         seen_subjects.add(marker)
         add(_claim("code", subject, "mentioned_in", obj=mention_target, passage=_item_passage(item), rule="mentioned_in"))
+
+    if header:        # SPEC-103 E: a mention of a Lake file's name links the file to the mention target; nothing else of the file is written
+        for lake_id, passage in facts.file_mentions:
+            add(_claim("code", {"lake_id": lake_id}, "mentioned_in", obj=mention_target, passage=passage, rule="file_name_in_text"))
 
     if header and has_meeting and meeting is not None:
         add(_claim("code", content_sub, "records", obj=_sub(meeting), rule="records_from_doc_type"))

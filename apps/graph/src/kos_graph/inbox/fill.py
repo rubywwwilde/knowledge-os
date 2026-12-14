@@ -390,6 +390,25 @@ class Context:
     clock: object = time.monotonic
 
 
+def ctx_client(ctx):
+    """The Lake client at hand in a fill's context: the writer's, else the session's; None when there is none."""
+    return getattr(getattr(ctx, "writer", None), "client", None) or getattr(getattr(ctx, "session", None), "client", None)
+
+
+def lake_file_name(client, content_id: str) -> str | None:
+    """SPEC-103 C: the name of the Lake file whose current version is the content, when a Lake client is at hand; else None, and a content the
+    fill or backfill makes is named by its content ID as before."""
+    if client is None:
+        return None
+    from kos_graph.errors import LakeRefused
+    from kos_graph.extraction import source as source_mod
+    try:
+        return source_mod.file_of(client, content_id)[2]
+    except LakeRefused:        # a refusal on a name only does not fail a fill; a server fault still stops the command (SPEC-100)
+        log.event(7, "fill", "FILE_NAME_UNKNOWN", reason="lake_refused", content_id=content_id)
+        return None
+
+
 def _references(draft: dict):
     ref = draft.get("reference") or {}
 
@@ -500,7 +519,7 @@ def run_fill(ctx: Context, plan: FillPlan, mem: MemIndex) -> dict:
     meeting = content["meeting_object_id"] if content else None
     recorded = draft0["given"].get("recorded_meeting") is not None
     facts = batch_mod.NoteFacts(full_file(store, plan.run, plan.content_id), plan.content_id, plan.epoch, plan.note_content_id,
-                                _references(draft0), Seeds(), recorded, meeting)
+                                _references(draft0), Seeds(), recorded, meeting, file_name=lake_file_name(ctx_client(ctx), plan.content_id))
     built = batch_mod.build(facts, draft, index, view, complete=False, header=False)
     s = built.stats
     log.event(7, "handoff", "BATCH_BUILT", run=run, objects=s["objects"], claims=s["claims"], by_model=s["by_model"],

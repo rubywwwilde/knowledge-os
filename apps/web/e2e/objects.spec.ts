@@ -156,11 +156,11 @@ test("the theme button cycles and the theme holds after a reload", async ({ open
 test("a note is made as an object of a type under #text, and its page takes its words with line breaks", async ({ open, page }) => {
   await open("/library/types")
   // #text is built in: the Library lists it, and its name can't be edited.
-  await expect(page.getByRole("link", { name: "Open #text", exact: true })).toBeVisible()
-  await expect(page.getByLabel("Name of #text")).toHaveCount(0)
-  await page.getByRole("button", { name: "Subtypes of #text" }).click()
-  await page.getByRole("button", { name: "New subtype of #text" }).click()
-  await page.getByLabel("Name of the new subtype of #text").fill("notes")
+  await expect(page.getByRole("link", { name: "Open #Text", exact: true })).toBeVisible()
+  await expect(page.getByLabel("Name of #Text")).toHaveCount(0)
+  await page.getByRole("button", { name: "Subtypes of #Text" }).click()
+  await page.getByRole("button", { name: "New subtype of #Text" }).click()
+  await page.getByLabel("Name of the new subtype of #Text").fill("notes")
   await page.keyboard.press("Enter")
   await expect(page.getByLabel("Name of #notes")).toBeVisible()
   await openType(page, "notes")
@@ -171,7 +171,7 @@ test("a note is made as an object of a type under #text, and its page takes its 
   await expect(text).toHaveValue("")
   const type = page.getByLabel("Type", { exact: true })
   await expect(type.getByRole("option", { name: "#notes" })).toHaveCount(1)
-  await expect(type.getByRole("option", { name: "#thing" })).toHaveCount(0)
+  await expect(type.getByRole("option", { name: "#Thing" })).toHaveCount(0)
   await text.fill("The desert planet.")
   await page.keyboard.press("Enter")
   await page.keyboard.type("Water is life.")
@@ -181,7 +181,7 @@ test("a note is made as an object of a type under #text, and its page takes its 
   await expect(page.getByRole("textbox", { name: "Text", exact: true })).toHaveValue("The desert planet.\nWater is life.")
   await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Thoughts on Dune")
   // Every text is listed under #text.
-  await sidebar(page).getByRole("link", { name: "text", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "Text", exact: true }).click()
   await expect(page.getByRole("link", { name: "Open Thoughts on Dune", exact: true })).toBeVisible()
   // An object that isn't a text isn't offered #text or a type under it.
   await createType(page, "books")
@@ -190,7 +190,7 @@ test("a note is made as an object of a type under #text, and its page takes its 
   await openObject(page, "Dune")
   await expect(type.getByRole("option", { name: "#books" })).toHaveCount(1)
   await expect(type.getByRole("option", { name: "#notes" })).toHaveCount(0)
-  await expect(type.getByRole("option", { name: "#text" })).toHaveCount(0)
+  await expect(type.getByRole("option", { name: "#Text" })).toHaveCount(0)
 })
 
 // A long table draws only the rows near the screen (src/dataTable.tsx, MAR-178), and a person

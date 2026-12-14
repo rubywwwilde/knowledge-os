@@ -12,7 +12,7 @@ from kos_graph.extraction import mergeguard, model as model_mod, quotes, run as 
 from kos_graph.extraction.index import ObjectIndex
 from kos_graph.extraction.note import EligibleText, Segment
 
-from extraction_support import StubReader, answer, date, make_note, obj, params, value
+from extraction_support import StubReader, answer, date, link, make_note, obj, params, value
 
 
 def eligible(*texts):
@@ -298,7 +298,8 @@ def test_xiv_b_an_exact_quote_keeps_its_meeting_date_through_a_run(tmp_path, cap
 def test_xiv_e_a_marked_due_date_stays_in_the_batch_and_enters(tmp_path, capsys):
     q = "Сдать отчёт до 20 ноября."
     env, out = _run(tmp_path, capsys, "# Занятие\n\nСдать отчёт до **20** ноября.", [
-        obj("t", "task", "Сдать отчёт", q), value("v", "t", "due_date", "20 ноября", q)], "sha256:" + "5" * 64)
+        obj("t", "task", "Сдать отчёт", q), link("a", "assigned_to", "t", "K-0000", q),      # SPEC-103: a Task has a doer
+        value("v", "t", "due_date", "20 ноября", q)], "sha256:" + "5" * 64)
     items_ = {i["id"]: i for i in out.draft["items"]}
     assert (items_["v"]["quote_match"], items_["v"]["quote_at_range"]) == ("marks", "Сдать отчёт до **20** ноября.")
     due = [c for c in out.batch["claims"] if c["relation"] == "due_date"]

@@ -18,11 +18,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from kos_graph import fault, log
-from kos_graph.extraction import draft as draft_mod, model as model_mod, persist, quotes
+from kos_graph.extraction import draft as draft_mod, model as model_mod, persist, quotes, taskcheck
 from kos_graph.harness import inputs, passes as passes_mod, pins, runner as runner_mod
 
 INFRASTRUCTURE = runner_mod.INFRASTRUCTURE + ("harness_budget",)     # reasons that end the note run and start no further one
 UPSTREAM = ("harness_upstream", "harness_provider")
+
+
+REVIEW_TWO_MAX_CHARS = 30_000     # SPEC-103 F2: over this many SOURCE.md characters, a kept pass 2 ends the passes ...
+REVIEW_TWO_MAX_REMARKS = 5        # ... when its check dropped at most this many items (rows of `kept: false`)
 
 
 def _dash(value):
@@ -80,6 +84,7 @@ class PassTask:
     validate: object                 # (survivors, pass block) -> Validated; raises `draft.AnswerRejected`
     kinds: dict
     review_backfill: bool = False
+    index: object = None             # SPEC-103 part A3: the object index of a note run (its owner and known persons), for the host's task check
 
 
 @dataclass
@@ -173,6 +178,10 @@ class HarnessRoute:
         while number < pins.PASSES:
             number += 1
             if number == 3 and outcomes[1] == "unchanged":                 # a review that found nothing to change is the end
+                break
+            if (number == 3 and outcomes[0] == "described" and outcomes[1] == "described" and task.base.source_chars > REVIEW_TWO_MAX_CHARS and kept is not None
+                    and kept.number == 2 and sum(1 for r in kept.remarks if not r.kept) <= REVIEW_TWO_MAX_REMARKS):
+                stop = "review_two"                                        # SPEC-103 F2: a large note's kept first review is published, no second review
                 break
             note_left = round(pins.NOTE_USD - note_spent, 8)
             command_left = round(self.cap - self.spent, 8)
@@ -422,15 +431,29 @@ class HarnessRoute:
                                                  passes_mod._written(original.get(item["id"], item)), place.get(item["id"], -1), "given", ()))
         found = missing = 0
         gone = {i["id"] for i in validated.items if i.get("dropped")}
+        ranges = {}
         for item in validated.items:
             if item.get("dropped") or "quote" not in item:
                 continue
-            if quotes.find(task.read.eligible, task.read.fragments, item["quote"]).found:
+            at = quotes.find(task.read.eligible, task.read.fragments, item["quote"])
+            if at.found:
                 found += 1
+                if at.byte_range:
+                    ranges[draft_mod.ikey(item)] = at.byte_range
             else:
                 missing += 1
                 gone.add(item["id"])
                 remarks.append(passes_mod.Remark(item["id"], item["kind"], "quote_not_found", False,
+                                                 passes_mod._written(original.get(item["id"], item)), place.get(item["id"], -1)))
+        if task.stage == "extract" and task.index is not None:       # SPEC-103 part A3: a Task has a doer; what fails leaves with a remark
+            checked = taskcheck.check(validated.items, ranges=ranges, registry=task.view.registry, labels=task.label_map.labels,
+                                      index=task.index, eligible=task.read.eligible,
+                                      mentions=task.read.seeds.mentions(task.view.resolve_object_type))
+            for item in taskcheck.apply(validated.items, checked):
+                if item["id"] in gone:                  # its quote was not found: it has its REMARKS row already
+                    continue
+                gone.add(item["id"])
+                remarks.append(passes_mod.Remark(item["id"], item["kind"], item["dropped"], False,
                                                  passes_mod._written(original.get(item["id"], item)), place.get(item["id"], -1)))
         previous = {"items": [s for s in survivors if s["id"] not in gone]}
         counts = dict(quotes=found + missing, quotes_found=found, match_unknown=screened.match_unknown, known_named=len(extra))

@@ -24,13 +24,13 @@ interface Offer {
 }
 
 // Every type the list offers, in its order: `#thing`, the types people made by name, `#text`,
-// `#date`, `#number`.
+// `#date`, `#number`. A system type reads as a grown type does: its name starts with a capital.
 const offers = (): ReadonlyArray<Offer> => [
-  { id: SystemTypeId.thing, name: "thing" },
+  { id: SystemTypeId.thing, name: "Thing" },
   ...[...types()].sort((a, b) => a.name.localeCompare(b.name)).map((type) => ({ id: type.id, name: type.name, type })),
-  { id: SystemTypeId.text, name: "text" },
-  { id: SystemTypeId.date, name: "date" },
-  { id: SystemTypeId.number, name: "number" }
+  { id: SystemTypeId.text, name: "Text" },
+  { id: SystemTypeId.date, name: "Date" },
+  { id: SystemTypeId.number, name: "Number" }
 ]
 
 // The type a property has now, as the list names it: `#thing` when any object will do.
@@ -53,7 +53,7 @@ export function TypePicker(props: {
 }): JSX.Element {
   // The type marked when nothing is typed.
   const current = () => currentTypeId(props.propertyId)
-  const currentName = untrack(() => offers().find((offer) => offer.id === current())?.name ?? "thing")
+  const currentName = untrack(() => offers().find((offer) => offer.id === current())?.name ?? "Thing")
   const setType = (editor: Editor, type: Properties.ExpectedType | null) =>
     new SetType({ editor, propertyId: props.propertyId, type })
   const choices = (text: string, editor: Editor): ReadonlyArray<Choice> => {

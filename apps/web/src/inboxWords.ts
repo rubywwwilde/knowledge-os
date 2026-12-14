@@ -443,9 +443,12 @@ export const backfillLines = (preview: PreviewAnswer): ReadonlyArray<string> => 
 export const noBackfillTitle = "Apply without re-reading"
 export const backfillTitle = (notes: number): string => `Apply and re-read ${plural(notes, "note", "notes")}`
 
+export const chooseWayButton = "Choose how to apply"
+export const chooseWayHint = "Choose one of the ways above. Nothing is spent until you confirm."
+
 /** The confirming button, naming the price. */
 export const applyButtonWords = (way: "no_backfill" | "backfill" | undefined, preview: PreviewAnswer): string => {
-  if (way === undefined) return "Apply"
+  if (way === undefined) return chooseWayButton
   if (way === "no_backfill") return "Apply (free)"
   if (capTooSmall(preview)) return "Apply"
   const cost = preview.backfill?.costUsd

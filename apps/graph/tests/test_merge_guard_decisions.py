@@ -315,7 +315,7 @@ def test_the_single_run_keeps_merge_refused_counts_it_and_logs_no_form_or_quote(
     run_mod.complete_handoff(p, outcome, env.enter([outcome.batch], run=outcome.run))
     err = capsys.readouterr().err
     by = {i["id"]: i for i in outcome.draft["items"] if i["kind"] == "object"}
-    assert outcome.draft["extractor_version"] == "2.11" and outcome.draft["draft_version"] == 2
+    assert outcome.draft["extractor_version"] == "2.12" and outcome.draft["draft_version"] == 2
     assert (by["a"]["decision"], by["a"]["layer"]) == ("unsure", "none") and by["a"]["pairs"] == [product.object_id]
     assert (by["b"]["decision"], by["b"]["layer"], by["b"]["object_id"]) == ("enriched", "rule", by["a"]["object_id"]) and "pairs" not in by["b"]
     for k in "ab":

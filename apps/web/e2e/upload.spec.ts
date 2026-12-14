@@ -22,7 +22,7 @@ const upload = async (page: Page) => {
 test("a file uploaded with the button shows under #file, and its page downloads the same bytes under the same name", async ({ open, page }) => {
   expect(name).not.toBe(name.normalize("NFC"))
   await open("/")
-  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
   await expect(page.getByText("No files yet.")).toBeVisible()
 
   await upload(page)
@@ -47,7 +47,7 @@ test("a file uploaded with the button shows under #file, and its page downloads 
 
 test("an upload that doesn't reach the server says so under the button", async ({ open, page }) => {
   await open("/")
-  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
   // The request is cut off, as it is when the server is down.
   await page.route("**/files?*", (route) => route.abort())
   await upload(page)
@@ -81,7 +81,7 @@ const rowOf = (page: Page, fileName: string) =>
 
 test("an uploaded text waits for a pipeline that is switched off, in its row and on its page", async ({ open, page }) => {
   await open("/")
-  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
   await uploadAs(page, {
     name: "memo.txt",
     mimeType: "text/plain",
@@ -102,7 +102,7 @@ test("an uploaded text waits for a pipeline that is switched off, in its row and
 
 test("an uploaded file of random bytes waits for the pipeline too: with it off, its row and page say so", async ({ open, page }) => {
   await open("/")
-  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
   await uploadAs(page, {
     name: "mystery.bin",
     mimeType: "application/octet-stream",

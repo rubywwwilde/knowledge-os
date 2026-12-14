@@ -11,7 +11,7 @@ from kos_graph import log
 from kos_graph.extraction import matching, model as model_mod, prompt as prompt_mod, run as run_mod, secondlook
 from kos_graph.extraction.index import ObjectIndex
 
-from extraction_support import StubReader, answer, make_note, obj, params, registry_base
+from extraction_support import StubReader, answer, link, make_note, obj, params, registry_base
 from helpers import Env
 
 GROK = "Grok-бот дайджеста рынка"
@@ -179,7 +179,8 @@ K2_BODY = "Квартальный отчёт для банка — за мной
 
 def test_ii_b_a_paraphrased_task_merges_on_a_found_same_and_records_its_name_as_a_form(tmp_path, capsys):
     s = Stand(tmp_path)
-    s.run(3, K1_TEXT, [obj("t", "task", "Подготовить квартальный отчёт для банка", K1_TEXT)])
+    s.run(3, K1_TEXT, [obj("t", "task", "Подготовить квартальный отчёт для банка", K1_TEXT),
+                                  link("a", "assigned_to", "t", "K-0000", K1_TEXT)])
     task = s.objects("task")[0]
     capsys.readouterr()
     probe = s.run(4, K2_BODY, [], hand_off=False)
@@ -688,3 +689,25 @@ def test_d1_a_withheld_row_is_counted_once_per_note_run_however_many_pairs_show_
     assert secondlook.passages(store, "X", OWN, judged, counted) == (["allowed one"], 0)      # a second pair on the same object
     assert len(counted) == 1
     assert secondlook.passages(store, "X", OWN, judged) == (["allowed one"], 1)               # no set: every row counts, as before
+
+
+def test_a_spelling_variant_pair_under_the_listed_scope_is_shown_under_a_minted_label_only_when_the_allowance_returns_the_target(store):
+    ix = ObjectIndex(store)
+    from kos_graph.extraction import persist
+    with store.tx():
+        persist.start_run(store, run="seeded-name", run_id="r", trigger="cli", content_id=CIDS[1], note_content_id=CIDS[1], epoch=0,
+                          extractor_version="3.4", prompt_digest="-", registry_version="0.1", model="none", injected=False)
+        known = ix.add_object("person", "Сымбат Нуржанова", [], run="seeded-name")
+    p = params(store, model_mod.InjectedSource([]), StubReader())
+    item = {**obj("a", "person", "Сымбад Нуржонова", CHAT1), "quote_found": True}
+    pair = ("a", known.object_id)
+    log.setup("00000000-0000-7000-8000-000000000001", 4, "test")
+    withheld = secondlook.look(p, run="r-now", read=None, content_id=OWN, refusals=[pair], items={"a": item}, index=ix, judged={},
+                               listed=True, number=2, labels={}, causes={pair: "spelling_variant"})
+    assert withheld.pairs == [] and withheld.not_asked == {pair: "not_shown"} and "V1" not in withheld.text      # the name is withheld: no minted label
+    shown = secondlook.look(p, run="seeded-name", read=None, content_id=OWN, refusals=[pair], items={"a": item}, index=ix,
+                            judged={CIDS[1].split(":")[1]: True}, listed=True, number=2, labels={}, causes={pair: "spelling_variant"})
+    assert [x.id for x in shown.pairs] == ["P1"] and shown.not_asked == {} and "V1" in shown.text
+    other = secondlook.look(p, run="seeded-name", read=None, content_id=OWN, refusals=[pair], items={"a": item}, index=ix,
+                            judged={CIDS[1].split(":")[1]: True}, listed=True, number=2, labels={}, causes={pair: "merge_unquoted"})
+    assert other.pairs == [] and other.not_asked == {pair: "not_shown"}                                       # another cause keeps `not_shown`

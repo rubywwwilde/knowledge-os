@@ -187,6 +187,19 @@ def check_answer(text: str, pairs: list, read) -> str | None:
     return None
 
 
+def _minted_label(label_of: dict, minted: dict, object_id: str, labels: dict | None) -> str:
+    """A label for the second look only, for a spelling variant's known person the candidate block did not show: `V1`, `V2`..., none of the
+    run's labels, the same for one object. It is displayed in the pair and never read back: the answer is keyed by the pair ID, and the label
+    is written nowhere as a match."""
+    if object_id not in minted:
+        taken = set(labels or {}) | set(minted.values())
+        number = len(minted) + 1
+        while f"V{number}" in taken:
+            number += 1
+        minted[object_id] = f"V{number}"
+    return minted[object_id]
+
+
 def look(params, *, run, read, content_id: str, refusals: list, items: dict, index, judged: dict | None, listed: bool,
          number: int, labels: dict | None = None, causes: dict | None = None) -> Looked:
     """The second look of one note run: the asked pairs (at most `SECOND_LOOK_MAX_PAIRS`, in answer order), the request when there is
@@ -195,13 +208,14 @@ def look(params, *, run, read, content_id: str, refusals: list, items: dict, ind
     says whether the scope is `listed` (the known object's name and aliases are then filtered as the candidate block's are). Raises
     `model_mod.QuotaExhausted` (the caller ends the note run); any other failed call makes every pair `call_failed`.
     Revision 4: `labels` maps the run's labels to object IDs (the candidate block's, or a backfill's `known` block): a pair is shown under
-    the label of the object asked about, and an object with none is `not_shown`; with None the item's `match` is the label. `causes` is
+    the label of the object asked about, and an object with none is `not_shown`, except a spelling variant's, shown under a label minted for this look; with None the item's `match` is the label. `causes` is
     round 1's `(item key, object ID) -> cause`."""
     store = params.store
     out = Looked(refused_keys=set(refusals), order=list(refusals), digest=prompt_mod.stage_digest(STAGE), causes=dict(causes or {}))
     label_of = {object_id: label for label, object_id in (labels or {}).items()}
     allowance = egress_mod.Allowance(store, content_id, judged or {}) if listed else None
     counted: set = set()
+    minted: dict = {}
     blocks = []
     for n, (ident, object_id) in enumerate(refusals):
         item = items[ident]
@@ -212,6 +226,8 @@ def look(params, *, run, read, content_id: str, refusals: list, items: dict, ind
             out.not_asked[(ident, object_id)] = "over_bound"
             continue
         label = label_of.get(object_id) if labels is not None else item["match"]
+        if label is None and known is not None and out.causes.get((ident, object_id)) == "spelling_variant":
+            label = _minted_label(label_of, minted, object_id, labels)      # SPEC-103 B: asked whether or not the block offered the target
         if known is None or label is None:
             out.not_asked[(ident, object_id)] = "not_shown"
             continue
@@ -226,7 +242,8 @@ def look(params, *, run, read, content_id: str, refusals: list, items: dict, ind
     log.event(7, "second_look", "SECOND_LOOK_ASKED", run=run, pairs=len(out.pairs), not_asked=len(out.not_asked),
               passages_shown=out.passages_shown, passages_withheld=out.passages_withheld,
               objects_without_passage=out.objects_without_passage, hint_pairs=sum(1 for p in out.pairs if p.cause == "alias_hint"),
-              weak_pairs=sum(1 for p in out.pairs if p.cause == "form_weak"))
+              weak_pairs=sum(1 for p in out.pairs if p.cause == "form_weak"),
+              variant_pairs=sum(1 for p in out.pairs if p.cause == "spelling_variant"))
     if not out.pairs:
         return out
     stored = {"pairs": prompt_mod.stage_block(out.text)}

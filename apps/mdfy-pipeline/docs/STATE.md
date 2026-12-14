@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-13
+updated: 2026-12-14
 audited: 2026-11-24
 ---
 
@@ -56,6 +56,8 @@ Models and search: one `models.toml` per instance names each job's model, key re
 - [T-033](../tasks/active/T-033-connect-the-new-formats-to-the-watched-folder.md), [T-034](../tasks/active/T-034-read-text-in-an-older-encoding.md), [T-047](../tasks/active/T-047-hand-uploaded-files-to-the-pipeline.md), [T-061](../tasks/active/T-061-process-a-file-uploaded-in-the-web-app.md): published; their recorded criteria remain.
 - [T-085](../tasks/active/T-085-search-takes-its-models-from-the-models-file.md): search takes its models from `models.toml`; the latency part of AC-3 is open.
 - [T-102](../tasks/active/T-102-enrich-on-flash-the-next-round.md): frozen by product decision 351; no work is done on it.
+- [T-116](../tasks/active/T-116-graph-objects-and-the-inbox-made-trustworthy.md): the graph keeps a Task only with its doer, asks about a spelling variant of a person, names no object by a hash, links a named file, and the inbox reads plainly (SPEC-103); built and accepted on invented data on its own branch, except the Harness task counts of
+  AC-3 and AC-4 (model judgment), AC-11 live and AC-12 (waits for line 2's months graph).
 
 ## Next step
 

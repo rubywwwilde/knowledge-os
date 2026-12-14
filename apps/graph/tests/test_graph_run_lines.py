@@ -266,6 +266,8 @@ FORMS = {
 GENERAL = {
     # SPEC-069 amendments 37 and 38 and SPEC-074 Amendment 6: counts (the server's classifier keeps any integer)
     "by_marks", "marks_ambiguous",          # SPEC-069 amendment 39
+    "tasks", "turns", "assistant_turns", "task_without_doer", "doer_not_in_quote", "owner_task_from_assistant", "dependents_dropped", "tasks_dropped",   # SPEC-103 part A3
+    "variant_pairs", "spelling_variants", "mentioned", "lake",     # SPEC-103 parts B and E (`object` of MEETING_RENAMED, `files` and `cut` are named already; `lake` is true or false)
     "trashed", "task_names_with_doer", "retyped", "by_given_name", "given_name_refused", "would", "supported", "links_withdrawn",
     "objects_retyped", "retypes_skipped", "objects_trashed", "objects_restored", "empty_kept", "narrows", "retype_pool", "withdrawn",
     "aliases", "aliases_added", "aliases_checked", "aliases_failing", "aliases_kept", "aliases_not_added",

@@ -19,7 +19,7 @@ from kos_graph import fault, log
 from kos_graph.extraction import EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, extractor_version as route_version, batch as batch_mod, draft as draft_mod, matching, conceptbar
 from kos_graph.extraction import egress as egress_mod, model as model_mod, repeats as repeats_mod, secondlook, stage_blocks, stages as stages_mod
 from kos_graph.inbox import place as inbox_place
-from kos_graph.extraction import note as note_mod, persist, prompt as prompt_mod, quotes, reference as reference_mod, tasknames, givenname
+from kos_graph.extraction import note as note_mod, persist, prompt as prompt_mod, quotes, reference as reference_mod, taskcheck, tasknames, givenname
 from kos_graph.extraction.index import ObjectIndex
 from kos_graph.extraction.normalize import normalise, sentences
 from kos_graph.extraction.registry_view import ModelView
@@ -41,6 +41,7 @@ class Params:
     clock: object = time.monotonic
     passes: str = "staged"            # SPEC-074: `staged` (roots, subtypes, links) or `single` (SPEC-069's one request)
     allowance: object | None = None   # SPEC-069 amendment 27: the note run's allowance under `scope: listed` (read fresh for each note run)
+    lake_files: list = field(default_factory=list)   # SPEC-103 E: `[(Lake ID, name)]` of the Lake's file objects, read once per command
     live_source: object | None = None  # SPEC-069 amendment 28, revision 2: `--live-pass second_look`: the real source of the second look in a checking run
     harness: object | None = None     # SPEC-089: the Harness route (`harness.route.HarnessRoute`) of the extraction requests; None is the direct route
 
@@ -104,7 +105,7 @@ def _finish(params: Params, run: str, result: str, reason: str | None, counts: d
               cost=model_mod.cost_text(counts.get("cost", 0.0), counts.get("cost_unknown", 0), counts.get("calls", 0)),
               proposals=counts.get("proposals", 0), instances=counts.get("instances", 0), suppressed=counts.get("suppressed", 0),
               owner_aliases_dropped=counts.get("owner_aliases_dropped", 0), trashed=counts.get("trashed", 0),
-              task_names_with_doer=counts.get("task_names_with_doer", 0), retyped=counts.get("retyped", 0),
+              task_names_with_doer=counts.get("task_names_with_doer", 0), tasks_dropped=counts.get("tasks_dropped", 0), retyped=counts.get("retyped", 0),
               by_given_name=counts.get("by_given_name", 0), given_name_refused=counts.get("given_name_refused", 0),
               ms=int(counts["seconds"] * 1000))
 
@@ -275,7 +276,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
             from kos_graph.harness import assemble as assemble_mod
             task = assemble_mod.note_task(params, run=run, read=read, note=note, block=block, view=view, recorded=recorded,
                                           recorded_text=recorded_text, records_meeting=read.records_meeting,
-                                          recorded_name=batch_mod.meeting_name(seeds, content_id), allowance=allowance)
+                                          recorded_name=batch_mod.meeting_name(seeds, content_id, file_name), allowance=allowance)
             result = params.harness.run_passes(params, run=run, task=task)
             got = model_mod.Obtained(result.items, result.calls, result.failures)
             got.reason = result.reason
@@ -284,7 +285,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
                 block, published_info = result.block, result.info      # the published pass's block (part 4) is the block from here on
         elif staged:
             result = stages_mod.run_passes(params, run=run, read=read, block=block, view=view, roots=(blocks, stage_extra),
-                                           recorded_name=batch_mod.meeting_name(seeds, content_id),
+                                           recorded_name=batch_mod.meeting_name(seeds, content_id, file_name),
                                            records_meeting=read.records_meeting, clock=params.clock)
             got = model_mod.Obtained(result.items, result.calls, result.failures)
             got.reason = result.reason
@@ -361,6 +362,12 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
             if result.text != item["quote"]:
                 item["quote_at_range"] = result.text
     log.event(6, "extract", "QUOTES_FOUND", run=run, items=quoted, found=found, not_found=quoted - found, **quotes.counts(items))
+    # SPEC-103 part A3: a Task has a doer, and its doer is grounded. The Harness route's passes ran this check already; the items it dropped stay dropped.
+    ranges = {draft_mod.ikey(i): i["byte_range"] for i in items if i.get("quote_found") and i.get("byte_range")}
+    checked_tasks = taskcheck.check(items, ranges=ranges, registry=params.registry, labels=block.labels, index=index, eligible=read.eligible,
+                                     mentions=mentions)
+    taskcheck.apply(items, checked_tasks)
+    tasks_dropped = taskcheck.log_checked(log, run, checked_tasks, items)["tasks_dropped"]
     if conceptbar.ROOT in params.registry.object_types:      # SPEC-074 Amendment 5: a Concept below the bar stays a candidate
         conceptbar.log_counts(log, run, conceptbar.apply(items, conceptbar.unit_texts(read.eligible, read.fragments), params.registry))
 
@@ -461,14 +468,17 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
     # step 12: the draft and the index rows of the new objects, in one transaction
     placing = (lambda: inbox_place.place(store, run, items, proposals)) if staged else None
     meeting_id, draft, draft_id, placed = _store_step(params, run, read, refs, seeds, items, decisions, new_ids, content_id, note_content_id,
-                             epoch, view, block, lambda its, fails: make_draft(its, fails, proposals), got, placing)
+                             epoch, view, block, lambda its, fails: make_draft(its, fails, proposals), got, placing,
+                             file_name=file_name)
     if placed is not None:
         log.event(8, "inbox", "PROPOSALS_FOUND", run=run, **placed.counts)
     if kept_links:
         with store.tx():
             widening_mod.propose_kept(store, run, params.registry, kept_links, content_id, note_content_id, draft_id)
+    file_mentions, listed, cut = batch_mod.lake_file_mentions(read.eligible, read.fragments, params.lake_files, file)
+    log.event(7, "handoff", "LAKE_FILES_MENTIONED", run=run, files=listed, mentioned=len(file_mentions), cut=cut)
     facts = batch_mod.NoteFacts(file or f"content:{content_id}", content_id, epoch, note_content_id, refs, seeds,
-                                read.records_meeting, meeting_id, file_name=file_name)
+                                read.records_meeting, meeting_id, file_name=file_name, file_mentions=file_mentions)
     built = batch_mod.build(facts, draft, index, view)
     s = built.stats
     log.event(7, "handoff", "BATCH_BUILT", run=run, objects=s["objects"], claims=s["claims"], by_model=s["by_model"],
@@ -482,7 +492,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
               "form_weak": sum(1 for d in decisions.values() if d.unquoted and d.cause == "form_weak"),
               "repeats": len(repeated), "key_ungrounded": sum(1 for d in decisions.values() if d.key_ungrounded), **sl_counts,
               "possibly_same": len(built.pair_claims), "owner_aliases_dropped": owner_dropped, **_calls_totals(got.calls),
-              "task_names_with_doer": named_doer,
+              "task_names_with_doer": named_doer, "tasks_dropped": tasks_dropped,
               "by_given_name": sum(1 for d in decisions.values() if d.decision in ("enriched", "retyped") and d.layer == "given_name"),
               "given_name_refused": sum(1 for d in decisions.values() if d.given_refused is not None),
               "retyped": sum(1 for d in decisions.values() if d.decision == "retyped")}
@@ -527,7 +537,7 @@ def _not_done(params: Params, run: str, reason: str, started: float, calls: list
 
 
 def _store_step(params, run, read, refs, seeds, items, decisions, new_ids, content_id, note_content_id, epoch, view, block,
-                make_draft, got, placing=None):
+                make_draft, got, placing=None, file_name=None):
     store, index = params.store, params.index
     meeting_id = None
     with store.tx():
@@ -556,7 +566,8 @@ def _store_step(params, run, read, refs, seeds, items, decisions, new_ids, conte
         content_type = "meeting_recording" if read.records_meeting else "content"
         index.put_content(content_id, content_type)
         if read.records_meeting:
-            meeting_id = _recorded_meeting(index, run, content_id, refs, seeds, items, decisions)
+            meeting_id = _recorded_meeting(index, run, content_id, refs, seeds, items, decisions, file_name)
+            _rename_hashed_meeting(index, run, meeting_id, content_id, seeds, file_name)
             index.put_content(content_id, content_type, meeting_object_id=meeting_id)
         for item in items:     # pairs; the recorded meeting is known by now
             if item["kind"] == "object" and item.get("pairs"):
@@ -580,7 +591,20 @@ def _store_step(params, run, read, refs, seeds, items, decisions, new_ids, conte
     return meeting_id, draft, draft_id, placed
 
 
-def _recorded_meeting(index, run, content_id, refs, seeds, items, decisions) -> str:
+def _rename_hashed_meeting(index, run, meeting_id, content_id, seeds, file_name) -> None:
+    """SPEC-103 C: a full run renames, once, the note's recorded meeting whose index name is the old hash form; a later run finds a name that no
+    longer matches and leaves the index as it is. The Lake follows in `batch.build`."""
+    known = index.get(meeting_id) if meeting_id else None
+    if known is None or known.ref != f"meeting:{content_id}" or not batch_mod.HASH_MEETING.match(known.name):
+        return
+    name = batch_mod.meeting_name(seeds, content_id, file_name)
+    if name == known.name or batch_mod.HASH_MEETING.match(name):
+        return
+    index.rename(known.object_id, name, run)
+    log.event(7, "extract", "MEETING_RENAMED", run=run, object=known.object_id, lake=bool(known.lake_id))
+
+
+def _recorded_meeting(index, run, content_id, refs, seeds, items, decisions, file_name=None) -> str:
     existing = index.content(content_id)
     if existing and existing["meeting_object_id"]:
         return existing["meeting_object_id"]
@@ -590,7 +614,7 @@ def _recorded_meeting(index, run, content_id, refs, seeds, items, decisions) -> 
                 known = index.get(item["object_id"])
                 if known and known.meeting_date == refs.meeting_date:
                     return known.object_id
-    new = index.add_object("meeting", batch_mod.meeting_name(seeds, content_id), (), run=run,
+    new = index.add_object("meeting", batch_mod.meeting_name(seeds, content_id, file_name), (), run=run,
                            ref=f"meeting:{content_id}", meeting_date=refs.meeting_date)
     return new.object_id
 

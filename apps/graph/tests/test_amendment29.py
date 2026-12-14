@@ -24,10 +24,10 @@ from staged_support import hand_off, links, roots, staged_note
 # ---- versions, digests, prompt text, definitions -------------------------------------------------------------------------------
 
 # re-pinned with SPEC-069 amendments 37 (task names, deadlines) and 38 (`given`), on the same rise
-SINGLE_DIGEST = "897d8154fac9537ffa3f1ea7479eeee28815bda0f7466281a75603f26fa98a51"
-STAGED_DIGESTS = {"roots": "884ebfe9b40804b8a4d2c9bbe047cb674934ba9f85c82736aceeab1d83a73688",
+SINGLE_DIGEST = "027756e1356ff1cd0901137ed001463832ec311ba2eb171fb8dbf5a2f83cbeb9"
+STAGED_DIGESTS = {"roots": "dd02257e004b53d7640f1bf5064940f44c9d29dd89dbce70b3c31f4754fd8e96",
                   "subtypes": "e6bc7bbf786ef1a45fe44b5a49d007ee8a6edd6cb5913aa80a82828382ab96b6",
-                  "links": "e2ab12a500941bcb8bce1a8a071260a6516e315ce36a258c0774d87ac8d3337d"}
+                  "links": "c426b461839dd558c53e8b5b0793375a593b9a275b172a3df97541e7054b62ab"}
 OBJECT_LINE = ('- `object`: {"id","kind":"object","type","name","aliases":[...],"match","quote"}. `name` and `aliases` as below.'
                ' For a person, give "given": the word of the name that is the given (first) name, whatever the word order.')   # amendment 38
 NAMES = ("Names. `name` is the name the note gives the object, in the note's own words, the fullest one when it gives several. "
@@ -57,15 +57,15 @@ MEETING = ("A dated gathering of people, past or planned, also one the note name
 
 
 def test_versions_and_the_pinned_digests():
-    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION) == (("2.11", "3.11"))
+    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION) == (("2.12", "3.12"))
     assert prompt_mod.digest() == SINGLE_DIGEST
     assert prompt_mod.staged_digests() == STAGED_DIGESTS
     assert secondlook.VERSION_FLOOR == {2: (2, 5), 3: (3, 5)}        # the gate's floor stays
 
 
 def test_the_two_prompts_hold_the_object_line_and_the_two_paragraphs_in_their_places():
-    for text in (prompt_mod.PROMPT, prompt_mod.ROOTS_PROMPT):
-        assert text.count(OBJECT_LINE) == 1 and text.count(NAMES + "\n\n" + SUBJECT + "\n\n") == 1
+    for text, tasks in ((prompt_mod.PROMPT, prompt_mod.TASKS), (prompt_mod.ROOTS_PROMPT, prompt_mod.TASKS_WHAT)):     # SPEC-103: the Tasks paragraph between
+        assert text.count(OBJECT_LINE) == 1 and text.count(NAMES + "\n\n" + tasks + "\n\n" + SUBJECT + "\n\n") == 1
     after = prompt_mod.PROMPT.split(SUBJECT + "\n\n")[1]
     assert after.startswith("If the note records a meeting")
     before = prompt_mod.PROMPT.split(NAMES)[0]
@@ -344,7 +344,8 @@ def loop_items():
             obj("o13", "task", "заказать", "Заказать лампы")]
 
 
-LINKS = [link("l1", "assigned_to", "o11", "K-0000", S1), link("l2", "about", "o9", "o7", S2)]
+LINKS = [link("l1", "assigned_to", "o11", "K-0000", S1), link("l2", "about", "o9", "o7", S2),
+         *[link(f"d{n}", "assigned_to", f"o{n}", "K-0000", S1) for n in (1, 2, 3, 8, 9, 10, 12, 13)]]      # SPEC-103: a Task has a doer
 
 
 def start(tmp_path, capsys, staged):
@@ -389,8 +390,10 @@ def test_the_loop_collapses_to_its_kept_items_and_nothing_is_written_for_a_repea
     result = hand_off(env, p, outcome) if staged else env.enter([outcome.batch], run=outcome.run)
     claims = outcome.batch["claims"]
     task = next(o for o in outcome.batch["objects"] if o.get("name") == "перенести станок с первого склада на второй")
+    names_of_kept = {"перенести станок с первого склада на второй", "поставить новый фильтр на вытяжку", "заказать лампы для цеха"}
     assigned = [c for c in claims if c["relation"] == "assigned_to"]
-    assert len(assigned) == 1 and assigned[0]["subject"] == {"ref": task["ref"]}
+    kept_refs = {o["ref"] for o in outcome.batch["objects"] if o.get("name") in names_of_kept}      # SPEC-103: every task has its doer link now
+    assert {c["subject"]["ref"] for c in assigned} == kept_refs and {"ref": task["ref"]} in [c["subject"] for c in assigned]
     about = [c for c in claims if c["relation"] == "about"]
     assert len(about) == 1 and about[0]["subject"] != about[0]["object"]
     # the export gives each repeat the kept item's object and the layer `repeat`
@@ -415,7 +418,7 @@ def test_a_self_link_makes_no_claim_and_is_counted(tmp_path, capsys):
     raw = make_note(reader, "l2", L1, doc_type="note")
     log.setup("00000000-0000-7000-8000-000000000001", 4, "test")
     capsys.readouterr()
-    items = [*loop_items(), link("l3", "about", "o9", "o2", S2)]            # a link from a repeat to its own kept item
+    items = [*loop_items(), *LINKS[2:], link("l3", "about", "o9", "o2", S2)]            # a link from a repeat to its own kept item
     p = params(env.store, model_mod.InjectedSource([answer(*items)]), reader)
     outcome = run_mod.process_note(p, content_id="sha256:" + "6" * 64, note=raw, epoch=1, file="F", modified_at="2026-11-03T12:00:00.000Z")
     err = capsys.readouterr().err

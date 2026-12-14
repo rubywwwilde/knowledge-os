@@ -10,11 +10,12 @@ from __future__ import annotations
 import json
 import re
 import tomllib
+import unicodedata
 
 from kos_graph import log
 from kos_graph.errors import InboxRefused
 from kos_graph.extraction.index import ObjectIndex
-from kos_graph.extraction.normalize import latin_key, normalise, similarity
+from kos_graph.extraction.normalize import TABLE, normalise, similarity
 from kos_graph.inbox import place, read
 from kos_graph.inbox.keys import proposal_keys, same_keys
 from kos_graph.registry import CODE_LINKS, KEY, RESERVED, compose_for_store, narrows_problem
@@ -270,8 +271,16 @@ def _need_from(row, action) -> None:
 # ---- accept -----------------------------------------------------------------------------------------------------------
 
 
-def _default_key(name: str) -> str:
-    return "_".join(latin_key(normalise(name)).split())
+def _default_key(name: str, kind: str = "object_type") -> str:
+    """SPEC-103 D(c): the name, normalised, each letter transliterated by `normalize.TABLE` with no loosening, NFKD with the combining marks
+    dropped, every character outside `[a-z0-9]` made `_`, runs of `_` made one and the ends stripped, cut to 64; a key that starts with a digit
+    takes the prefix `type_` (an object type) or `link_` (a link class). An empty key stays empty (the caller refuses it `bad_key`)."""
+    text = "".join(TABLE.get(ch, ch) for ch in normalise(name))
+    text = "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
+    key = re.sub(r"_+", "_", re.sub(r"[^a-z0-9]", "_", text)).strip("_")[:64].strip("_")
+    if key[:1].isdigit():
+        key = (("link_" if kind == "link_type" else "type_") + key)[:64].strip("_")
+    return key
 
 
 def _merged_type(store, entry_id: str) -> str | None:
@@ -363,7 +372,7 @@ def inbox_accept(store, run_id, entry, by=None, basis=None, name=None, key=None,
 def _check_name_key(entry, reg, release, kind, name, key) -> tuple:
     if not name or not str(name).strip():
         refuse("name_missing", entry)
-    key = key or _default_key(name)
+    key = key or _default_key(name, kind)
     if not KEY.match(key) or key in RESERVED:
         refuse("bad_key", entry)
     taken_keys = {*reg.object_types, *reg.classes, *reg.members, *release["object_type"], *release["link_class"],
@@ -624,7 +633,7 @@ def _suggested(e) -> dict:
 def _check_add(store, reg, release, e) -> None:
     entry = "-"
     if e.get("narrows") is not None:              # SPEC-074 Amendment 6: only on a root object type, naming roots the model extracts
-        if e["kind"] != "object_type" or e["level"] != "root" or narrows_problem(reg, e.get("key") or _default_key(e["name"]), e["narrows"]):
+        if e["kind"] != "object_type" or e["level"] != "root" or narrows_problem(reg, e.get("key") or _default_key(e["name"], "object_type"), e["narrows"]):
             refuse("narrows_invalid", entry)
     if len(e["definition"]) > MAX_DEFINITION:
         refuse("definition_too_long", entry)

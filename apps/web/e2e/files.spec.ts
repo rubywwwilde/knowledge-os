@@ -39,7 +39,7 @@ const aLabel = new RegExp(`^(${
 
 // The file's page, reached through the sidebar once the folder watch has recorded the file.
 const openFile = async (page: Page, name: string) => {
-  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
   await expect(page.getByRole("link", { name: `Open ${name}`, exact: true })).toBeVisible(afterAPass)
   await openObject(page, name)
 }
@@ -54,7 +54,7 @@ test("a file in the watched folder has a page with its path and version, and dow
   await writeFile(join(lake.folder, "notes", name), bytes)
 
   await open("/")
-  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
   await expect(page.getByRole("link", { name: `Open ${name}`, exact: true })).toBeVisible(afterAPass)
   // #file takes no new objects from the app: files come from the folder.
   await expect(page.getByRole("button", { name: "New object" })).toHaveCount(0)
@@ -89,7 +89,7 @@ test("#file's table shows each file's folder, path, size, media type and modific
   const fileRow = (name: string) => page.getByRole("row").filter({ has: page.getByRole("link", { name: `Open ${name}`, exact: true }) })
 
   await open("/")
-  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
   await expect(fileRow("big.txt")).toBeVisible(afterAPass)
   await expect(page.getByRole("columnheader")).toHaveText(["Name", "Processing", "Folder", "Path", "Size", "Media type", "Modified", ""])
   // The name cell holds the name's field, whose value isn't its text; the Processing cell holds
@@ -147,7 +147,7 @@ test("a long file name shows whole in #file's table while the page has room for 
   await writeFile(join(lake.folder, name), "# Notes")
 
   await open("/")
-  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
   const tile = page.getByRole("link", { name: `Open ${name}`, exact: true })
   await expect(tile).toBeVisible(afterAPass)
   for (const column of ["Folder", "Path", "Media type", "Modified", "Processing"]) {
@@ -168,7 +168,7 @@ test("a file opened from far down #file's table opens at the top of its page", a
   await page.setViewportSize({ width: 1280, height: 400 })
 
   await open("/")
-  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
   await expect(page.getByRole("link", { name: /^Open note \d\d\.md$/ })).toHaveCount(names.length, afterAPass)
   // The pages scroll in the main pane (src/Layout.tsx).
   const scrolled = () => page.locator(".kos-scroll").evaluate((element) => element.scrollTop)
@@ -189,7 +189,7 @@ test("a file named in Finder is found by its name typed on a keyboard", async ({
   await writeFile(join(lake.folder, name), "# Ёжик")
 
   await open("/")
-  await sidebar(page).getByRole("link", { name: "file", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
   await expect(page.getByRole("link", { name: `Open ${name}`, exact: true })).toBeVisible(afterAPass)
   await createType(page, "books")
   await openType(page, "books")

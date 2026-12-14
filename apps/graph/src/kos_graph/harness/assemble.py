@@ -62,7 +62,7 @@ def note_task(params, *, run, read, note: bytes, block, view, recorded, recorded
         return Validated(items, info)
 
     return PassTask("extract", base, label_map, view, read, records_meeting, block, lambda b: b.labels, with_labels, validate,
-                    passes_mod.KINDS)
+                    passes_mod.KINDS, index=index)
 
 
 def decide_subtypes(registry, index, objects: list, block, records_meeting: bool) -> list:

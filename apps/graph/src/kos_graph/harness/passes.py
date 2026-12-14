@@ -120,7 +120,10 @@ REVIEW_FILES = ("/work/inputs/PREVIOUS.json is the answer an earlier pass wrote,
                 "field_missing, field_unknown, field_type, id_invalid, id_repeated, level_invalid (a type_proposal level other than root or "
                 "link), quote_too_long (over 400 characters), over_limit (more than 300 objects and proposals, or 300 links, values, dates and "
                 "proposals), unknown_type, unknown_class, unknown_member, unknown_reference (a from, to or about that names nothing listed), "
-                "quote_not_found (the quote does not occur in SOURCE.md within one stretch); answer_cut (the earlier pass was cut before it finished "
+                "quote_not_found (the quote does not occur in SOURCE.md within one stretch), task_without_doer (a new Task with no assigned_to link; "
+                "it left with its links, values and dates, which carry the same reason), doer_not_in_quote (an assigned_to whose quote and whose Task's "
+                "quote neither name its doer nor lie in a chat where he speaks), owner_task_from_assistant (an assigned_to to K-0000 whose quote and "
+                "whose Task's quote both lie in an AI assistant's turns of a chat); answer_cut (the earlier pass was cut before it finished "
                 "writing: its answer may lack items anywhere in the note); part_invalid (one of its part files was not one JSON object with an items list, and was left out); a row whose item is \"earlier_review\" is not about PREVIOUS.json: "
                 "it says that a review pass that was not kept ended cut or lost a part, so look in the whole note for what that review may have corrected; a row with \"kept\": true keeps its item, "
                 "changed: match_unknown, a match label that is in neither file, which the host replaced by \"new\", or given_invalid, a "
@@ -132,6 +135,11 @@ REVIEW_TASK = """TASK. Check the answer against the note, and correct it.
 - Check every item by the ATTRIBUTION rules above: who said it, decided it or must do it, and for which period or scope a figure or date holds. A remark given to someone other than its speaker, a body's decision given to the person tasked with a part of it, a date or figure given a period its quote does not state, or an order the note does not give is wrong: correct it or delete it.
 - For each row of REMARKS.json, write the item again with a quote copied letter for letter from SOURCE.md and a type or label that exists, when the note supports it; otherwise leave it out.
 - Keep what is right as it is, with its quote."""
+# SPEC-103 part A2: the review's last bullet in a non-backfill review (a backfill holds no Tasks rules and is not task-checked)
+REVIEW_TASK_TASKS = ("- Check every Task item by the Tasks rules above: delete a Task that is advice, an option, a heading, a deal, or an action only "
+                     "reported as done that the note does not say was promised, asked or agreed; give each Task you keep an assigned_to link to its doer "
+                     "whose quote shows who is tasked. For a row of REMARKS.json with reason task_without_doer, doer_not_in_quote or "
+                     "owner_task_from_assistant, write the Task again only with such a link.")
 
 
 def _joined(paragraphs: list) -> str:
@@ -149,9 +157,10 @@ def template(*, review: bool, backfill: bool) -> str:
     match = BACKFILL_MATCH if backfill else MATCH_SENTENCE
     known = KNOWN.replace("{MATCH}", match)
     intro = (REVIEW_SENTENCE if review else EXTRACT_SENTENCE) + INTRO
-    head = [DATA_LINE, intro, DRAFT, BACKFILL_TYPES if backfill else TYPES, known, NAMES, SUBJECT, MEETING, ATTRIBUTION]
+    head = [DATA_LINE, intro, DRAFT, BACKFILL_TYPES if backfill else TYPES, *([] if backfill else [prompt_mod.TYPE_WORTH]), known, NAMES, SUBJECT,
+            MEETING, ATTRIBUTION, *([] if backfill else [prompt_mod.TASKS])]
     if review:
-        head += [REVIEW_FILES, REVIEW_TASK]
+        head += [REVIEW_FILES, REVIEW_TASK if backfill else REVIEW_TASK + "\n" + REVIEW_TASK_TASKS]
     return _joined([*head, _return(backfill), QUOTES, OUTPUT_DRAFT, *([OUTPUT_REVIEW] if review else []), RUNTIME])
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 import unicodedata
 
@@ -59,6 +60,51 @@ def similarity(a: str, b: str) -> float:
         return 0.0
     ta, tb = trigrams(a), trigrams(b)
     return len(ta & tb) / len(ta | tb)
+
+
+# ---- spelling variants (SPEC-103 B)
+
+VARIANT_MIN = 4          # a word pair of fewer letters than this must be equal
+VARIANT_LONG = 8         # a pair whose longer word has this many letters or more may differ by two
+VARIANT_MAX_WORDS = 4
+_VARIANT_PAIRINGS_MAX = 24
+
+
+def osa_distance(a: str, b: str) -> int:
+    """The optimal-string-alignment (restricted Damerau-Levenshtein) distance of two words."""
+    if a == b:
+        return 0
+    rows = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    for i in range(len(a) + 1):
+        rows[i][0] = i
+    for j in range(len(b) + 1):
+        rows[0][j] = j
+    for i in range(1, len(a) + 1):
+        for j in range(1, len(b) + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            rows[i][j] = min(rows[i - 1][j] + 1, rows[i][j - 1] + 1, rows[i - 1][j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                rows[i][j] = min(rows[i][j], rows[i - 2][j - 2] + 1)
+    return rows[len(a)][len(b)]
+
+
+def _word_bound(a: str, b: str) -> int:
+    longer = max(len(a), len(b))
+    return 0 if longer < VARIANT_MIN else (1 if longer < VARIANT_LONG else 2)
+
+
+def spelling_variant(a: str, b: str) -> bool:
+    """SPEC-103 B: whether two Latin keys (as stored) spell one name differently: the same number of words, 2 to 4; some one-to-one pairing
+    of the words (at most 24 pairings, all tried) has every pair within its bound (0 under 4 letters, 1 for 4 to 7, 2 from 8); and at least
+    one pair is not equal."""
+    wa, wb = a.split(), b.split()
+    if len(wa) != len(wb) or not 2 <= len(wa) <= VARIANT_MAX_WORDS or a == b:
+        return False
+    for order in itertools.islice(itertools.permutations(range(len(wb))), _VARIANT_PAIRINGS_MAX):
+        pairs = [(wa[i], wb[j]) for i, j in enumerate(order)]
+        if all(osa_distance(x, y) <= _word_bound(x, y) for x, y in pairs) and any(x != y for x, y in pairs):
+            return True
+    return False
 
 
 # ---- stems (SPEC-069, amendment 21)

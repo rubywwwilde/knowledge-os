@@ -9,9 +9,9 @@ import { openObject, reload, sidebar } from "./steps.ts"
 // A pass of the folder watch records a file once nothing has written to it for 5 seconds.
 const afterAPass = { timeout: 20_000 }
 
-const folderType = (page: Page) => sidebar(page).getByRole("link", { name: "folder", exact: true })
+const folderType = (page: Page) => sidebar(page).getByRole("link", { name: "Folder", exact: true })
 
-const fileType = (page: Page) => sidebar(page).getByRole("link", { name: "file", exact: true })
+const fileType = (page: Page) => sidebar(page).getByRole("link", { name: "File", exact: true })
 
 test("a folder picked in the app is watched: it shows at once, its files after a pass, and a file written later too", async ({ lake, open, page }) => {
   // The path as the file system spells it, which the server shows.

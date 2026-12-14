@@ -50,7 +50,7 @@ def test_a_harness_backfill_runs_two_passes_and_ends_as_the_direct_one_does(stan
     assert out["backfills"]["done"] == 1 and out["claims_refused"] == 0
     assert "type_not_new=1" in err and "link_type_not_shown=1" in err and "endpoint_unknown=1" in err
     row = rows(data, "SELECT * FROM run_runs WHERE mode='backfill'")[0]
-    assert row["route"] == "harness" and row["extractor_version"] == "3.11.7" and row["prompt_digest"] == passes.passes_digest()
+    assert row["route"] == "harness" and row["extractor_version"] == "3.12.8" and row["prompt_digest"] == passes.passes_digest()
     draft = json.loads(rows(data, "SELECT draft_json FROM draft_drafts WHERE run=?", (row["run"],))[0]["draft_json"])
     assert set(draft["prompt_digests"]) == {"harness_passes", "harness_runtime"}
     by_id = {i["id"]: i for i in draft["items"]}

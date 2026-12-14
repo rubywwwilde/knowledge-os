@@ -133,7 +133,7 @@ function TypeChoice(props: { readonly id: string }): JSX.Element {
   return (
     <div class="kos-type-choice-field">
       <span class="kos-type-choice" data-family={type() === undefined ? undefined : familyOf(type()!)}>
-        <span class="kos-truncate" aria-hidden="true">#{type()?.name ?? "thing"}</span>
+        <span class="kos-truncate" aria-hidden="true">#{type()?.name ?? "Thing"}</span>
         <ChevronDown size={14} aria-hidden="true" />
         <select
           ref={element.ref}
@@ -149,7 +149,7 @@ function TypeChoice(props: { readonly id: string }): JSX.Element {
           }}
         >
           <Show when={!text() && !recorded()}>
-            <option value={SystemTypeId.thing}>#thing (no type yet)</option>
+            <option value={SystemTypeId.thing}>#Thing (no type yet)</option>
           </Show>
           <For each={offered()}>
             {(row) => <option value={row.type.id}>{`${"\u2003".repeat(row.depth)}#${row.type.name}`}</option>}

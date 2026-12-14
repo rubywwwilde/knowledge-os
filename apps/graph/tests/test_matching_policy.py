@@ -141,7 +141,7 @@ def test_counts():
                                                      "by_stem": 0, "aliases_kept": 0, "by_placeholder": 0, "owner_guard": 0,
                                      "owner_aliases_dropped": 0, "aliases_script_refused": 0, "merges_unquoted": 0, "merges_hint_only": 0, "form_weak": 0,
                                                          "by_second_look": 0, "repeats": 0, "key_ungrounded": 0,
-                                                         "by_given_name": 0, "given_name_refused": 0, "retyped": 0}
+                                                         "by_given_name": 0, "given_name_refused": 0, "retyped": 0, "spelling_variants": 0}
 
 
 def test_a_pick_of_another_type_is_unsure_but_a_work_and_a_task_are_compatible(index):

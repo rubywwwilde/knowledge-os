@@ -78,6 +78,8 @@ describe("AC-3 relation-backed nodes and edges", () => {
       // A focus on a text draws it.
       const text = [...model.nodes.values()].find((node) => node.typeKey === SystemTypeId.text)!
       assert.include(computeDrawn(model, defaultFilters, view(10, { focus: text.id })).nodes, text.id)
+      // The built-in type shows as "Text".
+      assert.strictEqual(typeName(model, text.id), "Text")
       // A trashed object and its edges are gone.
       const victim = ids.get(world.planted.dauren)!
       yield* Objects.trash({ id: victim })

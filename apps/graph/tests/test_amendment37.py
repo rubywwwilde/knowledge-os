@@ -321,7 +321,7 @@ def test_ac30_ii_a_run_logs_the_doer_in_the_task_name_and_keeps_the_name(tmp_pat
     name = "Wen Okafor gives read-only access to the ledger"
     out, err = again(lake, data, tmp, capsys, roots(obj("o3", "person", AUTHOR, f"By {AUTHOR}"),
                                                     obj("o5", "task", name, "read-only access to the ledger")),
-                     links(link("l1", "assigned_to", "o5", "o3", "read-only access to the ledger")))
+                     links(link("l1", "assigned_to", "o5", "o3", f"By {AUTHOR}")))
     assert "TASK_NAME_HAS_DOER" in err and "count=1" in err.split("TASK_NAME_HAS_DOER", 1)[1].splitlines()[0]
     assert "task_names_with_doer=1" in err.split("NOTE_RUN_FINISHED", 1)[1].splitlines()[0]
     assert any(o.get("name") == name for o in lake.objs.values())

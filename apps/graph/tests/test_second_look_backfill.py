@@ -58,7 +58,7 @@ def test_vi_a_a_backfill_pick_with_no_second_look_file_is_unsure_with_a_pair_and
     assert "second_look_asked=1 second_look_same=0 second_look_refused=1" in finished
     assert "MATCHES_DECIDED" not in err.split("BACKFILL_SELECTED")[1]                      # a backfill writes no such line
     assert "SECOND_LOOK_ASKED" in err and "SECOND_LOOK_DECIDED" in err and "no_answer=1" in err
-    assert draft["extractor_version"] == "3.11" and "second_look" in draft["prompt_digests"]
+    assert draft["extractor_version"] == "3.12" and "second_look" in draft["prompt_digests"]
     stages = json.loads(run_row["stages_json"])
     assert stages["passes"]["second_look"]["pairs"] == 1 and "backfill" in stages["passes"]
     block = rows(data, "SELECT text FROM draft_stage_blocks WHERE run=? AND stage='second_look' AND block='pairs'", (run_row["run"],))[0]["text"]

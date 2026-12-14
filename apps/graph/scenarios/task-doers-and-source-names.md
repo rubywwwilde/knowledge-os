@@ -34,7 +34,7 @@ counts, IDs and object names of the invented material here. The module's tests p
 ## Passes when
 
 - Each case file gives the tasks in its row, the counts exactly. Where a row names a person, that person is among the
-  task's `assigned_to`. The owner's to-dos need no `assigned_to` link: amendment 35 changes no `assigned_to` behaviour.
+  task's `assigned_to`. The owner's to-dos each have an `assigned_to` link to the owner (SPEC-103: a new Task with no `assigned_to` is dropped by the host).
 - `quoted-request.md` still gives its task: the "retells or quotes" clause excludes only figures of a story, a scripture or
   an example, not a real person's request that a note quotes.
 - Each Content object is named by its file's name, with the content ID as an alias.

@@ -733,10 +733,10 @@ def test_37_image_with_no_answer_file_the_collection_is_empty(identities):
 def test_38_the_stop_reads_no_note_again(monkeypatch):
     from kos_graph.inbox import preview
     from kos_graph.extraction import persist
-    assert passes.passes_digest().startswith("9d5a1b1a") and extractor_version(True, "harness") == "3.11.7"
+    assert passes.passes_digest().startswith("184c5e2c") and extractor_version(True, "harness") == "3.12.8"
     assert pins.ACCEPTED_BROKER_SHA256 == "5cf97e93202a990b0ea592186512b305d9cc07554a605964549816ba689ec841"
     store = types.SimpleNamespace(schema_version=3, q=lambda sql: [{"source_content_id": "c1"}, {"source_content_id": "c2"}])
-    monkeypatch.setattr(persist, "latest_done", lambda store, content: {"extractor_version": "3.11.7", "prompt_digest": passes.passes_digest()})
+    monkeypatch.setattr(persist, "latest_done", lambda store, content: {"extractor_version": "3.12.8", "prompt_digest": passes.passes_digest()})
     assert preview._press_contents(store, "harness") == set()
-    monkeypatch.setattr(persist, "latest_done", lambda store, content: {"extractor_version": "3.11.7", "prompt_digest": "0" * 64})
+    monkeypatch.setattr(persist, "latest_done", lambda store, content: {"extractor_version": "3.12.8", "prompt_digest": "0" * 64})
     assert preview._press_contents(store, "harness") == {"c1", "c2"}                    # the check does see a change of the digest

@@ -131,7 +131,7 @@ test("a folder of 10,000 files opens with its first rows within seconds, and its
   await page.addInitScript(notePage)
   started = Date.now()
   await open("/")
-  await sidebar(page).getByRole("link", { name: "folder", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "Folder", exact: true }).click()
   await page.getByRole("link", { name: "Open folder", exact: true }).click()
   // The Tree tab until the browser has every file: it shows 100 subfolders, not the files.
   const tabs = page.getByRole("navigation", { name: "Files of folder" })
@@ -145,10 +145,10 @@ test("a folder of 10,000 files opens with its first rows within seconds, and its
   report(`Folder's page, Table tab: first rows in ${folderRows.toFixed(0)} ms; ${await tasksSince(page, from)}`)
 
   from = await now(page)
-  const fileRows = await untilRows(page, "Objects of #file", () => sidebar(page).getByRole("link", { name: "file", exact: true }).click())
+  const fileRows = await untilRows(page, "Objects of #File", () => sidebar(page).getByRole("link", { name: "File", exact: true }).click())
   report(`#file's page: first rows in ${fileRows.toFixed(0)} ms; ${await tasksSince(page, from)}`)
 
-  const table = page.getByRole("table", { name: "Objects of #file" })
+  const table = page.getByRole("table", { name: "Objects of #File" })
   // The header, every file and "Upload file".
   // Right after the page opened, as after each heavy step below, with time to spare: a check that
   // waits only as long as the end-to-end tests do can fail on a busy machine.
@@ -182,7 +182,7 @@ test("a folder of 10,000 files opens with its first rows within seconds, and its
   report(`Sorted by path, descending: ${Date.now() - sortStart} ms to the new first row (Playwright's poll included); ${await tasksSince(page, from)}`)
 
   // A pass that records 1,000 more files while the folder's table is open.
-  await sidebar(page).getByRole("link", { name: "folder", exact: true }).click()
+  await sidebar(page).getByRole("link", { name: "Folder", exact: true }).click()
   await page.getByRole("link", { name: "Open folder", exact: true }).click()
   await expect(page.getByRole("table", { name: "Files of folder" }).locator("tr.kos-row").first()).toBeVisible({ timeout: 60_000 })
   await page.waitForTimeout(2_000)

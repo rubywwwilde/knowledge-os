@@ -80,7 +80,7 @@ function NewField(props: { readonly targetId: string; readonly place: Place }): 
       </div>
       <div class="kos-sheet-values">
         <span class="kos-new-field-type">
-          <TypeMark type={undefined} systemName="thing" />
+          <TypeMark type={undefined} systemName="Thing" />
         </span>
       </div>
     </div>

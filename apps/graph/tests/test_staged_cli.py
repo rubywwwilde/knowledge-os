@@ -34,7 +34,7 @@ def test_process_is_staged_by_default_and_takes_the_answers_of_each_pass(stand, 
     assert "mode=staged" in err and "STAGE_STARTED" in err and "STAGE_FINISHED" in err
     store = Store.open(data, write=False)
     row = store.one("SELECT * FROM run_runs")
-    assert (row["mode"], row["extractor_version"], row["result"], row["registry_release"]) == ("staged", "3.11", "done", 0)
+    assert (row["mode"], row["extractor_version"], row["result"], row["registry_release"]) == ("staged", "3.12", "done", 0)
     assert [c["stage"] for c in store.q("SELECT stage FROM draft_calls ORDER BY attempt")] == ["roots", "links"]
     # the default is staged: no --passes at all
     code, out, err = run(["process", "--data", data, "--mcp", URL, "--test-lake", "--content-id", CID, "--answer-file", f"roots:{r}",

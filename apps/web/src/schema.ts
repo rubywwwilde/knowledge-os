@@ -28,9 +28,9 @@ export interface Type {
 }
 
 const builtInTypes: ReadonlyArray<Type> = [
-  { id: SystemTypeId.text, name: "text", parentId: null, builtIn: true },
-  { id: SystemTypeId.file, name: "file", parentId: null, builtIn: true },
-  { id: SystemTypeId.folder, name: "folder", parentId: null, builtIn: true }
+  { id: SystemTypeId.text, name: "Text", parentId: null, builtIn: true },
+  { id: SystemTypeId.file, name: "File", parentId: null, builtIn: true },
+  { id: SystemTypeId.folder, name: "Folder", parentId: null, builtIn: true }
 ]
 
 const byName = new Intl.Collator(undefined, { sensitivity: "base", numeric: true })

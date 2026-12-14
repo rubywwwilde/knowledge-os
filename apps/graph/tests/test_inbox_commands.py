@@ -273,7 +273,7 @@ def test_accept_defaults_come_from_the_entry_its_latin_key_its_other_forms_and_i
         add_entry(s, "P-0002", "Площадка", "subtype", parent="work", definition="A venue.")
     seed(data, fill)
     code, out, _ = cmd(capsys, data, "accept", "--entry", "P-0001", *BY)
-    assert out["fields"] == {"kind": "object_type", "name": "Тихий совет", "key": "tihi_sovet", "parent": "thing",
+    assert out["fields"] == {"kind": "object_type", "name": "Тихий совет", "key": "tikhiy_sovet", "parent": "thing",
                              "definition": "A council.", "aliases": ["Совет"]}        # `Person` is another type's name: left out
     code, out, _ = cmd(capsys, data, "accept", "--entry", "P-0002", *BY)
     assert out["fields"]["parent"] == "work" and out["fields"]["key"] == "ploshchadka"
@@ -309,7 +309,7 @@ def test_accept_refusals(data, capsys):
     assert code == 0
     code, out, _ = cmd(capsys, data, "accept", "--entry", "P-0003", "--name", "Идея", "--key", "z_key", "--definition", "d", *BY)
     assert (code, out["reason"]) == (6, "name_taken")
-    code, out, _ = cmd(capsys, data, "accept", "--entry", "P-0003", "--key", "ideia", "--definition", "d", *BY)
+    code, out, _ = cmd(capsys, data, "accept", "--entry", "P-0003", "--key", "ideya", "--definition", "d", *BY)
     assert (code, out["reason"]) == (6, "key_taken")
 
 

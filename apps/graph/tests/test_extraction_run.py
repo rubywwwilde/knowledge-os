@@ -94,7 +94,7 @@ def test_the_draft_keeps_every_item_its_quote_state_and_decision_and_the_blocks_
     store = env.store
     drafts = store.q("SELECT * FROM draft_drafts")
     assert len(drafts) == 1 and drafts[0]["status"] == "complete" and drafts[0]["draft_version"] == 2
-    assert (drafts[0]["source_content_id"], drafts[0]["epoch"], drafts[0]["extractor_version"]) == ((CID1, 1, "2.11"))
+    assert (drafts[0]["source_content_id"], drafts[0]["epoch"], drafts[0]["extractor_version"]) == ((CID1, 1, "2.12"))
     items = {r["item_id"]: r for r in store.q("SELECT * FROM draft_items")}
     assert items["x"]["quote_found"] == 0 and items["x"]["decision"] == "quote_not_found"
     assert items["p1"]["quote_found"] == 1 and items["p1"]["decision"] == "new" and items["p1"]["object_id"]
@@ -257,7 +257,8 @@ def test_an_unsure_match_writes_a_new_object_and_one_possibly_same_claim_per_can
 def test_a_due_date_not_in_its_quote_is_kept_in_the_draft_and_not_handed(env):
     reader = StubReader()
     raw = make_note(reader, "dd", "Тимур пришлёт файл. Срок обсудим.", doc_type="note", people=["Тимур"])
-    items = [obj("t", "task", "Прислать файл", "Тимур пришлёт файл."),
+    items = [obj("t", "task", "Прислать файл", "Тимур пришлёт файл."), obj("p", "person", "Тимур", "Тимур пришлёт файл."),
+             link("a", "assigned_to", "t", "p", "Тимур пришлёт файл."),            # SPEC-103: a Task has a doer
              value("v", "t", "due_date", "до 9 ноября", "Тимур пришлёт файл."),
              value("w", "t", "due_date", "9 ноября", "Тимур пришлёт файл. Срок обсудим.")]
     p, out = run_note(env, reader, raw, CID1, 1, [answer(*items)])

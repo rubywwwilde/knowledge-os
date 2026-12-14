@@ -109,9 +109,9 @@ def test_ac13_both_routes_name_the_builtin_types_first_and_nothing_that_decides_
     assert block.split("\n") == [*BUILTIN_LINES, "- Курс"]
     assert text.endswith("Link types:\n(none)\n") and "Files" not in text.split("# Types proposed earlier")[1].split("# Do not")[0]
     assert "system:" not in block and "Lake" not in block
-    assert prompt_mod.staged_digest() == "d9d23015d29fcf6650c1983b3635b4c2c5332d46c9ff8bfb003717eae61615ba"
-    assert passes.passes_digest() == "9d5a1b1a758f62da8845321cf9d5a555a04fb214244a122b679089a4ec3f078a"
-    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, HARNESS_STAGED_EXTRACTOR_VERSION) == ("2.11", "3.11", "3.11.7")
+    assert prompt_mod.staged_digest() == "16f1923a5ca0fddf41f2150eb44ad3af24ae4a8421dd2059879adc76e870e3f3"
+    assert passes.passes_digest() == "184c5e2c7c8622a86fda3e1bb3b2ac9382b8ebc2287f7cac64e259af1fac0f1e"
+    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, HARNESS_STAGED_EXTRACTOR_VERSION) == ("2.12", "3.12", "3.12.8")
 
 
 def test_ac13_a_hundred_rejected_entries_are_all_still_listed_and_forty_others_are_shown_past_a_builtin_one(env):
