@@ -11,6 +11,7 @@ import { SyncBackend } from "@livestore/common"
 import { Duration, Effect, FileSystem, Layer, Option, Path, Stream, SubscriptionRef } from "effect"
 import * as DataDir from "./DataDir.ts"
 import { type Page, SyncHistory } from "./SyncHistory.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
 
 // The copy's client ID in the history, so its events say they came from the
 // server.
@@ -48,7 +49,8 @@ const inProcess = (history: SyncHistory["Service"]): SyncBackend.SyncBackendCons
 // history holds, so MCP never answers from a copy that is behind, and a first
 // boot finds the built-in objects already there instead of adding its own
 // (LakeStore.ts). The history is in this process, so the wait is short.
-export const layer = (directory: string) =>
+// `storeId` is the workspace's (Workspace.ts): `firstSpaceId` for the default.
+export const layer = (directory: string, storeId: string = LakeStore.firstSpaceId) =>
   Layer.unwrap(Effect.gen(function*() {
     const history = yield* SyncHistory
     const adapter = makeAdapter({
@@ -64,22 +66,24 @@ export const layer = (directory: string) =>
     })
     // An agent's change is on disk before its tool answers, so a server that stops right after
     // keeps it.
-    return LakeStore.layer(adapter, { durability: "disk" }).pipe(Layer.provide(NodeCrypto.layer))
+    return LakeStore.layer(adapter, { durability: "disk", storeId }).pipe(Layer.provide(NodeCrypto.layer))
   }))
 
 // The copy in the data directory, under `lake/<backend ID>/`. A new history,
 // for example after `sync.sqlite` was deleted, has a new backend ID, so the
 // copy starts afresh from it rather than holding events the history never had.
-// The copies of earlier histories are deleted.
+// The copies of earlier histories are deleted. The store is the workspace's
+// own (SPEC-102): each workspace's data directory holds its own history and copy.
 export const layerConfig = Layer.unwrap(Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const history = yield* SyncHistory
+  const { storeId } = yield* CurrentWorkspace
   const copies = path.join(yield* DataDir.ensured, "lake")
-  const backendId = yield* history.backendId(LakeStore.firstSpaceId)
+  const backendId = yield* history.backendId(storeId)
   yield* fs.makeDirectory(copies, { recursive: true })
   for (const entry of yield* fs.readDirectory(copies)) {
     if (entry !== backendId) yield* fs.remove(path.join(copies, entry), { recursive: true })
   }
-  return layer(path.join(copies, backendId))
+  return layer(path.join(copies, backendId), storeId)
 }))

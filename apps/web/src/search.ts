@@ -11,6 +11,7 @@
 // The console keeps its own copy (apps/server/src/SearchCommand.ts); a test here requires an entry
 // for every code of `Engines` and `SearchState` in apps/server/src (Search.ts).
 import { Option, Schema } from "effect"
+import { api } from "./workspace.ts"
 
 // ---- The question -----------------------------------------------------------------------------
 
@@ -132,7 +133,7 @@ const readError = Schema.decodeUnknownOption(ErrorBody)
 export const ask = async (
   query: string,
   cancel: AbortSignal,
-  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(input, init),
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(api(input), init),
   limit: number = answerLimit
 ): Promise<Outcome> => {
   try {
@@ -384,7 +385,7 @@ export const askAnswer = async (
   query: string,
   searchOperationId: string,
   cancel: AbortSignal,
-  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(input, init),
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(api(input), init),
   limit: number = writtenLimit,
   graphOff: boolean = false
 ): Promise<WrittenOutcome> => {
@@ -419,7 +420,7 @@ const readStatus = Schema.decodeUnknownOption(StatusBody)
 // Whether an answer can be asked here (`GET /notes/answer`): the block and the button show only for "configured".
 export const askStatus = async (
   cancel: AbortSignal,
-  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(input, init)
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(api(input), init)
 ): Promise<string> => {
   try {
     const response = await fetcher("/notes/answer", { method: "GET", signal: AbortSignal.any([cancel, AbortSignal.timeout(10_000)]) })

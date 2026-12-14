@@ -8,7 +8,7 @@ import { Files, Folders, Objects } from "@knowledge-os/lake/operations"
 import { events } from "@knowledge-os/lake/Schema"
 import { commit, remote } from "@knowledge-os/lake/testing"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
-import { Config, Context, Effect, FileSystem, type Scope } from "effect"
+import { Config, Context, Effect, Exit, FileSystem, type Scope } from "effect"
 import { createHash } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -107,7 +107,10 @@ const viewOf = (fake: PipelineFake) => ({
     fake.searchFeedReads = (fake.searchFeedReads ?? 0) + 1
     return fakeFeed(fake, after, limit, true)
   }),
-  searchPublisher: Effect.sync(() => fake.publisherId ?? null),
+  // As the pipeline view answers: only a ready pipeline names its stream.
+  searchPublisher: Effect.suspend(() => fake.availability.state === "ready"
+    ? Effect.succeed(fake.publisherId ?? null)
+    : Effect.fail(new PipelineReadError({ reason: "pipeline_unavailable", retryable: true }))),
   note: (contentId: string, includeFragmentMetadata = false) =>
     fake.noteFail !== undefined
       ? Effect.fail(fake.noteFail)
@@ -132,6 +135,8 @@ const harness = Effect.fnUntraced(function*(over: {
   readonly holdersMs?: number
   readonly maxNoteRequestBytes?: number
   readonly refuseFullMetadata?: boolean
+  readonly workspace?: string
+  readonly pipelineWaitMs?: number
 } = {}) {
   const fs = yield* FileSystem.FileSystem
   const hostPath = yield* Config.String("PATH")
@@ -186,7 +191,9 @@ const harness = Effect.fnUntraced(function*(over: {
     },
     backoff: { firstMs: 20, maxMs: 100, stableMs: 600_000 },
     env: { PATH: hostPath, HOME: "/home/test", ...over.env },
-    followMs: 40, holdersMs: over.holdersMs ?? 150, tickMs: 15, retryMs: over.retryMs ?? 60
+    followMs: 40, holdersMs: over.holdersMs ?? 150, tickMs: 15, retryMs: over.retryMs ?? 60,
+    ...(over.workspace === undefined ? {} : { workspace: over.workspace }),
+    ...(over.pipelineWaitMs === undefined ? {} : { pipelineWaitMs: over.pipelineWaitMs })
   })
 
   const folder = yield* copy.run(Folders.record({ name: "Library" }))
@@ -243,6 +250,27 @@ describe("versioned publication and fragment metadata", () => {
         publishers.map((publisherId) => ["--publisher-id", publisherId]))
       assert.lengthOf(h.child.hellos, 2)
       assert.notEqual(put()[0]?.authorization, put().at(-1)?.authorization)
+    })), 60_000)
+
+  it.live("starts the child once when it is quicker than the pipeline: the index waits for the pipeline's stream", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      fake.publisherId = publishers[0]
+      fake.availability = { state: "starting" }
+      const h = yield* harness({ fake, maxNoteRequestBytes: 8_000 })
+      // The child is synced and its capabilities read, then it waits: nothing is prepared while the pipeline starts.
+      yield* Effect.sleep("600 millis")
+      assert.lengthOf(h.child.hellos, 0)
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(h.prepared)))
+      fake.availability = { state: "ready" }
+      yield* h.ready
+      yield* h.complete
+      // A while of the step loop's publisher checks later, still the first child, prepared for the pipeline's stream.
+      yield* Effect.sleep("400 millis")
+      assert.deepStrictEqual((yield* h.prepared).trim().split("\n").map((line) => JSON.parse(line)), [["--publisher-id", publishers[0]]])
+      assert.lengthOf(h.child.hellos, 1)
+      assert.deepInclude(h.blocks("PREPARE_WAITED_FOR_PIPELINE")[0]!, { pipeline: "ready" })
+      assert.lengthOf(h.lines.filter((line) => line.block === "TERMINATE"), 0)
     })), 60_000)
 
   it.live("uses compact refusal on HTTP 413 and skips that same refused offer after reconciliation", () =>
@@ -306,6 +334,15 @@ describe("versioned publication and fragment metadata", () => {
 })
 
 describe("the child under the supervisor", () => {
+  it.live("names the workspace it serves in its own lines and in the child's relayed ones (SPEC-102, AC-12)", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness({ workspace: "a" })
+      yield* h.ready
+      assert.isAbove(h.lines.filter((line) => line.function === "Search").length, 0)
+      assert.isAbove(h.lines.filter((line) => line.child === "search").length, 0)
+      assert.isTrue(h.lines.every((line) => line.workspace === "a"), JSON.stringify(h.lines.find((line) => line.workspace !== "a")))
+    })), 60_000)
+
   it.live("passes the models file's path and the weights overrides only when set, names each retired variable and never passes it", () =>
     live(Effect.gen(function*() {
       const h = yield* harness({

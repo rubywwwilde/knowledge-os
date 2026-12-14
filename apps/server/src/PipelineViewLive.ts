@@ -8,7 +8,7 @@ import { Effect, Schema } from "effect"
 import { createHash, randomUUID } from "node:crypto"
 import { hintOfName, registrationFor, type HandOffRules } from "./FolderWatch.ts"
 import { errorClassOf, type PipelineClientContext } from "./PipelineClient.ts"
-import { pipelineTrace, type SupervisorEvent } from "./PipelineProcess.ts"
+import { type SupervisorEvent, traceFor } from "./PipelineProcess.ts"
 import type { Acknowledgement, Held, PipelineClientLike } from "./PipelineQueue.ts"
 import type { Registration } from "./PipelineQueue.ts"
 import { isLookupRefusal, ItemRow as ItemRowSchema, type ItemRow, type LookupRefusal, type Snapshot } from "./PipelineResult.ts"
@@ -58,6 +58,8 @@ export interface ViewDeps {
   readonly health: () => { readonly serverStartedAt: string; readonly workerStartedAt: string | null; readonly starts: number; readonly events: ReadonlyArray<SupervisorEvent> }
   /** What the host holds before the service has the version, in the host's order. */
   readonly holdings: () => ReadonlyArray<{ readonly digest: string; readonly phase: "intake" | "retry_wait" | "submitting"; readonly reason?: string }>
+  /** The workspace whose pipeline this is: the view's lines, written from promise callbacks too, name it (SPEC-102). */
+  readonly workspace?: string
   readonly drops: () => ReadonlyArray<{ readonly key: string; readonly reason: "dispatch_failed" | "lookup_failed" | "overflow" }>
   /** An `again` through the queue: answers when the service acknowledged or refused it. */
   readonly reprocess: (contentId: string, step: "full" | "describe") => Promise<Acknowledgement>
@@ -117,6 +119,7 @@ export function makeLimiter(max: number) {
 export function makePipelineViewService(deps: ViewDeps) {
   const clock = deps.clock ?? (() => Date.now())
   const { queue } = deps
+  const logLine = traceFor(deps.workspace)
   // Candidates nobody offered, by digest: stamped with the admission count and the worker's generation.
   const notOffered = new Map<string, { readonly admissions: number; readonly generation: number }>()
   let folders: { readonly at: number; readonly list: Promise<ReadonlyArray<string>> } | undefined
@@ -286,7 +289,7 @@ export function makePipelineViewService(deps: ViewDeps) {
   })
 
   const logFailure = (digest: string | undefined, failure: Failed) =>
-    pipelineTrace("PipelineView", "VIEW_READ_FAILED", {
+    logLine("PipelineView", "VIEW_READ_FAILED", {
       digest, reason: failure.reason, retryable: failure.retryable, error_class: failure.errorClass
     }, 10)
 

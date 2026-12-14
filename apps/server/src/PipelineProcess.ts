@@ -9,6 +9,7 @@ import { promisify } from "node:util"
 import { Schema } from "effect"
 import { checkOutputLimit, decodeModelConfigCheck, type ExtractGraphJob, type ModelsCheck } from "./ModelConfigCheck.ts"
 import { stepEnvironment, type Step, type StepExtras } from "./PipelineEnvironment.ts"
+import { runningWorkspaceId } from "./Workspace.ts"
 
 const ps = promisify(execFile)
 const contract = "memory-os-door/2"
@@ -30,11 +31,23 @@ const statusBody = Schema.decodeUnknownSync(Schema.Struct({
 export type TraceFields = Record<string, string | number | boolean | null | undefined>
 
 export function pipelineTrace(fn: string, block: string, fields: TraceFields, importance = 8) {
-  // The record's own keys come after the facts: no fact can replace the event's name, time or importance.
+  // The record's own keys come after the facts: no fact can replace the event's name, time or importance. Every line says
+  // which workspace it belongs to (SPEC-102): the caller's when it names one, else the running fiber's, else `-` (the
+  // server's own lines, and a line written outside any fiber by code that was not told its workspace).
   process.stderr.write(JSON.stringify({
-    ...fields, timestamp: new Date().toISOString(), importance, function: fn, block
+    ...fields, workspace: fields.workspace ?? runningWorkspaceId() ?? "-",
+    timestamp: new Date().toISOString(), importance, function: fn, block
   }) + "\n")
 }
+
+/**
+ * `pipelineTrace` for the code of one workspace that also runs outside any fiber (a child's relay, a timer, a promise's
+ * callback): every line it writes names `workspace`. Without one, the plain `pipelineTrace`, which reads the fiber.
+ */
+export const traceFor = (workspace: string | undefined): typeof pipelineTrace =>
+  workspace === undefined
+    ? pipelineTrace
+    : (fn, block, fields, importance) => pipelineTrace(fn, block, { ...fields, workspace }, importance)
 
 // Python and uv share stderr. Accept only the service's trace envelope and known
 // fields, and reconstruct the event instead of writing subprocess output verbatim.
@@ -577,8 +590,8 @@ export interface ChildKind {
   readonly environment: (
     step: Step, source: NodeJS.ProcessEnv, extras?: StepExtras
   ) => { readonly env: Record<string, string>; readonly names: ReadonlyArray<string> }
-  /** Called once for each spawn of the service, just before it, with the host's environment; the pipeline's has none. */
-  readonly onSpawn?: (source: NodeJS.ProcessEnv) => void
+  /** Called once for each spawn of the service, just before it, with the host's environment and the supervisor's log; the pipeline's has none. */
+  readonly onSpawn?: (source: NodeJS.ProcessEnv, trace: typeof pipelineTrace) => void
 }
 
 export const pipelineChild: ChildKind = {
@@ -621,8 +634,8 @@ export interface PipelineProcess {
  * and waits for nothing. Its phase is `down` with the reason `disabled` for as long as the host runs, and it says so
  * in the log once.
  */
-export function disabledPipelineProcess(): PipelineProcess {
-  pipelineTrace("PipelineProcess", "PIPELINE_DISABLED", { operation_id: randomUUID(), reason: "disabled" })
+export function disabledPipelineProcess(workspace?: string): PipelineProcess {
+  traceFor(workspace)("PipelineProcess", "PIPELINE_DISABLED", { operation_id: randomUUID(), reason: "disabled" })
   let phase: Phase = { state: "down", reason: "disabled" }
   const serverStartedAt = new Date().toISOString()
   return {
@@ -666,6 +679,8 @@ export function startPipelineProcess(options: StartLaunch & {
   readonly env?: NodeJS.ProcessEnv
   /** The clock that measures how long a worker stayed ready, in milliseconds; a test gives its own. */
   readonly now?: () => number
+  /** The workspace this child serves: every line of the supervisor and of the child's relay names it (SPEC-102). */
+  readonly workspace?: string
 }): PipelineProcess {
   const now = options.now ?? (() => performance.now())
   const launch: Launch | ChildLaunch = options.launch ?? defaultLaunch
@@ -676,8 +691,9 @@ export function startPipelineProcess(options: StartLaunch & {
   const sleep = options.sleep ?? ((ms: number, signal: AbortSignal) => delay(ms, undefined, { signal }).then(() => undefined))
   const operationId = randomUUID()
   const stop = new AbortController()
+  const log = traceFor(options.workspace)
   const trace = (block: string, fields: TraceFields = {}, importance = 8) =>
-    pipelineTrace("PipelineProcess", block, {
+    log("PipelineProcess", block, {
       operation_id: operationId, ...(kind.label === undefined ? {} : { child: kind.label }), ...fields
     }, importance)
   const groups = new Map<number, Promise<void>>()
@@ -773,7 +789,7 @@ export function startPipelineProcess(options: StartLaunch & {
     child.stderr?.on("data", (chunk: Buffer) => { tail = (tail + chunk.toString("utf8")).slice(-2_000) })
     // The migration has no token to keep out of the log; the relay's check needs one, so it gets a fresh unused one.
     if (step.relay === true) {
-      child.stderr?.on("data", pipelineStderr(randomBytes(32).toString("hex"), pipelineTrace, new Set(), {
+      child.stderr?.on("data", pipelineStderr(randomBytes(32).toString("hex"), log, new Set(), {
         operationId, ...(kind.classify === undefined ? {} : { classify: kind.classify })
       }))
     }
@@ -945,7 +961,7 @@ export function startPipelineProcess(options: StartLaunch & {
       })
       group = child.pid
       if (group !== undefined) live.add(group)
-      kind.onSpawn?.(options.env ?? process.env)
+      kind.onSpawn?.(options.env ?? process.env, log)
       trace("SPAWN", { launcher_pid: group })
       const exited = new Promise<string>((resolve) => {
         child.once("error", () => resolve("spawn_failed"))
@@ -960,7 +976,7 @@ export function startPipelineProcess(options: StartLaunch & {
         })
       })
       exitedSeen = exited
-      child.stderr!.on("data", pipelineStderr(token, pipelineTrace, models, {
+      child.stderr!.on("data", pipelineStderr(token, log, models, {
         operationId, ...(kind.classify === undefined ? {} : { classify: kind.classify })
       }))
 

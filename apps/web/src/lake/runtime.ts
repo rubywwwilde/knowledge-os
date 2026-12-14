@@ -19,6 +19,7 @@ import { createSignal } from "solid-js"
 import { makePace } from "./pace.ts"
 import { schema } from "./schema.ts"
 import { claimSession } from "./session.ts"
+import { workspace } from "../workspace.ts"
 import { render, rendering } from "./updates.ts"
 import LakeWorker from "./worker.ts?worker"
 
@@ -34,11 +35,21 @@ const pace = makePace({
   refresh: () => opened?.refresh()
 })
 
-// The Lake on this tab's own session (session.ts).
+// The Lake on this tab's own session (session.ts), of this page's workspace: the default's keeps
+// the store ID and the sync address a browser has always had, another's has its own, so two
+// workspaces open in one browser never share a copy (src/workspace.ts).
 const LakeLive = Layer.unwrap(Effect.promise(claimSession).pipe(Effect.map((sessionId) =>
   LakeStore.layer(
     makePersistedAdapter({ storage: { type: "opfs" }, worker: LakeWorker, sharedWorker: LiveStoreSharedWorker, sessionId }),
-    { durability: "local", builtIns: "receive", schema, batchUpdates: pace.update, keepResults: pace.keeping }
+    {
+      durability: "local",
+      builtIns: "receive",
+      schema,
+      batchUpdates: pace.update,
+      keepResults: pace.keeping,
+      storeId: workspace.storeId,
+      syncPayload: workspace.syncPayload
+    }
   )
 )))
 
@@ -105,35 +116,40 @@ const whyStopped = (stopped: LakeStore.Stopped): string => {
   return `This browser stopped saving the Knowledge Lake${detail === "" ? "" : ` (${detail})`}. Changes made from now on aren't saved; reload the page.`
 }
 
-void runtime.runPromise(Effect.gen(function*() {
-  return yield* LakeStore.LakeStore
-})).then(
-  (store) => {
-    opened = store
-    // The built-in objects come from the server (packages/lake, LakeStore.ts, `builtIns`). A
-    // browser that has them opens at once; a new one waits for its first sync.
-    const ready = () => setState({ state: "ready", persisted: store.persisted })
-    const builtIn = store.live(Queries.object, SystemTypeId.object)
-    if (store.read(builtIn) !== undefined) ready()
-    else {
-      setState({ state: "receiving" })
-      let stop: (() => void) | undefined
-      stop = store.subscribe(builtIn, (found) => {
-        if (found === undefined || state().state !== "receiving") return
-        ready()
-        queueMicrotask(() => stop?.())
+// Opens this browser's copy of the Lake. The page calls it once, when it has decided to show the
+// workspace (src/index.tsx): a page of a workspace the server doesn't have opens nothing, so no
+// store is made for it in the browser's file system.
+export const openLake = (): void => {
+  void runtime.runPromise(Effect.gen(function*() {
+    return yield* LakeStore.LakeStore
+  })).then(
+    (store) => {
+      opened = store
+      // The built-in objects come from the server (packages/lake, LakeStore.ts, `builtIns`). A
+      // browser that has them opens at once; a new one waits for its first sync.
+      const ready = () => setState({ state: "ready", persisted: store.persisted })
+      const builtIn = store.live(Queries.object, SystemTypeId.object)
+      if (store.read(builtIn) !== undefined) ready()
+      else {
+        setState({ state: "receiving" })
+        let stop: (() => void) | undefined
+        stop = store.subscribe(builtIn, (found) => {
+          if (found === undefined || state().state !== "receiving") return
+          ready()
+          queueMicrotask(() => stop?.())
+        })
+      }
+      void runtime.runPromise(store.stopped).then((stopped) => {
+        console.error("The Lake stopped", stopped)
+        setState({ state: "stopped", message: whyStopped(stopped) })
       })
+    },
+    (error: unknown) => {
+      console.error(error)
+      setState({ state: "failed", message: error instanceof Error ? error.message : String(error) })
     }
-    void runtime.runPromise(store.stopped).then((stopped) => {
-      console.error("The Lake stopped", stopped)
-      setState({ state: "stopped", message: whyStopped(stopped) })
-    })
-  },
-  (error: unknown) => {
-    console.error(error)
-    setState({ state: "failed", message: error instanceof Error ? error.message : String(error) })
-  }
-)
+  )
+}
 
 // Runs `effect` on the Lake at once and returns how it ended. It must not wait for anything: an
 // operation in the browser is synchronous, so an effect that would wait ends as a defect.

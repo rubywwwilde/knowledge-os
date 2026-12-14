@@ -9,6 +9,7 @@ import { ModelsPage } from "./modelsPage.tsx"
 import { GRAPH_VIEW_PATH, INBOX_PATH, LIBRARY_PATH, LIBRARY_TYPES_PATH, MODELS_PATH, OBJECT_TABS, SEARCH_PATH } from "./paths.ts"
 import { SearchPage } from "./searchPage.tsx"
 import { createTheme, ThemeProvider } from "./theme.ts"
+import { base } from "./workspace.ts"
 
 // Sigma, graphology and ForceAtlas2 load with the Graph page, not with every page.
 const GraphPage = lazy(() => import("./graphView/graphPage.tsx").then((module) => ({ default: module.GraphPage })))
@@ -27,9 +28,10 @@ function Root(props: RouteSectionProps) {
   )
 }
 
+// The router's base is the workspace's (src/workspace.ts), so the links below stay as written.
 export function App() {
   return (
-    <Router root={Root}>
+    <Router root={Root} base={base}>
       <Route path="/" component={LakePage} />
       <Route path={SEARCH_PATH} component={SearchPage} />
       <Route path={MODELS_PATH} component={ModelsPage} />

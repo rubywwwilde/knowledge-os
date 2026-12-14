@@ -3,6 +3,7 @@
 // only codes, counts, names and times; the words are fixed here, and a code this table doesn't know is shown as the code itself.
 // The page changes nothing and holds no secret: the server's answer carries no key, path or URL.
 import { Option, Schema } from "effect"
+import { api } from "./workspace.ts"
 
 // ---- The answer ---------------------------------------------------------------------------------
 
@@ -64,7 +65,7 @@ export const modelsPath = "/configuration/models"
 
 export const fetchModels = async (
   cancel: AbortSignal,
-  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(input, init),
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(api(input), init),
   limit = 15_000
 ): Promise<Outcome> => {
   try {

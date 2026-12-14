@@ -6,6 +6,7 @@ import { Option, Schema } from "effect"
 import { type Accessor, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { pageClock, processingStore, useSeen } from "./processing.ts"
 import { type Described, type Processing, type ProcessingState, type Seen, shownOf } from "./processingWords.ts"
+import { api } from "./workspace.ts"
 
 // What the state says, in the words of the column, for the panel to put in a sentence.
 export interface ProcessingText extends Described {
@@ -99,7 +100,7 @@ const read = async (
 export const fetchNote = async (
   contentId: string,
   expectedSha256: string | undefined,
-  fetcher: (input: string, signal: AbortSignal) => Promise<Response> = (input, signal) => fetch(input, { signal }),
+  fetcher: (input: string, signal: AbortSignal) => Promise<Response> = (input, signal) => fetch(api(input), { signal }),
   limit: number = noteLimit,
   timers: NoteTimers = globalTimers,
   // Aborting it ends the request at once, as an error nobody is waiting for.
@@ -257,7 +258,7 @@ export const serverNotes: NoteSource = (fileId, contentId, name) => {
   // One controller for the content the panel shows; a new content gets a new one.
   const controller = createMemo(() => {
     const made = createNoteController(contentId(), {
-      fetch: (input, signal) => fetch(input, { signal }),
+      fetch: (input, signal) => fetch(api(input), { signal }),
       ...pageClock
     }, () => setChanged((n) => n + 1))
     onCleanup(made.dispose)

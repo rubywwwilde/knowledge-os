@@ -16,6 +16,7 @@ One server process answers everything on one port:
 
 - the built web app, from `WEB_DIR` (`apps/server/src/WebApp.ts`)
 - `/sync`, a WebSocket through which every browser syncs its copy of the Lake
+- `/workspaces`, the list of workspaces and the creation of one, and `/w/<id>/...`, every other route of this list for a workspace other than the default (see "Workspaces" below)
 - `/mcp`, the MCP endpoint for agents such as Claude Code, with tools that search the notes by words and meaning and write a short answer from them
 - `/content/<content ID>`, where a file's page downloads the file's bytes from the blob store
 - `/folders` and `/folders/browse`, where the web app lists the folders on the server's disk and has the server watch one
@@ -346,6 +347,19 @@ knowledge.example.com {
 ```
 
 Caddy keeps the `Host` header and passes WebSockets on by default. Keep the API token out of the Caddyfile and out of any repository.
+
+## Workspaces
+
+One server can hold several workspaces ([model.md](model.md), "Workspace"). The install's own `DATA_DIR` is the default workspace, and nothing in it moves.
+
+- `<DATA_DIR>/workspaces.json` is the registry, written by the server when the first other workspace is made (from the app or `POST /workspaces`; see [install.md](install.md)). Each workspace besides the default has its directory `<DATA_DIR>/workspaces/<id>/` (mode 700) with the same contents as `DATA_DIR` has: `sync.sqlite`, `lake/`, `watched-folders.json`, `uploads/`, `mdfy-pipeline/`, `search/`, `blobs/`, `graph/` and, once its owner puts one there, its own `models.toml`.
+- `BLOB_DIR` and `GRAPH_DATA_DIR` apply to the default workspace only. Another workspace's blob store and graph store are always inside its directory. The server refuses to start when the default's `BLOB_DIR` or `GRAPH_DATA_DIR` is inside `<DATA_DIR>/workspaces/`.
+- The children of a workspace other than the default get the server's environment without any `MEMORY_OS_*` name except the shared runtime paths (Docling, Whisper, pandoc, the note format). Its own settings are an entry's `settings` in `workspaces.json`, edited by hand while the server is stopped: `MEMORY_OS_DSH_PROFILE`, `MEMORY_OS_DSH_PILOT_CAP_USD`, `MEMORY_OS_DSH_OWNER_DIAGNOSTICS_DAYS`, `MEMORY_OS_MENTION_TYPES_FILE` (an absolute path inside that workspace's directory) and `MEMORY_OS_HARNESS_NOTE_FORMAT`, all string values. A profile needs a pilot cap in the same entry. The values are checked at the start: a cap is a positive number, a profile is not empty, the diagnostics days are 1 to 7, the note format is `1` or `2` and the types file resolves inside the workspace's directory; a bad value stops the start as below. A new workspace has no `models.toml` until its owner writes one at `<data directory>/workspaces/<id>/models.toml`, and nothing of it leaves the Mac until then. Without these settings its descriptions send nothing; its other models come from that file. There is no route for the settings.
+- A file that does not follow these rules, or a workspace whose stack fails to build, stops the whole server before it listens, the default workspace included, with `WORKSPACES_INVALID reason=<code> workspace=<id or ->` in the log. To recover, stop the server, then fix what the line names (that workspace's directory or its entry's settings), or remove its entry from `workspaces.json` (its directory stays on disk and is not served), and start again.
+- A browser asking for the page of an ID that is not registered gets the web app's "no such workspace" page with status 404; other callers get a JSON 404.
+- Every workspace's data is under `DATA_DIR` (and the default's `BLOB_DIR` and `GRAPH_DATA_DIR`, if set apart), so a backup of those holds all workspaces, and restoring one restores all.
+- Memory: each workspace has its own pipeline and search children, and the search child loads its own embedder and reranker weights. Memory grows by that much for each workspace. An idle workspace costs its children's memory and its disk.
+- Agents connect to a workspace at `https://<name>/w/<id>/mcp`; the default stays at `/mcp`. Spending is each workspace's own: its caps are in its `models.toml` and its settings, so the Harness's ceiling over the server is the sum of the workspaces' caps.
 
 ## After a crash or a restart
 

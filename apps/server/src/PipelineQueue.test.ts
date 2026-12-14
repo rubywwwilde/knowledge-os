@@ -404,6 +404,34 @@ describe("PipelineQueue hand-off", () => {
   })
 })
 
+describe("PipelineQueue of one workspace (SPEC-102, AC-12)", () => {
+  it("names its workspace in every line it writes and every message on its channels", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    const before: Array<Record<string, unknown>> = []
+    const onBefore = (message: unknown) => before.push(message as Record<string, unknown>)
+    subscribe("knowledge-os.pipeline.before-submit", onBefore)
+    const outcomes = outcomesOf()
+    try {
+      const queue = makePipelineQueue(() => "/fictional/blob", false, {
+        clock: time.clock, timer: time.timer, makeClient: () => fake.client, workspace: "a"
+      })
+      queue.ready(connect)
+      queue.enqueue(registration(1))
+      await time.advance(1_000)
+      expect(fake.submits).toHaveLength(1)
+      expect(before.map((message) => message["workspace"])).toEqual(["a"])
+      expect(outcomes.seen.map((message) => (message as unknown as Record<string, unknown>)["workspace"])).toEqual(["a"])
+      const written = lines.map((line) => JSON.parse(line) as Record<string, unknown>)
+      expect(written.length).toBeGreaterThan(0)
+      expect(written.every((record) => record["workspace"] === "a")).toBe(true)
+    } finally {
+      unsubscribe("knowledge-os.pipeline.before-submit", onBefore)
+      outcomes.stop()
+    }
+  })
+})
+
 describe("PipelineQueue worker lifecycle", () => {
   it("reconciles the durable item on a replacement worker when the original acknowledgement was lost", async () => {
     const time = new Time()

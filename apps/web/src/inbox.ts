@@ -11,6 +11,7 @@
 import { Option, Schema } from "effect"
 import { type Accessor, createSignal } from "solid-js"
 import { StartedAnswer } from "./graphRunWords.ts"
+import { api } from "./workspace.ts"
 import {
   DecisionDone,
   EntryAnswer,
@@ -225,7 +226,7 @@ export const createInboxSummary = (deps: InboxSummaryDeps, onChange: () => void 
 export type InboxSummary = ReturnType<typeof createInboxSummary>
 
 export const inboxDeps: InboxDeps = {
-  fetch: (input, init) => fetch(input, init),
+  fetch: (input, init) => fetch(api(input), init),
   setTimeout: (callback, ms) => globalThis.setTimeout(callback, ms),
   clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>)
 }

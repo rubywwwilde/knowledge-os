@@ -23,12 +23,13 @@ import { fileURLToPath } from "node:url"
 import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
 import {
-  type Backoff, type ChildKind, type FieldClassifier, type ChildLaunch, type PipelineProcess, type Phase, pipelineTrace, rejected,
-  startPipelineProcess, type TraceFields
+  type Backoff, type ChildKind, type FieldClassifier, type ChildLaunch, type PipelineProcess, type Phase, rejected,
+  startPipelineProcess, traceFor, type TraceFields
 } from "./PipelineProcess.ts"
 import { baseEnvironment, stepEnvironment } from "./PipelineEnvironment.ts"
 import { contentIdForm, holdersByContent } from "./FileTrash.ts"
 import { PipelineView } from "./PipelineView.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
 
 export const contract = "kos-search/1"
 
@@ -359,13 +360,13 @@ export const searchChild: ChildKind = {
   },
   // At each spawn, whether it reaches ready or not: which of the override variables this start was given, never their values;
   // and the retired variables still set, by name.
-  onSpawn: (source) => {
+  onSpawn: (source, trace) => {
     const given = (name: string) => isSet(source[name]) ? "set" : "unset"
-    pipelineTrace("Search", "SEARCH_JOBS", {
+    trace("Search", "SEARCH_JOBS", {
       operation_id: randomUUID(), embedding_model: given("SEARCH_EMBEDDING_MODEL"), reranker_model: given("SEARCH_RERANKER_MODEL")
     })
     for (const variable of retiredSearchVariables) {
-      if (isSet(source[variable])) pipelineTrace("Search", "SEARCH_VARIABLE_RETIRED", { operation_id: randomUUID(), variable }, 9)
+      if (isSet(source[variable])) trace("Search", "SEARCH_VARIABLE_RETIRED", { operation_id: randomUUID(), variable }, 9)
     }
   }
 }
@@ -388,8 +389,8 @@ export const searchLaunch: ChildLaunch = {
 }
 
 /** The supervisor of a search the host was told not to run (`SEARCH_DISABLED`): nothing is spawned. */
-export function disabledSearchProcess(): PipelineProcess {
-  pipelineTrace("Search", "SEARCH_DISABLED", { operation_id: randomUUID(), reason: "disabled" })
+export function disabledSearchProcess(workspace?: string): PipelineProcess {
+  traceFor(workspace)("Search", "SEARCH_DISABLED", { operation_id: randomUUID(), reason: "disabled" })
   let phase: Phase = { state: "down", reason: "disabled" }
   const serverStartedAt = new Date().toISOString()
   return {
@@ -492,6 +493,8 @@ export interface SearchDeps {
   readonly backoff?: Backoff
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
   readonly env?: NodeJS.ProcessEnv
+  /** The workspace this search serves: every line of its loops, its supervisor and its child's relay names it (SPEC-102). */
+  readonly workspace?: string
   /** How often the pipeline's feed is read: at most 2 s (SPEC-063). */
   readonly followMs?: number
   /** How often the Lake's holders are looked at again, apart from a change the Lake reports. */
@@ -501,6 +504,8 @@ export interface SearchDeps {
   readonly now?: () => number
   /** The wait before a note whose sending failed is sent again; it doubles up to a minute. */
   readonly retryMs?: number
+  /** How long a start of the child waits for a pipeline that is still starting before it prepares the index without it. */
+  readonly pipelineWaitMs?: number
 }
 
 export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Return<SearchApi, never, Scope.Scope> {
@@ -510,7 +515,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   const tickMs = deps.tickMs ?? 100
   const clock = deps.now ?? systemNow
   const retryMs = deps.retryMs ?? 2_000
-  const trace = (block: string, fields: TraceFields, importance = 8) => pipelineTrace("Search", block, fields, importance)
+  const log = traceFor(deps.workspace)
+  const trace = (block: string, fields: TraceFields, importance = 8) => log("Search", block, fields, importance)
 
   let child: Child | undefined
   let generation = 0
@@ -546,6 +552,22 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>())
   let executableSupportsOrdered = false
   let closing = false
+  const pipelineWaitMs = deps.pipelineWaitMs ?? 120_000
+  // The index is prepared for the pipeline's own stream of publications, which only a ready pipeline names. The pipeline
+  // and this child start together, and when this one is quicker (warm environments, a workspace created on a running
+  // server) a prepare without the stream's ID would be closed again as soon as the pipeline is ready, its index emptied
+  // (`publisher_changed`). So a start waits, at most `pipelineWaitMs`, while the pipeline is still starting; a pipeline that
+  // is down or stopping is not waited for, and the step loop still corrects a stream that changes later.
+  const pipelineStarted = Effect.gen(function*() {
+    const began = clock()
+    let state = (yield* deps.view.availability).state
+    if (state !== "starting") return
+    while (state === "starting" && !closing && clock() - began < pipelineWaitMs) {
+      yield* Effect.sleep(tickMs)
+      state = (yield* deps.view.availability).state
+    }
+    trace("PREPARE_WAITED_FOR_PIPELINE", { pipeline: state, elapsed_ms: clock() - began })
+  })
   const start = () => {
     let preparedPublisherId: string | undefined
     return startPipelineProcess({
@@ -556,10 +578,12 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
       ...(deps.backoff === undefined ? {} : { backoff: deps.backoff }),
       ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
       ...(deps.env === undefined ? {} : { env: deps.env }),
+      ...(deps.workspace === undefined ? {} : { workspace: deps.workspace }),
       migration: async (instance, capabilities) => {
         executableSupportsOrdered = executableCapabilities(capabilities) !== undefined
         preparedPublisherId = undefined
         if (executableSupportsOrdered && publisher !== undefined) {
+          await runPromise(pipelineStarted)
           const observed = await runPromise(publisher)
           if (observed._tag === "Some") preparedPublisherId = observed.value ?? undefined
         }
@@ -575,7 +599,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
       exited: () => { child = undefined }
     })
   }
-  let supervisor = deps.disabled ? disabledSearchProcess() : start()
+  let supervisor = deps.disabled ? disabledSearchProcess(deps.workspace) : start()
   const stop = () => {
     closing = true
     child = undefined
@@ -1141,7 +1165,11 @@ export const layer = Layer.effect(Search, Effect.gen(function*() {
   const view = yield* PipelineView
   const store = yield* LakeStore
   const blobs = yield* BlobStore
+  // Every setting of the search is read here, through `Config`, inside the layer: a workspace's stack is built under its
+  // own data directories (Workspaces.ts), so what is read here is that workspace's. The child's environment is the
+  // workspace's (`CurrentWorkspace.env`), never the process's.
   const dataDir = yield* DataDir.ensured
   const disabled = yield* Config.Boolean("SEARCH_DISABLED").pipe(Config.withDefault(false))
-  return yield* make({ view, store, dataDir, blobDir: blobs.directory, disabled })
+  const workspace = yield* CurrentWorkspace
+  return yield* make({ view, store, dataDir, blobDir: blobs.directory, disabled, env: workspace.env, workspace: workspace.id })
 }))

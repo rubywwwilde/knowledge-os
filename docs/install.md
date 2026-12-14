@@ -349,6 +349,19 @@ Variables that the [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) ca
    ```
 
    The last line writes the list of types that format-2 descriptions sort mentions into. Write it again after each release of new types applied from the inbox; each description reads it anew.
+   For another workspace, make it first (the sidebar's head, "New workspace…", or `curl -X POST -H 'content-type: application/json' -d '{"name": "<name>"}' http://127.0.0.1:<PORT>/workspaces`, which answers its `id`), then set up its own graph store the same way, right after creation and before any folder or upload is added to it, with its own address and store:
+
+   ```sh
+   G="<data directory>/workspaces/<id>/graph"
+   run prepare --data "$G"
+   run owner --data "$G" --name "<the owner's full name>" --alias "<another form of it>"
+   run lake mark-test --url http://127.0.0.1:<PORT>/w/<id>/mcp --data "$G" --new-empty-lake
+   run registry show --data "$G" --json > "$G/mention-types.json"
+   ```
+
+   Then, with the server stopped, add `"settings": {"MEMORY_OS_MENTION_TYPES_FILE": "<data directory>/workspaces/<id>/graph/mention-types.json"}` to that workspace's entry in `<data directory>/workspaces.json` (the path is absolute and inside its directory), and start the server again; without it the workspace's format-2 descriptions leave mentions untyped. Write the file again after each release of new types, as above.
+
+   A new workspace has no `models.toml` and no Harness settings, and nothing of it leaves the Mac until they are written ([deployment.md](deployment.md), "Workspaces"). Its folders are added in the web app at `/w/<id>/`.
 3. **Add the watched folders**, in the web app: [deployment.md](deployment.md), "The watched folders". Give the `node` binary Full Disk Access first if a folder is in Documents, Desktop, Downloads or iCloud Drive.
 
 ## Check each stage

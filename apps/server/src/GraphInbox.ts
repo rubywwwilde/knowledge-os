@@ -27,9 +27,10 @@ import { realpath, stat } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import * as DataDir from "./DataDir.ts"
-import { type ApplyWay, defaultGraphLaunch, defaultPort, graphFields, GraphRun, type GraphStatus, type StartJob } from "./GraphRun.ts"
+import { type ApplyWay, defaultGraphLaunch, graphFields, GraphRun, type GraphStatus, type StartJob } from "./GraphRun.ts"
 import { graphEnvironment } from "./PipelineEnvironment.ts"
-import { pipelineStderr, pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
+import { pipelineStderr, traceFor, type TraceFields } from "./PipelineProcess.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
 
 // ---- What the callers read ---------------------------------------------------------------------------------------------
 
@@ -223,9 +224,13 @@ export class GraphInbox extends Context.Service<GraphInbox, {
     const dataDir = yield* DataDir.ensured
     const real = yield* Effect.promise(() => realpath(dataDir))
     const graph = yield* GraphRun
-    const port = yield* Config.Port("PORT").pipe(Config.withDefault(defaultPort))
+    // `GRAPH_DATA_DIR` through `Config`: a workspace's stack reads its own (Workspaces.ts). The session's child is built from the
+    // workspace's environment, and its lines name the workspace (SPEC-102).
     const graphDataDir = yield* Config.String("GRAPH_DATA_DIR").pipe(Config.withDefault(""))
-    return yield* make({ dataDir: real, graphDataDir, status: graph.status, start: graph.start, port })
+    const workspace = yield* CurrentWorkspace
+    return yield* make({
+      dataDir: real, graphDataDir, status: graph.status, start: graph.start, env: workspace.env, workspace: workspace.id
+    })
   }))
 }
 
@@ -520,9 +525,10 @@ export interface GraphInboxDeps {
   readonly status: Effect.Effect<GraphStatus>
   /** Starts the graph run (`GraphRun.start`), for the apply. */
   readonly start: (operationId: string, job: StartJob) => Effect.Effect<void, { readonly reason: string; readonly running?: string }>
-  readonly port?: number
   readonly launch?: InboxLaunch
   readonly env?: NodeJS.ProcessEnv
+  /** The workspace the inbox belongs to: every line of a session and of its child's relay names it (SPEC-102). */
+  readonly workspace?: string
 }
 
 export const make = Effect.fnUntraced(function*(deps: GraphInboxDeps): Effect.fn.Return<GraphInbox["Service"], never, Scope.Scope> {
@@ -530,7 +536,8 @@ export const make = Effect.fnUntraced(function*(deps: GraphInboxDeps): Effect.fn
   const graphDir = deps.graphDataDir === "" ? join(deps.dataDir, "graph") : deps.graphDataDir
   const lock = Semaphore.makeUnsafe(1)
   let counted: { readonly pending: number; readonly at: number; readonly marker: string } | undefined
-  const trace = (block: string, fields: TraceFields, importance: number) => Effect.sync(() => pipelineTrace("GraphInbox", block, fields, importance))
+  const log = traceFor(deps.workspace)
+  const trace = (block: string, fields: TraceFields, importance: number) => Effect.sync(() => log("GraphInbox", block, fields, importance))
   const markerOf = (status: GraphStatus) => `${status.last?.operationId ?? "-"}|${status.running?.operationId ?? "-"}`
 
   // Judged without spawning, the first that fails.
@@ -564,7 +571,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphInboxDeps): Effect.fn
       const started = yield* Clock.currentTimeMillis
       const real = { ...(deps.env ?? process.env) }
       const { env } = graphEnvironment(real, { pythonPath: launch.pythonPath, configPath: join(deps.dataDir, "models.toml"), harness: false })
-      const relay = pipelineStderr(randomBytes(32).toString("hex"), (fn, block, fields, importance) => pipelineTrace(fn, block, fields, importance),
+      const relay = pipelineStderr(randomBytes(32).toString("hex"), (fn, block, fields, importance) => log(fn, block, fields, importance),
         new Set(), { operationId: options.operationId, classify: graphFields(new Set()) })
       let failed: GraphInboxFailed | undefined
       let shaped = false

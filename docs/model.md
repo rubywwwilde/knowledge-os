@@ -17,6 +17,8 @@ After the definition come the term's rules. A rule is present-tense behaviour: w
 **Workspace.** A workspace is one Knowledge Lake, with every object and the schema, and its settings, the same on the server and on every device that syncs it. The sidebar shows its name. *Not to be confused with:* a space, which is a part of the Knowledge Lake.
 
 - *For now*, a workspace isn't shared: it has exactly one owner, and nobody else has access.
+- One server holds several workspaces, for example one for each project. Each has its own Knowledge Lake, folders, files, notes, search, graph, models file and spending, and nothing of one is visible from another, in the web app, over HTTP or over MCP. An agent addresses one workspace.
+- The default workspace is the one an install had before workspaces: it keeps the addresses without a prefix (`/`, `/mcp`) and the name Knowledge OS. Another workspace lives at `/w/<id>/` ([architecture.md](architecture.md), "Workspaces").
 
 **Owner.** The owner is the person a workspace belongs to, who administers it.
 

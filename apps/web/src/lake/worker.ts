@@ -2,17 +2,26 @@
 // the browser's private file system (OPFS), and every tab reads through it. It loads only the
 // schema, because a worker can't import code that needs the page.
 //
-// It also syncs the history with the server's sync server, at `/sync` on the page's own host
-// (Vite passes it on to the server, see vite.config.ts). Changes are committed here first and
+// It also syncs the history with the server's sync server, at `/sync` on the page's own host, or
+// at `/w/<id>/sync` for a workspace other than the default, which the store's sync payload names
+// (src/workspace.ts; Vite passes both on to the server, see vite.config.ts). Changes are committed here first and
 // sent when the server can be reached, so the app works the same offline.
 import { schema } from "./schema.ts"
 import { makeWorker } from "@livestore/adapter-web/worker"
 import { makeWsSync } from "@livestore/sync-cf/client"
 
+// The sync address for the payload the store was opened with: `{"workspace": "<id>"}` names a
+// workspace, no payload is the default workspace.
+const syncUrl = (payload: unknown): string => {
+  const origin = self.location.origin.replace(/^http/, "ws")
+  const id = typeof payload === "object" && payload !== null && "workspace" in payload ? payload.workspace : undefined
+  return typeof id === "string" && /^[a-z0-9-]{1,32}$/.test(id) ? `${origin}/w/${id}/sync` : `${origin}/sync`
+}
+
 makeWorker({
   schema,
   sync: {
-    backend: makeWsSync({ url: `${self.location.origin.replace(/^http/, "ws")}/sync` }),
+    backend: (args) => makeWsSync({ url: syncUrl(args.payload) })(args),
     // When the server's history is replaced, LiveStore would otherwise delete this browser's
     // copy, with the changes it hasn't sent yet. Stopping keeps them.
     onBackendIdMismatch: "shutdown"

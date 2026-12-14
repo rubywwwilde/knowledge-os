@@ -15,6 +15,7 @@ import { Effect, Layer, Option, Schema, Stream } from "effect"
 import { Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/rpc"
 import * as LocalOnly from "./LocalOnly.ts"
 import { type Page, SyncHistory } from "./SyncHistory.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
 
 // The protocol of `makeWsSync`. @livestore/sync-cf exports the messages but not
 // the RPC group, so the group is repeated here: the tags, payloads and errors
@@ -46,6 +47,11 @@ export class SyncRpcs extends RpcGroup.make(
 
 export const SyncHandlers = SyncRpcs.toLayer(Effect.gen(function*() {
   const history = yield* SyncHistory
+  // Each workspace's endpoint serves its own store alone (SPEC-102): a pull or push that names another store is refused
+  // before the history is asked for that store's backend ID, which would add a row for it.
+  const { storeId: ownStore } = yield* CurrentWorkspace
+  const foreign = (storeId: string) =>
+    storeId === ownStore ? Effect.void : Effect.fail(new UnknownError({ cause: "another workspace's store", note: "store_not_served" }))
 
   const mismatch = (expected: string, received: string) => new BackendIdMismatchError({ expected, received })
 
@@ -63,6 +69,7 @@ export const SyncHandlers = SyncRpcs.toLayer(Effect.gen(function*() {
     // The device's pull from its cursor (SyncHistory.pull).
     "SyncWsRpc.Pull": ({ cursor, live, storeId }) =>
       Stream.unwrap(Effect.gen(function*() {
+        yield* foreign(storeId)
         const backendId = yield* history.backendId(storeId)
         if (Option.isSome(cursor) && cursor.value.backendId !== backendId) {
           return yield* mismatch(backendId, cursor.value.backendId)
@@ -75,6 +82,7 @@ export const SyncHandlers = SyncRpcs.toLayer(Effect.gen(function*() {
       })),
     "SyncWsRpc.Push": ({ backendId: known, batch, storeId }) =>
       Effect.gen(function*() {
+        yield* foreign(storeId)
         const backendId = yield* history.backendId(storeId)
         if (Option.isSome(known) && known.value !== backendId) return yield* mismatch(backendId, known.value)
         yield* history.append(storeId, batch)

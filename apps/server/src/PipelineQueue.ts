@@ -16,7 +16,8 @@ import { randomUUID } from "node:crypto"
 import { channel } from "node:diagnostics_channel"
 import { errorClassOf, makePipelineClient, type ClientResult, type PipelineClientContext, type Prepared } from "./PipelineClient.ts"
 import type { FormatHint } from "./FolderWatch.ts"
-import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
+import { type pipelineTrace, traceFor, type TraceFields } from "./PipelineProcess.ts"
+import { runningWorkspaceId } from "./Workspace.ts"
 import type { Feed, ItemsReply, LogReply, LookupReply, PublisherStatus, QueueReply, SearchFeed, Snapshot } from "./PipelineResult.ts"
 
 /** How many versions the intake keeps. Past it a version is not kept and a reconciliation follows the next drain. */
@@ -123,6 +124,8 @@ export interface QueueDeps {
   readonly intakeLimit?: number
   /** Called by every admission, for either lane, before `admit` returns: the view drops what it kept for the digest. */
   readonly admitted?: (digest: string) => void
+  /** The workspace this queue serves: every line it writes and every message it publishes names it (SPEC-102). */
+  readonly workspace?: string
 }
 
 /** Why the host let a candidate go before the service had it (kept in memory, per key; nothing here acts on it). */
@@ -166,9 +169,9 @@ interface Job {
 export const REPROCESS_ACK_MS = 20_000
 const beforeSubmit = channel("knowledge-os.pipeline.before-submit")
 const outcomes = channel("knowledge-os.pipeline.result")
-const quiet = (fn: string, block: string, fields: TraceFields, importance = 8) => {
-  // A lookup is made for every current version at each worker start: only its failures are logged.
-  if (importance >= 10) pipelineTrace(fn, block, fields, importance)
+// A lookup is made for every current version at each worker start: only its failures are logged.
+const quietOf = (log: typeof pipelineTrace) => (fn: string, block: string, fields: TraceFields, importance = 8) => {
+  if (importance >= 10) log(fn, block, fields, importance)
 }
 
 function abortable<A>(task: Promise<A>, signal: AbortSignal): Promise<A> {
@@ -230,8 +233,13 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     handle.unref()
     return () => clearTimeout(handle)
   })
+  // The lines of this queue run in promise callbacks and timers, outside any fiber: each names the queue's workspace.
+  const log = traceFor(deps.workspace)
+  const quiet = quietOf(log)
+  // What the diagnostics channels' subscribers filter by (SPEC-102): the queue's workspace, else the fiber's, else `-`.
+  const workspace = deps.workspace ?? runningWorkspaceId() ?? "-"
   const makeClient = deps.makeClient ?? ((connection, isQuiet) => makePipelineClient({
-    origin: connection.origin, token: connection.token, trace: isQuiet ? quiet : pipelineTrace, quiet: isQuiet
+    origin: connection.origin, token: connection.token, trace: isQuiet ? quiet : log, quiet: isQuiet
   }))
   // Fixed by the models file's check of each start (SPEC-064), before the worker that can use it is ready.
   let documentLimit = modelsConfigured ? limits.model : limits.plain
@@ -271,7 +279,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
 
   const trace = (block: string, identity: { operationId: string; digest: string; request: Request; baseline?: number | undefined },
     fields: TraceFields = {}, importance = 8) =>
-    pipelineTrace("PipelineQueue", block, {
+    log("PipelineQueue", block, {
       operation_id: identity.operationId,
       digest: identity.digest,
       mode: identity.request.kind,
@@ -312,7 +320,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         if (result.ok || !result.retryable) reported.add(`${digest}:${result.ok ? result.epoch : "?"}`)
         trace("OUTCOME", { operationId, digest, request, baseline }, outcomeFields(result))
         if (outcomes.hasSubscribers) outcomes.publish({
-          operationId, result, ...(request.kind === "watch" ? { registration: request.registration } : {})
+          workspace, operationId, result, ...(request.kind === "watch" ? { registration: request.registration } : {})
         })
         complete(result)
       }
@@ -435,7 +443,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         }
         const pauses: Array<Promise<unknown>> = []
         if (beforeSubmit.hasSubscribers) {
-          beforeSubmit.publish({ digest: job.digest, waitUntil: (pause: Promise<unknown>) => pauses.push(pause) })
+          beforeSubmit.publish({ workspace, digest: job.digest, waitUntil: (pause: Promise<unknown>) => pauses.push(pause) })
         }
         if (pauses.length > 0) await abortable(Promise.all(pauses), signal)
         signal.throwIfAborted()
@@ -532,7 +540,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     }
     if (overflowed && waiting() === 0 && submitting === 0) {
       overflowed = false
-      pipelineTrace("PipelineQueue", "HANDOFF_DRAINED", { reason: "after_overflow" })
+      log("PipelineQueue", "HANDOFF_DRAINED", { reason: "after_overflow" })
       deps.reconcile?.()
     }
   }
@@ -634,18 +642,18 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         const reason = error instanceof Error && "reason" in error ? String(error.reason) : "unexpected"
         if (signal.aborted || closed !== undefined || lookupClient !== active) {
           // The worker went away, or the host is stopping, under the lookup: it is cancelled, not given up.
-          pipelineTrace("PipelineQueue", "LOOKUP_CANCELLED", { digest, attempt: attempt + 1, reason }, 8)
+          log("PipelineQueue", "LOOKUP_CANCELLED", { digest, attempt: attempt + 1, reason }, 8)
           return undefined
         }
         // A transport failure is retried while the worker is ready. Any other failure, such as a reply the host
         // cannot decode, is no sign that waiting helps: it gets a few tries, then counts as a lookup that failed.
         if (!retryable.has(reason) && attempt + 1 >= otherFailureTries) {
-          pipelineTrace("PipelineQueue", "LOOKUP_GAVE_UP", { digest, attempt: attempt + 1, reason }, 10)
+          log("PipelineQueue", "LOOKUP_GAVE_UP", { digest, attempt: attempt + 1, reason }, 10)
           remember(drops, registration.mediaCandidate ? digest + ":media" : digest, "lookup_failed", deps.trackedLimit)
           return undefined
         }
         const delayMs = Math.min(firstRetryMs * 2 ** attempt, longestRetryMs)
-        pipelineTrace("PipelineQueue", "LOOKUP_RETRY_SCHEDULED", { digest, delay_ms: delayMs, attempt: attempt + 1, reason }, 9)
+        log("PipelineQueue", "LOOKUP_RETRY_SCHEDULED", { digest, delay_ms: delayMs, attempt: attempt + 1, reason }, 9)
         await sleep(delayMs, signal)
       }
     }
@@ -739,7 +747,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
           counts.submitted += 1
           if (snapshot !== undefined) {
             // An item the service holds as unsupported, under a name that now has a hint: it is converted by its kind.
-            pipelineTrace("PipelineQueue", "RECONCILE_FOUND", {
+            log("PipelineQueue", "RECONCILE_FOUND", {
               digest: contentHash(registration.contentId), epoch: snapshot.epoch, final: snapshot.final, owed: true,
               resubmitted: true
             })
@@ -749,7 +757,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
           counts.final += 1
           const digest = contentHash(registration.contentId)!
           const owed = owesReport(digest, snapshot)
-          pipelineTrace("PipelineQueue", "RECONCILE_FOUND", { digest, epoch: snapshot.epoch, final: true, owed })
+          log("PipelineQueue", "RECONCILE_FOUND", { digest, epoch: snapshot.epoch, final: true, owed })
           if (owed) {
             counts.reported += 1
             admit(registration.contentId, { kind: "watch", registration, lookup: snapshot }, "reconcile")
@@ -759,7 +767,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
           counts.observed += 1
         } else {
           counts.observed += 1
-          pipelineTrace("PipelineQueue", "RECONCILE_FOUND", {
+          log("PipelineQueue", "RECONCILE_FOUND", {
             digest: contentHash(registration.contentId), epoch: snapshot.epoch, final: false, owed: true
           })
           admit(registration.contentId, { kind: "watch", registration, lookup: snapshot }, "reconcile")
@@ -774,7 +782,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       reconciledGeneration = generation
     }
     const summary: ReconcileSummary = { versions: todo.length, ...counts, skipped }
-    pipelineTrace("PipelineQueue", "RECONCILED", {
+    log("PipelineQueue", "RECONCILED", {
       ...summary, uploads: options.uploads ?? 0, by_current_name: options.byCurrentName ?? 0, aborted: signal.aborted, elapsed_ms: Math.round(performance.now() - started)
     }, 9)
     return summary
@@ -908,14 +916,14 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
           suspended += 1
         }
       }
-      pipelineTrace("PipelineQueue", "CHILD_UNAVAILABLE", {
+      log("PipelineQueue", "CHILD_UNAVAILABLE", {
         reason, was_ready: wasReady, suspended, intake: waiting(), submitting
       }, 9)
     },
     close(reason: string) {
       if (closed !== undefined) return
       closed = reason
-      pipelineTrace("PipelineQueue", "INTAKE_STOPPED", {
+      log("PipelineQueue", "INTAKE_STOPPED", {
         reason, intake: waiting(), observing: observing.size, submitting
       }, 9)
       generationEnded.abort()

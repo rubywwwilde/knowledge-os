@@ -16,6 +16,7 @@
 // reading.
 import { Option, Schema } from "effect"
 import { type Accessor, createSignal } from "solid-js"
+import { api } from "./workspace.ts"
 import {
   type Availability,
   AvailabilityAnswer,
@@ -352,7 +353,7 @@ let page: ProcessingStore | undefined
 // The page's own store, made when first used.
 export const processingStore = (): ProcessingStore => {
   page ??= createProcessingStore({
-    fetch: (input, init) => fetch(input, init),
+    fetch: (input, init) => fetch(api(input), init),
     ...pageClock
   }, () => setTick((n) => n + 1))
   return page

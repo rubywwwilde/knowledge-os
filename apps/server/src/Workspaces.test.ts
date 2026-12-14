@@ -1,0 +1,718 @@
+// Workspaces on one server (SPEC-102): the registry and its checks, the refusals of a start, the dispatcher by address, the
+// creation route, and two whole stacks of the real app kept apart, over HTTP, MCP and the sync WebSocket. The pipeline and
+// the search are disabled: no child, no model.
+// @effect-diagnostics anyUnknownInErrorContext:off
+// @effect-diagnostics unstableApiUsage:off
+import { NodeCrypto, NodeHttpServer, NodeServices } from "@effect/platform-node"
+import { assert, describe, it, vi } from "@effect/vitest"
+import { BlobStore } from "./BlobStore.ts"
+import * as LakeStore from "@knowledge-os/lake/LakeStore"
+import { Objects } from "@knowledge-os/lake/operations"
+import { Reads } from "@knowledge-os/lake/queries"
+import { webApp } from "@knowledge-os/lake/testing"
+import { makeAdapter } from "@livestore/adapter-node"
+import { UnknownError } from "@livestore/common"
+import { makeWsSync } from "@livestore/sync-cf/client"
+import { ConfigProvider, Context, Effect, Exit, Layer, Option, Path, Schema, Scope, Stream } from "effect"
+import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { RpcTest } from "effect/rpc"
+import { subscribe, unsubscribe } from "node:diagnostics_channel"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { createServer, request as httpRequest } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { afterEach, beforeEach } from "vitest"
+import * as DataDir from "./DataDir.ts"
+import { GraphRun } from "./GraphRun.ts"
+import { PipelineView } from "./PipelineView.ts"
+import { SyncHistory } from "./SyncHistory.ts"
+import { SyncHandlers, SyncRpcs } from "./SyncServer.ts"
+import { FolderWatches } from "./FolderWatches.ts"
+import { CurrentWorkspace, type Workspace } from "./Workspace.ts"
+import * as Workspaces from "./Workspaces.ts"
+
+vi.setConfig({ testTimeout: 60_000 })
+
+// ---- The log --------------------------------------------------------------------------------------------------------------
+
+let records: Array<Record<string, unknown>> = []
+let spy: ReturnType<typeof vi.spyOn>
+beforeEach(() => {
+  records = []
+  spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+    for (const line of String(chunk).split("\n")) {
+      if (line.startsWith("{")) records.push(JSON.parse(line) as Record<string, unknown>)
+    }
+    return true
+  })
+})
+afterEach(() => spy.mockRestore())
+const blocks = (block: string) => records.filter((record) => record.block === block)
+
+// ---- Directories ---------------------------------------------------------------------------------------------------------
+
+let roots: Array<string> = []
+const freshRoot = () => {
+  const root = mkdtempSync(join(tmpdir(), "workspaces-"))
+  roots.push(root)
+  return root
+}
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+// Every entry under `root` with its size, so a test can say nothing changed.
+const listing = (root: string): Array<string> =>
+  readdirSync(root, { recursive: true, withFileTypes: true })
+    .map((entry) => {
+      const path = join(entry.parentPath, entry.name)
+      return `${path.slice(root.length)}:${entry.isFile() ? statSync(path).size : "dir"}`
+    })
+    .sort()
+
+const settings = (root: string, more: Record<string, string> = {}) =>
+  ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: root, PIPELINE_DISABLED: "true", SEARCH_DISABLED: "true", ...more }))
+
+// ---- A light stack: one route that says whose it is, read at request time -----------------------------------------------
+
+class Broken extends Schema.TaggedError<Broken>()("Broken", { message: Schema.String }) {}
+
+let finalized: Array<string> = []
+// The workspaces whose request finalizer has run, in order.
+let requestsEnded: Array<string> = []
+const lightStack = HttpRouter.use(Effect.fnUntraced(function*(router) {
+  const workspace = yield* CurrentWorkspace
+  yield* Effect.addFinalizer(() => Effect.sync(() => finalized.push(workspace.id)))
+  // A workspace that fails after its directory was made, for the route test of a failed creation; one that dies.
+  if (workspace.id === "broken") return yield* new Broken({ message: "this stack does not build" })
+  if (workspace.id === "defect") return yield* Effect.die(new Error("this stack dies"))
+  yield* router.add("GET", "/who", Effect.gen(function*() {
+    const current = yield* CurrentWorkspace
+    const dataDir = yield* DataDir.dataDir
+    const request = yield* HttpServerRequest.HttpServerRequest
+    return HttpServerResponse.jsonUnsafe({ id: current.id, storeId: current.storeId, dataDir, url: request.url })
+  }))
+  // A route that ties a finalizer to its request, as a WebSocket or an MCP stream does.
+  yield* router.add("GET", "/finalize", Effect.gen(function*() {
+    const current = yield* CurrentWorkspace
+    yield* Effect.addFinalizer(() => Effect.sync(() => requestsEnded.push(current.id)))
+    return HttpServerResponse.jsonUnsafe({ id: current.id })
+  }))
+  // Every other page of the workspace, so that an address the dispatcher should refuse can't pass for a page's 404.
+  yield* router.add("GET", "/*", Effect.map(CurrentWorkspace, (current) => HttpServerResponse.jsonUnsafe({ page: current.id })))
+}))
+
+// ---- The server on a free port ------------------------------------------------------------------------------------------
+
+const listen = NodeHttpServer.layer(createServer, { host: "127.0.0.1", port: 0 })
+
+const opened: Array<Scope.Closeable> = []
+afterEach(async () => {
+  for (const scope of opened.splice(0)) await Effect.runPromise(Scope.close(scope, Exit.void))
+})
+
+// The server of `stack` (the light one or the real app), on a free port, in `root`.
+const serving = { light: Workspaces.serve(lightStack, listen), app: Workspaces.serve(Workspaces.app, listen) }
+const serveOn = async (which: keyof typeof serving, root: string, more: Record<string, string> = {}) => {
+  const scope = await Effect.runPromise(Scope.make())
+  opened.push(scope)
+  const layer: Layer.Layer<HttpServer.HttpServer, unknown, NodeServices.NodeServices> = serving[which]
+  const context = await Effect.runPromise(Layer.buildWithScope(layer.pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, settings(root, more)))), scope))
+  const { address } = Context.get(context, HttpServer.HttpServer)
+  const port = Number(new URL(HttpServer.formatAddress(address)).port)
+  return { port, close: () => Effect.runPromise(Scope.close(scope, Exit.void)) }
+}
+
+// A request as sent, with the headers given and the path not normalized (fetch would resolve `..`).
+const send = (port: number, method: string, path: string, options: { headers?: Record<string, string>; body?: string } = {}) =>
+  new Promise<{ status: number; json: any; text: string }>((resolve, reject) => {
+    const outgoing = httpRequest({ host: "127.0.0.1", port, method, path, headers: options.headers ?? {} }, (response) => {
+      let text = ""
+      response.setEncoding("utf8")
+      response.on("data", (chunk: string) => { text += chunk })
+      response.on("end", () => {
+        let json: unknown
+        try { json = JSON.parse(text) } catch { json = undefined }
+        resolve({ status: response.statusCode ?? 0, json, text })
+      })
+    })
+    outgoing.on("error", reject)
+    if (options.body !== undefined) outgoing.write(options.body)
+    outgoing.end()
+  })
+const create = (port: number, body: unknown, contentType = "application/json") =>
+  send(port, "POST", "/workspaces", { headers: { "content-type": contentType }, body: JSON.stringify(body) })
+
+// ---- The registry ---------------------------------------------------------------------------------------------------------
+
+describe("the registry", () => {
+  it("takes the IDs and names the spec allows, and no other", () => {
+    for (const id of ["a", "0", "project-2026", "a".repeat(32)]) assert.isTrue(Workspaces.isValidId(id), id)
+    for (const id of ["default", "w", "-a", "a-", "A", "a/b", "a".repeat(33), "", "a_b", "%61"]) assert.isFalse(Workspaces.isValidId(id), id)
+    assert.strictEqual(Workspaces.validName("  Research  "), "Research")
+    assert.strictEqual(Workspaces.validName("Проект"), "Проект")
+    for (const name of ["", "   ", "x".repeat(81), "a\u0007b", "line\nbreak"]) assert.isUndefined(Workspaces.validName(name), JSON.stringify(name))
+    assert.strictEqual(Workspaces.validName("x".repeat(80)), "x".repeat(80))
+  })
+
+  it.effect("names why a registry file can't be used", () =>
+    Effect.gen(function*() {
+      const root = "/data"
+      const entry = (more: object = {}) => ({ id: "a", name: "A", created: "2026-12-14T00:00:00.000Z", ...more })
+      const file = (workspaces: Array<object>) => JSON.stringify({ version: 1, workspaces })
+      const cases: Array<[string, string]> = [
+        ["{", "registry_not_json"],
+        [JSON.stringify({ version: 2, workspaces: [] }), "registry_version"],
+        [JSON.stringify({ version: 1, workspaces: [{ id: "a" }] }), "registry_shape"],
+        [file([entry({ id: "Default" })]), "id_invalid"],
+        [file([entry({ id: "default" })]), "id_invalid"],
+        [file([entry(), entry({ name: "B" })]), "id_duplicate"],
+        [file([entry({ name: " A" })]), "name_invalid"],
+        [file([entry({ settings: { MEMORY_OS_RESTRICT_MODEL_ACCESS: "1" } })]), "setting_unknown"],
+        [file([entry({ settings: { MEMORY_OS_DSH_PROFILE: "owner" } })]), "profile_without_cap"],
+        [file([entry({ settings: { MEMORY_OS_MENTION_TYPES_FILE: "/data/types.json" } })]), "types_file_outside"],
+        [file([entry({ settings: { MEMORY_OS_MENTION_TYPES_FILE: "types.json" } })]), "types_file_outside"],
+        [file(Array.from({ length: 21 }, (_, n) => entry({ id: `w${n}` }))), "workspace_limit"]
+      ]
+      for (const [text, reason] of cases) {
+        const failed = yield* Workspaces.parseRegistry(root, text).pipe(Effect.flip)
+        assert.strictEqual(failed.reason, reason, text)
+      }
+      const good = yield* Workspaces.parseRegistry(root, file([entry({
+        settings: {
+          MEMORY_OS_DSH_PROFILE: "owner", MEMORY_OS_DSH_PILOT_CAP_USD: "0.5",
+          MEMORY_OS_MENTION_TYPES_FILE: "/data/workspaces/a/types.json"
+        }
+      })]))
+      assert.deepStrictEqual(good.map((each) => each.id), ["a"])
+    }).pipe(Effect.provide(Path.layer)))
+})
+
+// ---- A start that refuses (AC-13) ----------------------------------------------------------------------------------------
+
+describe("a start with a broken registry or a shared store", () => {
+  const entry = (id: string, more: object = {}) => ({ id, name: id.toUpperCase(), created: "2026-12-14T00:00:00.000Z", ...more })
+  const cases: Array<{ name: string; reason: string; setup: (root: string) => Record<string, string> | void }> = [
+    { name: "bad JSON", reason: "registry_not_json", setup: (root) => writeFileSync(join(root, "workspaces.json"), "{ not json") },
+    {
+      name: "a duplicate ID", reason: "id_duplicate", setup: (root) => {
+        mkdirSync(join(root, "workspaces", "a"), { recursive: true })
+        writeFileSync(join(root, "workspaces.json"), JSON.stringify({ version: 1, workspaces: [entry("a"), entry("a")] }))
+      }
+    },
+    {
+      name: "a settings name outside the list", reason: "setting_unknown", setup: (root) => {
+        mkdirSync(join(root, "workspaces", "a"), { recursive: true })
+        writeFileSync(join(root, "workspaces.json"), JSON.stringify({ version: 1, workspaces: [entry("a", { settings: { MEMORY_OS_FAULT: "x" } })] }))
+      }
+    },
+    {
+      name: "a profile without a cap", reason: "profile_without_cap", setup: (root) => {
+        mkdirSync(join(root, "workspaces", "a"), { recursive: true })
+        writeFileSync(join(root, "workspaces.json"), JSON.stringify({ version: 1, workspaces: [entry("a", { settings: { MEMORY_OS_DSH_PROFILE: "owner" } })] }))
+      }
+    },
+    {
+      name: "a missing workspace directory", reason: "directory_missing", setup: (root) => {
+        writeFileSync(join(root, "workspaces.json"), JSON.stringify({ version: 1, workspaces: [entry("a")] }))
+      }
+    },
+    { name: "BLOB_DIR inside <root>/workspaces/", reason: "blob_dir_inside_workspaces", setup: (root) => ({ BLOB_DIR: join(root, "workspaces", "blobs") }) },
+    {
+      name: "GRAPH_DATA_DIR inside <root>/workspaces/", reason: "graph_data_dir_inside_workspaces",
+      setup: (root) => ({ GRAPH_DATA_DIR: join(root, "workspaces", "graph") })
+    }
+  ]
+  for (const each of cases) {
+    it(`stops before it listens, on ${each.name}, and changes nothing`, async () => {
+      const root = freshRoot()
+      const more = each.setup(root) ?? {}
+      const before = listing(root)
+      let listened = false
+      const watchedListen = Layer.unwrap(Effect.sync(() => {
+        listened = true
+        return listen
+      }))
+      const exit = await Effect.runPromiseExit(Layer.build(Workspaces.serve(lightStack, watchedListen)).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(NodeServices.layer, settings(root, more)))
+      ))
+      assert.isTrue(Exit.isFailure(exit))
+      const failure = Exit.isFailure(exit) ? Option.getOrUndefined(Exit.findErrorOption(exit)) : undefined
+      assert.instanceOf(failure, Workspaces.WorkspacesInvalid)
+      assert.strictEqual((failure as Workspaces.WorkspacesInvalid).reason, each.reason)
+      assert.isFalse(listened)
+      assert.deepStrictEqual(blocks("WORKSPACES_INVALID").map((record) => record.reason), [each.reason])
+      assert.deepStrictEqual(listing(root), before)
+    })
+  }
+
+  it("stops before it listens when a workspace's stack dies as it is built, and says which", async () => {
+    const root = freshRoot()
+    mkdirSync(join(root, "workspaces", "defect"), { recursive: true })
+    writeFileSync(join(root, "workspaces.json"), JSON.stringify({ version: 1, workspaces: [entry("defect")] }))
+    let listened = false
+    const watchedListen = Layer.unwrap(Effect.sync(() => {
+      listened = true
+      return listen
+    }))
+    const exit = await Effect.runPromiseExit(Layer.build(Workspaces.serve(lightStack, watchedListen)).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(NodeServices.layer, settings(root)))
+    ))
+    assert.isTrue(Exit.isFailure(exit))
+    assert.isFalse(listened)
+    assert.deepStrictEqual(blocks("WORKSPACES_INVALID").map((record) => [record.reason, record.workspace]), [["build_failed", "defect"]])
+  })
+
+  it("refuses a setting value the pipeline would not take, and a types file that leads outside by a link", async () => {
+    const values: Array<Record<string, string>> = [
+      { MEMORY_OS_DSH_PROFILE: "owner", MEMORY_OS_DSH_PILOT_CAP_USD: "abc" },
+      { MEMORY_OS_DSH_PROFILE: "owner", MEMORY_OS_DSH_PILOT_CAP_USD: "0.00" },
+      { MEMORY_OS_DSH_PROFILE: "owner", MEMORY_OS_DSH_PILOT_CAP_USD: "" },
+      { MEMORY_OS_DSH_PROFILE: "", MEMORY_OS_DSH_PILOT_CAP_USD: "1" },
+      { MEMORY_OS_DSH_OWNER_DIAGNOSTICS_DAYS: "0" },
+      { MEMORY_OS_DSH_OWNER_DIAGNOSTICS_DAYS: "8" },
+      { MEMORY_OS_HARNESS_NOTE_FORMAT: "3" }
+    ]
+    for (const settings of values) {
+      const failed = await Effect.runPromise(Workspaces.parseRegistry("/data", JSON.stringify({ version: 1, workspaces: [entry("a", { settings })] })).pipe(
+        Effect.flip,
+        Effect.provide(Path.layer)
+      ))
+      assert.strictEqual(failed.reason, "setting_invalid", JSON.stringify(settings))
+    }
+    const taken = await Effect.runPromise(Workspaces.parseRegistry("/data", JSON.stringify({ version: 1, workspaces: [entry("a", {
+      settings: { MEMORY_OS_DSH_PROFILE: "owner", MEMORY_OS_DSH_PILOT_CAP_USD: ".5", MEMORY_OS_DSH_OWNER_DIAGNOSTICS_DAYS: "7", MEMORY_OS_HARNESS_NOTE_FORMAT: "2" }
+    })] })).pipe(Effect.provide(Path.layer)))
+    assert.lengthOf(taken, 1)
+
+    // A link inside the workspace's directory to a file outside it.
+    const root = freshRoot()
+    const outside = join(freshRoot(), "types.json")
+    writeFileSync(outside, "{}")
+    mkdirSync(join(root, "workspaces", "a"), { recursive: true })
+    symlinkSync(outside, join(root, "workspaces", "a", "types.json"))
+    writeFileSync(join(root, "workspaces.json"), JSON.stringify({ version: 1, workspaces: [entry("a", {
+      settings: { MEMORY_OS_MENTION_TYPES_FILE: join(root, "workspaces", "a", "types.json") }
+    })] }))
+    const exit = await Effect.runPromiseExit(Layer.build(Workspaces.serve(lightStack, listen)).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(NodeServices.layer, settings(root)))
+    ))
+    assert.isTrue(Exit.isFailure(exit))
+    assert.deepStrictEqual(blocks("WORKSPACES_INVALID").map((record) => record.reason), ["types_file_outside"])
+  })
+})
+
+// ---- The dispatcher and the creation route, on a light stack (AC-4) ----------------------------------------------------
+
+describe("addresses and the creation route", () => {
+  it("serves the default unprefixed and at /w/default/, another workspace under /w/<id>/ with its own context", async () => {
+    const root = freshRoot()
+    const { port } = await serveOn("light", root)
+    // Nothing of the registry exists until a workspace is created.
+    assert.deepStrictEqual(listing(root), [])
+    assert.deepInclude((await send(port, "GET", "/who")).json, { id: "default", dataDir: root, url: "/who", storeId: LakeStore.firstSpaceId })
+    assert.deepInclude((await send(port, "GET", "/w/default/who?x=1")).json, { id: "default", url: "/who?x=1" })
+
+    const made = await create(port, { name: "  Research ", id: "a" })
+    assert.strictEqual(made.status, 201)
+    assert.deepStrictEqual(made.json, { id: "a", name: "Research", address: "/w/a/", mcp: "/w/a/mcp" })
+    assert.strictEqual(statSync(join(root, "workspaces", "a")).mode & 0o777, 0o700)
+    // The handler runs in the workspace's context: its own ID and store, its data directory read through Config.
+    assert.deepStrictEqual((await send(port, "GET", "/w/a/who?q=2")).json, {
+      id: "a", storeId: "workspace-a", dataDir: join(root, "workspaces", "a"), url: "/who?q=2"
+    })
+    const generated = await create(port, { name: "Second" })
+    assert.strictEqual(generated.status, 201)
+    assert.match(generated.json.id, /^[a-z0-9]{10}$/)
+
+    const listed = await send(port, "GET", "/workspaces")
+    assert.deepStrictEqual(listed.json, {
+      workspaces: [
+        { id: "default", name: "Knowledge OS", default: true, address: "/", mcp: "/mcp" },
+        { id: "a", name: "Research", default: false, address: "/w/a/", mcp: "/w/a/mcp" },
+        { id: generated.json.id, name: "Second", default: false, address: `/w/${generated.json.id}/`, mcp: `/w/${generated.json.id}/mcp` }
+      ]
+    })
+    const registry = JSON.parse(readFileSync(join(root, "workspaces.json"), "utf8"))
+    assert.strictEqual(registry.version, 1)
+    assert.deepStrictEqual(registry.workspaces.map((each: { id: string }) => each.id), ["a", generated.json.id])
+    assert.deepStrictEqual(blocks("WORKSPACE_CREATED").map((record) => record.workspace), ["a", generated.json.id])
+    assert.deepStrictEqual(blocks("WORKSPACE_STARTED").map((record) => [record.workspace, record.default]), [
+      ["default", true], ["a", false], [generated.json.id, false]
+    ])
+    // No line holds a workspace's name.
+    assert.notInclude(JSON.stringify(records), "Research")
+  })
+
+  it("ends each request's scope with its response, for the default and for another workspace", async () => {
+    const root = freshRoot()
+    const { port } = await serveOn("light", root)
+    assert.strictEqual((await create(port, { name: "A", id: "a" })).status, 201)
+    requestsEnded = []
+    for (const [path, id] of [["/finalize", "default"], ["/w/a/finalize", "a"], ["/w/default/finalize", "default"]] as const) {
+      const before = requestsEnded.length
+      assert.strictEqual((await send(port, "GET", path)).json.id, id)
+      // The server stays up: only the request's own scope can have run the finalizer.
+      await until(async () => requestsEnded.length === before + 1, `the finalizer of ${path}`, 2_000)
+      assert.strictEqual(requestsEnded.at(-1), id)
+    }
+  })
+
+  it("answers 404 at /w and under /workspaces/, never a page of the default", async () => {
+    const root = freshRoot()
+    const { port } = await serveOn("light", root)
+    assert.deepStrictEqual((await send(port, "GET", "/anything")).json, { page: "default" })
+    for (const path of ["/w", "/w?x=1", "/workspaces/", "/workspaces/a", "/workspaces/a?x=1"]) {
+      const answer = await send(port, "GET", path)
+      assert.strictEqual(answer.status, 404, path)
+      assert.notProperty(answer.json ?? {}, "page", path)
+    }
+  })
+
+  it("gives a browser the web app's page with 404 for a workspace that is not there, and other callers JSON", async () => {
+    const root = freshRoot()
+    const web = freshRoot()
+    writeFileSync(join(web, "index.html"), "<!doctype html><title>the app</title>")
+    const html = { accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8" }
+    const { port } = await serveOn("light", root, { WEB_DIR: web })
+    for (const path of ["/w/nope/", "/w/nope/library", "/w"]) {
+      const page = await send(port, "GET", path, { headers: html })
+      assert.strictEqual(page.status, 404, path)
+      assert.strictEqual(page.text, "<!doctype html><title>the app</title>", path)
+    }
+    const api = await send(port, "GET", "/w/nope/", { headers: { accept: "application/json" } })
+    assert.strictEqual(api.status, 404)
+    assert.isString(api.json.message)
+    assert.isString((await send(port, "POST", "/w/nope/files", { headers: html })).json.message)
+    // A server without the web app answers JSON to a browser too.
+    const bare = await serveOn("light", freshRoot())
+    assert.isString((await send(bare.port, "GET", "/w/nope/", { headers: html })).json.message)
+  })
+
+  it("answers 404 to an address that is not a registered ID, and 403 to a foreign caller before the lookup", async () => {
+    const root = freshRoot()
+    const { port } = await serveOn("light", root)
+    assert.strictEqual((await create(port, { name: "A", id: "a" })).status, 201)
+    for (const path of ["/w/nope/who", "/w/%61/who", "/w/../who", "/w/Default/", "/w/a%2Fb/", "/w//who"]) {
+      const answer = await send(port, "GET", path)
+      assert.strictEqual(answer.status, 404, path)
+      assert.isString(answer.json.message, path)
+    }
+    assert.isTrue(blocks("WORKSPACE_NOT_FOUND").every((record) => record.importance === 6 && typeof record.segment_length === "number"))
+    for (const path of ["/w/a/who", "/w/nope/who"]) {
+      assert.strictEqual((await send(port, "GET", path, { headers: { origin: "http://elsewhere.example" } })).status, 403, path)
+      assert.strictEqual((await send(port, "GET", path, { headers: { host: "elsewhere.example" } })).status, 403, path)
+    }
+    assert.strictEqual((await send(port, "GET", "/workspaces", { headers: { origin: "http://elsewhere.example" } })).status, 403)
+  })
+
+  it("refuses a bad body, name or ID, a taken ID and the 21st workspace, and writes nothing for any of them", async () => {
+    const root = freshRoot()
+    const { port } = await serveOn("light", root)
+    assert.strictEqual((await create(port, { name: "A", id: "a" })).status, 201)
+    // A creation that is taken writes no refusal.
+    assert.deepStrictEqual(blocks("WORKSPACE_REFUSED"), [])
+    const before = listing(root)
+    const registry = readFileSync(join(root, "workspaces.json"))
+    // Each refusal writes exactly one line, with its own reason.
+    const refusedNow = async (body: unknown, reason: string, status = 400, contentType?: string) => {
+      const seen = blocks("WORKSPACE_REFUSED").length
+      assert.strictEqual((await create(port, body, contentType)).status, status, JSON.stringify(body))
+      assert.deepStrictEqual(blocks("WORKSPACE_REFUSED").slice(seen).map((record) => record.reason), [reason], JSON.stringify(body))
+    }
+    await refusedNow({ name: "" }, "name_invalid")
+    await refusedNow({ name: "N", id: "A" }, "id_invalid")
+    await refusedNow({ id: "b" }, "body_invalid")
+    await refusedNow({ name: "N" }, "body_invalid", 400, "text/plain")
+    await refusedNow({ name: "Again", id: "a" }, "id_taken", 409)
+    for (const name of ["", "x".repeat(81), "a\u0001b"]) assert.strictEqual((await create(port, { name })).status, 400, name)
+    for (const id of ["default", "w", "-a", "A", "a/b", "a".repeat(33)]) assert.strictEqual((await create(port, { name: "N", id })).status, 400, id)
+    assert.strictEqual((await create(port, { id: "b" })).status, 400)
+    assert.strictEqual((await create(port, { name: "N" }, "text/plain")).status, 400)
+    const taken = await create(port, { name: "Again", id: "a" })
+    assert.strictEqual(taken.status, 409)
+    assert.strictEqual(taken.json.reason, "id_taken")
+    assert.deepStrictEqual(listing(root), before)
+    assert.deepStrictEqual(readFileSync(join(root, "workspaces.json")), registry)
+    // 5 above, then 3 names, 6 IDs, 2 bodies and 1 taken ID.
+    assert.strictEqual(blocks("WORKSPACE_REFUSED").length, 17)
+
+    for (let n = 2; n <= Workspaces.workspaceLimit; n++) assert.strictEqual((await create(port, { name: `N${n}`, id: `n${n}` })).status, 201)
+    assert.strictEqual(blocks("WORKSPACE_REFUSED").length, 17)
+    const full = listing(root)
+    const fullRegistry = readFileSync(join(root, "workspaces.json"))
+    const over = await create(port, { name: "One too many", id: "over" })
+    assert.strictEqual(over.status, 409)
+    assert.strictEqual(over.json.reason, "workspace_limit")
+    assert.deepStrictEqual(listing(root), full)
+    assert.deepStrictEqual(readFileSync(join(root, "workspaces.json")), fullRegistry)
+  })
+
+  it("leaves no directory, no running stack and the registry as it was when a creation fails after its directory was made", async () => {
+    const root = freshRoot()
+    const { port } = await serveOn("light", root)
+    finalized = []
+    const first = await create(port, { name: "Broken", id: "broken" })
+    assert.strictEqual(first.status, 500)
+    // The first creation made the folder of workspaces, and its failure takes it away again.
+    assert.deepStrictEqual(listing(root), [])
+    assert.deepStrictEqual(finalized, ["broken"])
+
+    assert.strictEqual((await create(port, { name: "A", id: "a" })).status, 201)
+    const before = listing(root)
+    assert.strictEqual((await create(port, { name: "Broken", id: "broken" })).status, 500)
+    assert.deepStrictEqual(listing(root), before)
+    assert.deepStrictEqual(finalized, ["broken", "broken"])
+    assert.strictEqual((await send(port, "GET", "/w/broken/who")).status, 404)
+
+    // A stack that dies as it is built leaves nothing either, and its ID can be asked for again.
+    for (const _ of [1, 2]) {
+      assert.strictEqual((await create(port, { name: "Defect", id: "defect" })).status, 500)
+      assert.deepStrictEqual(listing(root), before)
+    }
+    assert.deepStrictEqual(finalized.filter((id) => id === "defect"), ["defect", "defect"])
+    assert.deepStrictEqual(blocks("WORKSPACE_CREATE_FAILED").map((record) => record.reason), ["build_failed", "build_failed", "build_failed", "build_failed"])
+  })
+
+  it("starts every registered workspace again after a restart", async () => {
+    const root = freshRoot()
+    const first = await serveOn("light", root)
+    assert.strictEqual((await create(first.port, { name: "A", id: "a" })).status, 201)
+    await first.close()
+    const second = await serveOn("light", root)
+    assert.deepStrictEqual((await send(second.port, "GET", "/workspaces")).json.workspaces.map((each: { id: string }) => each.id), ["default", "a"])
+    assert.strictEqual((await send(second.port, "GET", "/w/a/who")).json.id, "a")
+  })
+})
+
+// ---- The sync route refuses another workspace's store (AC-5) ------------------------------------------------------------
+
+describe("a workspace's sync endpoint", () => {
+  it.effect("refuses a pull or push naming another store before asking the history for it", () =>
+    Effect.gen(function*() {
+      const history = yield* SyncHistory
+      const client = yield* RpcTest.makeClient(SyncRpcs)
+      const pulled = yield* client["SyncWsRpc.Pull"]({ storeId: "workspace-a", live: false, cursor: Option.none() }).pipe(Stream.runCollect, Effect.flip)
+      assert.instanceOf(pulled, UnknownError)
+      const pushed = yield* client["SyncWsRpc.Push"]({ storeId: "workspace-a", batch: [], backendId: Option.none() }).pipe(Effect.flip)
+      assert.instanceOf(pushed, UnknownError)
+      // Its own store is served.
+      yield* client["SyncWsRpc.Pull"]({ storeId: "workspace-b", live: false, cursor: Option.none() }).pipe(Stream.runCollect)
+      const known = yield* history.read("workspace-a", 0, 10)
+      assert.deepStrictEqual(known.events, [])
+    }).pipe(
+      Effect.provide(SyncHandlers.pipe(Layer.provideMerge(SyncHistory.layer(":memory:")), Layer.provide(NodeCrypto.layer))),
+      Effect.provideService(CurrentWorkspace, workspaceNamed("b", "/data/workspaces/b"))
+    ))
+})
+
+const workspaceNamed = (id: string, dataDir: string): Workspace => ({
+  id, name: id, storeId: LakeStore.workspaceStoreId(id), dataDir, base: `/w/${id}`, env: {}, apart: []
+})
+
+// ---- Two stacks of the real app (AC-11) ---------------------------------------------------------------------------------
+
+const storesIn = (syncFile: string) => {
+  const database = new DatabaseSync(syncFile, { readOnly: true })
+  try {
+    return (database.prepare("SELECT store_id FROM stores").all() as Array<{ store_id: string }>).map((row) => row.store_id).sort()
+  } finally {
+    database.close()
+  }
+}
+
+describe("two workspaces' stacks", () => {
+  it("are separate even when the first was built in the memo map the second is built under", async () => {
+    const [rootA, rootB] = [freshRoot(), freshRoot()]
+    const a = workspaceNamed("a", join(rootA, "workspaces", "a"))
+    const b = workspaceNamed("b", join(rootB, "workspaces", "b"))
+    mkdirSync(a.dataDir, { recursive: true })
+    mkdirSync(b.dataDir, { recursive: true })
+    const early: Array<{ workspace: string }> = []
+    const onEarly = (message: unknown) => early.push(message as { workspace: string })
+    subscribe("knowledge-os.pipeline.driver.early", onEarly)
+    const scope = await Effect.runPromise(Scope.make())
+    opened.push(scope)
+    try {
+      const { first, second } = await Effect.runPromise(Effect.gen(function*() {
+        const outer = Layer.makeMemoMapUnsafe()
+        // The trap: `a` built in the outer memo map, as a forked map would see it.
+        const first = yield* Layer.buildWithMemoMap(
+          // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off
+          Workspaces.app.pipe(Layer.provideMerge(HttpRouter.layer), Layer.provideMerge(Workspaces.workspaceLayer(a))) as Layer.Layer<HttpRouter.HttpRouter>,
+          outer,
+          scope
+        )
+        // `b` built the way the server builds every workspace, from a fiber whose current memo map is that outer one.
+        const second = yield* Workspaces.buildWorkspace(Workspaces.app, b, scope).pipe(Effect.provideService(Layer.CurrentMemoMap, outer))
+        return { first: first as Context.Context<never>, second: second.context }
+      }).pipe(Effect.provide(settings(rootA))))
+      const distinct = <I, S>(key: Context.Key<I, S>) =>
+        assert.notStrictEqual(Context.getUnsafe(first, key), Context.getUnsafe(second, key), key.key)
+      distinct(LakeStore.LakeStore)
+      distinct(BlobStore)
+      distinct(PipelineView)
+      // The list of watched folders sits under the watches, each workspace's own.
+      distinct(FolderWatches)
+      distinct(GraphRun)
+      assert.strictEqual(Context.getUnsafe(first, BlobStore).directory, join(a.dataDir, "blobs"))
+      assert.strictEqual(Context.getUnsafe(second, BlobStore).directory, join(b.dataDir, "blobs"))
+      assert.strictEqual(Context.getUnsafe(second, CurrentWorkspace).id, "b")
+      assert.deepStrictEqual(storesIn(join(a.dataDir, "sync.sqlite")), ["workspace-a"])
+      assert.deepStrictEqual(storesIn(join(b.dataDir, "sync.sqlite")), ["workspace-b"])
+      // Nothing of either was written to the root data directory the server was given.
+      assert.deepStrictEqual(readdirSync(rootA), ["workspaces"])
+      // Every line of their blocks names its workspace; the channel's message too.
+      // Every line written while the two were built, not only those of the children's blocks: none says `-` or `default`.
+      assert.isAbove(records.length, 0)
+      assert.deepStrictEqual(records.filter((record) => record.workspace !== "a" && record.workspace !== "b"), [])
+      assert.deepStrictEqual(blocks("PIPELINE_DISABLED").map((record) => record.workspace).sort(), ["a", "b"])
+      assert.deepStrictEqual(early.map((message) => message.workspace).sort(), ["a", "b"])
+    } finally {
+      unsubscribe("knowledge-os.pipeline.driver.early", onEarly)
+    }
+  })
+})
+
+// ---- One server, the default and two workspaces of the real app (AC-5, AC-6, the sync WebSocket) ----------------------
+
+const ObjectView = Schema.Struct({ id: Schema.String, name: Schema.String })
+const Listed = Schema.Struct({ objects: Schema.Array(ObjectView) })
+const decodeListed = Schema.decodeUnknownSync(Listed)
+const decodeObject = Schema.decodeUnknownSync(ObjectView)
+
+// An MCP client of the workspace at `path` (`/mcp`, `/w/<id>/mcp`), as an agent speaks to it.
+const mcpAt = async (port: number, path: string) => {
+  let session: string | undefined
+  let next = 1
+  const post = (message: object) => fetch(`http://127.0.0.1:${port}${path}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json", "accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18",
+      ...(session === undefined ? {} : { "mcp-session-id": session })
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", ...message })
+  })
+  const initialized = await post({
+    id: next++, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test-agent", version: "1" } }
+  })
+  session = initialized.headers.get("mcp-session-id") ?? undefined
+  await initialized.json()
+  await (await post({ method: "notifications/initialized" })).text()
+  const call = async (name: string, args: object): Promise<unknown> => {
+    const answer = await (await post({ id: next++, method: "tools/call", params: { name, arguments: args } })).json() as {
+      result: { isError: boolean; structuredContent?: unknown; content: Array<{ text?: string }> }
+    }
+    assert.isFalse(answer.result.isError, `${name}: ${answer.result.content[0]?.text}`)
+    return answer.result.structuredContent
+  }
+  const names = async () => decodeListed(await call("list_objects", {})).objects.map((object) => object.name)
+  return { call, names }
+}
+
+const until = async (condition: () => Promise<boolean>, what: string, ms = 20_000) => {
+  const started = Date.now()
+  while (!(await condition())) {
+    if (Date.now() - started > ms) throw new Error(`timed out waiting for ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
+
+describe("one server with the default and two workspaces", () => {
+  it("keeps each workspace's Lake, files, folders and sync apart", async () => {
+    const root = freshRoot()
+    // The default's graph store outside the root: no other workspace may watch it or a folder that holds it.
+    const graphHome = freshRoot()
+    const graphStore = join(graphHome, "graph")
+    mkdirSync(graphStore)
+    const { port } = await serveOn("app", root, { GRAPH_DATA_DIR: graphStore })
+    assert.strictEqual((await create(port, { name: "A", id: "a" })).status, 201)
+    assert.strictEqual((await create(port, { name: "B", id: "b" })).status, 201)
+    for (const id of ["a", "b"]) {
+      for (const part of ["sync.sqlite", "lake", "blobs"]) assert.isTrue(readdirSync(join(root, "workspaces", id)).includes(part), `${id}/${part}`)
+    }
+
+    // AC-5: an object made over each workspace's MCP is seen there alone.
+    const agents = { default: await mcpAt(port, "/mcp"), a: await mcpAt(port, "/w/a/mcp"), b: await mcpAt(port, "/w/b/mcp") }
+    const createdIn: Record<string, string> = {}
+    for (const [id, agent] of Object.entries(agents)) {
+      createdIn[id] = decodeObject(await agent.call("create_object", { name: `only-in-${id}` })).id
+    }
+    for (const [id, agent] of Object.entries(agents)) {
+      const names = (await agent.names()).filter((name) => name.startsWith("only-in-"))
+      assert.deepStrictEqual(names, [`only-in-${id}`], id)
+    }
+
+    // The sync WebSocket at /w/a/sync, through the dispatcher: a device of `a` sees `a`'s object and its own reaches `a` alone.
+    const device = await Effect.runPromise(Layer.build(
+      LakeStore.layer(makeAdapter({
+        storage: { type: "in-memory" }, clientId: "browser-a",
+        sync: { backend: makeWsSync({ url: `ws://127.0.0.1:${port}/w/a/sync` }), onBackendIdMismatch: "shutdown" }
+      }), { durability: "disk", storeId: LakeStore.workspaceStoreId("a"), builtIns: "receive" }).pipe(
+        Layer.provide(NodeCrypto.layer), Layer.merge(webApp)
+      )
+    ).pipe(Scope.provide(opened[0]!)))
+    type DeviceServices = typeof device extends Context.Context<infer S> ? S : never
+    const inDevice = <A, E>(effect: Effect.Effect<A, E, DeviceServices>) =>
+      Effect.runPromise(effect.pipe(Effect.provideContext(device)))
+    // `a`'s object reaches the device, and nothing of `b` or the default.
+    await until(() => inDevice(Reads.get(createdIn["a"]!).pipe(Effect.as(true), Effect.orElseSucceed(() => false))), "a's object in its browser")
+    assert.isFalse(await inDevice(Reads.get(createdIn["b"]!).pipe(Effect.as(true), Effect.orElseSucceed(() => false))))
+    const made = await inDevice(Objects.create({ name: "made-in-browser-a" }))
+    await until(async () => (await agents.a.names()).includes("made-in-browser-a"), "the browser's object in a")
+    assert.notInclude(await agents.b.names(), "made-in-browser-a")
+    assert.notInclude(await agents.default.names(), "made-in-browser-a")
+    assert.isString(made.id)
+
+    // A device of `a` pointed at `b`'s endpoint is refused, and `b`'s history gains no store.
+    await Effect.runPromise(Layer.build(
+      LakeStore.layer(makeAdapter({
+        storage: { type: "in-memory" }, clientId: "lost-a",
+        sync: { backend: makeWsSync({ url: `ws://127.0.0.1:${port}/w/b/sync` }) }
+      }), { durability: "local", storeId: LakeStore.workspaceStoreId("a"), builtIns: "receive" }).pipe(
+        Layer.provide(NodeCrypto.layer), Layer.merge(webApp)
+      )
+    ).pipe(Effect.andThen(Effect.sleep("1500 millis")), Effect.timeout("5 seconds"), Effect.scoped, Effect.ignore))
+    assert.deepStrictEqual(storesIn(join(root, "workspaces", "b", "sync.sqlite")), ["workspace-b"])
+
+    // AC-6: a file uploaded in `a` is not reachable from `b` or the default.
+    const uploaded = await send(port, "POST", "/w/a/files?name=zebra-note.txt", {
+      headers: { "content-type": "application/octet-stream" }, body: "a word only a has: quillwort"
+    })
+    assert.strictEqual(uploaded.status, 200, uploaded.text)
+    const details = await agents.a.call("get_object", { id: uploaded.json.id }) as { object: { file: { version: { contentId: string } } } }
+    const contentId = details.object.file.version.contentId
+    assert.strictEqual((await send(port, "GET", `/w/a/content/${encodeURIComponent(contentId)}`)).status, 200)
+    assert.strictEqual((await send(port, "GET", `/w/b/content/${encodeURIComponent(contentId)}`)).status, 404)
+    assert.strictEqual((await send(port, "GET", `/content/${encodeURIComponent(contentId)}`)).status, 404)
+    // Where the pipeline stands with it and its note are each workspace's pipeline's to answer; with the pipeline disabled
+    // here nothing could be ready anywhere, so that part of AC-6 is the live check's.
+    assert.notInclude(await agents.b.names(), "zebra-note.txt")
+    assert.notInclude(await agents.default.names(), "zebra-note.txt")
+    decodeObject((await agents.a.call("get_object", { id: uploaded.json.id }) as { object: unknown }).object)
+
+    // The folders a workspace may watch.
+    const folder = (...parts: Array<string>) => {
+      const path = join(root, ...parts)
+      mkdirSync(path, { recursive: true })
+      return path
+    }
+    const add = (prefix: string, path: string) =>
+      send(port, "POST", `${prefix}/folders`, { headers: { "content-type": "application/json" }, body: JSON.stringify({ path }) })
+    assert.strictEqual((await add("/w/b", folder("in-root"))).status, 400)
+    assert.strictEqual((await add("/w/b", root)).status, 400)
+    assert.strictEqual((await add("", folder("workspaces", "outside-any"))).status, 400)
+    assert.strictEqual((await add("", folder("workspaces", "a", "blobs", "inner"))).status, 400)
+    assert.strictEqual((await add("", join(root, "workspaces"))).status, 400)
+    assert.strictEqual((await add("", folder("watched-by-default"))).status, 200)
+    assert.strictEqual((await add("/w/b", graphStore)).status, 400)
+    assert.strictEqual((await add("/w/b", graphHome)).status, 400)
+    const outside = mkdtempSync(join(tmpdir(), "workspace-b-folder-"))
+    roots.push(outside)
+    assert.strictEqual((await add("/w/b", outside)).status, 200)
+  })
+})

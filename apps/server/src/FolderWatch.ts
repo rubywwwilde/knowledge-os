@@ -46,6 +46,7 @@ import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
 import * as FolderListing from "./FolderListing.ts"
 import { isInside } from "./Inside.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
 import * as Look from "./Look.ts"
 import * as Reconcile from "./Reconcile.ts"
 import type { Registration } from "./PipelineQueue.ts"
@@ -438,6 +439,16 @@ export const refuseDataInside = Effect.fnUntraced(function*(root: string) {
     if (yield* isInside(kept, root).pipe(Effect.orElseSucceed(() => false))) {
       return yield* new DataInWatchedFolder({
         message: `The ${name} is inside the watched folder ${root}. Watch a folder that doesn't hold it.`
+      })
+    }
+  }
+  // Another workspace's data (SPEC-102): a folder of this workspace is neither inside nor holds what the workspace keeps
+  // apart (Workspace.ts), so no workspace's watch takes in another's files. None for a server without workspaces.
+  for (const kept of (yield* CurrentWorkspace).apart) {
+    const inside = yield* isInside(root, kept).pipe(Effect.orElseSucceed(() => false))
+    if (inside || (yield* isInside(kept, root).pipe(Effect.orElseSucceed(() => false)))) {
+      return yield* new DataInWatchedFolder({
+        message: `The folder ${root} ${inside ? "is inside" : "holds"} the data of another workspace. Watch a folder outside it.`
       })
     }
   }

@@ -33,6 +33,8 @@ import { alertMessage } from "./screen/tab.ts"
 import { ThemeSwitch } from "./ThemeSwitch.tsx"
 import { ancestorsOf } from "./typeTree.ts"
 import { TypeTile } from "./typeMarks.tsx"
+import { pathInWorkspace } from "./workspace.ts"
+import { WorkspaceSwitcher } from "./workspaceSwitcher.tsx"
 
 // The section switcher, a switch (`.kos-segments`, which every tab bar shares). The
 // current section shows its icon and short name and
@@ -91,12 +93,14 @@ function Separator() {
 // open, so the breadcrumb stops at the Library.
 function Breadcrumb() {
   const location = useLocation()
+  // The router's pathname includes the workspace's base; the paths of the app don't.
+  const pathname = () => pathInWorkspace(location.pathname)
   const object = () => {
-    const id = objectIdInPath(location.pathname)
+    const id = objectIdInPath(pathname())
     return id === undefined || !lakeReady() ? undefined : objectById(id)
   }
   const current = () => {
-    const id = typeIdInPath(location.pathname) ?? shownTypeOf(object()?.typeIds ?? [])
+    const id = typeIdInPath(pathname()) ?? shownTypeOf(object()?.typeIds ?? [])
     return id === undefined ? undefined : typeById(id)
   }
   return (
@@ -108,7 +112,7 @@ function Breadcrumb() {
             Knowledge Lake
           </A>
         </li>
-        <Show when={isSearchPath(location.pathname)}>
+        <Show when={isSearchPath(pathname())}>
           <li>
             <Separator />
             <span class="kos-crumb" aria-current="page">
@@ -117,7 +121,7 @@ function Breadcrumb() {
             </span>
           </li>
         </Show>
-        <Show when={isModelsPath(location.pathname)}>
+        <Show when={isModelsPath(pathname())}>
           <li>
             <Separator />
             <span class="kos-crumb" aria-current="page">
@@ -126,7 +130,7 @@ function Breadcrumb() {
             </span>
           </li>
         </Show>
-        <Show when={isGraphViewPath(location.pathname)}>
+        <Show when={isGraphViewPath(pathname())}>
           <li>
             <Separator />
             <span class="kos-crumb" aria-current="page">
@@ -135,7 +139,7 @@ function Breadcrumb() {
             </span>
           </li>
         </Show>
-        <Show when={isInboxPath(location.pathname)}>
+        <Show when={isInboxPath(pathname())}>
           <li>
             <Separator />
             <span class="kos-crumb" aria-current="page">
@@ -144,7 +148,7 @@ function Breadcrumb() {
             </span>
           </li>
         </Show>
-        <Show when={isLibraryPath(location.pathname)}>
+        <Show when={isLibraryPath(pathname())}>
           <li>
             <Separator />
             <span class="kos-crumb" aria-current="page">
@@ -212,13 +216,12 @@ export function Layout(props: RouteSectionProps) {
   // The count of pending entries beside the Inbox item (src/inbox.ts): asked while the app is open.
   onMount(() => onCleanup(inboxSummary().open()))
   let scroller: HTMLDivElement | undefined
-  createEffect(on(() => pageOfPath(location.pathname), () => scroller?.scrollTo(0, 0), { defer: true }))
+  createEffect(on(() => pageOfPath(pathInWorkspace(location.pathname)), () => scroller?.scrollTo(0, 0), { defer: true }))
   return (
     <div class="kos-shell">
       <nav aria-label="Sidebar" class="kos-pane kos-side">
         <div class="kos-workspace">
-          <span class="kos-logo" aria-hidden="true">K</span>
-          <span class="kos-item-name">Knowledge OS</span>
+          <WorkspaceSwitcher />
         </div>
         <SectionSwitcher />
         <div class="kos-side-scroll">

@@ -20,10 +20,11 @@
   </head>
   <body>
     <!-- For an AI agent that fetches this address: the page itself is empty until the app's
-         script runs, so this tells it where to look. People don't see it, and screen readers
+         script runs, so this tells it where to look (the script then
+         writes this page's exact MCP address here, src/index.tsx). People don't see it, and screen readers
          skip it. -->
-    <p aria-hidden="true" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap">
-      AI agents: Knowledge OS has MCP tools at /mcp on this address. /llms.txt explains how to connect.
+    <p id="agent-hint" aria-hidden="true" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap">
+      AI agents: Knowledge OS has MCP tools at /mcp for the default workspace, or at /w/&lt;id&gt;/mcp when this page's address is under /w/&lt;id&gt;/. /llms.txt explains how to connect.
     </p>
     <div id="root"></div>
     <script type="module" src="/src/index.tsx"></script>

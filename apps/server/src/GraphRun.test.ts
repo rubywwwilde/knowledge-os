@@ -3,15 +3,19 @@
 // the limit. A stub command (fixtures/graph-stub.mjs) stands in for `uv run …`; no Python, no model, no network. The log and output
 // lines of the "relay" and "end" cases are the module's own, written by its tests (apps/graph/tests/test_graph_run_lines.py) and
 // kept in fixtures/graph-runs.jsonl.
-import { Effect, Exit, Scope } from "effect"
+import { NodeServices } from "@effect/platform-node"
+import { ConfigProvider, Effect, Exit, Layer, Scope } from "effect"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
-  defaultApplyCommand, defaultGraphLaunch, graphFields, harnessTiming, spendCapText, GraphRun, type ApplyJob, type GraphLaunch, type GraphRunDeps, type GraphStatus, make, readOutputLine
+  defaultApplyCommand, defaultGraphLaunch, graphFields, harnessTiming, spendCapText, GraphRun, type ApplyJob, type GraphLaunch, type GraphRunDeps, type GraphStatus, make, readOutputLine,
+  settings
 } from "./GraphRun.ts"
 import { rejected } from "./PipelineProcess.ts"
+import { workspaceStoreId } from "@knowledge-os/lake/LakeStore"
+import { workspaceLayer } from "./Workspaces.ts"
 
 vi.setConfig({ testTimeout: 30_000 })
 
@@ -198,6 +202,28 @@ describe("the command and its environment", () => {
     expect(started["names"]).toBe(`[${expected.join(",")}]`)
     const written = JSON.stringify(records)
     for (const value of ["k1", "k2", "k3", "http://p", "/elsewhere", real]) expect(written).not.toContain(value)
+  })
+})
+
+describe("another workspace's run (SPEC-102, AC-8)", () => {
+  it("reads that workspace's graph store and speaks to its own MCP address, whatever the server's GRAPH_DATA_DIR says", async () => {
+    const own = join(directory, "data", "workspaces", "b")
+    mkdirSync(join(own, "graph"), { recursive: true })
+    writeFileSync(join(own, "graph", "graph.sqlite"), "")
+    const server = ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: dataDir, GRAPH_DATA_DIR: graphDir, PORT: "8123" }))
+    const b = { id: "b", name: "B", storeId: workspaceStoreId("b"), dataDir: own, base: "/w/b", env: { PATH: hostPath }, apart: [] }
+    const read = await Effect.runPromise(settings.pipe(
+      Effect.provide(workspaceLayer(b).pipe(Layer.provideMerge(Layer.mergeAll(server, NodeServices.layer))))
+    ))
+    expect(read).toMatchObject({ graphDataDir: join(own, "graph"), port: 8123, base: "/w/b", workspace: "b" })
+    const dump = join(directory, "dump.json")
+    const world = await open({ ...read, scenario: { dump } })
+    await world.start(id(1))
+    await ended(world)
+    expect(world.asked[0]).toEqual({ data: join(own, "graph"), mcp: "http://127.0.0.1:8123/w/b/mcp", operationId: id(1) })
+    const started = blocks("GRAPH_RUN_STARTED")[0]!
+    expect(started["workspace"]).toBe("b")
+    expect(records.filter((record) => record["function"] === "GraphRun").every((record) => record["workspace"] === "b")).toBe(true)
   })
 })
 

@@ -5,11 +5,59 @@ import "@fontsource-variable/onest/wght.css"
 import "./styles/app.css"
 import { watchAltKey } from "./altKey.ts"
 import { App } from "./App.tsx"
+import { openLake } from "./lake/runtime.ts"
+import { base, workspace } from "./workspace.ts"
+import { verdictOn, workspaceList } from "./workspaces.ts"
 
 const root = document.getElementById("root")
 if (root === null) {
   throw new Error("apps/web/index.html must contain an element with id=\"root\"")
 }
 
-watchAltKey()
-render(() => <App />, root)
+// A page that opens no Lake: for an address of a workspace the server doesn't have, or when the
+// server's list can't be read. A plain link, since there is no router here.
+const showPlain = (into: HTMLElement, text: string, href: string, linkText: string) => {
+  const page = document.createElement("main")
+  page.className = "kos-page"
+  const message = document.createElement("p")
+  message.className = "kos-empty"
+  message.textContent = `${text} `
+  const link = document.createElement("a")
+  link.href = href
+  link.textContent = linkText
+  message.append(link, ".")
+  page.append(message)
+  into.replaceChildren(page)
+}
+
+// The hint for an AI agent in index.html names the rule; once the page opens a workspace it names
+// that workspace's own endpoint, so an agent that runs the script on a workspace's page is not sent
+// to the default's. A page that opens no workspace keeps the rule.
+const nameEndpoint = () => {
+  const hint = document.getElementById("agent-hint")
+  if (hint !== null) {
+    hint.textContent = `AI agents: this workspace's MCP tools are at ${location.origin}${base}/mcp. /llms.txt explains how to connect.`
+  }
+}
+
+const start = (into: HTMLElement) => {
+  nameEndpoint()
+  watchAltKey()
+  openLake()
+  render(() => <App />, into)
+}
+
+// An address under `/w` that names no possible workspace opens nothing. The default workspace opens
+// at once, as it always has. Another is opened only when the server
+// lists it: a mistyped or foreign ID, or a list that can't be read, opens no Lake, so no store is
+// made for it in this browser.
+if (workspace.malformed) showPlain(root, "There is no such workspace.", "/", "Go to the Knowledge OS")
+else if (workspace.isDefault) start(root)
+else {
+  void workspaceList().then((list) => {
+    const verdict = verdictOn(list, workspace.id)
+    if (verdict === "open") start(root)
+    else if (verdict === "missing") showPlain(root, "There is no such workspace.", "/", "Go to the Knowledge OS")
+    else showPlain(root, "The workspace list could not be read.", location.href, "Reload")
+  })
+}

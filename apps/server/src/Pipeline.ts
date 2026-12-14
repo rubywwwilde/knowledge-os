@@ -14,6 +14,7 @@ import { makePipelineQueue, type Registration } from "./PipelineQueue.ts"
 import { PipelineView, type Availability } from "./PipelineView.ts"
 import { makePipelineViewService } from "./PipelineViewLive.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
 
 const driver = channel("knowledge-os.pipeline.driver")
 // Published once when the layer is built, before any worker is ready: a live check that runs without a worker
@@ -51,6 +52,10 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   const store = yield* LakeStore
   // `PIPELINE_DISABLED=true` starts no pipeline: no child, no environment sync, no restart loop (docs/development.md).
   const disabled = yield* Config.Boolean("PIPELINE_DISABLED").pipe(Config.withDefault(false))
+  // The workspace this pipeline serves (SPEC-102): its child is built from the workspace's environment, and the queue, the
+  // record of upload names, the view and the supervisor name it on every line they write outside a fiber, and on every
+  // message of the diagnostics channels.
+  const { env, id: workspace } = yield* CurrentWorkspace
 
   let modelsPage: ModelsPageState = disabled ? { kind: "disabled" } : { kind: "not_checked" }
   let graphCheck: { readonly row: ExtractGraphJob | undefined; readonly models: ReadonlySet<string> } = { row: undefined, models: new Set() }
@@ -79,7 +84,8 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   // What the host keeps of the uploaded files' names (UploadNames.ts). The first read of its file happens here, so the
   // hand-off, reconciliation and the view all use the one record.
   const names = makeUploadNames(join(dataDir, uploadNamesFile), {
-    currentName: (fileId) => store.run(Queries.object, fileId)?.name
+    currentName: (fileId) => store.run(Queries.object, fileId)?.name,
+    workspace
   })
   yield* Effect.addFinalizer(() => Effect.sync(names.close))
 
@@ -87,7 +93,8 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   const forgetting = { forget: (_digest: string) => {} }
   const queue = makePipelineQueue(blobs.pathOf, false, {
     reconcile: () => reconcileNow(),
-    admitted: (digest) => forgetting.forget(digest)
+    admitted: (digest) => forgetting.forget(digest),
+    workspace
   })
   // The watched folders' versions first, then every upload's. The walk of uploads waits for the first read of the
   // record of their names, and the watched folders' does not: while it waits, the first call says it is not complete.
@@ -107,7 +114,7 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
     yield* Effect.promise((signal) => queue.reconcile(found.registrations, signal, { uploads: found.uploads, byCurrentName: found.byCurrentName }))
   }).pipe(
     Effect.catch((error) => Effect.sync(() => pipelineTrace("Pipeline", "RECONCILE_FAILED", {
-      reason: "watched_folders_unreadable", error_class: error._tag
+      reason: "watched_folders_unreadable", error_class: error._tag, workspace
     }, 10))),
     Effect.asVoid
   )
@@ -129,9 +136,11 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
 
   // A disabled pipeline never reaches `ready`, so the queue holds what the watch gives it and sends nothing: the
   // view then answers `held` for it, which is true, as it does while the pipeline is down.
-  const child = disabled ? disabledPipelineProcess() : startPipelineProcess({
+  const child = disabled ? disabledPipelineProcess(workspace) : startPipelineProcess({
     dataDir,
     blobDir: blobs.directory,
+    env,
+    workspace,
     // The models file is read by the pipeline, not here: its check tells the queue whether a model job is configured.
     configured: (modelsConfigured, graph) => {
       queue.setModelsConfigured(modelsConfigured)
@@ -146,7 +155,7 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
       // The private in-process acceptance harness subscribes before launching main.
       if (driver.hasSubscribers) {
         driver.publish({
-          ...ready, again: queue.again, recover: queue.recover, recoverWatch: queue.recoverWatch,
+          ...ready, workspace, again: queue.again, recover: queue.recover, recoverWatch: queue.recoverWatch,
           // For the live check only: the same service, as promise-returning functions.
           view: driverView()
         })
@@ -162,6 +171,7 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   // The folder watch writes these and the view reads them: one instance, provided in the context this layer returns.
   const counters: PassCountersState = { passesStarted: 0, passesHandedOff: 0 }
   const view = makePipelineViewService({
+    workspace,
     availability,
     passes: () => ({ started: counters.passesStarted, handedOff: counters.passesHandedOff }),
     health: () => child.health(),
@@ -180,7 +190,7 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   })
   forgetting.forget = view.forget
 
-  if (earlyDriver.hasSubscribers) earlyDriver.publish({ view: driverView() })
+  if (earlyDriver.hasSubscribers) earlyDriver.publish({ workspace, view: driverView() })
 
   const stop = () => {
     queue.close("host_shutdown")

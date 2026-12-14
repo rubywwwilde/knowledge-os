@@ -26,7 +26,7 @@ import { existsSync, renameSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import type { FileFacts } from "@knowledge-os/lake/queries"
 import { handOffRules, registrationFor, type HandOffRules } from "./FolderWatch.ts"
-import { pipelineTrace } from "./PipelineProcess.ts"
+import { pipelineTrace, traceFor } from "./PipelineProcess.ts"
 import type { Registration } from "./PipelineQueue.ts"
 
 /** One upload as the route hands it over, once the Lake has recorded the file. */
@@ -64,6 +64,8 @@ export interface UploadNamesOptions {
   readonly currentName: (fileId: string) => string | undefined
   /** For tests: the clock of the waits. */
   readonly timer?: Timer
+  /** The workspace whose uploads these are: its lines, written from the file's callbacks, name it (SPEC-102). */
+  readonly workspace?: string
 }
 
 export interface UploadNames {
@@ -136,6 +138,7 @@ const create = (db: DatabaseSync) => {
 
 export function makeUploadNames(file: string, options: UploadNamesOptions): UploadNames {
   const timer = options.timer ?? realTimer
+  const log = traceFor(options.workspace)
   const rows = new Map<string, string | null>()
   const pending = new Set<string>()
   let ended = false
@@ -150,14 +153,14 @@ export function makeUploadNames(file: string, options: UploadNamesOptions): Uplo
 
   const setAside = () => {
     renameSync(file, file + asideSuffix)
-    pipelineTrace("UploadNames", "UPLOAD_NAMES_SET_ASIDE", { reason: "not_a_record" }, 10)
+    log("UploadNames", "UPLOAD_NAMES_SET_ASIDE", { reason: "not_a_record" }, 10)
   }
 
   const newerShape = () => {
     if (memoryOnly) return
     memoryOnly = true
     pending.clear()
-    pipelineTrace("UploadNames", "UPLOAD_NAMES_NEWER_SHAPE", { shape }, 10)
+    log("UploadNames", "UPLOAD_NAMES_NEWER_SHAPE", { shape }, 10)
   }
 
   /** Reads the file's rows: throws for a failure to try again, returns undefined where there is nothing to read. */
@@ -241,13 +244,13 @@ export function makeUploadNames(file: string, options: UploadNamesOptions): Uplo
       pending.clear()
       if (failing) {
         failing = false
-        pipelineTrace("UploadNames", "UPLOAD_NAMES_CAUGHT_UP", { written: owed })
+        log("UploadNames", "UPLOAD_NAMES_CAUGHT_UP", { written: owed })
       }
     } catch (error) {
       if (memoryOnly) return
       if (!failing) {
         failing = true
-        pipelineTrace("UploadNames", "UPLOAD_NAME_NOT_WRITTEN", { error_class: errorClass(error), pending: pending.size }, 10)
+        log("UploadNames", "UPLOAD_NAME_NOT_WRITTEN", { error_class: errorClass(error), pending: pending.size }, 10)
       }
       cancelWrite = timer(() => { cancelWrite = undefined; flush() }, writeAgainMs)
     }
@@ -266,7 +269,7 @@ export function makeUploadNames(file: string, options: UploadNamesOptions): Uplo
     } catch (error) {
       if (!readFailureLogged) {
         readFailureLogged = true
-        pipelineTrace("UploadNames", "UPLOAD_NAMES_READ_FAILED", { error_class: errorClass(error) }, 10)
+        log("UploadNames", "UPLOAD_NAMES_READ_FAILED", { error_class: errorClass(error) }, 10)
       }
       cancelRead = timer(() => firstRead(Math.min(wait * 2, longestWaitMs)), wait)
     }

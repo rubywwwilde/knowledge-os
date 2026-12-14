@@ -1,0 +1,99 @@
+// What the web app asks the server about its workspaces (SPEC-102): which exist, and to make a
+// new one. These two routes are the server's own, not a workspace's, so they are not prefixed
+// (src/workspace.ts, `api`).
+
+export interface WorkspaceEntry {
+  readonly id: string
+  readonly name: string
+  readonly default: boolean
+  // Where the workspace's web app is: `/` or `/w/<id>/`.
+  readonly address: string
+  // Where its MCP endpoint is: `/mcp` or `/w/<id>/mcp`.
+  readonly mcp: string
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
+
+const entryOf = (value: unknown): WorkspaceEntry | undefined => {
+  if (!isRecord(value)) return undefined
+  const { id, name, address, mcp } = value
+  if (typeof id !== "string" || typeof name !== "string" || typeof address !== "string" || typeof mcp !== "string") {
+    return undefined
+  }
+  return { id, name, default: value["default"] === true, address, mcp }
+}
+
+// The server's workspaces, the default first, or undefined when the answer can't be read.
+export const readWorkspaces = (body: unknown): ReadonlyArray<WorkspaceEntry> | undefined => {
+  if (!isRecord(body) || !Array.isArray(body["workspaces"])) return undefined
+  const entries = body["workspaces"].map(entryOf)
+  return entries.every((entry) => entry !== undefined) ? entries : undefined
+}
+
+export const fetchWorkspaces = async (
+  fetcher: (input: string) => Promise<Response> = (input) => fetch(input)
+): Promise<ReadonlyArray<WorkspaceEntry> | undefined> => {
+  try {
+    const response = await fetcher("/workspaces")
+    if (!response.ok) return undefined
+    return readWorkspaces(await response.json())
+  } catch {
+    return undefined
+  }
+}
+
+// What a page of a workspace other than the default does with the server's list: it opens the
+// Lake only when the list names the workspace. A list that can't be read opens nothing either, so
+// no store is made in the browser for a mistyped or foreign ID.
+export const verdictOn = (list: ReadonlyArray<WorkspaceEntry> | undefined, id: string): "open" | "missing" | "unreadable" =>
+  list === undefined ? "unreadable" : list.some((entry) => entry.id === id) ? "open" : "missing"
+
+// One answer for the page's life: the switcher and the check of the page's own workspace share it.
+let listed: Promise<ReadonlyArray<WorkspaceEntry> | undefined> | undefined
+export const workspaceList = (): Promise<ReadonlyArray<WorkspaceEntry> | undefined> => {
+  listed ??= fetchWorkspaces()
+  return listed
+}
+
+export interface Made {
+  readonly id: string
+  readonly name: string
+  readonly address: string
+  readonly mcp: string
+}
+
+const notMade = "The server can't be reached."
+
+// Makes a workspace. Answers with the new one, or throws an error with the server's reason in
+// words for the person.
+export const makeWorkspaceOnServer = async (
+  name: string,
+  id: string,
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(input, init)
+): Promise<Made> => {
+  const response = await fetcher("/workspaces", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(id === "" ? { name } : { name, id })
+  }).catch(() => {
+    throw new Error(notMade)
+  })
+  const answer: unknown = await response.json().catch(() => undefined)
+  if (response.status === 201 && isRecord(answer)) {
+    const { id: madeId, name: madeName, address, mcp } = answer
+    if (typeof madeId === "string" && typeof madeName === "string" && typeof address === "string" && typeof mcp === "string") {
+      return { id: madeId, name: madeName, address, mcp }
+    }
+  }
+  const message = isRecord(answer) ? answer["message"] : undefined
+  throw new Error(typeof message === "string" ? message : notMade)
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+
+// The first character a person sees in a name, upper-cased, for the logo: a letter with its marks,
+// or a whole emoji, never half of a surrogate pair. Empty for an empty name.
+export const logoLetter = (name: string): string => {
+  const first = graphemes.segment(name.trim())[Symbol.iterator]().next()
+  return first.done ? "" : first.value.segment.toUpperCase()
+}

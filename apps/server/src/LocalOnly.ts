@@ -36,7 +36,7 @@ export const isAllowedRequest = (
   return host !== undefined && isAllowedUrl(`http://${host}`) && (origin === undefined || isAllowedUrl(origin))
 }
 
-const forbidden = HttpServerResponse.text("Knowledge OS answers only requests from pages and programs on this machine.", {
+export const forbidden = HttpServerResponse.text("Knowledge OS answers only requests from pages and programs on this machine.", {
   status: 403
 })
 

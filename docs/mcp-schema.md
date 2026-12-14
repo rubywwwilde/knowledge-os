@@ -4,6 +4,8 @@ An agent over MCP reads and changes the same Knowledge Lake as the web app, thro
 
 The endpoint and the Claude Code setup are in [development.md](development.md#connect-claude-code).
 
+**The address.** A server holds several workspaces, each with its own Knowledge Lake and its own MCP server with these tools. The default workspace's is `/mcp`; another's is `/w/<id>/mcp`, and `GET /workspaces` lists the addresses. An agent connects to one workspace and every tool reads and changes only that one: no tool can name or reach an object, file, note, search hit or inbox entry of another. An unknown ID answers 404: a JSON message to an API caller, and the web app's page to a browser asking for a page.
+
 When an agent connects, the server sends `instructions` in its `initialize` result: a short overview of how the tools fit together, written in `apps/server/src/Mcp.ts`. Each tool's own rules stay in its description, and the instructions say only what no single description can: where to start, how to find an existing record or property before creating one, which tools create on every call, and how the two pipeline tools fit. The field is optional in MCP, so whether the model sees it is up to the client; Claude Code puts it in the model's context.
 
 ## A concrete example

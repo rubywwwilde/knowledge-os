@@ -244,6 +244,37 @@
     font-weight: 600;
     color: var(--ink);
   }
+  /* The workspace switcher's button (src/workspaceSwitcher.tsx) takes the head's whole row, the
+     name as the head showed it before there was a menu. */
+  .kos-ws-trigger {
+    flex: 1;
+    padding: 0 6px;
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .kos-ws-trigger:is(:hover, [data-expanded]) {
+    background: var(--track);
+  }
+  .kos-ws-menu {
+    min-width: 260px;
+    max-width: min(360px, 90vw);
+  }
+  /* A workspace's MCP address under its name: small and muted, copied on a press. */
+  .kos-ws-mcp {
+    min-height: 24px;
+    font-size: var(--text-s);
+  }
+  .kos-ws-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 16px;
+    font-size: var(--text-s);
+    color: var(--muted);
+  }
+  .kos-ws-input {
+    font-size: var(--text);
+  }
   /* The logo is a flat ink square, no gradient. */
   .kos-logo {
     display: grid;

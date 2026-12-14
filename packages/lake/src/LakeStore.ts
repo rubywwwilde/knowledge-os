@@ -39,6 +39,14 @@ export type { Durability } from "./Lake.ts"
 // history on the sync server.
 export const firstSpaceId = "01a16e58-66ad-76ae-9f6c-e03101e3b24b"
 
+// The store ID of a workspace other than a server's default one (apps/server/src/Workspace.ts):
+// each workspace on a server is a Lake of its own, and the store ID names its files, its shared
+// worker and its locks on every device, so two workspaces opened in one browser never share
+// them. The default workspace keeps `firstSpaceId`, so a copy a browser already has stays its
+// own. LiveStore accepts store IDs of letters, digits, `_` and `-`; a workspace's ID is
+// lowercase letters, digits and `-`.
+export const workspaceStoreId = (workspaceId: string): string => `workspace-${workspaceId}`
+
 // Why the store stopped. A store stops on purpose when its app closes it; any other way means
 // this device can no longer save, such as a materializer failing or the server's history being
 // replaced (docs/architecture.md, "Saving: local or disk").
@@ -173,6 +181,12 @@ export interface Options {
   // the results should be current. Until then a result that was kept is older than the Lake:
   // `run`, and a live query that starts meanwhile, read the Lake as it is.
   readonly keepResults?: (() => boolean) | undefined
+  // The store's ID: `firstSpaceId` by default, a workspace's own otherwise (`workspaceStoreId`).
+  readonly storeId?: string | undefined
+  // What the store hands its sync backend when it connects; LiveStore's sync client puts it in
+  // the sync address's query. The web app names a workspace's sync address with it
+  // (apps/web/src/lake/worker.ts). None by default.
+  readonly syncPayload?: Schema.Json | undefined
 }
 
 // The store and its view for apps, built together, so the store's shutdown is the one apps see.
@@ -182,7 +196,8 @@ const opened = (adapter: Adapter, options: Options) =>
     const schema = options.schema ?? lakeSchema
     const store = yield* createStore({
       schema,
-      storeId: firstSpaceId,
+      storeId: options.storeId ?? firstSpaceId,
+      ...(options.syncPayload === undefined ? {} : { syncPayload: options.syncPayload }),
       adapter,
       boot: (store) => options.builtIns === "receive" ? Effect.void : createSystemObjects(store),
       // Devtools would start a Vite server.

@@ -224,12 +224,13 @@ describe("Upload", () => {
       // The file was in the Lake when the pipeline layer was told.
       assert.deepStrictEqual(recordedThen, [result.json.id])
       assert.deepStrictEqual(lines.map((line) => line.block), ["UPLOAD_HANDED_OVER"])
+      // This stack is built with no workspace provided, so its line says it belongs to none (Workspace.ts).
       assert.deepInclude(lines[0], {
-        file_id: result.json.id, digest: contentHash(idOf(bytes)), named: true, importance: 8
+        file_id: result.json.id, digest: contentHash(idOf(bytes)), named: true, importance: 8, workspace: "-"
       })
       assert.deepStrictEqual(
         Object.keys(lines[0]!).filter((key) => !["timestamp", "importance", "function", "block"].includes(key)).sort(),
-        ["digest", "file_id", "named", "operation_id"]
+        ["digest", "file_id", "named", "operation_id", "workspace"]
       )
       // Neither the name nor anything of the file is in the log.
       assert.notInclude(JSON.stringify(lines), "memo")

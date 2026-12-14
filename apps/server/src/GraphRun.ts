@@ -33,9 +33,10 @@ import type { ExtractGraphJob } from "./ModelConfigCheck.ts"
 import { GraphJobCheck } from "./Pipeline.ts"
 import { graphEnvironment } from "./PipelineEnvironment.ts"
 import {
-  type FieldClassifier, pipelineStderr, pipelineTrace, rejected, type TraceFields
+  type FieldClassifier, pipelineStderr, rejected, traceFor, type TraceFields
 } from "./PipelineProcess.ts"
 import { PipelineView, type Availability } from "./PipelineView.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
 
 // ---- What the routes and the page read ---------------------------------------------------------------------------------
 
@@ -133,18 +134,28 @@ export class GraphRun extends Context.Service<GraphRun, {
   readonly start: (operationId: string, job?: StartJob) => Effect.Effect<void, GraphRunRefused>
 }>()("knowledge-os/server/GraphRun") {
   static readonly layer = Layer.effect(GraphRun, Effect.gen(function*() {
-    const dataDir = yield* DataDir.ensured
-    const real = yield* Effect.promise(() => realpath(dataDir))
     const view = yield* PipelineView
     const check = yield* GraphJobCheck
-    const disabled = yield* Config.Boolean("PIPELINE_DISABLED").pipe(Config.withDefault(false))
-    const port = yield* Config.Port("PORT").pipe(Config.withDefault(defaultPort))
-    const graphDataDir = yield* Config.String("GRAPH_DATA_DIR").pipe(Config.withDefault(""))
-    return yield* make({
-      dataDir: real, graphDataDir, port, pipelineDisabled: disabled, availability: view.availability, check: check.latest
-    })
+    return yield* make({ ...(yield* settings), availability: view.availability, check: check.latest })
   }))
 }
+
+/**
+ * What the run takes from the server and its workspace (SPEC-102): the data directory and `GRAPH_DATA_DIR` through `Config`,
+ * which a workspace's stack reads as its own, the address of the workspace's own MCP (`<base>/mcp`), and the environment its
+ * child is built from.
+ */
+export const settings = Effect.gen(function*() {
+  const dataDir = yield* DataDir.ensured
+  const real = yield* Effect.promise(() => realpath(dataDir))
+  const disabled = yield* Config.Boolean("PIPELINE_DISABLED").pipe(Config.withDefault(false))
+  const port = yield* Config.Port("PORT").pipe(Config.withDefault(defaultPort))
+  const graphDataDir = yield* Config.String("GRAPH_DATA_DIR").pipe(Config.withDefault(""))
+  const workspace = yield* CurrentWorkspace
+  return {
+    dataDir: real, graphDataDir, port, pipelineDisabled: disabled, base: workspace.base, env: workspace.env, workspace: workspace.id
+  } satisfies Partial<GraphRunDeps>
+})
 
 /** `main.ts`'s default for `PORT`. */
 export const defaultPort = 8100
@@ -493,8 +504,12 @@ export interface GraphRunDeps {
   readonly dataDir: string
   /** `GRAPH_DATA_DIR` as set, or "" for the default `<DATA_DIR>/graph`. */
   readonly graphDataDir: string
-  /** The port the server listens on: the child's `--mcp` is this server's own `/mcp`. */
+  /** The port the server listens on: the child's `--mcp` is this server's own `/mcp`, under `base`. */
   readonly port: number
+  /** The prefix of the workspace's addresses (`/w/<id>`), "" for the default workspace: the child writes into that workspace's Lake. */
+  readonly base?: string
+  /** The workspace the run belongs to: every line of the run and of its child's relay names it (SPEC-102). */
+  readonly workspace?: string
   readonly pipelineDisabled: boolean
   readonly availability: Effect.Effect<Availability>
   /** The `extract_graph` row of the pipeline's last models check and the model names it listed. */
@@ -512,7 +527,8 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
   const state = Ref.makeUnsafe<Machine>({ tag: "idle" })
   let last: LastRun | undefined
   let reported: string | undefined
-  const trace = (block: string, fields: TraceFields, importance = 8) => pipelineTrace("GraphRun", block, fields, importance)
+  const log = traceFor(deps.workspace)
+  const trace = (block: string, fields: TraceFields, importance = 8) => log("GraphRun", block, fields, importance)
 
   // ---- availability ---------------------------------------------------------------------------------------------------
 
@@ -753,7 +769,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
       pythonPath: launch.pythonPath, configPath: join(deps.dataDir, "models.toml"), harness: run.route === "harness"
     })
     const job = run.job
-    const where = { data: graphDir, mcp: `http://127.0.0.1:${deps.port}/mcp`, operationId: run.operationId }
+    const where = { data: graphDir, mcp: `http://127.0.0.1:${deps.port}${deps.base ?? ""}/mcp`, operationId: run.operationId }
     const [command, ...args] = job.kind === "apply"
       ? (launch.apply ?? defaultApplyCommand)({
         ...where, preview: job.preview, way: job.way, by: job.by, basis: job.basis,
@@ -775,7 +791,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     })
     // A fresh token the child never sees: a line that holds it is dropped, as the pipeline's relay does.
     const relay = pipelineStderr(randomBytes(32).toString("hex"), (fn, block, fields, importance) => {
-      pipelineTrace(fn, block, fields, importance)
+      log(fn, block, fields, importance)
       observe(run, block, fields)
     }, models, {
       operationId: run.operationId, classify: graphFields(models), ...(deps.relayEveryMs === undefined ? {} : { everyMs: deps.relayEveryMs })

@@ -3,6 +3,7 @@
 // (src/uploadFile.tsx).
 import { lastName } from "@knowledge-os/lake/File"
 import { Predicate } from "effect"
+import { api } from "./workspace.ts"
 
 const units = ["kilobyte", "megabyte", "gigabyte", "terabyte"] as const
 
@@ -25,7 +26,7 @@ export const exactSize = (bytes: number): string => `${whole.format(bytes)} ${by
 // Without `type` the bytes come as a download. With the file's media type they come under that
 // type, to show in the page; the server answers so only for pictures, PDF, sound and video.
 export const contentAddress = (contentId: string, type?: string): string =>
-  `/content/${encodeURIComponent(contentId)}${type === undefined ? "" : `?type=${encodeURIComponent(type)}`}`
+  api(`/content/${encodeURIComponent(contentId)}${type === undefined ? "" : `?type=${encodeURIComponent(type)}`}`)
 
 // How much of a text file a page reads to show it, in bytes.
 export const textShown = 64_000
@@ -58,7 +59,7 @@ const notSent = "The file didn't reach the server. Check that the server is runn
 // modification time. A failure is an error with its reason in words for the person.
 export const uploadFile = async (file: File): Promise<string> => {
   const asked = new URLSearchParams({ name: file.name, modified: String(file.lastModified) })
-  const response = await fetch(`/files?${asked}`, { method: "POST", body: file }).catch(() => {
+  const response = await fetch(api(`/files?${asked}`), { method: "POST", body: file }).catch(() => {
     throw new Error(notSent)
   })
   const answer: unknown = await response.json().catch(() => undefined)
