@@ -268,8 +268,9 @@ test("asking a question again sends a new request, and Back keeps the answer; a 
     await page.keyboard.press("Enter")
     await expect(page).toHaveURL(new RegExp(`q=${question}$`))
   }
-  // One live region stays on the page and says what happened.
-  const live = page.getByRole("status")
+  // One live region stays on the page and says what happened. It is the page's own: the sidebar has a live region of
+  // its own, the workspace switcher's.
+  const live = page.getByRole("main").getByRole("status")
   await expect(live).toHaveCount(1)
   await ask("a")
   await expect(live).toContainText("Nothing found for “a”.")
@@ -301,7 +302,7 @@ test("a question of only spaces sends nothing and says what to do", async ({ ope
   await open("/search")
   await page.getByRole("searchbox", { name: "Search the notes" }).fill("   ")
   await page.keyboard.press("Enter")
-  await expect(page.getByRole("status")).toHaveText("Type a question to search.")
+  await expect(page.getByRole("main").getByRole("status")).toHaveText("Type a question to search.")
   expect(asked).toBe(0)
   await expect(page).toHaveURL(/\/search$/)
 })
