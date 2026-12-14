@@ -793,6 +793,8 @@ def prepare_web(trial, path, kind, digest, epoch, unit, roles, trace, *, deadlin
         body, spans = docling_web_trial.publish_body(records, pieces, document, outcomes, name + ".assets")
         if not document.rendered.has_native_text and not any("text" in o for o in outcomes):
             raise local.LocalDocumentError("visual_unread" if outcomes else "empty_source", "render")
+        if trial.default:
+            local.note_unread(outcomes)
     except docling_web_trial.Held as error:
         raise ComparisonError("scope", str(error)) from None
     except local.LocalDocumentError as error:

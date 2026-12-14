@@ -49,9 +49,15 @@ const StageView = Schema.Struct({
 })
 
 // The conversion stage carries the page counts of a PDF when the service sends them.
+export const JobNotRun = Schema.Struct({ job: Schema.String, reason: Schema.String, units: Schema.Int })
+export type JobNotRun = typeof JobNotRun.Type
+
+// It also carries, when the service sent any well-formed ones, what the conversion did not read, by job and reason
+// (SPEC-111 W1): at most 16 entries, in the service's order.
 const ConvertView = Schema.Struct({
   ...StageView.fields,
-  pages: Snapshot.fields.stages.fields.convert.fields.pages
+  pages: Snapshot.fields.stages.fields.convert.fields.pages,
+  jobsNotRun: Schema.optionalKey(Schema.Array(JobNotRun))
 })
 
 export const ServiceView = Schema.Union([

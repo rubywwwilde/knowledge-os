@@ -23,3 +23,7 @@ upstream 401 ends as an invalid answer, and a hard stop leaves the broker contai
 ## Work log
 
 - 2026-12-14, Orchestrator: created at the product session's word, after the acceptance of T-122 to T-124.
+- 2026-12-14, Orchestrator. Open point: the Harness model id `deepseek/deepseek-v4.1-flash` is fixed in code in both
+  modules (the pipeline's broker, worker, Enrich and `model_config.HARNESS_MODELS`; the graph's `harness/pins.py`, broker,
+  runner, stub broker and probe), so a dated version such as `-1214` would be refused (`route_refused`). The stands
+  stay on OpenCode Go, whose id is the pinned one; a fixed version, if the owner wants one, is a task of its own.

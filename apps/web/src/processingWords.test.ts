@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
-import { describeProcessing, reasonWords, shownOf } from "./processingWords.ts"
+import { Schema } from "effect"
+import { describeProcessing, ProcessingAnswer, reasonWords, shownOf } from "./processingWords.ts"
 
 const base = { contentId: "sha256:x", final: false, note: false }
 
@@ -101,5 +102,113 @@ describe("the words of a state", () => {
       "The pipeline didn't answer (the server is still reading its list of uploads). Asked again shortly."
     )
     assert.include(describeProcessing({ ...base, state: "unavailable", why: "something_new" }).title, "(something_new)")
+  })
+})
+
+// SPEC-111 AC-3: the labels and the exact tooltips of a row that was not read in full or whose key was refused.
+describe("what was not read, and a refused key", () => {
+  type Entry = { job: string; reason: string; units: number }
+  const text = (units: number): Entry => ({ job: "read_pages", reason: "text_incomplete", units })
+  const row = (state: "ready" | "ready_base", why: string | undefined, notRead?: ReadonlyArray<Entry>) =>
+    describeProcessing({ ...base, state, final: true, note: true, ...(why === undefined ? {} : { why }), ...(notRead === undefined ? {} : { notRead }) })
+  const lossOne = "Part of the text of 1 picture or page reading could not be kept."
+
+  it("reads Partly read for a ready note with text left out", () => {
+    const got = row("ready", undefined, [text(1)])
+    assert.strictEqual(got.label, "Partly read")
+    assert.strictEqual(got.tone, "warn")
+    assert.strictEqual(got.title, `Converted and enriched. ${lossOne}`)
+  })
+
+  it("puts the losses first and counts in the plural", () => {
+    const got = row("ready", undefined, [{ job: "read_pages", reason: "model_not_configured", units: 3 }, text(2)])
+    assert.strictEqual(got.label, "Partly read")
+    assert.strictEqual(
+      got.title,
+      "Converted and enriched. Part of the text of 2 picture or page readings could not be kept. 3 pictures or pages were not read (no page model is set up)."
+    )
+  })
+
+  it("says a picture beside the page was not read", () => {
+    const one = row("ready", undefined, [{ job: "read_pages", reason: "picture_beside", units: 1 }])
+    assert.strictEqual(one.label, "Partly read")
+    assert.strictEqual(one.title, "Converted and enriched. 1 picture was not read: it is a separate file beside the page.")
+    const two = row("ready", undefined, [{ job: "read_pages", reason: "picture_beside", units: 2 }])
+    assert.strictEqual(two.title, "Converted and enriched. 2 pictures were not read: they are separate files beside the page.")
+  })
+
+  it("keeps Ready for units not read that are not a loss, and says so in the tooltip", () => {
+    const got = row("ready", undefined, [{ job: "read_pages", reason: "model_not_configured", units: 1 }])
+    assert.strictEqual(got.label, "Ready")
+    assert.strictEqual(got.tone, "done")
+    assert.strictEqual(got.title, "Converted and enriched. 1 picture or page was not read (no page model is set up).")
+  })
+
+  it("keeps the capped sentence before the loss", () => {
+    const got = row("ready", "described_capped", [text(1)])
+    assert.strictEqual(got.label, "Partly read")
+    assert.strictEqual(got.title, `Enriched; reviews cut short by the spend cap of USD 0.50. ${lossOne}`)
+  })
+
+  it("reads Partly read on a note that is not enriched, its tooltip starting with why", () => {
+    const got = row("ready_base", "model_not_configured", [text(1)])
+    assert.strictEqual(got.label, "Partly read")
+    assert.strictEqual(got.title, `Enrichment is not set up on this server, so it isn't enriched. ${lossOne}`)
+  })
+
+  it("reads Key refused for a description the provider refused, with or without a loss", () => {
+    const key =
+      "Enrichment failed (the model provider did not accept the key). Check the key the models file names for the enrichment jobs. The note without enrichment is shown."
+    const plain = row("ready_base", "model_key_refused")
+    assert.deepStrictEqual([plain.label, plain.title, plain.tone], ["Key refused", key, "warn"])
+    const both = row("ready_base", "model_key_refused", [text(1)])
+    assert.deepStrictEqual([both.label, both.title], ["Key refused", `${key} ${lossOne}`])
+  })
+
+  it("shows an unknown page reason as the code, and another job's entry in its own form", () => {
+    assert.strictEqual(
+      row("ready", undefined, [{ job: "read_pages", reason: "x_y", units: 2 }]).title,
+      "Converted and enriched. 2 pictures or pages were not read (x_y)."
+    )
+    assert.strictEqual(
+      row("ready", undefined, [{ job: "j", reason: "r", units: 1 }]).title,
+      "Converted and enriched. j: 1 not run (r)."
+    )
+  })
+
+  it("treats a reason named like a built-in property as an unknown code", () => {
+    assert.strictEqual(
+      row("ready", undefined, [{ job: "read_pages", reason: "constructor", units: 1 }]).title,
+      "Converted and enriched. 1 picture or page was not read (constructor)."
+    )
+  })
+
+  it("changes nothing without notRead, or on another state", () => {
+    assert.strictEqual(row("ready", undefined).label, "Ready")
+    assert.strictEqual(row("ready", undefined, []).title, "Converted and enriched.")
+    const waiting = describeProcessing({ ...base, state: "enriching", running: true, notRead: [text(1)] })
+    assert.strictEqual(waiting.label, "Enriching")
+  })
+
+  it("drops an entry whose units are not a positive whole number, and reads as without it when none is left", () => {
+    const entry = (units: number): Entry => ({ job: "read_pages", reason: "text_incomplete", units })
+    for (const units of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const got = row("ready", undefined, [entry(units)])
+      assert.strictEqual(got.label, "Ready", String(units))
+      assert.strictEqual(got.title, "Converted and enriched.", String(units))
+      assert.isFalse("notRead" in got, String(units))
+    }
+    const mixed = row("ready", undefined, [entry(0), entry(2), { job: "read_pages", reason: "model_refused", units: 0.5 }])
+    assert.strictEqual(mixed.label, "Partly read")
+    assert.strictEqual(mixed.title, "Converted and enriched. Part of the text of 2 picture or page readings could not be kept.")
+  })
+})
+
+describe("the answer's notRead", () => {
+  it("decodes with a list of entries, and without one", () => {
+    const decode = Schema.decodeUnknownSync(ProcessingAnswer)
+    const answer = { contentId: "sha256:x", state: "ready", final: true, note: true }
+    assert.deepStrictEqual(decode({ ...answer, notRead: [{ job: "j", reason: "r", units: 3 }] }).notRead, [{ job: "j", reason: "r", units: 3 }])
+    assert.strictEqual(decode(answer).notRead, undefined)
   })
 })

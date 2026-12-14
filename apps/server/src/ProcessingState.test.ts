@@ -179,3 +179,38 @@ describe("What a version's processing is told as", () => {
     assert.strictEqual(read({ state: "failed", reason: "model_refused" }, true).state, "ready_base")
   })
 })
+
+describe("SPEC-111 AC-2 notRead follows the convert stage's list, on ready and ready_base only", () => {
+  const lost = [{ job: "read_pages", reason: "text_incomplete", units: 1 }]
+  const withList = (describe: Stage, final = true) =>
+    given(known({ convert: { state: "done", jobsNotRun: lost }, describe, note, final }))
+  const cases: Array<[string, Stage, string]> = [
+    ["15 ready", { state: "done" }, "ready"],
+    ["15 ready, capped", { state: "done", reason: "described_capped" }, "ready"],
+    ["16 ready_base, skipped", { state: "skipped", reason: "model_not_configured" }, "ready_base"],
+    ["17 ready_base, failed", { state: "failed", reason: "model_key_refused" }, "ready_base"],
+    ["18 ready_base, waiting for good", { state: "waiting", reason: "not_described" }, "ready_base"]
+  ]
+  for (const [name, describe, state] of cases) {
+    it(`${name}: present with the list, absent without it`, () => {
+      const got = processingOf(withList(describe), ready, undefined, 0)
+      assert.strictEqual(got.state, state)
+      assert.deepStrictEqual(got.notRead, lost)
+      const without = processingOf(given(known({ convert: { state: "done" }, describe, note, final: true })), ready, undefined, 0)
+      assert.strictEqual(without.state, state)
+      assert.isFalse("notRead" in without)
+    })
+  }
+
+  it("19 enriching: absent even with the list", () => {
+    const got = processingOf(withList({ state: "waiting" }, false), ready, undefined, 0)
+    assert.strictEqual(got.state, "enriching")
+    assert.isFalse("notRead" in got)
+  })
+
+  it("is absent on a state that is not ready", () => {
+    const got = processingOf(given(known({ convert: { state: "waiting", jobsNotRun: lost }, running: "convert" })), ready, undefined, 0)
+    assert.strictEqual(got.state, "converting")
+    assert.isFalse("notRead" in got)
+  })
+})

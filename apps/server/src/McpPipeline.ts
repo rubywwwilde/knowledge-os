@@ -110,6 +110,11 @@ const VersionAnswer = Schema.Struct({
   note: Schema.NullOr(NoteRef).annotate({
     description: "The note the pipeline holds for the version now (the base note while it is being enriched); read_note gives it."
   }),
+  notRead: Schema.optionalKey(Schema.Array(Schema.Struct({
+    job: Schema.String, reason: Schema.String, units: Schema.Int
+  })).annotate({
+    description: "Pictures or pages the conversion did not read, by job and reason; present only on ready and ready_base."
+  })),
   stages: Schema.NullOr(Schema.Struct({ epoch: Schema.Int, convert: Stage, describe: Stage })).annotate({
     description: "The pipeline's own answer for the content: null when the pipeline has none yet. " +
       "It can show the previous run's stages while the state says queued."
@@ -194,6 +199,7 @@ const versionAnswer = (fileId: string, view: VersionView, result: Processing): t
     ...(result.why === undefined ? {} : { why: result.why }),
     final: result.final,
     running: result.running === true,
+    ...(result.notRead === undefined ? {} : { notRead: result.notRead }),
     // `note` is given exactly when the column says the pipeline holds one, with the column's digest.
     note: result.note && result.noteSha256 !== undefined && service?.note != null
       ? { contentId: `sha256:${result.noteSha256}`, bytes: service.note.bytes, epoch: service.epoch }

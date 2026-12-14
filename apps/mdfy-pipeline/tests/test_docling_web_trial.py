@@ -38,7 +38,7 @@ def test_occurrence_bindings_do_not_move_captions_or_resource_paths():
     book, wire = admit(source)
     assert b"outside" not in wire and b"src=" not in wire
     a, b = (next(iter(web.bindings(outer, book).values())) for outer in book.chapters[0].blocks)
-    assert (a["label"], a["label_source"], a["reason"]) == ("A", "figcaption", "picture_missing")
+    assert (a["label"], a["label_source"], a["reason"]) == ("A", "figcaption", "picture_beside")
     assert (b["label"], b["label_source"], b["reason"]) == ("same", "alt", "picture_external")
     assert a["slot"] != b["slot"] and a["tag_interval"] != b["tag_interval"]
 

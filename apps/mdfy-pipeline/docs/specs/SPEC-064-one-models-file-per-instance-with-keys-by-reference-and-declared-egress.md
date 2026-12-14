@@ -884,3 +884,17 @@ The ledger of units not run also counts a picture or a PDF page that was read bu
 by the answer's size bound: reason `text_incomplete`, job `read_pages`, one unit per reading (a reused reading counts
 again). Its log line is `MODEL_JOB_NOT_RUN reason=text_incomplete`, with `PAGE_TEXT_INCOMPLETE` before it.
 [SPEC-108](SPEC-108-a-picture-reading-keeps-the-text-the-model-quoted-and-says-when-text-is-missing.md).
+
+## Amendment of 2026-12-14, second: a picture beside the page is counted, the Docling web route counts, the row shows it (SPEC-110, SPEC-111)
+
+- The ledger also counts a picture of a local HTML page that refers to a separate file beside the page (reason
+  `picture_beside`, job `read_pages`, one unit per picture slot): the page job could not be given it, since the reader
+  opens only the file it is given (the owner's answer of 2026-12-14).
+- The Docling web route (HTML and EPUB) counts each picture it left unread, for any reason outside `NOT_DUE`, once its
+  conversion succeeded, as the earlier reader does; before, it counted none. A failed attempt counts nothing; the
+  earlier reader it falls back to counts.
+- The server's view now carries `jobs_not_run` (`jobsNotRun`, the row's `notRead`), and the web app shows it: this
+  replaces the sentence "The server's view ignores the field; the column and MCP keep SPEC-050's mapping in this
+  slice". [SPEC-110](SPEC-110-a-picture-beside-a-local-html-page-is-named-and-counted.md),
+  [SPEC-111](SPEC-111-the-web-app-says-when-a-pictures-text-was-left-out-and-when-the-key-was-refused.md).
+

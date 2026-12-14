@@ -444,3 +444,22 @@
 - **Options:** (a) Approve the corrected vision (Non-goals) and roadmap (R-05 delivered, in acceptance and remaining; R-06 in the owner's order of formats; R-02 MCP right after the status contract; search and the graph as separate pipelines). (b) Keep them.
 - **Owner's answer:** 2026-11-24, in conversation. On search and the graph (translated): "Maybe I put it wrongly: these are rather separate pipelines like ours, but also integrated with KOS, or inside KOS — so how to do it still needs thought." On the text reworded to that: "Approve."
 - **Done after the answer:** `docs/VISION.md` and `docs/ROADMAP.md` corrected and approved in this entry.
+
+## Q-062 · decision · closed · A picture stored beside a local HTML page: read it, or say clearly that it is not read
+
+- **Created:** 2026-12-14
+- **What is needed:** A local HTML page that names its picture by a relative path (a separate file beside the page) is
+  converted without that picture. Should the reader open such neighbouring files, or keep opening only the file it is
+  given and say so?
+- **Options:** (a) Not yet, say it clearly: the reader opens only the file it is given, names the reason exactly and
+  counts such pictures in the file's status and the web app; small change, no new rules for what the reader may open.
+  (b) Read files beside the page: needs rules for which files may be opened (inside the watched folder, kinds, size)
+  and their checks.
+- **Recommendation:** (a) now; (b) as its own decision when saved web pages matter.
+- **Blocks:** [T-125](tasks/done/T-125-a-picture-beside-an-html-page-is-read-or-said.md).
+- **Owner's answer:** 2026-12-14, to a structured question asked by the product session: "Not yet, say it clearly."
+  Scope: the service keeps opening only the file it is given, names the reason, and counts unread pictures in the
+  status and the web app. Source: the product session's decision record of the four parallel lines.
+- **Done after the answer:** [SPEC-110](docs/specs/SPEC-110-a-picture-beside-a-local-html-page-is-named-and-counted.md)
+  and [SPEC-111](docs/specs/SPEC-111-the-web-app-says-when-a-pictures-text-was-left-out-and-when-the-key-was-refused.md)
+  written and read; built in T-125 and T-126.

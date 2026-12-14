@@ -28,7 +28,9 @@ export const ProcessingAnswer = Schema.Struct({
   running: Schema.optionalKey(Schema.Boolean),
   final: Schema.Boolean,
   note: Schema.Boolean,
-  noteSha256: Schema.optionalKey(Schema.String)
+  noteSha256: Schema.optionalKey(Schema.String),
+  // What the conversion did not read, by job and reason (SPEC-111 W2): no stricter than the server's output.
+  notRead: Schema.optionalKey(Schema.Array(Schema.Struct({ job: Schema.String, reason: Schema.String, units: Schema.Number })))
 })
 
 export type Processing = typeof ProcessingAnswer["Type"]
@@ -142,6 +144,8 @@ export interface Described {
   readonly label: string
   readonly title: string
   readonly tone: Tone
+  // The sentences about what was not read (SPEC-111 W3), when there are some: the Note panel's line for a ready note.
+  readonly notRead?: string
 }
 
 // The enrichment ended without a model's answer for these reasons, so "failed", not "skipped".
@@ -174,7 +178,81 @@ const notEnrichedTitle = (why: string | undefined): string => {
   return `Not enriched: ${reasonWords(why)}.`
 }
 
+// Why a picture or page was not read: a table of its own, not the enrichment's reason words (SPEC-111 W3).
+const pageWords: Readonly<Record<string, string>> = {
+  model_not_configured: "no page model is set up",
+  egress_not_allowed: "the models file does not allow sending it",
+  page_not_authorized: "the source is not approved for the page model",
+  native_text_repeated: "the model only repeated the page's own text",
+  model_budget: "the page-reading budget was used up",
+  model_output_limit: "the model's text passed its limit",
+  invalid_page_answer: "the model's answer was unusable",
+  model_answer_invalid: "the model's answer was unusable",
+  model_refused: "the model refused",
+  model_timeout: "it took too long",
+  model_unreachable: "the model couldn't be reached",
+  no_ocr: "no text was recognised",
+  region_geometry_unsupported: "its place on the page could not be read"
+}
+
+type NotRead = NonNullable<Processing["notRead"]>[number]
+
+// A loss is text or a picture that was left out of the note.
+const losses: ReadonlyArray<string> = ["text_incomplete", "picture_beside"]
+const isLoss = (entry: NotRead): boolean => losses.includes(entry.reason)
+
+const sentenceOf = (entry: NotRead): string => {
+  const n = entry.units
+  if (entry.reason === "text_incomplete") {
+    return n === 1
+      ? "Part of the text of 1 picture or page reading could not be kept."
+      : `Part of the text of ${n} picture or page readings could not be kept.`
+  }
+  if (entry.reason === "picture_beside") {
+    return n === 1
+      ? "1 picture was not read: it is a separate file beside the page."
+      : `${n} pictures were not read: they are separate files beside the page.`
+  }
+  if (entry.job === "read_pages") {
+    const words = Object.hasOwn(pageWords, entry.reason) ? pageWords[entry.reason] : entry.reason
+    return n === 1 ? `1 picture or page was not read (${words}).` : `${n} pictures or pages were not read (${words}).`
+  }
+  return `${entry.job}: ${n} not run (${entry.reason}).`
+}
+
+// One sentence per entry: the losses first (text_incomplete, then picture_beside), then the others in the service's order.
+const notReadSentences = (list: Processing["notRead"]): string | undefined => {
+  if (list === undefined || list.length === 0) return undefined
+  const ordered = [
+    ...list.filter((entry) => entry.reason === "text_incomplete"),
+    ...list.filter((entry) => entry.reason === "picture_beside"),
+    ...list.filter((entry) => !isLoss(entry))
+  ]
+  return ordered.map(sentenceOf).join(" ")
+}
+
+const keyRefusedTitle =
+  "Enrichment failed (the model provider did not accept the key). Check the key the models file names for the enrichment jobs. The note without enrichment is shown."
+
 export const describeProcessing = (processing: Processing, pipeline?: Availability): Described => {
+  const described = describeState(processing, pipeline)
+  const { state, why } = processing
+  if (state !== "ready" && state !== "ready_base") return described
+  // The answer decodes loosely; a sentence is built only from an entry that counts a whole, positive number of units.
+  const notRead = processing.notRead?.filter((entry) => Number.isInteger(entry.units) && entry.units > 0)
+  const sentences = notReadSentences(notRead)
+  const partly = notRead?.some(isLoss) === true
+  const keyRefused = state === "ready_base" && why === "model_key_refused"
+  const title = keyRefused ? keyRefusedTitle : described.title
+  return {
+    label: keyRefused ? "Key refused" : partly ? "Partly read" : described.label,
+    title: sentences === undefined ? title : `${title} ${sentences}`,
+    tone: keyRefused || partly ? "warn" : described.tone,
+    ...(sentences === undefined ? {} : { notRead: sentences })
+  }
+}
+
+const describeState = (processing: Processing, pipeline?: Availability): Described => {
   const { state, why } = processing
   switch (state) {
     case "not_supported":

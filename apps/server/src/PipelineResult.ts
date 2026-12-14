@@ -74,7 +74,9 @@ export const Snapshot = Schema.Struct({
     step: Schema.optionalKey(Schema.Literals(["convert", "describe"]))
   }))),
   stages: Schema.Struct({
-    convert: Schema.Struct({...stage, pages: Schema.optionalKey(pages)}),
+    // `jobs_not_run` (SPEC-111 W1) is any JSON value here: the view keeps its well-formed entries, so a malformed or
+    // oversized value never makes a row, a hand-off read or a submit fail.
+    convert: Schema.Struct({...stage, pages: Schema.optionalKey(pages), jobs_not_run: Schema.optionalKey(Schema.Unknown)}),
     describe: Schema.Struct(stage)
   }),
   note: Schema.NullOr(note),

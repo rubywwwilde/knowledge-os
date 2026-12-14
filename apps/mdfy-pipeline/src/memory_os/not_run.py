@@ -9,6 +9,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 # Reasons that say a picture was never due to be read by the page job (decorative, unsupported, over a size limit).
+# `picture_beside` is not among them: the page job also counts a picture it could not be given because it is a
+# separate file beside the page (SPEC-110).
 NOT_DUE = frozenset({"picture_limit", "picture_unsupported", "picture_malformed", "picture_decorative",
                      "picture_budget", "picture_missing", "picture_external", "model_abstained",
                      "visual_image_limit"})

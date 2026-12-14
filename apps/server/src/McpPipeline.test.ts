@@ -399,6 +399,54 @@ describe("processing", () => {
       assert.isFalse(refusals.some((line) => line.block === "MCP_PROCESSING_READ"))
     })), 60_000)
 
+  it.live("carries notRead on a ready version when the conversion did not read something, and on no other (SPEC-111 AC-2)", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const lost = [{ job: "read_pages", reason: "text_incomplete", units: 2 }]
+      const note = { sha256: "b".repeat(64), bytes: 12 }
+      pipeline.views[idOf("a")] = withService(known({
+        final: true, convert: { state: "done", jobsNotRun: lost }, describe: { state: "done" }, note
+      }))
+      pipeline.views[idOf("b")] = withService(known({
+        final: true, convert: { state: "done" }, describe: { state: "done" }, note
+      }))
+      pipeline.views[idOf("c")] = withService(known({
+        convert: { state: "done", jobsNotRun: lost }, describe: { state: "waiting" }, note
+      }))
+      const h = yield* harness(pipeline)
+      const a = yield* h.file(idOf("a"), "a.md")
+      const b = yield* h.file(idOf("b"), "b.md")
+      const c = yield* h.file(idOf("c"), "c.md")
+      const answer = yield* h.processing({ fileIds: [a.id, b.id, c.id] })
+      assert.deepStrictEqual(answer.versions.map((version: any) => [version.state, version.notRead]), [
+        ["ready", lost], ["ready", undefined], ["enriching", undefined]
+      ])
+      assert.isFalse("notRead" in answer.versions[1])
+    })), 60_000)
+
+  it.live("read_note and GET /notes carry no notRead, though the service's stage has jobs_not_run (SPEC-111 W2)", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const lost = [{ job: "read_pages", reason: "text_incomplete", units: 2 }]
+      pipeline.views[idOf("a")] = withService(known({
+        final: true, convert: { state: "done", jobsNotRun: lost }, describe: { state: "done" }, note: { sha256: "b".repeat(64), bytes: 12 }
+      }))
+      pipeline.note = () => Effect.succeed(noteRead("a note", { describe: { state: "done" } }))
+      const h = yield* harness(pipeline)
+      const file = yield* h.file(idOf("a"), "a.md")
+      // The processing tool does carry it, for the same version.
+      assert.deepStrictEqual((yield* h.processing({ fileIds: [file.id] })).versions[0].notRead, lost)
+      const read = (yield* h.readNote({ fileId: file.id })).json
+      assert.strictEqual(read.state, "ready")
+      assert.isFalse("notRead" in read)
+      assert.isFalse(JSON.stringify(read).includes("notRead"))
+      const route = yield* h.notes(idOf("a"))
+      assert.strictEqual(route.status, 200)
+      assert.strictEqual(route.json.processing.state, "ready")
+      assert.isFalse("notRead" in route.json.processing)
+      assert.isFalse(JSON.stringify(route.json).includes("notRead"))
+    })), 60_000)
+
   it.live("refuses a malformed call as a parameter error, before the tool and the log", () =>
     live(Effect.gen(function*() {
       const h = yield* harness(fake())

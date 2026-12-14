@@ -4,7 +4,7 @@
 // `Pipeline.layer` gives it the real queue, supervisor, Lake copy and blob store.
 import { contentHash } from "@knowledge-os/lake/File"
 import type { FileFacts } from "@knowledge-os/lake/queries"
-import { Effect, Schema } from "effect"
+import { Effect, Predicate, Schema } from "effect"
 import { createHash, randomUUID } from "node:crypto"
 import { hintOfName, registrationFor, type HandOffRules } from "./FolderWatch.ts"
 import { errorClassOf, type PipelineClientContext } from "./PipelineClient.ts"
@@ -13,7 +13,7 @@ import type { Acknowledgement, Held, PipelineClientLike } from "./PipelineQueue.
 import type { Registration } from "./PipelineQueue.ts"
 import { isLookupRefusal, ItemRow as ItemRowSchema, type ItemRow, type LookupRefusal, type Snapshot } from "./PipelineResult.ts"
 import {
-  type Availability, ContentId, type Health, InvalidRequest, type ItemLog, type ItemsPage, NoteUnavailable, type NoteRead,
+  type Availability, ContentId, type Health, InvalidRequest, type ItemLog, type JobNotRun, type ItemsPage, NoteUnavailable, type NoteRead,
   PipelineReadError, type PipelineView, type QueueEntry, type QueueView, ReprocessRefused, type ReprocessAccepted,
   type ServiceRow, type ServiceView, type StatesAnswer, type VersionRef, type VersionView
 } from "./PipelineView.ts"
@@ -31,6 +31,28 @@ const remember = <K, V>(map: Map<K, V>, key: K, value: V, limit: number) => {
 }
 const retryable = new Set(["transport_failed", "request_timeout", "door_busy", "queue_full", "stopping"])
 const isContentId = Schema.is(ContentId)
+
+const maxJobsNotRun = 16
+const jobCode = /^[a-z][a-z0-9_]{0,63}$/
+/**
+ * The well-formed entries of the service's `jobs_not_run` (SPEC-111 W1): `job` and `reason` codes and `units` an
+ * integer from 1 to 1,000,000, the first 16, in the service's order. Anything else is dropped, never refused: the
+ * entries stay in the service's own answer and log. `undefined` when none is left.
+ */
+export const jobsNotRunOf = (value: unknown): ReadonlyArray<JobNotRun> | undefined => {
+  if (!Array.isArray(value)) return undefined
+  const kept: Array<JobNotRun> = []
+  for (const entry of value as ReadonlyArray<unknown>) {
+    if (kept.length >= maxJobsNotRun) break
+    if (!Predicate.isObject(entry)) continue
+    const { job, reason, units } = entry as Record<string, unknown>
+    if (typeof job === "string" && typeof reason === "string" && typeof units === "number" &&
+        jobCode.test(job) && jobCode.test(reason) && Number.isInteger(units) && units >= 1 && units <= 1_000_000) {
+      kept.push({ job, reason, units })
+    }
+  }
+  return kept.length === 0 ? undefined : kept
+}
 
 /** What the view reads of the host's queue. */
 export interface ViewQueue {
@@ -229,9 +251,14 @@ export function makePipelineViewService(deps: ViewDeps) {
     ...(value.model === undefined ? {} : { model: value.model }),
     ...(value.at === undefined ? {} : { at: value.at })
   })
-  const convertStage = (value: Snapshot["stages"]["convert"]) => ({
-    ...stage(value), ...(value.pages === undefined ? {} : { pages: value.pages })
-  })
+  const convertStage = (value: Snapshot["stages"]["convert"]) => {
+    const jobsNotRun = jobsNotRunOf(value.jobs_not_run)
+    return {
+      ...stage(value),
+      ...(value.pages === undefined ? {} : { pages: value.pages }),
+      ...(jobsNotRun === undefined ? {} : { jobsNotRun })
+    }
+  }
 
   /** The service's row of an item (or of a submission that has none yet), in the view's own naming. */
   const serviceRow = (row: ItemRow): ServiceRow => ({

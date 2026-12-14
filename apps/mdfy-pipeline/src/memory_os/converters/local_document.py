@@ -83,6 +83,7 @@ ZIP_ERRORS = (zipfile.BadZipFile, OSError, ValueError, EOFError, RuntimeError, N
 PICTURE_WORDS = {
     "picture_missing": "the embedded picture is missing",
     "picture_external": "the picture refers to a resource outside the file",
+    "picture_beside": "the picture is a separate file beside the page and is not read",
     "picture_unsupported": "the embedded picture format is unsupported",
     "picture_limit": "the picture exceeds the reading limits",
     "picture_malformed": "the embedded picture is damaged",
@@ -208,10 +209,14 @@ def _raster(data: bytes, media_type: str | None) -> Picture:
 
 
 def _html_picture(source: str) -> Picture:
+    source = source.strip()
     if source.lower().startswith("data:"):
         return _data_picture(source)
-    if not source or not source.startswith(("/", "//")) and ":" not in source:
+    if not source:
         return Picture(reason="picture_missing")
+    if not source.startswith("/") and ":" not in source:
+        # A relative path names a separate file beside the page; nothing is opened to see whether it exists (SPEC-110).
+        return Picture(reason="picture_beside")
     return Picture(reason="picture_external")
 
 
@@ -828,6 +833,14 @@ def read_pictures(document, roles, path, digest, trace, *, normalized_slots=None
     return outcomes
 
 
+def note_unread(outcomes):
+    """Note every picture slot of a conversion that was left unread, once per slot (SPEC-110); `not_run.NOT_DUE`
+    keeps the reasons that were never due out of the count."""
+    for result in outcomes:
+        if type(result) is dict and result.keys() == {"reason"}:
+            note_not_run(result["reason"])
+
+
 def finish(document, outcomes, kind, digest, trace):
     rendered = document.rendered
     if type(outcomes) is not list or len(outcomes) != len(rendered.order):
@@ -840,9 +853,9 @@ def finish(document, outcomes, kind, digest, trace):
         elif type(result) is dict and result.keys() == {"reason"} and (
                 type(reason := result["reason"]) is str and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", reason)):
             unread[number] = PICTURE_WORDS.get(reason, f"the picture could not be read ({reason})")
-            note_not_run(reason)
         else:
             raise LocalDocumentError("local_document_note_invalid", "provenance")
+    note_unread(outcomes)
     if not rendered.has_native_text and not readings:
         raise LocalDocumentError("visual_unread" if rendered.order else "empty_source", "render")
 

@@ -425,6 +425,7 @@ The parts that changed:
 | `DOCLING_RUNTIME_CHECKED outcome=unavailable` with `not_configured`, `interpreter_missing`, `interpreter_broken`, `tokenizer_missing`, `sandbox_missing` or `runtime_unavailable` | The two Docling variables, the runtime, `/usr/bin/sandbox-exec`; then load the agent again |
 | `UNIT_FAILED reason=docling_...` (with the profile) or `DOCLING_FALLBACK` (without it), with a `docling_reason` such as `docling_worker_modulenotfounderror`, `docling_worker_packagenotfounderror` or `docling_model_weights_unavailable` | Install the runtime again from `requirements.txt`; check the weights' digests |
 | "Not enriched", `model_not_configured`, `profile_missing` | `MEMORY_OS_DSH_PROFILE` is not set |
+| "Key refused", `model_key_refused` | The model provider did not accept the key the models file names for `harness_generate` and `harness_review`; check that key |
 | `egress_not_allowed`, `profile_refused` | `MEMORY_OS_DSH_PROFILE` is not `synthetic` or `owner`, or differs from the models file's layer |
 | `model_not_configured`, `pilot_cap_unset` or `harness_budget_config` | `MEMORY_OS_DSH_PILOT_CAP_USD` is not set, or is not a positive number |
 | `model_not_configured`, `sandbox_unverified` | Docker is not running, its folder is not on `PATH`, its context is not a `unix://` socket, or the pinned image is missing |

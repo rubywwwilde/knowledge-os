@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NodeCrypto, NodeServices } from "@effect/platform-node"
 import { inMemory } from "@knowledge-os/lake/testing"
-import { ConfigProvider, Effect, Layer } from "effect"
+import { ConfigProvider, Effect, Layer, Schema } from "effect"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { BlobStore } from "./BlobStore.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
@@ -12,10 +12,10 @@ import { handOffRules, registrationFor, type HandOffRules } from "./FolderWatch.
 import * as Pipeline from "./Pipeline.ts"
 import { disabledPipelineProcess } from "./PipelineProcess.ts"
 import type { ClientResult } from "./PipelineClient.ts"
-import { PipelineFailure, type Snapshot } from "./PipelineResult.ts"
+import { PipelineFailure, Snapshot as SnapshotSchema, type Snapshot } from "./PipelineResult.ts"
 import { makePipelineQueue, noStatusReads, type PipelineClientLike, type Registration } from "./PipelineQueue.ts"
 import { InvalidRequest, NoteUnavailable, PipelineView, type Availability } from "./PipelineView.ts"
-import { makeLimiter, makePipelineViewService } from "./PipelineViewLive.ts"
+import { jobsNotRunOf, makeLimiter, makePipelineViewService } from "./PipelineViewLive.ts"
 import { processingOf } from "./ProcessingState.ts"
 
 // ---- AC-1: the service is exported, and a composition without it does not compile -------------------------------
@@ -1292,5 +1292,66 @@ describe("the layer with PIPELINE_DISABLED=true", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe("SPEC-111 AC-1 the view keeps jobs_not_run and never refuses a row for it", () => {
+  const entry = { job: "read_pages", reason: "text_incomplete", units: 1 }
+  const withJobs = (digest: string, value: unknown) => {
+    const base = finalSnapshot(digest)
+    return finalSnapshot(digest, { stages: { ...base.stages, convert: { ...base.stages.convert, ...(value === undefined ? {} : { jobs_not_run: value }) } } })
+  }
+  const jobsOf = async (value: unknown) => {
+    const h = current
+    h.blob(1, "text"); h.file({ id: "f1", contentId: contentOf(1), path: "f1.txt" })
+    h.script.set(hex(1), withJobs(hex(1), value))
+    const version = (await h.states(["f1", 1])).versions[0]!
+    expect(version.failure).toBeUndefined()
+    expect(version.service).toMatchObject({ known: true, final: true })
+    return (version.service as { convert: { jobsNotRun?: unknown } }).convert.jobsNotRun
+  }
+
+  it("carries one well-formed entry", async () => {
+    expect(await jobsOf([entry])).toEqual([entry])
+  })
+
+  it("is absent when the service sent none", async () => {
+    expect(await jobsOf(undefined)).toBeUndefined()
+  })
+
+  it("gives the first 16 of 20 well-formed entries, in order", async () => {
+    const twenty = Array.from({ length: 20 }, (_, i) => ({ job: "read_pages", reason: `r${i}`, units: i + 1 }))
+    expect(await jobsOf(twenty)).toEqual(twenty.slice(0, 16))
+  })
+
+  it("drops malformed entries, and is absent when none is left", async () => {
+    expect(await jobsOf("text_incomplete")).toBeUndefined()
+    expect(await jobsOf({ job: "read_pages" })).toBeUndefined()
+    expect(await jobsOf([{ ...entry, units: 0 }])).toBeUndefined()
+    expect(await jobsOf([{ ...entry, units: 1.5 }, { ...entry, units: 1_000_001 }])).toBeUndefined()
+    expect(await jobsOf([{ ...entry, reason: "Text" }])).toBeUndefined()
+    expect(await jobsOf([{ reason: "text_incomplete", units: 1 }])).toBeUndefined()
+    expect(await jobsOf([null, 3, entry, { ...entry, reason: "BAD" }, { ...entry, job: "x".repeat(65) }])).toEqual([entry])
+  })
+
+  it("keeps the first 16 of 5,000 entries, and drops the malformed ones among them", () => {
+    const many = Array.from({ length: 5000 }, (_, i) => ({ job: "read_pages", reason: `r${i}`, units: i + 1 }))
+    expect(jobsNotRunOf(many)).toEqual(many.slice(0, 16))
+    const mixed = Array.from({ length: 5000 }, (_, i) => i % 2 === 0 ? { ...entry, units: 0 } : { job: "read_pages", reason: `r${i}`, units: i })
+    expect(jobsNotRunOf(mixed)).toEqual(mixed.filter((_, i) => i % 2 === 1).slice(0, 16))
+    expect(jobsNotRunOf(Array.from({ length: 5000 }, () => ({ ...entry, units: 0 })))).toBeUndefined()
+  })
+
+  it("decodes the service's snapshot and a lookup row whatever jobs_not_run holds", () => {
+    for (const value of [[entry], "x", 7, null, { a: 1 }, Array.from({ length: 5000 }, () => entry)]) {
+      const snapshot = withJobs(hex(1), value)
+      expect(() => Schema.decodeUnknownSync(SnapshotSchema)(snapshot)).not.toThrow()
+    }
+  })
+
+  it("reads the note whatever jobs_not_run holds", async () => {
+    const h = current
+    h.script.set(hex(1), withJobs(hex(1), "bad"))
+    expect(await settle(h.view.service.note(contentOf(1)))).toMatchObject({ _tag: "Right", right: { found: true, final: true } })
   })
 })

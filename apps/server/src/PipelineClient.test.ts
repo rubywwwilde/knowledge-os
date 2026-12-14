@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { Schema } from "effect"
+import { ItemRow } from "./PipelineResult.ts"
 import { makePipelineClient, type PipelineClientContext } from "./PipelineClient.ts"
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex")
@@ -735,5 +737,62 @@ describe("PipelineClient, SPEC-021", () => {
     fetch.mockResolvedValueOnce(page([receipt, ...first], 5))
     fetch.mockResolvedValueOnce(response(settled))
     expect(await (await client.observeFrom(ctx, snapshot!))()).toMatchObject({ok: true, convert: {at}})
+  })
+})
+
+// SPEC-111 AC-1: a hand-off lookup of a row ends as it does without `jobs_not_run`, whatever the field holds.
+describe("a lookup of a row that carries jobs_not_run", () => {
+  const entry = {job: "read_pages", reason: "text_incomplete", units: 1}
+  const values: ReadonlyArray<readonly [string, unknown]> = [
+    ["a string", "text_incomplete"],
+    ["entries with units 0 and a capital reason", [{...entry, units: 0}, {...entry, reason: "Text_Incomplete"}]],
+    ["5,000 well-formed entries", Array.from({length: 5000}, () => entry)]
+  ]
+  const withField = (value: unknown) => ({...ok, stages: {...ok.stages, convert: {...ok.stages.convert, jobs_not_run: value}}})
+  const withoutField = (snapshot: {stages: {convert: Record<string, unknown>}}) => {
+    const {jobs_not_run: _, ...convert} = snapshot.stages.convert
+    return {...snapshot, stages: {...snapshot.stages, convert}}
+  }
+
+  it.each(values)("ends the digest lookup as without the field: %s", async (_name, value) => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response(ok))
+    const plain = await client.lookup(ctx)
+    fetch.mockResolvedValueOnce(response(withField(value)))
+    const got = await client.lookup(ctx)
+    expect(got).toBeDefined()
+    expect(withoutField(got as never)).toEqual(withoutField(plain as never))
+  })
+
+  const row = (value?: unknown) => ({
+    item_id: item, sha256: digest, kind: "unknown", epoch: 0, received_at: "2026-11-24T10:00:00.000000+00:00", final: false,
+    state: "waiting", stage: "convert", reason: "queued", activity: "waiting", running: null, position: null,
+    attempts: {convert: 0, describe: 0}, lost: 0, note: null, previous_note: null, refusal: null,
+    stages: {convert: {state: "waiting", reason: "queued", ...(value === undefined ? {} : {jobs_not_run: value})},
+      describe: {state: "skipped", reason: "not_converted"}}
+  })
+
+  it("decodes the row whatever the field holds", () => {
+    for (const [name, value] of values) {
+      expect(() => Schema.decodeUnknownSync(ItemRow)(row(value)), name).not.toThrow()
+    }
+  })
+
+  it.each<readonly [string, unknown]>([["without the field", undefined], ...values])("ends the retained-refusal lookup row the same: %s", async (_name, value) => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({result: null, errors: [{code: "changed_since_submitted"}]}, 409))
+    fetch.mockResolvedValueOnce(response({rows: [row(value)]}))
+    fetch.mockResolvedValueOnce(response(ok))
+    expect(await client.lookup(ctx, true)).toMatchObject({item_id: item, final: true})
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(new URL(String(fetch.mock.calls[2]![0])).pathname).toContain(item)
+  })
+
+  it.each(values)("hands the batch lookup's row on whole: %s", async (_name, value) => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response({rows: [row(value)]}))
+    const {rows} = await client.lookupMany(ctx, [digest])
+    expect(rows).toHaveLength(1)
+    expect(Schema.decodeUnknownSync(ItemRow)(rows[0])).toMatchObject({item_id: item, state: "waiting", final: false})
   })
 })

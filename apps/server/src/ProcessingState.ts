@@ -4,7 +4,7 @@
 //
 // The words a person reads for each state (labels, tooltips) belong to the web app. Here a state is
 // one of a closed list, with the reason code that explains it.
-import type { Availability, NoteRead, ServiceView, VersionView } from "./PipelineView.ts"
+import type { Availability, JobNotRun, NoteRead, ServiceView, VersionView } from "./PipelineView.ts"
 
 export const states = [
   "queued",
@@ -32,6 +32,9 @@ export type Processing = {
   // Whether the service holds a note for the version (the base note while it is being enriched).
   readonly note: boolean
   readonly noteSha256?: string
+  // What the conversion did not read, by job and reason (SPEC-111 W2): only on `ready` and `ready_base`, and only
+  // when the service's convert stage carried a well-formed list.
+  readonly notRead?: ReadonlyArray<JobNotRun>
 }
 
 // How long a `given` version the service doesn't know yet counts as on its way to the pipeline.
@@ -53,7 +56,10 @@ const of = (
   ...(running ? { running: true as const } : {}),
   final,
   note: service?.note != null,
-  ...(service?.note == null ? {} : { noteSha256: service.note.sha256 })
+  ...(service?.note == null ? {} : { noteSha256: service.note.sha256 }),
+  ...((state === "ready" || state === "ready_base") && service?.convert.jobsNotRun !== undefined
+    ? { notRead: service.convert.jobsNotRun }
+    : {})
 })
 
 const unavailableBecause = (availability: Exclude<Availability, { readonly state: "ready" }>) =>

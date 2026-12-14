@@ -119,12 +119,12 @@ def test_bad_pictures_are_marked_in_order_and_never_leave_original(tmp_path, mon
     assert converted.outcome == "done"
     body = split_note(converted.note["markdown"])[1]
     rows = ("Before all images", "Damaged raster", "embedded picture is damaged", "Missing raster",
-            "embedded picture is missing", "External raster", "resource outside the file",
+            "separate file beside the page", "External raster", "resource outside the file",
             "Local resource", "After all images")
     assert [body.index(row) for row in rows] == sorted(body.index(row) for row in rows)
     assert "example.test" not in body and "not-opened.png" not in body
     assert [fields["reason"] for block, fields in events if block == "PICTURE_UNREAD"] == [
-        "picture_malformed", "picture_missing", "picture_external", "picture_external",
+        "picture_malformed", "picture_beside", "picture_external", "picture_external",
     ]
 
 

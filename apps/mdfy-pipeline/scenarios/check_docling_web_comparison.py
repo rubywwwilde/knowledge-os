@@ -852,7 +852,7 @@ def attempt(args, api, fixture, directory, path, original, arm, backing, previou
                     result["visual"] = check_visual(action, rows, trace, mapped)
                 if fixture.key == "inert-resources":
                     statuses = [p["outcome"].get("reason") for p in mapped["pictures"].values()]
-                    require(statuses == ["picture_external", "picture_missing", "model_not_configured", "picture_malformed"]
+                    require(statuses == ["picture_external", "picture_beside", "model_not_configured", "picture_malformed"]
                             and all(p.get("asset_sha256") != digest(SIBLING_BYTES) for p in mapped["pictures"].values()),
                             "isolated_image_refusals_or_asset_ownership_differ")
             if not visual:

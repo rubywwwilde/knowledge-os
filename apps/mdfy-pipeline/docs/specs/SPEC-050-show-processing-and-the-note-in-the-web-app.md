@@ -283,3 +283,15 @@ Tests that guard it (behaviour, not count): the mapping gives each table line's 
 - Read on 2026-11-24 by one Verifier; corrected by 20 findings (7 blocking). Read again on 2026-11-24 after the first live acceptance; corrected in total by 27 findings over all passes (8 blocking). Read a third time on 2026-11-24 after the second live run; corrected in total by 32 findings over all passes (9 blocking). Read a fourth time on 2026-11-24 after the two pre-commit code reviews; corrected in total by 36 findings over all passes (10 blocking).
 
 Criteria to accept again after these changes, beyond the unit tests: AC-2 (the panel's fetch and sentences; `data.bin`'s page); AC-3 (notes on the file pages after a restart, now through the retry rule); AC-4 (the replaced note: base, then enriched, through the new fetch rule); AC-5 parts 2 and 3 (terminal states kept by `final`; the new part); AC-7 and AC-11 (their pages' notes and sentences); AC-8's stand part (the panel's requests); AC-9's stop clause (no request once every drawn row is final, now judged by `final`); AC-10 (the new 400s for body size and `fileId`, Schema decoding). AC-1 and AC-6 need no live rerun: their labels and states are unchanged for the files they use, and the `file_id` now in `PROCESSING_CHANGED` adds a field without changing what their traces check.
+
+## Amendment of 2026-12-14: two more labels, and what was not read ([SPEC-111](SPEC-111-the-web-app-says-when-a-pictures-text-was-left-out-and-when-the-key-was-refused.md))
+
+- The closed list of labels gains **"Partly read"** (tone `warn`): a `ready` or `ready_base` row whose convert stage
+  counts text left out of a picture or page reading (`text_incomplete`) or a picture stored beside a local HTML page
+  (`picture_beside`); and **"Key refused"** (tone `warn`): a `ready_base` row whose description ended
+  `model_key_refused`. "Key refused" comes first.
+- Lines 15 to 18 of the mapping carry `notRead`, the convert stage's units not read, on `ready` and `ready_base` only.
+  Every entry adds one sentence to the tooltip, whatever the label; the Note panel's line under the note for `ready`
+  is those sentences, and for `ready_base` the tooltip as before.
+- Every other label, tone and tooltip is unchanged.
+

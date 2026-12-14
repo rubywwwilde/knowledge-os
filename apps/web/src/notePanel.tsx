@@ -14,22 +14,10 @@ import { domRange, judge, moveToRows } from "./notePassage.ts"
 import type { PassageAddress } from "./paths.ts"
 import { ruleNameOf } from "./processing.ts"
 import { placeFor } from "./search.ts"
-import { cutNote, noteOf, noteShown, type NoteView } from "./noteSource.ts"
+import { cutNote, noteOf, noteRemark, noteShown, type NoteView } from "./noteSource.ts"
 
 const sentence = (view: Extract<NoteView, { processing: unknown }>): string =>
   view.processing === undefined ? "" : view.processing.title
-
-// The line under a shown note, when the state has something to say about it.
-const remark = (view: Extract<NoteView, { status: "shown" }>): string | undefined => {
-  const processing = view.processing
-  if (view.remark !== undefined) return view.remark
-  if (processing === undefined) return undefined
-  if (processing.state === "enriching") return "Enriching; this is the note before enrichment."
-  if (processing.state === "ready_base") return processing.title
-  if (processing.state === "not_watched") return "This file isn't in a watched folder now; this is its last note."
-  if (processing.state === "unavailable") return processing.title
-  return undefined
-}
 
 const highlightName = "kos-passage"
 
@@ -202,7 +190,7 @@ function NoteOf(props: {
                     {(rows) => <NoteContents text={cut().text} rows={rows} />}
                   </Show>
                 </div>
-                <Show when={remark(shown())}>{(line) => <p class="kos-file-note kos-file-more">{line()}</p>}</Show>
+                <Show when={noteRemark(shown())}>{(line) => <p class="kos-file-note kos-file-more">{line()}</p>}</Show>
                 <Show when={cut().more}>{(line) => <p class="kos-file-note kos-file-more">{line()}</p>}</Show>
               </>
             )

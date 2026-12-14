@@ -20,6 +20,8 @@ const labels = [
   "Waiting to enrich",
   "Ready",
   "Not enriched",
+  "Partly read",
+  "Key refused",
   "Not read",
   "Not supported",
   "Not handed over",

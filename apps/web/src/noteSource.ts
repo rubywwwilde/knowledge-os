@@ -315,3 +315,17 @@ export const noteViewOf = (
   }
   return { status: "none", processing: text }
 }
+
+// The line under a shown note, when the state has something to say about it.
+export const noteRemark = (view: Extract<NoteView, { status: "shown" }>): string | undefined => {
+  const processing = view.processing
+  if (view.remark !== undefined) return view.remark
+  if (processing === undefined) return undefined
+  if (processing.state === "enriching") return "Enriching; this is the note before enrichment."
+  if (processing.state === "ready_base") return processing.title
+  // A ready note that was not read in full says so, in the sentences alone (SPEC-111 W4).
+  if (processing.state === "ready" && processing.notRead !== undefined) return processing.notRead
+  if (processing.state === "not_watched") return "This file isn't in a watched folder now; this is its last note."
+  if (processing.state === "unavailable") return processing.title
+  return undefined
+}

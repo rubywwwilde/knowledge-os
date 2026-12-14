@@ -1,5 +1,5 @@
 import { assert, describe, it, vi } from "@effect/vitest"
-import { createNoteController, cutNote, fetchNote, noteLimit, noteRetry, noteShown, type NoteDeps, noteViewOf, wantsNote } from "./noteSource.ts"
+import { createNoteController, cutNote, fetchNote, noteLimit, noteRemark, noteRetry, noteShown, type NoteDeps, noteViewOf, wantsNote } from "./noteSource.ts"
 import { type Processing, processingStates, type Seen } from "./processingWords.ts"
 
 const contentId = `sha256:${"ab".repeat(32)}`
@@ -378,5 +378,38 @@ describe("the last note of a version that isn't watched", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe("the line under a shown note (SPEC-111 W4)", () => {
+  const shownWith = (processing: Processing) => {
+    const view = noteViewOf(
+      { processing, pipeline: { state: "ready" }, failed: false },
+      { markdown: "# A", sha256: "d1" },
+      undefined
+    )
+    assert.strictEqual(view.status, "shown")
+    return view as Extract<typeof view, { status: "shown" }>
+  }
+  const lost = [{ job: "read_pages", reason: "text_incomplete", units: 1 }]
+  const ready: Processing = { contentId, state: "ready", final: true, note: true, noteSha256: "d1" }
+
+  it("is the loss sentence alone for a ready note that was not read in full", () => {
+    assert.strictEqual(
+      noteRemark(shownWith({ ...ready, notRead: lost })),
+      "Part of the text of 1 picture or page reading could not be kept."
+    )
+  })
+
+  it("is no line for a ready note with nothing left out", () => {
+    assert.strictEqual(noteRemark(shownWith(ready)), undefined)
+  })
+
+  it("is the row's tooltip for a note that is not enriched, now with the sentences", () => {
+    const line = noteRemark(shownWith({ ...ready, state: "ready_base", why: "model_not_configured", notRead: lost }))
+    assert.strictEqual(
+      line,
+      "Enrichment is not set up on this server, so it isn't enriched. Part of the text of 1 picture or page reading could not be kept."
+    )
   })
 })

@@ -1001,6 +1001,7 @@
   "page_call_limit",
   "picture_budget",
   "picture_missing",
+  "picture_beside",
   "picture_external",
   "png_limit",
   "render_bounds",
