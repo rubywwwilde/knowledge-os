@@ -11,7 +11,7 @@ import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import { Config, Context, Effect, FileSystem, type Scope } from "effect"
 import { createHash } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { vi } from "vitest"
 import { NoteUnavailable, PipelineReadError, type Availability } from "./PipelineView.ts"
 import { defaultLaunch, pipelineStderr } from "./PipelineProcess.ts"
@@ -318,7 +318,7 @@ describe("the child under the supervisor", () => {
       yield* h.ready
       const hello = h.child.hellos[0]!
       assert.deepStrictEqual(hello.environment.filter((name) => name.startsWith("SEARCH_") || name.startsWith("KOS_")), [
-        "KOS_MODELS_CONFIG", "KOS_SEARCH_EXIT_WITH_HOST", "KOS_SEARCH_TOKEN", "SEARCH_RERANKER_MODEL"
+        "KOS_GRAPH_DATA_DIR", "KOS_MODELS_CONFIG", "KOS_SEARCH_EXIT_WITH_HOST", "KOS_SEARCH_TOKEN", "SEARCH_RERANKER_MODEL"
       ])
       assert.strictEqual(hello.values.SEARCH_RERANKER_MODEL, "/old/reranker")
       assert.match(hello.values.KOS_MODELS_CONFIG!, /\/models\.toml$/)
@@ -443,9 +443,10 @@ describe("the child under the supervisor", () => {
     assert.deepStrictEqual(names("migrate"), [
       "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "LANG", "PATH", "PYTHONDONTWRITEBYTECODE", "TMPDIR", "TRANSFORMERS_OFFLINE", "USER"
     ])
-    // `serve`: the models file's path, the weights override, the token; none of the four retired variables.
+    // `serve`: the models file's path, the graph's folder (SPEC-105), the weights override, the token; none of the four retired variables.
     assert.deepStrictEqual(names("serve"), [
-      "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "KOS_MODELS_CONFIG", "KOS_SEARCH_TOKEN", "PATH", "PYTHONDONTWRITEBYTECODE",
+      "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "KOS_GRAPH_DATA_DIR", "KOS_MODELS_CONFIG", "KOS_SEARCH_TOKEN", "PATH",
+      "PYTHONDONTWRITEBYTECODE",
       "SEARCH_EMBEDDING_MODEL", "TRANSFORMERS_OFFLINE"
     ])
     for (const step of ["sync", "migrate"] as const) {
@@ -458,6 +459,58 @@ describe("the child under the supervisor", () => {
     assert.isFalse(Object.values(searchChild.environment("serve", host, extras).env).includes("/secret/keys.env"))
   })
 
+  it("gives `serve` the graph's folder where the graph run resolves it, and nothing when the folder is not absolute (SPEC-105 AC-1, AC-14)", () => {
+    const extras = { doorToken: "tok", configPath: "/data/models.toml" }
+    const serve = (source: NodeJS.ProcessEnv, given: typeof extras | { doorToken: string } = extras) =>
+      searchChild.environment("serve", { PATH: "/bin", ...source }, given)
+    // Unset or empty: `<DATA_DIR>/graph`, the folder the graph run uses (`configPath` is `<realpath DATA_DIR>/models.toml`).
+    assert.strictEqual(serve({}).env.KOS_GRAPH_DATA_DIR, "/data/graph")
+    assert.strictEqual(serve({ GRAPH_DATA_DIR: "" }).env.KOS_GRAPH_DATA_DIR, "/data/graph")
+    // Set and absolute: passed as it is.
+    assert.strictEqual(serve({ GRAPH_DATA_DIR: "/elsewhere/graph-store" }).env.KOS_GRAPH_DATA_DIR, "/elsewhere/graph-store")
+    // Set and relative: the graph run refuses it, so the child is told nothing and its graph is `not_configured`.
+    for (const relative of ["graph-store", "./graph", "../graph"]) {
+      const given = serve({ GRAPH_DATA_DIR: relative })
+      assert.notProperty(given.env, "KOS_GRAPH_DATA_DIR")
+      assert.notInclude(given.names, "KOS_GRAPH_DATA_DIR")
+      assert.notInclude(JSON.stringify(given.env), relative)
+    }
+    // No models file path, no data directory to derive from: nothing; and never to the steps before `serve`.
+    assert.notProperty(serve({}, { doorToken: "tok" }).env, "KOS_GRAPH_DATA_DIR")
+    for (const step of ["sync", "migrate"] as const) {
+      assert.notProperty(searchChild.environment(step, { PATH: "/bin", GRAPH_DATA_DIR: "/elsewhere" }, extras).env, "KOS_GRAPH_DATA_DIR")
+    }
+    // The server's variable of that name is not passed under its own name.
+    assert.notProperty(serve({ GRAPH_DATA_DIR: "/elsewhere" }).env, "GRAPH_DATA_DIR")
+  })
+
+  it.live("hands the child <data>/graph at the spawn when GRAPH_DATA_DIR is unset (SPEC-105 AC-1)", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness()
+      yield* h.ready
+      const hello = h.child.hellos[0]!
+      assert.strictEqual(hello.values.KOS_GRAPH_DATA_DIR, join(dirname(hello.values.KOS_MODELS_CONFIG!), "graph"))
+      assert.match(hello.values.KOS_GRAPH_DATA_DIR!, /\/data\/graph$/)
+      assert.notInclude(JSON.stringify(h.lines), hello.values.KOS_GRAPH_DATA_DIR!)
+    })), 60_000)
+
+  it.live("hands the child an absolute GRAPH_DATA_DIR as it is, and nothing for a relative one (SPEC-105 AC-1)", () =>
+    live(Effect.gen(function*() {
+      const set = yield* harness({ env: { GRAPH_DATA_DIR: "/an/absolute/graph/folder" } })
+      yield* set.ready
+      assert.strictEqual(set.child.hellos[0]!.values.KOS_GRAPH_DATA_DIR, "/an/absolute/graph/folder")
+      assert.notInclude(JSON.stringify(set.lines), "/an/absolute/graph/folder")
+    })).pipe(
+      Effect.andThen(live(Effect.gen(function*() {
+        const relative = yield* harness({ env: { GRAPH_DATA_DIR: "graph-store" } })
+        yield* relative.ready
+        const hello = relative.child.hellos[0]!
+        assert.notProperty(hello.values, "KOS_GRAPH_DATA_DIR")
+        assert.notProperty(hello.values, "GRAPH_DATA_DIR")
+        assert.notInclude(JSON.stringify(relative.lines), "graph-store")
+      })))
+    ), 120_000)
+
   it.live("starts with its own environment and nothing of the server's keys, and is ready when its status reads", () =>
     live(Effect.gen(function*() {
       const h = yield* harness({
@@ -468,8 +521,8 @@ describe("the child under the supervisor", () => {
       const hello = h.child.hellos[0]!
       // (macOS adds `__CF_USER_TEXT_ENCODING` to every process it starts.)
       assert.deepStrictEqual(hello.environment.filter((name) => !name.startsWith("__CF")), [
-        "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "KOS_MODELS_CONFIG", "KOS_SEARCH_EXIT_WITH_HOST", "KOS_SEARCH_TOKEN", "PATH",
-        "PYTHONDONTWRITEBYTECODE", "SEARCH_EMBEDDING_MODEL", "TRANSFORMERS_OFFLINE"
+        "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_OFFLINE", "HOME", "KOS_GRAPH_DATA_DIR", "KOS_MODELS_CONFIG", "KOS_SEARCH_EXIT_WITH_HOST",
+        "KOS_SEARCH_TOKEN", "PATH", "PYTHONDONTWRITEBYTECODE", "SEARCH_EMBEDDING_MODEL", "TRANSFORMERS_OFFLINE"
       ])
       assert.strictEqual(hello.values.HF_HUB_OFFLINE, "1")
       assert.strictEqual(hello.values.TRANSFORMERS_OFFLINE, "1")
@@ -876,6 +929,27 @@ describe("the question", () => {
       }
     })), 60_000)
 
+  it.live("sends `graph` to the child's /v1/answer only when the request has it, and nothing else of the graph (SPEC-105)", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness()
+      yield* h.ready
+      h.child.answer = (body) => ({
+        status: 200,
+        json: { operationId: "x", searchOperationId: body.search_operation_id ?? "y", searchReused: false, answer: { state: "answered" } }
+      })
+      const base = { query: "who", limit: 8, unitsPerNote: 3, versions: "current" as const, filters: {} }
+      const bodies = () => h.child.requests.filter((request) => request.path === "/v1/answer").map((request) => request.body)
+      yield* h.search.answer!("00000000-0000-4000-8000-0000000000c1", base)
+      yield* h.search.answer!("00000000-0000-4000-8000-0000000000c2", { ...base, graph: false })
+      yield* h.search.answer!("00000000-0000-4000-8000-0000000000c3", { ...base, graph: true, searchOperationId: "00000000-0000-4000-8000-0000000000c1" })
+      const [absent, off, on] = bodies()
+      assert.notProperty(absent, "graph")
+      assert.strictEqual(off.graph, false)
+      assert.strictEqual(on.graph, true)
+      assert.strictEqual(on.search_operation_id, "00000000-0000-4000-8000-0000000000c1")
+      assert.deepStrictEqual(Object.keys(absent).sort(), ["filters", "limit", "query", "units_per_note", "versions"])
+    })), 60_000)
+
   it.live("says the child is stopping, down or starting, and fails on an answer that is not the contract's", () =>
     live(Effect.gen(function*() {
       const h = yield* harness()
@@ -1056,6 +1130,82 @@ describe("the child's lines", () => {
     assert.strictEqual(kept[10]!.fields.out_tokens, "-")
     assert.strictEqual(kept[9]!.fields.allowance, "0.0005")
     assert.strictEqual(kept[10]!.fields.allowance, "-")
+  })
+
+  // SPEC-105 (AC-10): every line of the graph's and the meaning check's events, as the child writes them, passes the relay with
+  // each field, and the new keys clash with no key the sets already held and with none the relay reserves.
+  const graphCounters = [
+    "assertions", "objects", "seeds_named", "seeds_passage", "objects_visited", "depth", "facts_found", "facts_sent", "facts_no_source",
+    "facts_not_allowed", "facts_trashed", "facts_kind_other", "facts_duplicate", "facts_beyond_text", "facts_capped", "facts_withheld",
+    "facts_stale_epoch", "facts_name_withheld", "facts_value_withheld", "facts_moment_withheld", "objects_name_withheld", "join_unit", "join_quote", "join_none", "graph_passages",
+    "graph_passage_bytes", "graph_ms"
+  ]
+  const countersLine = (names: ReadonlyArray<string>) => names.map((name, index) => `${name}=${index + 1}`).join(" ")
+
+  it("keeps the graph's and the meaning check's lines with every field (SPEC-105 AC-10)", () => {
+    const { kept, dropped } = relay(
+      `[graph][GRAPH_CONFIGURED] ${answerOp} graph=configured reason=- schema_version=7`,
+      `[graph][GRAPH_CONFIGURED] ${answerOp} graph=schema_mismatch reason=asrt_assertions-quote schema_version=0`,
+      `[graph][GRAPH_READ] ${answerOp} graph=used reason=- schema_version=7 ${countersLine(graphCounters.slice(0, 5))} owner_seed=True ` +
+        countersLine(graphCounters.slice(5)),
+      `[graph][GRAPH_READ] ${answerOp} graph=unreadable reason=normalizer_unloadable schema_version=7 owner_seed=False`,
+      `[answer][ANSWER_CHECKED] ${answerOp} check_state=done check_version=c1 checkable=3 kinds_by_code=2 checkable_by_code=1 supported=1 overstated=1 contradicted=0 ` +
+        "unsupported=0 unchecked=1 verdicts_ignored=3 check_ms=812 requests=1 cost=0.0004 day_cost=0.0012",
+      `[answer][ANSWER_CHECKED] ${answerOp} check_state=daily_cap_reached check_version=c1 checkable=1 supported=0 overstated=0 ` +
+        "contradicted=0 unsupported=0 unchecked=1 verdicts_ignored=0 check_ms=0 requests=0 cost=- day_cost=0.003",
+      `[provider_call][PROVIDER_CALL] ${answerOp} job=answer purpose=check ${answerModel.replace("locality=cloud ", "")} host=openrouter.ai ` +
+        "upstream=DeepInfra status=200 attempt=1 documents=2 tokens=120 cost=0.0004 elapsed_ms=800 out_tokens=40 allowance=-",
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered",
+        ` graph=used facts_sent=3 facts_cited=2 facts_uncited=1 graph_passages=1 graph_passages_cited=1 statements_with_facts=2 ` +
+        "removed_fact=1 removed_meaning=2 check_state=done")
+    )
+    assert.deepStrictEqual(dropped, [])
+    assert.deepStrictEqual(kept.map((line) => line.block), [
+      "GRAPH_CONFIGURED", "GRAPH_CONFIGURED", "GRAPH_READ", "GRAPH_READ", "ANSWER_CHECKED", "ANSWER_CHECKED", "PROVIDER_CALL", "ANSWER_WRITTEN"
+    ])
+    assert.deepInclude(kept[0]!.fields, { graph: "configured", reason: "-", schema_version: 7 })
+    assert.deepInclude(kept[1]!.fields, { graph: "schema_mismatch", reason: "asrt_assertions-quote", schema_version: 0 })
+    for (const [index, name] of graphCounters.entries()) {
+      const at = index < 5 ? index + 1 : index - 4
+      assert.strictEqual(kept[2]!.fields[name], at, name)
+    }
+    assert.deepInclude(kept[2]!.fields, { graph: "used", owner_seed: true })
+    assert.deepInclude(kept[3]!.fields, { graph: "unreadable", reason: "normalizer_unloadable", owner_seed: false })
+    assert.deepInclude(kept[4]!.fields, {
+      check_state: "done", check_version: "c1", checkable: 3, kinds_by_code: 2, checkable_by_code: 1, supported: 1, overstated: 1, contradicted: 0, unsupported: 0, unchecked: 1,
+      verdicts_ignored: 3, check_ms: 812, requests: 1, cost: "0.0004", day_cost: "0.0012"
+    })
+    assert.deepInclude(kept[5]!.fields, { check_state: "daily_cap_reached", requests: 0, cost: "-" })
+    assert.deepInclude(kept[6]!.fields, { job: "answer", purpose: "check", attempt: 1, status: "200" })
+    assert.deepInclude(kept[7]!.fields, {
+      graph: "used", facts_sent: 3, facts_cited: 2, facts_uncited: 1, graph_passages: 1, graph_passages_cited: 1, statements_with_facts: 2,
+      removed_fact: 1, removed_meaning: 2, check_state: "done"
+    })
+  })
+
+  it("drops a graph or check line whose field is not of the form (SPEC-105 AC-10)", () => {
+    const { kept, dropped } = relay(
+      `[graph][GRAPH_READ] ${answerOp} graph=used reason=- schema_version=7 facts_sent=many`,
+      `[graph][GRAPH_READ] ${answerOp} graph=Timur_Bekov_has_these_tasks reason=- schema_version=7 facts_sent=1 owner_seed=maybe`,
+      `[graph][GRAPH_READ] ${answerOp} graph=used reason=/home/x/graph.sqlite schema_version=7`,
+      `[answer][ANSWER_CHECKED] ${answerOp} check_state=has space check_version=c1 checkable=1`,
+      `[answer][ANSWER_CHECKED] ${answerOp} check_state=done check_version=c1 checkable=-1`
+    )
+    assert.lengthOf(kept, 0)
+    assert.lengthOf(dropped, 5)
+  })
+
+  it("accepts every new key and none of the relay's reserved keys (SPEC-105)", () => {
+    const keys = [
+      ...graphCounters, "facts_cited", "facts_uncited", "graph_passages_cited", "schema_version", "statements_with_facts", "removed_fact",
+      "removed_meaning", "checkable", "supported", "overstated", "contradicted", "unsupported", "unchecked", "verdicts_ignored", "check_ms",
+      "graph", "check_state", "check_version", "owner_seed"
+    ]
+    for (const key of ["timestamp", "importance", "function", "block", "source", "child_timestamp"]) assert.notInclude(keys, key)
+    for (const key of keys) {
+      const value = key === "owner_seed" ? "True" : key === "graph" || key === "check_state" || key === "check_version" ? "used" : "1"
+      assert.notStrictEqual(typeof searchFields(key, value), "symbol", key)
+    }
   })
 
   it("drops an answer line whose missing outcome or count is not of the form", () => {

@@ -7,9 +7,18 @@ import {
   type Answer,
   askAnswer,
   askStatus,
+  checkFailed,
+  checkFailedWords,
   endsWithQuestion,
+  graphOffIn,
+  linksOf,
+  marksOf,
   passageKey,
   readWritten,
+  removedByCitations,
+  removedMeaningWords,
+  removedWords,
+  sourcesWords,
   recallWritten,
   rememberWritten,
   retryable,
@@ -346,8 +355,18 @@ describe("singular and plural", () => {
 describe("the written answer", () => {
   const written = (state: string, over: Record<string, unknown> = {}): Written => ({
     operationId: "o", searchOperationId: "s", searchReused: true,
-    answer: { state, statements: [], missing: null, removed: 0, passages: [], ...over }
+    answer: {
+      state, statements: [], missing: null, removed: 0, removedMeaning: 0, meaningCheck: { state: "not_run" },
+      graph: { state: "not_read", facts: [] }, passages: [], ...over
+    }
   } as Written)
+  const statement = (over: Record<string, unknown> = {}) => ({
+    id: "s1", text: "A.", cites: [1], facts: [], kinds: [], check: "not_needed", links: null, ...over
+  })
+  const passage = (over: Record<string, unknown> = {}) => ({
+    n: 1, cited: true, contentId: "sha256:a", note: { contentId: "sha256:b", epoch: 1 }, range: { offset: 0, bytes: 10 }, fileIds: ["f"],
+    origin: "search", objects: [], author: null, ...over
+  })
   const reply = (status: number, body: unknown) =>
     () => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "x-operation-id": "op" } }))
 
@@ -361,7 +380,7 @@ describe("the written answer", () => {
 
   it("reads an answer, sends the search operation, and fails on a body it cannot read", async () => {
     const seen: Array<any> = []
-    const good = written("answered", { statements: [{ text: "A.", cites: [1] }] })
+    const good = written("answered", { statements: [statement()] })
     const fetcher = (input: string, init: RequestInit) => {
       seen.push({ input, body: JSON.parse(String(init.body)) })
       return reply(200, good)()
@@ -370,6 +389,13 @@ describe("the written answer", () => {
     assert.strictEqual(outcome.kind, "written")
     assert.strictEqual(seen[0].input, "/notes/answer")
     assert.strictEqual(seen[0].body.searchOperationId, "search-op")
+    // No `graph` unless the address turned the graph off: the server's default stands (SPEC-105).
+    assert.notProperty(seen[0].body, "graph")
+    await askAnswer("q?", "search-op", new AbortController().signal, fetcher, undefined, false)
+    await askAnswer("q?", "search-op", new AbortController().signal, fetcher, undefined, true)
+    assert.notProperty(seen[1].body, "graph")
+    assert.strictEqual(seen[2].body.graph, false)
+    assert.deepStrictEqual(Object.keys(seen[2].body).sort(), ["graph", "limit", "query", "searchOperationId", "unitsPerNote"])
     assert.deepStrictEqual((await askAnswer("q?", "s", new AbortController().signal, reply(200, { nope: 1 }))), { kind: "failed", operationId: "op" })
     assert.deepStrictEqual((await askAnswer("q?", "s", new AbortController().signal, reply(502, { message: "x" }))), { kind: "failed", operationId: "op" })
     const dead = () => Promise.reject(new Error("down"))
@@ -399,6 +425,78 @@ describe("the written answer", () => {
     rememberWritten("slow?", written("timed_out"))
     assert.isDefined(recallWritten("kept?"))
     assert.isUndefined(recallWritten("slow?"))
+  })
+
+  it("reads the graph's answer with every new field, the reserved ones null, and ignores a key it does not know (SPEC-105 AC-9)", () => {
+    const full = written("answered", {
+      statements: [statement({ facts: [1], kinds: ["assignee"], check: "supported" })], removed: 3, removedMeaning: 2,
+      meaningCheck: { state: "done", version: "c1", checkable: 1, supported: 1 },
+      graph: { state: "used", seeds: { named: 1 }, facts: [{ n: 1, quote: "q" }], later: true },
+      passages: [passage(), passage({ n: 2, origin: "graph", objects: [{ objectId: "o", name: "N", type: "person" }] })]
+    })
+    const read = readWritten({ ...full, later: 1 })
+    assert.isTrue(Option.isSome(read))
+    const answer = Option.getOrThrow(read).answer
+    assert.deepStrictEqual(answer.passages.map((each) => each.origin), ["search", "graph"])
+    assert.isNull(answer.passages[0]!.author)
+    assert.isNull(answer.statements[0]!.links)
+    // A filled reserved field is accepted, so filling it later breaks no page.
+    assert.isTrue(Option.isSome(readWritten(written("answered", { statements: [statement({ links: [{ kind: "grounds", to: "s2" }] })], passages: [passage({ author: { kind: "owner", objectId: null, name: null } })] }))))
+    // A field it reads, absent, makes the body unreadable.
+    for (const gone of ["removedMeaning", "meaningCheck", "graph"]) {
+      const { [gone]: _x, ...rest } = full.answer as Record<string, unknown>
+      assert.isTrue(Option.isNone(readWritten({ ...full, answer: rest })), gone)
+    }
+    const { facts: _f, ...bareStatement } = statement()
+    assert.isTrue(Option.isNone(readWritten(written("answered", { statements: [bareStatement] }))))
+    const { origin: _o, ...bareFrom } = passage()
+    assert.isTrue(Option.isNone(readWritten(written("answered", { passages: [bareFrom] }))))
+    assert.isTrue(Option.isNone(readWritten(written("answered", { statements: [statement({ check: "unchecked" })] }))))
+  })
+
+  it("marks a statement joined through the graph and one checked against its source, in plain text (SPEC-105 AC-5)", () => {
+    assert.deepStrictEqual(marksOf(statement() as any), [])
+    assert.deepStrictEqual(marksOf(statement({ facts: [1, 2] }) as any), ["joined through the graph"])
+    assert.deepStrictEqual(marksOf(statement({ check: "supported" }) as any), ["checked against the source"])
+    assert.deepStrictEqual(marksOf(statement({ facts: [3], check: "supported" }) as any), ["joined through the graph", "checked against the source"])
+  })
+
+  it("says how many links of the graph the answer used only when the graph gave some, and splits the two removals", () => {
+    assert.strictEqual(sourcesWords(3), "Written by a model from 3 passages; check the sources.")
+    assert.strictEqual(sourcesWords(1, 1), "Written by a model from 1 passage and 1 link of the graph; check the sources.")
+    assert.strictEqual(sourcesWords(4, 2), "Written by a model from 4 passages and 2 links of the graph; check the sources.")
+    const states = ["off", "not_read", "none_found", "absent", "unreadable", "timed_out"]
+    for (const state of states) assert.isUndefined(linksOf(written("answered", { graph: { state, facts: [] } })), state)
+    assert.strictEqual(linksOf(written("answered", { graph: { state: "used", facts: [{ n: 1 }, { n: 2 }] } })), 2)
+    // `removed` counts both checks; the page names the citation check's share and the meaning check's share apart.
+    const both = written("answered", { removed: 3, removedMeaning: 2 })
+    assert.strictEqual(removedByCitations(both), 1)
+    assert.strictEqual(removedByCitations(written("answered", { removed: 2, removedMeaning: 2 })), 0)
+    assert.strictEqual(removedWords(removedByCitations(both)), "1 statement removed: not supported by the passages")
+    assert.strictEqual(removedMeaningWords(2), "2 statements removed: their sources say otherwise or less (a decision, a date, a sum or a person)")
+  })
+
+  it("says that decisions, dates, sums and people could not be checked, for each state in which the check could not run", () => {
+    for (const state of ["timed_out", "unavailable", "failed", "bad_answer", "daily_cap_reached", "no_time"]) {
+      assert.isTrue(checkFailed(written("answered", { meaningCheck: { state } })), state)
+    }
+    for (const state of ["done", "not_needed", "not_run"]) assert.isFalse(checkFailed(written("answered", { meaningCheck: { state } })), state)
+    assert.include(checkFailedWords, "could not be checked")
+    assert.include(checkFailedWords, "left out")
+  })
+
+  it("asks for the passages alone only when the address holds graph=0, and keeps the two answers apart", () => {
+    assert.isTrue(graphOffIn("?q=who%3F&graph=0"))
+    assert.isTrue(graphOffIn("?graph=0"))
+    for (const search of ["", "?q=x", "?graph=1", "?graph=", "?graph=00", "?graph=false", "?xgraph=0"]) assert.isFalse(graphOffIn(search), search)
+    rememberWritten("who?", written("answered", { removed: 0 }), false)
+    assert.isDefined(recallWritten("who?"))
+    assert.isUndefined(recallWritten("who?", true))
+    rememberWritten("who?", written("not_found", { missing: "Nothing." }), true)
+    assert.strictEqual(recallWritten("who?", true)!.answer.state, "not_found")
+    assert.strictEqual(recallWritten("who?")!.answer.state, "answered")
+    rememberWritten("slow?", written("timed_out"), true)
+    assert.isUndefined(recallWritten("slow?", true))
   })
 
   it("keys a passage by its note and offset", () => {

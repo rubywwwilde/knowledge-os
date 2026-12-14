@@ -43,6 +43,8 @@ export interface FakeChild {
   refuseFullMetadata: boolean
   /** What `POST /v1/search` answers; the default has no notes. */
   search: (body: any) => { status: number; json: unknown }
+  /** What `POST /v1/answer` answers (SPEC-105); the default is the route this fake never had: 404. */
+  answer: (body: any) => { status: number; json: unknown }
   readonly close: () => Promise<void>
 }
 
@@ -79,6 +81,7 @@ export const startFakeChild = async (maxNoteRequestBytes?: number): Promise<Fake
         notes: []
       }
     }),
+    answer: () => ({ status: 404, json: { error: "not_found" } }),
     close: () => new Promise<void>((resolve) => server.close(() => resolve()))
   }
   const server = createServer(async (request, response) => {
@@ -171,6 +174,10 @@ export const startFakeChild = async (maxNoteRequestBytes?: number): Promise<Fake
       const answer = fake.search(body)
       return send(response, answer.status, answer.json)
     }
+    if (request.method === "POST" && url.pathname === "/v1/answer") {
+      const answer = fake.answer(body)
+      return send(response, answer.status, answer.json)
+    }
     return send(response, 404, { error: "not_found" })
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
@@ -212,8 +219,12 @@ export const idleSearch: SearchApi = {
   answer: (operationId) => Effect.succeed({
     operationId, searchOperationId: operationId, searchReused: false,
     answer: {
-      state: "not_configured", reason: "answer_not_configured", statements: [], missing: null, removed: 0, passages: [],
-      passagesWithheld: 0, model: null
+      state: "not_configured", reason: "answer_not_configured", statements: [], missing: null, removed: 0, removedMeaning: 0,
+      meaningCheck: {
+        state: "not_run", version: "c1", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0
+      },
+      graph: { state: "not_read", seeds: { named: 0, owner: false, passages: 0 }, objectsVisited: 0, facts: [] },
+      passages: [], passagesWithheld: 0, model: null
     }
   }),
   answerStatus: Effect.succeed({ state: "not_configured" })

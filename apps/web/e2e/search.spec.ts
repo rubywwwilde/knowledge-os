@@ -305,3 +305,169 @@ test("a question of only spaces sends nothing and says what to do", async ({ ope
   expect(asked).toBe(0)
   await expect(page).toHaveURL(/\/search$/)
 })
+
+// The button "Write an answer" (SPEC-091). `GET /notes/answer` says the server can write one, `POST /notes/search` gives
+// results, and `POST /notes/answer` is faked and counted: a second request about the same press would be paid for by the model
+// and the day's cap, even when the page aborts it.
+const writtenBody = {
+  operationId: "w1",
+  searchOperationId: "6f1d2c9e-3b7a-4c55-9a21-0e8d4b6f7a13",
+  searchReused: true,
+  answer: {
+    state: "answered",
+    statements: [{ id: "s1", text: "The supplier delivers within thirty days.", cites: [], facts: [], kinds: [], check: "not_needed", links: null }],
+    missing: null,
+    removed: 0,
+    removedMeaning: 0,
+    meaningCheck: { state: "not_needed" },
+    graph: { state: "not_used", facts: [] },
+    passages: []
+  }
+}
+
+const fakeAnswers = async (page: Page) => {
+  const posts: Array<{ graph: unknown; query: unknown }> = []
+  // The browser's own count: a request the page aborts as it sends it never reaches the route below, but the server may still run it.
+  const sent: Array<string> = []
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/notes/answer") sent.push(request.postData() ?? "")
+  })
+  Object.defineProperty(posts, "sent", { value: sent })
+  await page.route((url) => url.pathname === "/notes/answer", async (route) => {
+    if (route.request().method() === "GET") return json(route, { state: "configured" })
+    const body = route.request().postDataJSON() as { graph?: unknown; query?: unknown }
+    posts.push({ graph: body.graph, query: body.query })
+    // Slow enough that a second request would be sent while the first is still open.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    return json(route, writtenBody).catch(() => undefined)
+  })
+  await page.route((url) => url.pathname === "/notes/search", (route) => json(route, {
+    operationId: "6f1d2c9e-3b7a-4c55-9a21-0e8d4b6f7a13",
+    search: { state: "ready" },
+    index: { notes: 0, units: 0, pendingNotes: 0, pendingVectors: 0, complete: true },
+    engines: { words: "used", exact: "used", vectors: "used", reranker: "used" },
+    notes: []
+  }))
+  return posts
+}
+
+const sentOf = (posts: unknown): Array<string> => (posts as { sent: Array<string> }).sent
+const settle = (page: Page) => page.waitForTimeout(600)
+
+test("one press of Write an answer sends one request, graph=0 sends one more, and Back to the address before shows the button with no request", async ({ open, page }) => {
+  const posts = await fakeAnswers(page)
+  await open("/search?q=delivery")
+  const button = page.getByRole("button", { name: "Write an answer" })
+  await expect(button).toBeVisible()
+  await button.click()
+  await expect(page).toHaveURL(/q=delivery&answer=1$/)
+  await expect(page.getByText("The supplier delivers within thirty days.")).toBeVisible()
+  await settle(page)
+  expect(posts).toHaveLength(1)
+  expect(sentOf(posts)).toHaveLength(1)
+
+  // The graph turned off for the same pressed answer: one more request, asking for no graph.
+  await page.evaluate(() => {
+    history.pushState(null, "", `${location.pathname}${location.search}&graph=0`)
+    dispatchEvent(new PopStateEvent("popstate"))
+  })
+  await expect(page).toHaveURL(/graph=0$/)
+  await settle(page)
+  await expect(page.getByText("The supplier delivers within thirty days.")).toBeVisible()
+  expect(posts).toHaveLength(2)
+  expect(sentOf(posts)).toHaveLength(2)
+  expect(posts[1]!.graph).toBe(false)
+  expect(sentOf(posts)).toHaveLength(2)
+
+  // Back to the pressed address recalls the answer written with the graph; no request.
+  await page.goBack()
+  await expect(page).toHaveURL(/answer=1$/)
+  await settle(page)
+  await expect(page.getByText("The supplier delivers within thirty days.")).toBeVisible()
+  expect(posts).toHaveLength(2)
+  expect(sentOf(posts)).toHaveLength(2)
+
+  // Back to the address before the press shows the button again, with no request.
+  await page.goBack()
+  await expect(page).toHaveURL(/q=delivery$/)
+  await expect(button).toBeVisible()
+  await settle(page)
+  expect(posts).toHaveLength(2)
+  expect(sentOf(posts)).toHaveLength(2)
+
+  // Forward recalls the written answer from this tab, with no request.
+  await page.goForward()
+  await expect(page.getByText("The supplier delivers within thirty days.")).toBeVisible()
+  await settle(page)
+  expect(posts).toHaveLength(2)
+  expect(sentOf(posts)).toHaveLength(2)
+})
+
+test("leaving a pressed answer for another question and coming back by Back or Forward asks for no answer of the other question", async ({ open, page }) => {
+  const posts = await fakeAnswers(page)
+  await open("/search?q=aaa")
+  await page.getByRole("button", { name: "Write an answer" }).click()
+  await expect(page).toHaveURL(/q=aaa&answer=1$/)
+  await expect(page.getByText("The supplier delivers within thirty days.")).toBeVisible()
+  await settle(page)
+  expect(posts.map((post) => post.query)).toEqual(["aaa"])
+
+  const field = page.getByRole("searchbox", { name: "Search the notes" })
+  await field.fill("bbb")
+  await page.keyboard.press("Enter")
+  await expect(page).toHaveURL(/q=bbb$/)
+  await expect(page.getByRole("button", { name: "Write an answer" })).toBeVisible()
+  await settle(page)
+
+  // Back: `q` and `answer` change together. The answer for aaa was written and is remembered, so it comes from the memory: no request at all, and none for bbb.
+  await page.goBack()
+  await expect(page).toHaveURL(/q=aaa&answer=1$/)
+  await expect(page.getByText("The supplier delivers within thirty days.")).toBeVisible()
+  await settle(page)
+  expect(posts.map((post) => post.query)).toEqual(["aaa"])
+
+  // Forward onto a pressed address from another question: from bbb to the address aaa&answer=1 (a link or a typed address), Back, Forward.
+  await page.goBack()
+  await expect(page).toHaveURL(/q=aaa$/)
+  await page.goForward()
+  await expect(page).toHaveURL(/q=aaa&answer=1$/)
+  await field.fill("bbb")
+  await page.keyboard.press("Enter")
+  await expect(page).toHaveURL(/q=bbb$/)
+  await page.evaluate(() => {
+    history.pushState(null, "", "/search?q=aaa&answer=1")
+    dispatchEvent(new PopStateEvent("popstate"))
+  })
+  await expect(page.getByText("The supplier delivers within thirty days.")).toBeVisible()
+  await page.goBack()
+  await expect(page).toHaveURL(/q=bbb$/)
+  await settle(page)
+  await page.goForward()
+  await expect(page).toHaveURL(/q=aaa&answer=1$/)
+  await expect(page.getByText("The supplier delivers within thirty days.")).toBeVisible()
+  await settle(page)
+  expect(posts.map((post) => post.query)).toEqual(["aaa"])
+  // Every request the browser sent, aborted ones too: one, for aaa.
+  expect(sentOf(posts)).toHaveLength(1)
+  expect(sentOf(posts)[0]).toContain("aaa")
+})
+
+test("arriving on a pressed address, searching another question and going Back asks for nothing of the other question", async ({ open, page }) => {
+  const posts = await fakeAnswers(page)
+  // Arrives on the pressed address by its address, not by the button.
+  await open("/search?q=aaa&answer=1")
+  await expect(page.getByText("The supplier delivers within thirty days.")).toBeVisible()
+  await settle(page)
+  const before = sentOf(posts).length
+  const field = page.getByRole("searchbox", { name: "Search the notes" })
+  await field.fill("bbb")
+  await page.keyboard.press("Enter")
+  await expect(page).toHaveURL(/q=bbb$/)
+  await settle(page)
+  await page.goBack()
+  await expect(page).toHaveURL(/q=aaa&answer=1$/)
+  await expect(page.getByText("The supplier delivers within thirty days.")).toBeVisible()
+  await settle(page)
+  // Whatever was asked after the arrival was asked for aaa only.
+  expect(sentOf(posts).slice(before).filter((body) => body.includes("bbb"))).toEqual([])
+})

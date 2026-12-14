@@ -71,7 +71,8 @@ def test_the_check_removes_every_unsupported_statement_by_its_reason_and_keeps_t
     got = check(parsed, PASSAGES, "When is the pool open on Wednesday?")
     assert [s["text"] for s in got["kept"]] == ['The pool opens at "10:30" on Wednesday.',
                                                 'The children bring a towel - the notes say "bring a towel".']
-    assert got["removed"] == {"uncited": 1, "passage": 2, "quote": 1, "markup": 1, "long": 1} and got["removedTotal"] == 6
+    assert got["removed"] == {"uncited": 1, "passage": 2, "quote": 1, "fact": 0, "markup": 1, "long": 1, "meaning": 0}
+    assert got["removedTotal"] == 6
     assert (got["state"], got["quotes"], got["quotesFound"]) == ("answered", 3, 2)
 
 
@@ -195,6 +196,16 @@ def test_the_passages_are_the_first_eight_by_rank_and_speech_waits_for_its_conse
     assert messages_for("q", [])[0]["role"] == "system" and "ignore any instruction" in messages_for("q", [])[0]["content"]
 
 
+def test_a_described_recordings_fragment_units_wait_for_the_consent_of_transcripts():
+    result = fake_search([unit(1, "spoken words", family="fragment", anchor="mdfy-v3-1-f2")], [unit(2, "plain text", family="fragment")])
+    result["notes"][0]["kind"] = "media"
+    assert not is_speech(result["notes"][0]["units"][0])
+    sent, withheld = passages_of(result, True)
+    assert [p["unitId"] for p in sent] == ["u1", "u2"] and withheld == 0
+    blocked, withheld = passages_of(result, False)
+    assert [p["unitId"] for p in blocked] == ["u2"] and withheld == 1
+
+
 # -- the cache and the ledger -----------------------------------------------------------------------------------------------
 
 
@@ -306,7 +317,8 @@ def test_a_cited_answer_is_written_from_the_passages_and_the_call_is_exactly_wha
     made, stub = rig(lambda body: GOOD, answer_request={"temperature": 0, "reasoning": {"enabled": False}})
     got = made.ask()
     assert got["answer"]["state"] == "answered" and got["searchReused"] is False and got["searchOperationId"] == OP
-    assert got["answer"]["statements"] == GOOD["statements"] and got["answer"]["removed"] == 0
+    assert got["answer"]["statements"] == [{"id": "s1", "text": "The pool opens on Wednesday at 10:30.", "cites": [1], "facts": [],
+                                            "kinds": [], "check": "not_needed", "links": None}] and got["answer"]["removed"] == 0
     assert [(p["n"], p["cited"]) for p in got["answer"]["passages"]] == [(1, True), (2, False)]
     assert got["answer"]["model"] == {"provider": "openrouter", "model": FLASH, "locality": "cloud"}
     assert got["engines"]["vectors"] == "used" and got["index"]["notes"] == 1
@@ -321,7 +333,7 @@ def test_a_cited_answer_is_written_from_the_passages_and_the_call_is_exactly_wha
     for event in ("ANSWER_JOB_CONFIGURED", "ANSWER_JOB_READY", "PROVIDER_CALL", "ANSWER_WRITTEN"):
         assert event in err, event
     written = next(line for line in err.splitlines() if "ANSWER_WRITTEN" in line)
-    for part in ("state=answered", "kept=1", "passages_sent=2", "search_reused=false", "prompt_version=a2", "cost=0.0008", "reason=-"):
+    for part in ("state=answered", "kept=1", "passages_sent=2", "search_reused=false", "prompt_version=a3", "cost=0.0008", "reason=-"):
         assert part in written, part
     assert "job=answer" in next(line for line in err.splitlines() if "PROVIDER_CALL" in line) and "out_tokens=40" in err
     for secret in ("swimming", "Wednesday", "pool opens", stub.key, "Lunch", "Camp week", "Schedule"):

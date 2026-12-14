@@ -54,7 +54,8 @@ class Service:
     def status(self) -> dict:
         out = {"contract": CONTRACT, "started_at": self.started_at, "index_version": INDEX_VERSION, "cut_version": CUT_VERSION,
                "index": self.index.counts(self.vectors.pending_counts), "vectors": self.vectors.status(),
-               "reranker": self.reranker.status(), "answer": self.answerer.description(), "capabilities": capabilities()}
+               "reranker": self.reranker.status(), "answer": self.answerer.description(), "graph": self.answerer.graph.status(),
+               "capabilities": capabilities()}
         return out
 
     def list_notes(self, query: dict) -> dict:

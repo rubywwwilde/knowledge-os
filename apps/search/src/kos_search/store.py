@@ -20,7 +20,7 @@ from kos_search.cut import Card, Cut, Unit
 from kos_search.textproc import fold, stems_of
 
 INDEX_VERSION = 2
-CUT_VERSION = 12
+CUT_VERSION = 13
 DB_NAME = "index.sqlite3"
 LOCK_NAME = "index.lock"
 KEEP_PUBLISHER = object()
@@ -410,8 +410,7 @@ class Index:
 
     # -- the allowed set of contents ----------------------------------------------------------------------------
 
-    def allowed(self, versions: str, filters: dict) -> list[int] | None:
-        """The notes (their `nid`) every filter and `versions` let through; None when nothing narrows the set."""
+    def _allowed_where(self, versions: str, filters: dict) -> tuple[list[str], list]:
         where, args = [], []
         if versions == "current":
             where.append("EXISTS (SELECT 1 FROM holders h WHERE h.content_id = n.content_id)")
@@ -436,10 +435,33 @@ class Index:
         if filters.get("content_ids"):
             where.append("n.content_id IN (SELECT value FROM json_each(?))")
             args.append(json.dumps(filters["content_ids"]))
+        return where, args
+
+    def allowed(self, versions: str, filters: dict) -> list[int] | None:
+        """The notes (their `nid`) every filter and `versions` let through; None when nothing narrows the set."""
+        where, args = self._allowed_where(versions, filters)
         if not where:
             return None
         sql = "SELECT n.nid FROM notes n WHERE " + " AND ".join(where)
         return [row[0] for row in self.reader().execute(sql, args)]
+
+    def allowed_contents(self, versions: str, filters: dict) -> set[str] | None:
+        """The same set as `allowed`, by content ID (SPEC-105: a graph fact's note must be in it); None when nothing narrows it."""
+        where, args = self._allowed_where(versions, filters)
+        if not where:
+            return None
+        sql = "SELECT n.content_id FROM notes n WHERE " + " AND ".join(where)
+        return {row[0] for row in self.reader().execute(sql, args)}
+
+    def note_units(self, content_id: str) -> list[sqlite3.Row]:
+        """Every unit row of a note, by ordinal (SPEC-105's join reads a note's units by their labels and ranges)."""
+        return self.reader().execute("SELECT * FROM units WHERE content_id = ? ORDER BY ordinal", (content_id,)).fetchall()
+
+    def recording_contents(self) -> set[str]:
+        """The content ID of every note of the index that is a recording (`reader = 'speech'` or `kind = 'media'`), whatever the
+        trash, `versions` or filters (SPEC-105, "Names read from a recording": those decide which notes an answer may cite, not
+        where a name was read). One query of `notes` alone."""
+        return {row[0] for row in self.reader().execute("SELECT content_id FROM notes WHERE reader = 'speech' OR kind = 'media'")}
 
     # -- engines ------------------------------------------------------------------------------------------------
 

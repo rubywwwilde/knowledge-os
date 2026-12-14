@@ -19,7 +19,7 @@ def test_serve_says_ready_once_on_stdout_and_nothing_else(child):
     status, body = instance.call("GET", "/v1/status")
     assert status == 200 and body["contract"] == "kos-search/1" and body["vectors"] == {"state": "not_configured", "reason": "model_not_configured"} and body["reranker"] == {"state": "not_configured", "reason": "model_not_configured"}
     assert body["index"] == {"notes": 0, "units": 0, "cards": 0, "pending_vectors": 0}
-    assert (body["index_version"], body["cut_version"]) == (2, 12)
+    assert (body["index_version"], body["cut_version"]) == (2, 13)
     assert instance.stop() == 0
     assert instance.process.stdout.read() == ""
 

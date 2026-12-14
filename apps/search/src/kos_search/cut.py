@@ -29,6 +29,9 @@ ANCHOR = re.compile(r'<a id="[^"]*"></a>')
 MARKER = re.compile(r"<!--/?mdfy.*?-->")
 BACKSLASH = re.compile(r"\\([!-/:-@\[-`{-~])")
 ENTITY = re.compile(r"&#([0-9]+);")
+SPEECH_BLOCK = re.compile(rb"<!--[ \t]*mdfy-speech-timeline-v[0-9]+.*?-->", re.DOTALL)
+SPEECH_ROW = re.compile(r"^\s*-\s+\[[^\]\n]*\]\(#speech-s[0-9]+\)[ \t]*(.*)$")
+SPEECH_HEADINGS = {"## Time Contents", "## Transcript"}
 SLIDE_HEAD = re.compile(r'^## Slide ([0-9]+)\b')
 SHEET_HEAD = re.compile(r'^## Sheet ([0-9]+)(?: \([a-z ]+(?:, [a-z ]+)*\))?(?: · (.*?))?(?: <a id="[^"]*"></a>)?\s*$')
 ANCHOR_ID = re.compile(r'<a id="([^"]*)"></a>')
@@ -355,6 +358,51 @@ def _source_header(source: bytes) -> dict:
     return authored or {}
 
 
+SPEECH_TRANSCRIPT = re.compile(rb"(?m)^## Transcript[ \t]*\r?$")
+SPEECH_LINK = re.compile(rb"\]\(#speech-s[0-9]+\)")
+
+
+def _speech_source(header: dict, source: bytes) -> bool:
+    """The described note is a recording (its own header says `kind: media`) and its source has the speech note's shape: a
+    `## Transcript` heading and rows with `](#speech-sN)` links. The pipeline hands the Harness the speech note's body without its
+    front matter (so the source's own header cannot say it); a source with its front matter has the same shape."""
+    return (header.get("kind") == "media" and SPEECH_TRANSCRIPT.search(source) is not None
+            and SPEECH_LINK.search(source) is not None)
+
+
+def _speech_noise(source: bytes) -> list[tuple[int, int]]:
+    """Byte ranges of a speech note that carry no spoken words: its front matter, if the source has one, and its trailing timeline
+    comment (which a fragment boundary may cut in two)."""
+    ranges = [(0, semantic.front_matter_end(source))]
+    ranges.extend(match.span() for match in SPEECH_BLOCK.finditer(source))
+    return [(a, b) for a, b in ranges if a < b]
+
+
+def _speech_text(source: bytes, start: int, stop: int, noise: list[tuple[int, int]]) -> str:
+    """SPEC-063, "Text, coverage and identifiers": the decoded bytes `[start, stop)` of a speech note, with the pipeline's own
+    markup removed (anchors, `mdfy` comments, the timeline block, the row's `- ` and timecode link, a contents line that is only
+    a timecode link, the two section headings) and `&#NN;` of ASCII punctuation or `·` read as the character. The rows join with
+    one space, as the speech family's windows do. The ranges of the unit stay those of the raw bytes."""
+    kept, at = [], start
+    for a, b in noise:
+        if b <= at or a >= stop:
+            continue
+        kept.append(source[at:max(at, a)])
+        at = min(stop, max(at, b))
+    kept.append(source[at:stop])
+    text = ANCHOR.sub("", MARKER.sub("", b"".join(kept).decode("utf-8", errors="replace")))
+    parts = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line in SPEECH_HEADINGS:
+            continue
+        row = SPEECH_ROW.match(line)
+        line = (row[1] if row else line).strip()
+        if line:
+            parts.append(line)
+    return decode_entities(" ".join(parts))
+
+
 def _source_date_context(value: object, title: str | None) -> str:
     if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
         try:
@@ -480,6 +528,8 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
         source=source, fragments=fragments)
     meta = _semantic_meta(header)
     authored = _source_header(source)
+    speech = _speech_source(header, source)
+    noise = _speech_noise(source) if speech else []
     source_title = authored.get("title")
     rerank_title = meta.topic or (source_title if semantic.text_value(source_title) else None)
     date_context = _source_date_context(authored.get("date"), rerank_title)
@@ -537,11 +587,48 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
         at = governing[index]
         return [found[k].title for k in found[at].chain] if at >= 0 else []
 
+    def pieces_for(index: int) -> list:
+        """(offset, width, text, lead_in) of the units of a fragment, by the raw bytes: the offsets and widths are those of
+        `semantic.split_fragment` on the raw text. For a recording a boundary inside an `&#NN;` moves to its start, each piece's
+        text is cleaned after the split, and a piece with no words is no unit."""
+        start, stop = fragments[index]["source_start_byte"], fragments[index]["source_end_byte"]
+        fragment_text = source[start:stop].decode()
+        out, consumed = [], 0
+        cuts = list(semantic.split_fragment(fragment_text, LIMIT))
+        if speech and len(cuts) > 1:
+            inside = [match.span() for match in ENTITY.finditer(fragment_text)]
+            for k in range(len(cuts) - 1):
+                edge = cuts[k][1]
+                hit = next((a for a, b in inside if a < edge < b), None)
+                if hit is not None and hit > cuts[k][0]:
+                    cuts[k] = (cuts[k][0], hit, cuts[k][2])
+                    cuts[k + 1] = (hit, cuts[k + 1][1], cuts[k + 1][2])
+        for first, last, lead_in in cuts:
+            width = len(fragment_text[first:last].encode())
+            if speech:
+                text = _speech_text(source, start + consumed, start + consumed + width, noise)
+                if text:
+                    out.append((consumed, width, text, lead_in))
+            else:
+                out.append((consumed, width, fragment_text[first:last], lead_in))
+            consumed += width
+        return out
+
+    # A recording's fragment whose cleaned text is empty (only anchors, a contents link, the timeline block) holds no words to
+    # index: it yields no unit, like a heading-only fragment; this is decided before the S0 rule below, so a heading-only fragment
+    # is never dropped in favour of a later fragment that is then emptied. No unit covers the bytes of a dropped fragment.
+    pieces_of: dict[int, list] = {}
+    kept = [True] * count
+    if speech:
+        for index in range(count):
+            pieces_of[index] = pieces_for(index)
+            kept[index] = bool(pieces_of[index])
     # S0-3 and S0-4: from the last fragment back, a heading-only fragment yields no unit when a later fragment keeps one and
     # that next kept unit's heading part holds its titles. The last fragment always keeps its unit.
-    kept = [True] * count
     next_kept = None
     for index in range(count - 1, -1, -1):
+        if not kept[index]:
+            continue
         start, stop = fragments[index]["source_start_byte"], fragments[index]["source_end_byte"]
         if next_kept is not None and heading_lines_only(source, start, stop, found, heading_starts):
             inside = [k for k, heading in enumerate(found) if start <= heading.start < stop]
@@ -554,7 +641,12 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
                 kept[index] = not all(k in chain for k in inside)
         if kept[index]:
             next_kept = index
-    target_of = [index if kept[index] else next(j for j in range(index + 1, count) if kept[j]) for index in range(count)]
+    for index in range(count):
+        if kept[index] and index not in pieces_of:
+            pieces_of[index] = pieces_for(index)
+    target_of = [index if kept[index] else next((j for j in range(index + 1, count) if kept[j]),
+                                                 next((j for j in range(index - 1, -1, -1) if kept[j]), index))
+                 for index in range(count)]
 
     units, cards = [], []
     first_units: dict[int, str] = {}   # the first unit of each kept fragment
@@ -562,6 +654,7 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
     placed: set[tuple[str, int]] = set()   # (entry id, target fragment): one card per entry on one unit (S0-5)
     pending: list[tuple[Card, int]] = []   # cards whose target fragment's first unit is known after the loop
     moved = 0
+    moved_to: list[int] = []   # the target fragment of each card moved off a dropped fragment
     for index, fragment in enumerate(fragments):
         anchor = fragment["id"]
         start, stop = fragment["source_start_byte"], fragment["source_end_byte"]
@@ -595,13 +688,9 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
                                       *metadata["keywords"][:BORROWED_KEYWORDS]))
         if date_context:
             rerank_context = "\n".join(part for part in (rerank_context, date_context) if part)
-        fragment_text = payload.decode()
-        pieces = list(semantic.split_fragment(fragment_text, LIMIT)) if kept[index] else []
-        consumed = 0
+        pieces = pieces_of.get(index, []) if kept[index] else []
         unit_ids = ids_for(anchor, len(pieces))
-        for unit_id, (first, last, lead_in) in zip(unit_ids, pieces):
-            piece = fragment_text[first:last]
-            width = len(piece.encode())
+        for unit_id, (consumed, width, piece, lead_in) in zip(unit_ids, pieces):
             unit_start, unit_stop = start + consumed, start + consumed + width
             locations = semantic.clipped_locations(metadata["locations"], unit_start, unit_stop)
             result = {"sourceRange": semantic.projected_range(unit_start, unit_stop),
@@ -610,12 +699,11 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
                 result["rerankContext"] = rerank_context
             unit = Unit(unit_id, "fragment", note_start + consumed, note_start + consumed + width,
                         anchor=anchor, source_start=unit_start, source_end=unit_stop,
-                        context=context, text=piece, lead_in=lead_in,
+                        context=context, text=piece, lead_in=lead_in, decoding="entities" if speech else "none",
                         semantic=json.dumps(result, ensure_ascii=False, separators=(",", ":")))
             _compact_addresses(unit, locations)
             units.append(unit)
             fragment_units.setdefault(index, []).append((unit_start, unit))
-            consumed += width
         if pieces:
             first_units[index] = unit_ids[0]
         target = target_of[index]
@@ -630,7 +718,7 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
             else:
                 continue
             if not kept[index]:
-                moved += 1
+                moved_to.append(target)
             if (entry["id"], target) in placed:
                 continue   # S0-5: one card per entry on one unit
             placed.add((entry["id"], target))
@@ -638,7 +726,8 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
             cards.append(card)
             pending.append((card, target))
     for card, target in pending:
-        card.unit_id = first_units[target]
+        card.unit_id = first_units.get(target)
+    moved += sum(1 for target in moved_to if target in first_units)   # a card that lands on no unit is not moved to one
     if v2:
         moved += quote_cards(header, source, fragments, linked, units, cards, kept, target_of, first_units, fragment_units)
     units, cards = finish(units, cards, meta)
@@ -718,7 +807,7 @@ def quote_cards(header: dict, source: bytes, fragments: list, linked: list, unit
         anchor = next((i for i, fragment in enumerate(fragments) if fragment["id"] == row.get("anchor")), None)
         if anchor is None:
             continue
-        unit_id = first_units.get(next((j for j in range(anchor, len(fragments)) if kept[j]), -1))
+        unit_id = first_units.get(target_of[anchor])
         if unit_id is None:
             continue
         text = joined(row["title"] if row.get("title_from") != "none" else None, row["gist"],

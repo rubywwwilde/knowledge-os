@@ -18,6 +18,7 @@ import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import * as Queries from "@knowledge-os/lake/queries"
 import { Config, Context, Effect, Layer, Schema, Semaphore, type Scope } from "effect"
 import { randomUUID } from "node:crypto"
+import { dirname, isAbsolute, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
@@ -88,6 +89,8 @@ export type ChildAnswer = typeof ChildAnswer.Type
 /** A question for the child's answer: a search request and, when the page shows one, the search it came from (SPEC-091). */
 export interface AnswerRequest extends SearchRequest {
   readonly searchOperationId?: string | undefined
+  /** SPEC-105: false writes the answer from the passages alone; absent is the child's default (the graph's links are used). */
+  readonly graph?: boolean | undefined
 }
 
 /** What the child answers to `POST /v1/answer`, whatever the answer's state; `answer` is shaped by McpAnswer.ts. */
@@ -205,6 +208,14 @@ const searchCounters = new Set([
   // what the check made of `missing` (counts only).
   "out_tokens", "passage_bytes", "passages_cut", "passages_stale", "passages_over_budget", "missing_parts", "parts_covered",
   "parts_foreign",
+  // SPEC-105: what the graph read found, joined and sent (counts only), and what the meaning check judged. None of these names
+  // is a reserved key of the relay, nor was one of these sets before.
+  "assertions", "objects", "seeds_named", "seeds_passage", "objects_visited", "depth", "facts_found", "facts_sent",
+  "facts_no_source", "facts_not_allowed", "facts_trashed", "facts_kind_other", "facts_duplicate", "facts_beyond_text",
+  "facts_capped", "facts_withheld", "facts_stale_epoch", "facts_name_withheld", "facts_value_withheld", "facts_moment_withheld", "objects_name_withheld", "facts_cited", "facts_uncited", "join_unit", "join_quote", "join_none",
+  "graph_passages", "graph_passages_cited", "graph_passage_bytes", "graph_ms", "schema_version", "statements_with_facts",
+  "removed_fact", "removed_meaning", "checkable", "supported", "overstated", "contradicted", "unsupported", "unchecked",
+  "verdicts_ignored", "check_ms", "kinds_by_code", "checkable_by_code",
   // FILL_STOPPED: how many times one batch was refused before the filler stopped.
   "attempts", "publication_seq", "metadata_version", "reader_version"
 ])
@@ -218,9 +229,11 @@ const searchCodes = new Set([
   // each key's state (`found`, the refusal's code, `-`). Never the file's path, the key's source or any name of a key.
   "models_config", "embed_origin", "rerank_origin", "embed_key", "rerank_key",
   // The answer job (SPEC-091): its state, where its key stands (`readable`, `missing`, `none`) and the prompt's version.
-  "answer", "answer_key", "prompt_version", "missing_outcome"
+  "answer", "answer_key", "prompt_version", "missing_outcome",
+  // SPEC-105: the graph's state (`used`, `none_found`, `off`, `absent`, ...), the meaning check's state and its version.
+  "graph", "check_state", "check_version"
 ])
-const searchFlags = new Set(["replaced", "timed_out", "retryable", "search_reused", "transcripts"])
+const searchFlags = new Set(["replaced", "timed_out", "retryable", "search_reused", "transcripts", "owner_seed"])
 // A model's name as a provider gives it: `qwen/qwen3-embedding-8b`, one slash at most, no path, no URL.
 // A variant after a colon (`qwen/qwen3-embedding-8b:nitro`) is part of the name.
 const modelName = /^(?:-|[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(?:\/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?)$/
@@ -330,7 +343,16 @@ export const searchChild: ChildKind = {
       for (const [name, value] of Object.entries(searchEnvironment(source))) if (value !== undefined) env[name] = value
       // The instance's models file, the same path the pipeline's check and `serve` get; a path where nothing exists is the
       // child's no-file mode.
-      if (extras?.configPath !== undefined) env.KOS_MODELS_CONFIG = extras.configPath
+      if (extras?.configPath !== undefined) {
+        env.KOS_MODELS_CONFIG = extras.configPath
+        // SPEC-105: the folder of the graph's store, the one the graph run resolves (`GRAPH_DATA_DIR`, else `<DATA_DIR>/graph`;
+        // `configPath` is `<realpath DATA_DIR>/models.toml`). A `GRAPH_DATA_DIR` that is not absolute is refused by the graph run,
+        // so the child gets nothing and its graph is `not_configured`.
+        const graphDirectory = source.GRAPH_DATA_DIR
+        if (isSet(graphDirectory)) {
+          if (isAbsolute(graphDirectory)) env.KOS_GRAPH_DATA_DIR = graphDirectory
+        } else env.KOS_GRAPH_DATA_DIR = join(dirname(extras.configPath), "graph")
+      }
       if (extras?.doorToken !== undefined) env[searchChild.tokenVariable] = extras.doorToken
     }
     return { env, names: Object.keys(env).sort() }
@@ -1061,7 +1083,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     const reply = yield* call(on, "POST", "/v1/answer", operationId, {
       ...(request.searchOperationId === undefined ? {} : { search_operation_id: request.searchOperationId }),
       query: request.query, limit: request.limit, units_per_note: request.unitsPerNote, versions: request.versions,
-      filters: childFilters(request.filters)
+      filters: childFilters(request.filters),
+      ...(request.graph === undefined ? {} : { graph: request.graph })
     }, 70_000).pipe(Effect.result)
     if (reply._tag === "Failure") {
       return yield* new SearchUnavailable({ state: { state: "down", reason: "unreachable" } })

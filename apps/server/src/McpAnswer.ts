@@ -13,7 +13,7 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { Cause, Clock, Context, Effect, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import { randomUUID } from "node:crypto"
-import { type Channel, SearchParameters, type SearchInput, trimQuery } from "./McpSearch.ts"
+import { type Channel, SearchParameters, trimQuery } from "./McpSearch.ts"
 import { reduceFileIds } from "./FileTrash.ts"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
 import { Engines, Search, type SearchApi, SearchState, type AnswerRequest } from "./Search.ts"
@@ -36,12 +36,19 @@ const writes = Context.make(Tool.Strict, true).pipe(
 
 // ---- Input -------------------------------------------------------------------------------------------------------
 
-export const AnswerParameters = SearchParameters
-export type AnswerInput = SearchInput
+/** `search`'s input and the switch of the graph (SPEC-105): true, the default, also uses the graph's links; false, the passages alone. */
+export const AnswerParameters = Schema.Struct({
+  ...SearchParameters.fields,
+  graph: Schema.optionalKey(Schema.Boolean.annotate({
+    description: "true (the default): also use the graph's links between people, tasks, projects, organisations and meetings, " +
+      "each read from a passage the answer returns; false: the passages alone."
+  }))
+})
+export type AnswerInput = typeof AnswerParameters.Type
 
 /** The route's body: the tool's input and, when the page shows a search, the operation of that search (the child reuses its passages). */
 export const AnswerRequestBody = Schema.Struct({
-  ...SearchParameters.fields,
+  ...AnswerParameters.fields,
   searchOperationId: Schema.optionalKey(
     Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/u))
   )
@@ -51,6 +58,19 @@ export const AnswerRequestBody = Schema.Struct({
 
 const Count = Schema.Int
 const ByteRange = Schema.Struct({ offset: Count, bytes: Count })
+
+const reserved = "reserved: always null in this version"
+
+/** The graph's object as the answer names it: its Lake ID, its name and its type's key. */
+const ObjectRef = Schema.Struct({ objectId: Schema.String, name: Schema.String, type: Schema.String })
+
+/** Reserved (SPEC-105): who wrote a source. Filled by a later version; `null` now. */
+const Author = Schema.Struct({
+  kind: Schema.Literals(["owner", "person", "agent"]),
+  objectId: Schema.NullOr(Schema.String),
+  name: Schema.NullOr(Schema.String)
+})
+const ReservedAuthor = Schema.NullOr(Author).annotate({ description: reserved })
 
 export const AnswerPassage = Schema.Struct({
   n: Schema.Int.annotate({ description: "The passage's number, as the statements cite it: 1 to the number of passages." }),
@@ -74,13 +94,87 @@ export const AnswerPassage = Schema.Struct({
     description: "`text` is only the first 800 characters. The model was given `sentBytes` bytes of the passage from its start, " +
       "all of it when `sentWhole`. A cited fragment may stand beyond `text`, so read the passage with `read_note` at `range`."
   }),
-  sentWhole: Schema.Boolean.annotate({ description: "True when the model was given the whole text of the passage's unit." })
+  sentWhole: Schema.Boolean.annotate({ description: "True when the model was given the whole text of the passage's unit." }),
+  origin: Schema.Literals(["search", "graph"]).annotate({
+    description: "search: a passage the search found. graph: a passage that holds a graph link's quote and was not among the search's; " +
+      "it is numbered after the search passages and is not in the search's results."
+  }),
+  objects: Schema.Array(ObjectRef).annotate({
+    description: "The graph's objects (Lake IDs) read from this passage, at most 12; empty when the graph is off or not read."
+  }),
+  author: ReservedAuthor
 })
 
 export const AnswerStates = Schema.Literals([
   "answered", "not_found", "rejected", "no_passages", "search_not_ready", "not_configured", "refused", "timed_out", "unavailable",
   "failed"
 ])
+
+/** Reserved (SPEC-105): links between statements. Filled by a later version; `null` now. */
+const ReservedLinks = Schema.NullOr(Schema.Array(Schema.Struct({
+  kind: Schema.Literals(["grounds", "limits", "contradicts"]),
+  to: Schema.String
+}))).annotate({ description: reserved })
+
+export const AnswerStatement = Schema.Struct({
+  id: Schema.String.annotate({ description: "s1 to sN: the kept statements in order." }),
+  text: Schema.String,
+  cites: Schema.Array(Count),
+  facts: Schema.Array(Count).annotate({
+    description: "The numbers (graph.facts[].n) of the graph links the statement used; empty when none, or when the graph is off."
+  }),
+  kinds: Schema.Array(Schema.String).annotate({
+    description: "The checked kinds the statement holds: decision, commitment, date, sum, assignee, attribution."
+  }),
+  check: Schema.Literals(["supported", "not_needed"]).annotate({
+    description: "supported: checked against its cited passages by a second model call. not_needed: no checked kind in it."
+  }),
+  links: ReservedLinks
+})
+
+export const MeaningCheck = Schema.Struct({
+  state: Schema.Literals([
+    "done", "not_needed", "timed_out", "unavailable", "failed", "bad_answer", "daily_cap_reached", "no_time", "not_run"
+  ]).annotate({
+    description: "done: the check ran. not_needed: no kept statement holds a checked kind. not_run: no statement reached the check. " +
+      "timed_out, unavailable, failed, bad_answer, daily_cap_reached, no_time: it could not run, and the statements of a checked kind " +
+      "were removed."
+  }),
+  version: Schema.String,
+  checkable: Count, supported: Count, overstated: Count, contradicted: Count, unsupported: Count, unchecked: Count
+})
+
+export const GraphFact = Schema.Struct({
+  n: Count.annotate({ description: "The number the model saw (G1, G2, ...)." }),
+  subject: ObjectRef,
+  relation: Schema.String.annotate({ description: "The registry key, such as assigned_to." }),
+  object: Schema.NullOr(ObjectRef).annotate({ description: "A link, or a value that is an object; null otherwise." }),
+  value: Schema.NullOr(Schema.String).annotate({ description: "A member's key after the dot, a date, a number or a text; null when object is set." }),
+  valueKind: Schema.Literals(["object", "member", "date", "number", "text"]),
+  validFrom: Schema.NullOr(Schema.String),
+  validTo: Schema.NullOr(Schema.String),
+  timeKind: Schema.String,
+  passage: Count.annotate({ description: "The number of the passage that holds the fact's quote." }),
+  quote: Schema.String,
+  assertion: Schema.String.annotate({ description: "The assertion's key in the graph store." }),
+  origin: Schema.Literals(["model", "code"]),
+  cited: Schema.Boolean.annotate({ description: "True when a kept statement lists it." }),
+  author: ReservedAuthor
+})
+
+export const GraphState = Schema.Literals([
+  "used", "none_found", "off", "not_read", "not_configured", "absent", "unreadable", "schema_mismatch", "empty", "timed_out", "too_large"
+])
+
+export const AnswerGraph = Schema.Struct({
+  state: GraphState.annotate({
+    description: "used: at least one link was sent. off: the request said graph false. not_read: the answer stopped before the read. " +
+      "The others: the graph could not be used this time and the answer is written from the passages alone."
+  }),
+  seeds: Schema.Struct({ named: Count, owner: Schema.Boolean, passages: Count }),
+  objectsVisited: Count,
+  facts: Schema.Array(GraphFact)
+})
 
 export const AnswerBody = Schema.Struct({
   state: AnswerStates.annotate({
@@ -89,11 +183,16 @@ export const AnswerBody = Schema.Struct({
       "are still here. no_passages and search_not_ready: there was nothing to write from."
   }),
   reason: Schema.optionalKey(Schema.String),
-  statements: Schema.Array(Schema.Struct({ text: Schema.String, cites: Schema.Array(Count) })).annotate({
+  statements: Schema.Array(AnswerStatement).annotate({
     description: "Kept statements only, plain text. Each cites the numbers of the passages that support it."
   }),
   missing: Schema.NullOr(Schema.String).annotate({ description: "One sentence naming what the passages do not say, when there is one." }),
-  removed: Count.annotate({ description: "How many statements the check removed because the passages did not support them." }),
+  removed: Count.annotate({ description: "How many statements the checks removed because the passages did not support them (both checks)." }),
+  removedMeaning: Count.annotate({
+    description: "How many of `removed` the meaning check removed: their passages say otherwise or less (a decision, a date, a sum or a person)."
+  }),
+  meaningCheck: MeaningCheck,
+  graph: AnswerGraph,
   passages: Schema.Array(AnswerPassage).annotate({ description: "The passages the answer was written from, numbered as the model saw them." }),
   passagesWithheld: Count,
   model: Schema.NullOr(Schema.Struct({
@@ -131,7 +230,10 @@ const AnswerTool = Tool.make("answer", {
   description: "Write a short answer to a question from the best passages the search finds, in the question's language, every " +
     "statement citing numbered passages. Each passage has its place in its note (range.offset, with the note's content ID as " +
     "noteContentId), which read_note reads in full. Nothing beyond the passages is said: when they do not answer, state is " +
-    "not_found and missing says so. A model writes the answer, so check the cited passages. The answer needs a model " +
+    "not_found and missing says so. By default it also uses the graph's links (people, tasks, projects, organisations, meetings), " +
+    "each read from a passage the answer returns; graph: false uses the passages alone. Decisions, commitments, dates, sums, " +
+    "assignees and who said what are checked against the cited passages by a second model call, and a statement that fails " +
+    "is removed (removedMeaning counts them). A model writes the answer, so check the cited passages. The answer needs a model " +
     "configured on this instance: when there is none, the call is refused with answer_not_configured, and search still works. " +
     "A file in the trash gives no passage, and its ID in filters.fileIds matches nothing. " +
     "For the passages themselves, or many of them, use search. Each call spends money, and the day's spend has a cap " +
@@ -153,9 +255,15 @@ const refusalText = (reason: "unknown_file" | "not_a_file", id: string) =>
 /** A state that says this instance has no answer to give: the tool reports it as an error, so an agent turns to `search`. */
 const unavailableReasons = new Set(["not_configured", "refused"])
 
-const noPassages: AnswerBody = {
-  state: "search_not_ready", statements: [], missing: null, removed: 0, passages: [], passagesWithheld: 0, model: null
-}
+/** What the answers this file builds itself carry (SPEC-105, "Every new field is always there"): no graph read, no check. */
+const noPassages = (graph: boolean | undefined): AnswerBody => ({
+  state: "search_not_ready", statements: [], missing: null, removed: 0, removedMeaning: 0,
+  meaningCheck: {
+    state: "not_run", version: "c1", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0
+  },
+  graph: { state: graph === false ? "off" : "not_read", seeds: { named: 0, owner: false, passages: 0 }, objectsVisited: 0, facts: [] },
+  passages: [], passagesWithheld: 0, model: null
+})
 
 /**
  * The answer function: the one place an answer is made, called by the MCP tool and by `POST /notes/answer` (SearchRoutes.ts).
@@ -163,7 +271,7 @@ const noPassages: AnswerBody = {
  * The call ends in exactly one event of function `McpAnswer`, with the channel.
  */
 const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: SearchApi) =>
-(operationId: string, input: SearchInput, channel: Channel, searchOperationId?: string):
+(operationId: string, input: AnswerInput, channel: Channel, searchOperationId?: string):
   Effect.Effect<typeof AnswerAnswer.Type, AnswerFailed> => Effect.gen(function*() {
   const started = yield* clock.currentTimeMillis
   const filters = input.filters ?? {}
@@ -183,8 +291,10 @@ const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
   const reduced = reduceFileIds(store, filters)
   const request: AnswerRequest = {
     query: trimQuery(input.query), limit: input.limit ?? 8, unitsPerNote: input.unitsPerNote ?? 3,
-    versions: input.versions ?? "current", filters: reduced.filters, searchOperationId
+    versions: input.versions ?? "current", filters: reduced.filters, searchOperationId,
+    ...(input.graph === undefined ? {} : { graph: input.graph })
   }
+  const graphState = input.graph === false ? "off" : "not_read"
   const queryChars = [...trimQuery(input.query)].length
   if (reduced.allTrashed && search.answer !== undefined) {
     // Every ID given is in the trash: nothing can be written from, and the child is not asked. An instance that cannot answer
@@ -194,26 +304,26 @@ const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
       const progress = yield* search.progress
       yield* trace("MCP_ANSWER_READ", {
         operation_id: operationId, channel, query_chars: queryChars, in_trash: reduced.dropped, state: "no_passages",
-        passages: 0, kept: 0, removed: 0, search_reused: false, elapsed_ms: (yield* clock.currentTimeMillis) - started
+        passages: 0, kept: 0, removed: 0, graph: graphState, facts: 0, removed_meaning: 0, search_reused: false, elapsed_ms: (yield* clock.currentTimeMillis) - started
       }, 9)
       return {
         operationId, searchOperationId: operationId, searchReused: false, search: yield* search.state,
         index: { notes: progress.notes, units: progress.units, pendingNotes: progress.pendingNotes, pendingVectors: progress.pendingVectors, complete: progress.complete },
-        answer: { ...noPassages, state: "no_passages" }
+        answer: { ...noPassages(input.graph), state: "no_passages" }
       } satisfies typeof AnswerAnswer.Type
     }
     if (status.state !== "starting") {
       const reason = status.state === "not_configured" ? "answer_not_configured" : (status.reason ?? "refused")
       yield* trace("MCP_ANSWER_READ", {
         operation_id: operationId, channel, query_chars: queryChars, in_trash: reduced.dropped, state: status.state, reason,
-        passages: 0, kept: 0, removed: 0, search_reused: false, elapsed_ms: (yield* clock.currentTimeMillis) - started
+        passages: 0, kept: 0, removed: 0, graph: graphState, facts: 0, removed_meaning: 0, search_reused: false, elapsed_ms: (yield* clock.currentTimeMillis) - started
       }, 9)
       yield* trace("MCP_ANSWER_REFUSED", { operation_id: operationId, channel, reason }, 9)
       const progress = yield* search.progress
       return {
         operationId, searchOperationId: operationId, searchReused: false, search: yield* search.state,
         index: { notes: progress.notes, units: progress.units, pendingNotes: progress.pendingNotes, pendingVectors: progress.pendingVectors, complete: progress.complete },
-        answer: { ...noPassages, state: status.state, reason }
+        answer: { ...noPassages(input.graph), state: status.state, reason }
       } satisfies typeof AnswerAnswer.Type
     }
     // `starting`: the child is not up, and asking it gives today's answer.
@@ -227,12 +337,12 @@ const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
     if (error._tag === "Search/Unavailable") {
       yield* trace("MCP_ANSWER_READ", {
         operation_id: operationId, channel, query_chars: queryChars, in_trash: reduced.dropped, state: "search_not_ready", reason: error.state.state,
-        passages: 0, kept: 0, removed: 0, search_reused: false, elapsed_ms: (yield* clock.currentTimeMillis) - started
+        passages: 0, kept: 0, removed: 0, graph: graphState, facts: 0, removed_meaning: 0, search_reused: false, elapsed_ms: (yield* clock.currentTimeMillis) - started
       }, 9)
       return {
         operationId, searchOperationId: operationId, searchReused: false, search: error.state,
         index: { notes: progress.notes, units: progress.units, pendingNotes: progress.pendingNotes, pendingVectors: progress.pendingVectors, complete: false },
-        answer: noPassages
+        answer: noPassages(input.graph)
       } satisfies typeof AnswerAnswer.Type
     }
     yield* trace("MCP_ANSWER_FAILED", { operation_id: operationId, channel, reason: error.reason, error_class: error.errorClass }, 10)
@@ -243,7 +353,8 @@ const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
   const complete = progress.complete && (child.index?.pendingVectors ?? 0) === 0
   yield* trace("MCP_ANSWER_READ", {
     operation_id: operationId, channel, query_chars: queryChars, in_trash: reduced.dropped, state: body.state, reason: body.reason, passages: body.passages.length,
-    kept: body.statements.length, removed: body.removed, search_reused: child.searchReused,
+    kept: body.statements.length, removed: body.removed, graph: body.graph.state, facts: body.graph.facts.length,
+    removed_meaning: body.removedMeaning, search_reused: child.searchReused,
     elapsed_ms: (yield* clock.currentTimeMillis) - started
   }, 9)
   if (unavailableReasons.has(body.state)) {

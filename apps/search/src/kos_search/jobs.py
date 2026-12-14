@@ -50,6 +50,9 @@ class Timing:
     failed_probe: float = 60.0
     answer_hedge: float = 12.0          # SPEC-091: the answer's own figures, apart from search's
     answer_deadline: float = 30.0
+    check_hedge: float = 6.0            # SPEC-105: the meaning check's own figures; the answer as a whole has `answer_total`
+    check_deadline: float = 15.0
+    answer_total: float = 60.0
 
 
 # -- the key -------------------------------------------------------------------------------------------------------
@@ -210,6 +213,8 @@ class Outcome:
 
 
 FAILED_KINDS = ("unauthorized", "bad_answer")
+CHECK_NO_CHANGE = ("server_error", "unreachable", "bad_answer")
+NUMBERED_PER_ATTEMPT = ("query", "check")      # a call numbered 1 (and 2 for its hedge), not by the job's running count
 MAX_COST_CHARS = 24
 
 
@@ -427,7 +432,9 @@ class CloudJob:
             if kind == "ok":
                 self._set("ready", None, op, purpose)
                 return
-            if kind == "timeout" and purpose == "query":
+            if purpose == "check" and kind in CHECK_NO_CHANGE:
+                return               # a reply the check could not use must not shut the answers (SPEC-105, "The job's state")
+            if kind == "timeout" and purpose in ("query", "check"):
                 self.query_timeouts += 1
                 if self.query_timeouts >= 3:
                     self._set("unavailable", "timeout", op, purpose)
@@ -550,14 +557,14 @@ class CloudJob:
                   cost=format_number(outcome.cost) if outcome.cost is not None else "-", elapsed_ms=outcome.elapsed_ms, **extra)
 
     def call(self, op: str, purpose: str, path: str, payload: dict, validate, documents: int, *, hedge_after: float | None,
-             deadline: float) -> Outcome:
+             deadline: float, session: str | None = None) -> Outcome:
         """One call with a whole-call deadline and, when `hedge_after` is given, one hedge. Moves the state once."""
         key, reason = self.ensure_key()
         if key is None:
             outcome = Outcome(reason or "key_missing", key_refused=True)
             self.observe(outcome, "key", op)
             return outcome
-        if purpose != "query":
+        if purpose not in NUMBERED_PER_ATTEMPT:
             with self.cond:
                 self.attempts += 1
                 number = self.attempts
@@ -568,7 +575,8 @@ class CloudJob:
             routing = rotated_routing(payload.get("provider"))
             if routing is not None:
                 hedge_body = json.dumps({**payload, "provider": routing}).encode()      # a copy: the payload is not changed
-        session = str(uuid.uuid4()) if self.role == "answer" and self.job.session_header else None   # one per answer, never from content
+        if session is None and self.role == "answer" and self.job.session_header:
+            session = str(uuid.uuid4())      # one per answer (the caller passes its own for a check, so both share it), never from content
         outcome = self._adopted(self._run(op, purpose, key, path, json.dumps(payload).encode(), validate, documents, hedge_after,
                                           deadline, number, hedge_body, session))
         self.observe(outcome, purpose, op)
@@ -609,12 +617,12 @@ class CloudJob:
             return True
 
         def numbered(attempt: _Attempt) -> int:
-            return attempt.number if purpose == "query" else number
+            return attempt.number if purpose in NUMBERED_PER_ATTEMPT else number
 
         hedged = False
         if not launch(1, True):         # every slot stayed taken by calls that hang until the deadline
             outcome = Outcome("timeout", "timeout", elapsed_ms=int((time.monotonic() - start) * 1000), requests=0)
-            self._log_call(op, purpose, 1 if purpose == "query" else number, outcome, documents)   # nothing was sent, and the log says so
+            self._log_call(op, purpose, 1 if purpose in NUMBERED_PER_ATTEMPT else number, outcome, documents)   # nothing was sent, and the log says so
             return outcome
         open_attempts = 1
         last: Outcome | None = None

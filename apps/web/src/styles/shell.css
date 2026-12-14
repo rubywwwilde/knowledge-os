@@ -2223,6 +2223,12 @@
   .kos-answer-cite {
     font-size: 0.85em;
   }
+  /* The marks after a statement: joined through the graph, checked against the source (plain text, SPEC-105). */
+  .kos-answer-marks {
+    margin-left: 0.25rem;
+    font-size: 0.8em;
+    color: var(--muted);
+  }
   .kos-search-unit:focus {
     outline: none;
   }

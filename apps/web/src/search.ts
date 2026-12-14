@@ -325,7 +325,24 @@ const WrittenPassage = Schema.Struct({
   contentId: Schema.String,
   note: Schema.Struct({ contentId: Schema.String, epoch: Count }),
   range: Schema.Struct({ offset: Count, bytes: Count }),
-  fileIds: Schema.Array(Schema.String)
+  fileIds: Schema.Array(Schema.String),
+  // SPEC-105: where the passage came from (a graph passage is not in the results below), the graph's objects read from it, and
+  // the author of its source, reserved and always null for now: accepted as it is, so filling it later breaks no page.
+  origin: Schema.Literals(["search", "graph"]),
+  objects: Schema.Array(Schema.Struct({ objectId: Schema.String, name: Schema.String, type: Schema.String })),
+  author: Schema.NullOr(Schema.Unknown)
+})
+
+const WrittenStatement = Schema.Struct({
+  id: Schema.String,
+  text: Schema.String,
+  cites: Schema.Array(Count),
+  // The numbers of the graph links the statement used, the kinds the meaning check looked at, whether it was checked, and the
+  // links between statements, reserved and always null for now.
+  facts: Schema.Array(Count),
+  kinds: Schema.Array(Schema.String),
+  check: Schema.Literals(["supported", "not_needed"]),
+  links: Schema.NullOr(Schema.Unknown)
 })
 
 export const WrittenAnswer = Schema.Struct({
@@ -336,9 +353,14 @@ export const WrittenAnswer = Schema.Struct({
     // A state this page has no words for shows nothing, as the table says for the states that need no words.
     state: Schema.String,
     reason: Schema.optionalKey(Schema.String),
-    statements: Schema.Array(Schema.Struct({ text: Schema.String, cites: Schema.Array(Count) })),
+    statements: Schema.Array(WrittenStatement),
     missing: Schema.NullOr(Schema.String),
+    // Every statement a check removed (both checks); `removedMeaning` is the part the meaning check removed.
     removed: Count,
+    removedMeaning: Count,
+    // Display-only states, so a state a later version adds is shown as the failure line only when it is one of the known ones.
+    meaningCheck: Schema.Struct({ state: Schema.String }),
+    graph: Schema.Struct({ state: Schema.String, facts: Schema.Array(Schema.Struct({ n: Count })) }),
     passages: Schema.Array(WrittenPassage)
   })
 })
@@ -348,6 +370,9 @@ export type WrittenPassageType = typeof WrittenPassage["Type"]
 export const readWritten = Schema.decodeUnknownOption(WrittenAnswer)
 
 export const writtenLimit = 75_000
+
+// The address asks for the passages alone with `graph=0` (for a comparison in the browser); any other address asks for the default.
+export const graphOffIn = (search: string): boolean => new URLSearchParams(search).get("graph") === "0"
 
 export type WrittenOutcome =
   | { readonly kind: "written"; readonly written: Written }
@@ -360,13 +385,15 @@ export const askAnswer = async (
   searchOperationId: string,
   cancel: AbortSignal,
   fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(input, init),
-  limit: number = writtenLimit
+  limit: number = writtenLimit,
+  graphOff: boolean = false
 ): Promise<WrittenOutcome> => {
   try {
     const response = await fetcher("/notes/answer", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...requestOf(query), searchOperationId }),
+      // `graph` is sent only to turn the graph off; otherwise the server's default stands.
+      body: JSON.stringify({ ...requestOf(query), searchOperationId, ...(graphOff ? { graph: false } : {}) }),
       signal: AbortSignal.any([cancel, AbortSignal.timeout(limit)])
     })
     const operationId = response.headers.get("x-operation-id") ?? undefined
@@ -406,13 +433,16 @@ export const askStatus = async (
 
 // The answers this tab has had, kept by question as the search answers are, so Back shows one with no request.
 const hadWritten = new Map<string, Written>()
-export const rememberWritten = (query: string, written: Written): void => {
+// ... and by the graph switch, so an answer written with the graph is never shown for the same question asked with `graph=0`.
+const writtenKey = (query: string, graphOff: boolean): string => graphOff ? `graph=0\n${query}` : query
+export const rememberWritten = (query: string, written: Written, graphOff: boolean = false): void => {
   if (written.answer.state === "timed_out" || written.answer.state === "unavailable" || written.answer.state === "failed") return
-  hadWritten.delete(query)
-  hadWritten.set(query, written)
+  const key = writtenKey(query, graphOff)
+  hadWritten.delete(key)
+  hadWritten.set(key, written)
   while (hadWritten.size > keptAnswers) hadWritten.delete(hadWritten.keys().next().value!)
 }
-export const recallWritten = (query: string): Written | undefined => hadWritten.get(query)
+export const recallWritten = (query: string, graphOff: boolean = false): Written | undefined => hadWritten.get(writtenKey(query, graphOff))
 
 export const writingWords = "Writing an answer from the passages below"
 export const noAnswerWords = "No answer this time"
@@ -424,8 +454,26 @@ export const refusedWords = (reason: string | undefined): string =>
     : "Written answers are not allowed for this material on this instance."
 export const removedWords = (removed: number): string =>
   `${counted(removed, "statement", "statements")} removed: not supported by the passages`
-export const sourcesWords = (passages: number): string =>
-  `Written by a model from ${counted(passages, "passage", "passages")}; check the sources.`
+// SPEC-105: what the meaning check removed, and what it could not do.
+export const removedMeaningWords = (removed: number): string =>
+  `${counted(removed, "statement", "statements")} removed: their sources say otherwise or less (a decision, a date, a sum or a person)`
+export const checkFailedWords = "Decisions, dates, sums and people could not be checked this time and were left out."
+export const meaningCheckFailures: ReadonlyArray<string> = ["timed_out", "unavailable", "failed", "bad_answer", "daily_cap_reached", "no_time"]
+export const checkFailed = (written: Written): boolean => meaningCheckFailures.includes(written.answer.meaningCheck.state)
+// Statements removed by the citation check alone: `removed` counts both checks, and the meaning check has its own line.
+export const removedByCitations = (written: Written): number => Math.max(0, written.answer.removed - written.answer.removedMeaning)
+// "and M links of the graph" only when the graph gave links to this answer.
+export const sourcesWords = (passages: number, links?: number): string =>
+  `Written by a model from ${counted(passages, "passage", "passages")}${links === undefined ? "" : ` and ${counted(links, "link", "links")} of the graph`}; check the sources.`
+export const linksOf = (written: Written): number | undefined =>
+  written.answer.graph.state === "used" ? written.answer.graph.facts.length : undefined
+// The marks of one statement, plain text: through the graph, and checked against its source.
+export const joinedWords = "joined through the graph"
+export const checkedWords = "checked against the source"
+export const marksOf = (statement: Written["answer"]["statements"][number]): ReadonlyArray<string> => [
+  ...(statement.facts.length > 0 ? [joinedWords] : []),
+  ...(statement.check === "supported" ? [checkedWords] : [])
+]
 
 // What a state of the answer says in the block, or undefined when it says nothing (and the Try again button, when it shows).
 export const stateWordsOf = (written: Written): string | undefined => {

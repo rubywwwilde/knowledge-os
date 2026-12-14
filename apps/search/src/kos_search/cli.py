@@ -145,7 +145,9 @@ def serve(directory: Path, port: int) -> int:
     from kos_search.answer import Answerer
     from kos_search.models import Models
 
-    answerer = Answerer.configure(Models(os.environ), index.directory)
+    from kos_search.graph import GraphReader
+
+    answerer = Answerer.configure(Models(os.environ), index.directory, graph=GraphReader.from_environment(os.environ))
     service = Service(index, vectors, token, reranker, answerer)
     server = make_server(service, port)
     host_port = server.server_address[1]
@@ -178,6 +180,7 @@ def serve(directory: Path, port: int) -> int:
     vectors.start()
     reranker.start()
     answerer.start()
+    answerer.graph.start()
     try:
         server.serve_forever(poll_interval=0.2)
     finally:

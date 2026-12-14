@@ -44,6 +44,12 @@ const hit = (over: Record<string, unknown> = {}) => ({
   contentId: idOf("a"), note: { contentId: idOf("b"), epoch: 2, bytes: 900 }, current: true, fileIds: ["file-1"], kind: "pdf",
   docType: null, topic: "A topic", score: 1.5, units: [passage()], ...over
 })
+// What the child gives of the graph and the meaning check where neither ran (SPEC-105, "Every new field is always there").
+const emptyChecks = {
+  removedMeaning: 0,
+  meaningCheck: { state: "not_run", version: "c1", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0 },
+  graph: { state: "not_read", seeds: { named: 0, owner: false, passages: 0 }, objectsVisited: 0, facts: [] }
+}
 const engines = { words: "used", exact: "no_terms", vectors: "used", reranker: "used" } as const
 
 const fake = (): Fake => {
@@ -60,12 +66,14 @@ const fake = (): Fake => {
         engines,
         index: { notes: 4, units: 20, pendingVectors: 0 },
         answer: {
-          state: "answered", statements: [{ text: "A statement.", cites: [1] }], missing: null, removed: 0, passagesWithheld: 0,
+          state: "answered", missing: null, removed: 0, passagesWithheld: 0, ...emptyChecks,
+          statements: [{ id: "s1", text: "A statement.", cites: [1], facts: [], kinds: [], check: "not_needed", links: null }],
           model: { provider: "p", model: "m", locality: "cloud" },
           passages: [{
             n: 1, cited: true, contentId: idOf("a"), note: { contentId: idOf("b"), epoch: 2 }, unitId: "f1", anchor: "mdfy-v3-0-f1",
             range: { offset: 120, bytes: 480 }, fileIds: ["file-1"], kind: "pdf", topic: "A topic", context: "A topic",
-            text: "the words of the passage", truncated: false, sentBytes: 24, sentWhole: true
+            text: "the words of the passage", truncated: false, sentBytes: 24, sentWhole: true,
+            origin: "search", objects: [], author: null
           }]
         }
       })
@@ -577,7 +585,7 @@ describe("the answer: the tool and POST /notes/answer", () => {
       const h = yield* harness(search)
       search.answer = (operationId) => Effect.succeed({
         operationId, searchOperationId: operationId, searchReused: false,
-        answer: { state: "not_configured", reason: "answer_not_configured", statements: [], missing: null, removed: 0, passages: [], passagesWithheld: 0, model: null }
+        answer: { state: "not_configured", reason: "answer_not_configured", statements: [], missing: null, removed: 0, ...emptyChecks, passages: [], passagesWithheld: 0, model: null }
       })
       const viaTool = (yield* h.answerTool({ query: "x?" })).result
       assert.isTrue(viaTool.isError)
@@ -603,6 +611,106 @@ describe("the answer: the tool and POST /notes/answer", () => {
       assert.strictEqual((yield* h.route({ path: "/notes/answer", body: { query: "x" } })).status, 502)
     })), 60_000)
 
+  it.live("pass the graph switch to the module as it is given, and refuse a switch that is not a boolean at both doors (SPEC-105 AC-9)", () =>
+    live(Effect.gen(function*() {
+      const search = fake()
+      const h = yield* harness(search)
+      for (const [given, expected] of [[undefined, undefined], [false, false], [true, true]] as const) {
+        const body = given === undefined ? { query: "x?" } : { query: "x?", graph: given }
+        yield* h.answerTool(body)
+        yield* h.route({ path: "/notes/answer", body })
+        const [viaTool, viaRoute] = search.answersAsked.slice(-2)
+        assert.strictEqual(viaTool!.request.graph, expected)
+        assert.strictEqual(viaRoute!.request.graph, expected)
+        assert.strictEqual(Object.hasOwn(viaTool!.request, "graph"), expected !== undefined)
+      }
+      const asked = search.answersAsked.length
+      for (const bad of ["yes", null, 1, "false"]) {
+        const body = { query: "x?", graph: bad }
+        assert.strictEqual((yield* h.answerTool(body)).error.code, -32602, String(bad))
+        const viaRoute = yield* h.route({ path: "/notes/answer", body })
+        assert.strictEqual(viaRoute.status, 400, String(bad))
+        assert.strictEqual(viaRoute.headers.get("x-operation-id"), viaRoute.json.operationId)
+      }
+      assert.strictEqual((yield* h.route({ path: "/notes/answer", body: { query: "x?", unknownKey: true } })).status, 400)
+      assert.lengthOf(search.answersAsked, asked)
+      // `search` takes no `graph`: its input is unchanged.
+      assert.strictEqual((yield* h.tool({ query: "x", graph: false })).error.code, -32602)
+      assert.strictEqual((yield* h.route({ body: { query: "x", graph: false } })).status, 400)
+    })), 60_000)
+
+  it.live("carry every field of the answer's shape through both doors, the reserved ones null (SPEC-105 AC-9)", () =>
+    live(Effect.gen(function*() {
+      const search = fake()
+      const h = yield* harness(search)
+      const fact = {
+        n: 1, subject: { objectId: "o-1", name: "Dauren Alzhanov", type: "person" }, relation: "assigned_to",
+        object: { objectId: "o-2", name: "agree the schedule", type: "task" }, value: null, valueKind: "object",
+        validFrom: null, validTo: null, timeKind: "none", passage: 2, quote: "Dauren takes the schedule.", assertion: "a-1",
+        origin: "model", cited: true, author: null
+      }
+      const original = search.answer
+      search.answer = (operationId, request) => original(operationId, request).pipe(Effect.map((out: any) => ({
+        ...out,
+        answer: {
+          ...out.answer, removed: 3, removedMeaning: 2,
+          meaningCheck: { state: "done", version: "c1", checkable: 3, supported: 1, overstated: 1, contradicted: 1, unsupported: 0, unchecked: 0 },
+          graph: { state: "used", seeds: { named: 1, owner: true, passages: 4 }, objectsVisited: 5, facts: [fact] },
+          statements: [{ id: "s1", text: "Dauren takes it.", cites: [1, 2], facts: [1], kinds: ["assignee"], check: "supported", links: null }],
+          passages: [
+            ...out.answer.passages,
+            { ...out.answer.passages[0], n: 2, origin: "graph", objects: [{ objectId: "o-1", name: "Dauren Alzhanov", type: "person" }] }
+          ]
+        }
+      })))
+      const viaTool = (yield* h.answerTool({ query: "who?" })).result
+      const viaRoute = yield* h.route({ path: "/notes/answer", body: { query: "who?" } })
+      assert.notOk(viaTool.isError)
+      for (const body of [viaRoute.json.answer, viaTool.structuredContent.answer]) {
+        assert.deepStrictEqual(body.statements, [
+          { id: "s1", text: "Dauren takes it.", cites: [1, 2], facts: [1], kinds: ["assignee"], check: "supported", links: null }
+        ])
+        assert.deepInclude(body, { removed: 3, removedMeaning: 2 })
+        assert.deepStrictEqual(body.meaningCheck, {
+          state: "done", version: "c1", checkable: 3, supported: 1, overstated: 1, contradicted: 1, unsupported: 0, unchecked: 0
+        })
+        assert.deepStrictEqual(body.graph, { state: "used", seeds: { named: 1, owner: true, passages: 4 }, objectsVisited: 5, facts: [fact] })
+        assert.deepStrictEqual(body.passages.map((each: any) => [each.n, each.origin, each.author, each.objects.length]), [
+          [1, "search", null, 0], [2, "graph", null, 1]
+        ])
+        assert.isNull(body.graph.facts[0].author)
+      }
+      assert.deepStrictEqual(without(viaRoute.json.answer), without(viaTool.structuredContent.answer))
+      // The log line of each call counts the graph's state, its facts and the statements the meaning check removed; no text.
+      const read = h.lines.filter((line) => line.function === "McpAnswer" && line.block === "MCP_ANSWER_READ")
+      assert.isTrue(read.every((line) => line.graph === "used" && line.facts === 1 && line.removed_meaning === 2))
+      assert.notInclude(JSON.stringify(h.lines), "Dauren")
+      assert.notInclude(JSON.stringify(h.lines), "schedule")
+    })), 60_000)
+
+  it.live("list `answer` with search's input and one optional boolean `graph`, and `search` without it (SPEC-105 AC-9)", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness(fake())
+      const listed = yield* h.mcp({ id: 77, method: "tools/list", params: {} }, h.session).pipe(
+        Effect.flatMap((response) => Effect.promise(() => response.json() as Promise<any>))
+      )
+      const byName = new Map<string, any>(listed.result.tools.map((tool: any) => [tool.name, tool]))
+      const search = byName.get("search").inputSchema
+      const answer = byName.get("answer").inputSchema
+      assert.notProperty(search.properties, "graph")
+      assert.deepStrictEqual(Object.keys(answer.properties).sort(), [...Object.keys(search.properties), "graph"].sort())
+      assert.strictEqual(answer.properties.graph.type, "boolean")
+      assert.deepStrictEqual(answer.required, search.required)
+      assert.isFalse(answer.additionalProperties)
+      assert.include(answer.properties.graph.description, "true (the default)")
+      assert.include(byName.get("answer").description, "second model call")
+      // The output schema declares every new field and the reserved ones as nullable.
+      const out = JSON.stringify(byName.get("answer").outputSchema)
+      for (const field of ["removedMeaning", "meaningCheck", "graph", "origin", "objects", "author", "facts", "kinds", "links", "valueKind"]) {
+        assert.include(out, `"${field}"`, field)
+      }
+    })), 60_000)
+
   it.live("drop the files in the trash from filters.fileIds as search does, and answer no_passages without the module when every ID is in the trash (SPEC-094 AC-6)", () =>
     live(Effect.gen(function*() {
       const search = fake()
@@ -626,6 +734,16 @@ describe("the answer: the tool and POST /notes/answer", () => {
       assert.lengthOf(search.answersAsked, 1)
       const read = h.lines.filter((line) => line.function === "McpAnswer" && line.block === "MCP_ANSWER_READ")
       assert.deepStrictEqual(read.map((line) => [line.in_trash, line.state]), [[1, "answered"], [1, "no_passages"], [1, "no_passages"]])
+      // SPEC-105: the answer built here carries every new field with its empty value, and `graph.state` follows the request.
+      for (const [graph, state] of [[undefined, "not_read"], [true, "not_read"], [false, "off"]] as const) {
+        const body = { query: "x", versions: "all", filters: { fileIds: [b1.id] }, ...(graph === undefined ? {} : { graph }) }
+        for (const out of [(yield* h.answerTool(body)).result.structuredContent, (yield* h.route({ path: "/notes/answer", body })).json]) {
+          assert.deepStrictEqual(
+            [out.answer.statements, out.answer.removedMeaning, out.answer.meaningCheck, out.answer.graph],
+            [[], 0, emptyChecks.meaningCheck, { ...emptyChecks.graph, state }]
+          )
+        }
+      }
       // An instance that cannot answer keeps its refusal, and an unconfigured one is not turned into an empty answer.
       search.answerStatus = { state: "not_configured" }
       const refused = (yield* h.answerTool({ query: "x", filters: { fileIds: [b1.id] } })).result

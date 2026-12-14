@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,9 +26,19 @@ def default_score(query: str, document: str) -> float:
     return min(1.0, len(words & set(document.casefold().split())) / max(len(words), 1))
 
 
+def default_check(body: dict) -> dict:
+    """A check call (SPEC-105): every numbered statement of the message is `supported`."""
+    numbers = [int(n) for n in re.findall(r"^S(\d+) ", body["messages"][1]["content"], re.M)]
+    return {"verdicts": [{"statement": n, "verdict": "supported"} for n in numbers]}
+
+
+def is_check(body: dict) -> bool:
+    return body.get("response_format", {}).get("json_schema", {}).get("name") == "check"
+
+
 def default_chat(body: dict) -> dict:
     """An answer citing the first passage: its first word, quoted."""
-    return {"answerable": True, "statements": [{"text": "The notes say something about it.", "cites": [1]}], "missing": ""}
+    return {"answerable": True, "statements": [{"text": "The notes hold something about it.", "cites": [1]}], "missing": ""}
 
 
 class Stub:
@@ -43,6 +54,8 @@ class Stub:
         self.cost = 4.8e-07
         self.chat_fn = default_chat                # the content of `/chat/completions` from the request body: a dict or a string
         self.chat_cost: float | None = 0.0008
+        self.check_fn = default_check               # the content of a check call (its `response_format` is named `check`)
+        self.check_cost: float | None = None        # the check's `usage.cost`; None: the same as `chat_cost`
         self.chat_usage: dict | None = None        # the whole `usage` object, in place of the tokens and `chat_cost`
         self.active = 0
         self.max_active = 0
@@ -61,6 +74,7 @@ class Stub:
                 with stub.lock:
                     behaviour = dict(stub.script.pop(0) if stub.script else stub.mode)
                     stub.requests.append({"method": "POST", "path": self.path, "headers": [k for k, _ in self.headers.items()],
+                                          "header_values": {k.lower(): v for k, v in self.headers.items()},
                                           "body": body, "auth_ok": self.headers.get("Authorization") == f"Bearer {stub.key}",
                                           "time": time.monotonic()})
                     stub.active += 1
@@ -98,14 +112,16 @@ class Stub:
                     self.wfile.write(data)
                     return
                 if self.path.endswith("/chat/completions"):
-                    content = stub.chat_fn(body)
+                    checking = is_check(body)
+                    content = stub.check_fn(body) if checking else stub.chat_fn(body)
                     if behaviour.get("wrong") == "text":
                         content = "this is not json"
                     elif not isinstance(content, str):
                         content = json.dumps(content)
                     usage = {"prompt_tokens": 120, "completion_tokens": 40}
-                    if stub.chat_cost is not None:
-                        usage["cost"] = stub.chat_cost
+                    cost = stub.check_cost if checking and stub.check_cost is not None else stub.chat_cost
+                    if cost is not None:
+                        usage["cost"] = cost
                     if stub.chat_usage is not None:
                         usage = dict(stub.chat_usage)
                     payload = {"choices": [{"message": {"role": "assistant", "content": content}}], "provider": stub.upstream,

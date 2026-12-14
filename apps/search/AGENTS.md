@@ -9,7 +9,55 @@ Run from `apps/search` with Python 3.14 and uv.
 - `uv sync --locked` installs the environment (torch is large: the first sync downloads it once). Never run `uv lock` or an unlocked sync without the owner's word.
 - `uv run --locked --no-sync kos-search prepare --index DIR` creates or opens the index; empties it when its index or cutting version differs. Exit 0, 3 index in use, 5 failed.
 - `KOS_SEARCH_TOKEN=<32-256 printable characters> uv run --locked --no-sync kos-search serve --index DIR --port 0` listens on 127.0.0.1 and writes one JSON ready line to stdout. Exit 2 without a token, 3 index in use. SIGTERM ends it after the request in hand.
-- Tests: `uv run --locked pytest`.
+- `uv run --locked python -B scenarios/answer_stub.py --port PORT --script SCRIPT.json [--record REQUESTS.jsonl]` starts the test stand's stub provider on `127.0.0.1:PORT` (1024-65535): one JSON ready line on stdout, a script of steps per kind of call (`answer`, `check`, `embed`, `rerank`), `POST /__stub/script` and `GET /__stub/requests` for the stand, SIGTERM or SIGINT to end it (exit 0; exit 2 with `STUB_REFUSED reason=...`: `port_invalid`, `port_in_use`, `script_unreadable`, `script_malformed`, `record_unwritable`). Invented data only; it loads `tests/stub.py` by its path (SPEC-105).
+- Tests: `uv run --locked pytest`. `tests/graph_fixture.py` builds an invented graph store with the graph's own migrations (`apps/graph/src` on `sys.path` in the builder only) and invented notes; `tests/graph_world.py` is the persona's world.
+
+## The test stand's models file
+
+The stand that runs the stub (SPEC-105, "The test stand's stub") uses this `<DATA_DIR>/models.toml` (mode 600, owned by the user running the server) and a key file `<STAND>/stub.env` (mode 600) with one line `STUB_KEY=sk-invented-key-0001`. Replace `PORT` with the stub's port and `/ABSOLUTE/STAND` with the stand's folder. `embed` and `rerank` are declared on a cloud forwarding proxy on loopback because the child does not run an HTTP `embed` or `rerank` job of a `local` provider; only `answer` is `local`, so no transcript may go to it. For AC-9's stand without an answer job, leave out `[providers.stand_answer]` and `[jobs.answer]`; for AC-11 set `spend_cap_per_answer = 0.001` and `spend_cap_per_day = 0.003`; for AC-7's session header add `session_header = "x-session-id"` to `stand_answer`. Before the server starts, `uv run --locked memory-os config check --config <DATA_DIR>/models.toml` in `apps/mdfy-pipeline` exits 0.
+
+```toml
+version = 1
+[instance]
+layer = "synthetic"
+
+# Invented; nothing is ever sent to it: the forwarding proxy below names it.
+[providers.stand_upstream]
+protocol = ["embeddings", "rerank"]
+locality = "cloud"
+base_url = "https://upstream.invalid/api/v1"
+
+# The stub, for search's two jobs: a forwarding proxy on loopback, as the child's own tests declare it.
+[providers.stand_search]
+protocol = ["embeddings", "rerank"]
+locality = "cloud"
+base_url = "http://127.0.0.1:PORT"
+forwards_to = "stand_upstream"
+key = { file = "/ABSOLUTE/STAND/stub.env", var = "STUB_KEY" }
+
+# The same stub, for the answer: a model on this Mac, with no transcripts rule.
+[providers.stand_answer]
+protocol = "chat-completions"
+locality = "local"
+base_url = "http://127.0.0.1:PORT"
+
+[jobs.embed]
+use = ["stand_search:qwen/qwen3-embedding-8b"]
+
+[jobs.rerank]
+use = ["stand_search:qwen/qwen3-reranker-8b"]
+
+[jobs.answer]
+use = ["stand_answer:invented-answer-model"]
+spend_cap_per_answer = 0.02
+spend_cap_per_day = 1.00
+
+[[egress]]
+to = "stand_upstream"
+layers = ["synthetic"]
+material = ["text", "transcripts", "queries"]
+sources = "all"
+```
 
 ## Environment
 
@@ -21,6 +69,7 @@ Run from `apps/search` with Python 3.14 and uv.
 | (the key) | none: the key comes from `resolve_key(answer, environment)` of the module at the start, before a call and before each probe of a `failed` job, from the file or Keychain item the provider's `key` names in `models.toml`. Any refusal (`key_missing`, `key_file_unsafe`, `key_not_referenced`, `model_not_configured` when the file no longer has the job, a validity reason, `config_unreadable`) fails the job with `purpose=key`; any other answer counts as `key_missing`. The key is never in an environment variable, a log, a status or the index; neither are the key file's path, its variable name, the Keychain item's names or the models file's path |
 | `SEARCH_EMBEDDING_MODEL`, `SEARCH_RERANKER_MODEL` | absolute path of a local sentence-transformers folder, applied by the module as an override (SPEC-064): with no file or a file without the job it stands for the local `env_embed` job; beside a local file job it replaces `weights`; beside a cloud job both jobs are `failed` `override_provider_mismatch`. A local reranker is `failed` `job_not_run`. Never logged or stored |
 | `HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, `HF_HUB_DISABLE_TELEMETRY` | bind the local provider's library only; the child sets any missing one and says so in `JOBS_CONFIGURED` (`offline_flags`) |
+| `KOS_GRAPH_DATA_DIR` | the absolute folder of the graph module's store (`graph.sqlite`), which the server passes to `serve` (SPEC-105): the folder `GRAPH_DATA_DIR` names, else `<DATA_DIR>/graph`. Unset, empty or relative, the graph is `not_configured`; set with no file there, `absent`. The child only reads it, per answer, in one read-only transaction (`graph.py`); it never writes it, takes `graph.lock` or migrates it, and never logs the path |
 | `KOS_SEARCH_READERS_DIR` | another folder of the pipeline's offline readers (tests only) |
 | `KOS_SEARCH_RECON_NOTES` | tests only: a folder of invented enriched notes outside the repository; the test is skipped when unset |
 
@@ -30,12 +79,12 @@ Each cloud job has one state (`loading`, `ready`, `unavailable`, `failed`) share
 
 ## Log
 
-Stderr, one event per line: `YYYY-MM-DD HH:MM:SS,mmm [IMP:n][function][BLOCK] key=value`, every event with `operation_id`. Only the keys the server relays are used. No query, note text, key, key path or name, URL path or query, or error message is ever logged; failures carry `reason` and `error_class`. `JOBS_CONFIGURED` says `models_config` (`given` or `absent`), each job's word, `embed_origin` and `rerank_origin` (`file`, `env`, `none`, `-`), `embed_key` and `rerank_key` (`found`, a refusal's code or `-`) and never a path or a name. Events: `JOBS_CONFIGURED`, `INDEX_PREPARED`, `SERVICE_READY`, `MODEL_NOT_CONFIGURED`, `MODEL_LOADING`, `MODEL_READY`, `MODEL_UNAVAILABLE`, `MODEL_FAILED`, `RERANKER_NOT_CONFIGURED`, `RERANKER_LOADING`, `RERANKER_READY`, `RERANKER_UNAVAILABLE`, `RERANKER_FAILED`, `PROVIDER_CALL` (one per request sent), `VECTORS_FILLED`, `NOTE_INDEXED` (also `dropped_units` and `moved_cards`: fragments of a Harness note that yielded no unit, SPEC-097 S0-4, and the cards of those fragments), `NOTE_EPOCH_UPDATED`, `NOTE_READER_REFUSED`, `NOTE_REMOVED`, `QUERY_ANSWERED`, `QUERY_FAILED`, `REQUEST_FAILED`. Stdout carries the ready line and nothing else.
+Stderr, one event per line: `YYYY-MM-DD HH:MM:SS,mmm [IMP:n][function][BLOCK] key=value`, every event with `operation_id`. Only the keys the server relays are used. No query, note text, key, key path or name, URL path or query, or error message is ever logged; failures carry `reason` and `error_class`. `JOBS_CONFIGURED` says `models_config` (`given` or `absent`), each job's word, `embed_origin` and `rerank_origin` (`file`, `env`, `none`, `-`), `embed_key` and `rerank_key` (`found`, a refusal's code or `-`) and never a path or a name. Events: `JOBS_CONFIGURED`, `INDEX_PREPARED`, `SERVICE_READY`, `MODEL_NOT_CONFIGURED`, `MODEL_LOADING`, `MODEL_READY`, `MODEL_UNAVAILABLE`, `MODEL_FAILED`, `RERANKER_NOT_CONFIGURED`, `RERANKER_LOADING`, `RERANKER_READY`, `RERANKER_UNAVAILABLE`, `RERANKER_FAILED`, `PROVIDER_CALL` (one per request sent), `VECTORS_FILLED`, `NOTE_INDEXED` (also `dropped_units` and `moved_cards`: fragments of a Harness note that yielded no unit, SPEC-097 S0-4, and the cards of those fragments), `NOTE_EPOCH_UPDATED`, `NOTE_READER_REFUSED`, `NOTE_REMOVED`, `QUERY_ANSWERED`, `QUERY_FAILED`, `REQUEST_FAILED`; for the answer (SPEC-105) `GRAPH_CONFIGURED` and `GRAPH_READ` (counts and codes only: no name, quote, value or path of the graph; `facts_name_withheld`, `facts_value_withheld` and `objects_name_withheld` count what the rule of "Names read from a recording" left out), `ANSWER_CHECKED` and a `PROVIDER_CALL` with `purpose=check`, and `ANSWER_WRITTEN` with the graph and meaning-check counts. Stdout carries the ready line and nothing else.
 
 ## Layout
 
-`src/kos_search/`: `cut.py` (units and cards), `store.py` (the SQLite index), `rank.py` (engines and fusion), `jobs.py` (a job's answer, the HTTP calls, one state per cloud job), `models.py` (loads `model_config.py` and asks it for the jobs and the key), `embed.py` (local model, cloud and local vector filling), `rerank.py` (the rerank job), `answer.py` (the answer: its prompt, call, check against the passages and cache), `spend.py` (the answer's spend ledger of the day, `answer_spend.sqlite3` beside the index), `semantic.py` (the fragment metadata of Harness notes), `textproc.py` (words, stems and literal terms), `normal.py` (the normalisation of quoted text for the answer's check), `log.py`, `server.py` (HTTP), `cli.py`. Tests in `tests/` use invented text and keys and, for the golden fixtures, read the pipeline's `tests/fixtures`; `tests/stub.py` is a stub provider on loopback (slow, 401/429/500/302, hanging); no test calls a real provider.
+`src/kos_search/`: `cut.py` (units and cards), `store.py` (the SQLite index), `rank.py` (engines and fusion), `jobs.py` (a job's answer, the HTTP calls, one state per cloud job), `models.py` (loads `model_config.py` and asks it for the jobs and the key), `embed.py` (local model, cloud and local vector filling), `rerank.py` (the rerank job), `answer.py` (the answer: its prompt `a3`, call, check against the passages, the meaning check `c1` and cache), `graph.py` (SPEC-105: the read-only reader of the graph store by a declared column contract, the join of a graph fact to the passage that holds its quote, the seeds, the walk and the block of links), `spend.py` (the answer's spend ledger of the day, `answer_spend.sqlite3` beside the index), `semantic.py` (the fragment metadata of Harness notes), `textproc.py` (words, stems and literal terms), `normal.py` (the normalisation of quoted text for the answer's check), `log.py`, `server.py` (HTTP), `cli.py`. `scenarios/meaning_check_probe.py` sends the meaning check on invented pairs (AC-6 of SPEC-105; `uv run --locked python -B scenarios/meaning_check_probe.py --pairs FILE --models FILE`); `scenarios/graph_compare.py` measures search alone against search with the graph (it reads the server log's JSON lines from each line's first `{`); `scenarios/answer_stub.py` is the stub provider a test stand starts from a shell (`test_answer_stub.py` tests it). Tests in `tests/` use invented text and keys and, for the golden fixtures, read the pipeline's `tests/fixtures`; `tests/stub.py` is a stub provider on loopback (slow, 401/429/500/302, hanging); no test calls a real provider.
 
 ## Rules
 
-Units are exact byte ranges of the note, at most 2,000 characters, without overlap; unit IDs are stable for the same note bytes. Fact and credit cards of at most 3 words are not indexed. Bump `CUT_VERSION` (`store.py`, 12) with any change to the cutting and `INDEX_VERSION` with any change to the tables. Fixtures and tests hold only invented text.
+Units are exact byte ranges of the note, at most 2,000 characters, without overlap; unit IDs are stable for the same note bytes. Fact and credit cards of at most 3 words are not indexed. Bump `CUT_VERSION` (`store.py`, 13: the unit text of a recording the Harness described is cleaned of the speech note's markup) with any change to the cutting and `INDEX_VERSION` with any change to the tables. Fixtures and tests hold only invented text.
