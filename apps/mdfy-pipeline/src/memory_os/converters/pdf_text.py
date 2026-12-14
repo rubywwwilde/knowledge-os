@@ -17,7 +17,7 @@ from pypdfium2 import raw
 from ..language import language_hint
 from ..not_run import note_not_run
 from ..provenance import NativePage, assemble_body, native_fragments
-from ..visual_evidence import MAX_PAGE_ANSWER, validate_visual_answer
+from ..visual_evidence import MAX_PAGE_ANSWER, complete_text, validate_visual_answer, validate_visual_shape
 from .pdf_geometry import InspectionLimit, area, contains, overlap, page_objects, union_area, visible_paint
 
 
@@ -299,8 +299,15 @@ def extract_text(source: bytes, event, *, page_reader: PageReader | None = None,
                         reply = (page_reader(number, png, layer.route, language=language) if language
                                  else page_reader(number, png, layer.route))
                         evidence = None
+                        recovered = cut = 0
                         if isinstance(reply, dict):
                             try:
+                                validate_visual_shape(reply)
+                                # SPEC-108, R2: the lines its own quotes show are kept in the page's reading; a page lists
+                                # no lines (R1), and any it lists are ignored.
+                                reply = {key: value for key, value in reply.items() if key != "lines"}
+                                reply, recovered, cut = complete_text(
+                                    reply, native, min(MAX_PAGE_ANSWER, max(0, MAX_ADDITIONS - additions)))
                                 evidence = validate_visual_answer(reply, mixed=layer.route == "mixed",
                                                                   allow_ungrounded=True)
                             except ValueError:
@@ -311,6 +318,14 @@ def extract_text(source: bytes, event, *, page_reader: PageReader | None = None,
                         answer = _visual_answer(reply, native)
                         if len(answer) + additions > MAX_ADDITIONS:
                             raise PdfReadError("model_output_limit")
+                        # SPEC-108: said only for a page reading that was accepted.
+                        if recovered:
+                            event(9, "PAGE_TEXT_RECOVERED", function="extract_text", page=number,
+                                  mode=layer.route, lines=recovered)
+                        if cut:
+                            event(9, "PAGE_TEXT_INCOMPLETE", function="extract_text", page=number,
+                                  mode=layer.route, lines=cut)
+                            note_not_run("text_incomplete")
                     except (ModelError, PdfReadError) as error:
                         visual_reason = error.args[0] if error.args else "model_error"
                         if not isinstance(visual_reason, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", visual_reason):

@@ -877,3 +877,10 @@ the web:
     Go draws from one allowance, so the owner learns it from them. Left for later.
 - [non-blocking] 3. Go's chat path under `https://opencode.ai/inference/go/v1` is not measured. If it answers, the
   owner's file can use one provider for both roots.
+
+## Amendment of 2026-12-14: a unit read with text left out is counted (SPEC-108)
+
+The ledger of units not run also counts a picture or a PDF page that was read but whose completed text left lines out
+by the answer's size bound: reason `text_incomplete`, job `read_pages`, one unit per reading (a reused reading counts
+again). Its log line is `MODEL_JOB_NOT_RUN reason=text_incomplete`, with `PAGE_TEXT_INCOMPLETE` before it.
+[SPEC-108](SPEC-108-a-picture-reading-keeps-the-text-the-model-quoted-and-says-when-text-is-missing.md).

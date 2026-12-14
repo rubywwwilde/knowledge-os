@@ -199,7 +199,29 @@ class Door:
                    step=self.fault.step, mode=self.fault.mode)
         self._start_docling()
         self._start_diagnostics_sweep()
+        self._start_leftovers_sweep()
         self.worker.start()
+
+    def _start_leftovers_sweep(self) -> None:
+        """SPEC-109, C2 and C3: with the Harness profile, this process labels what its Harness calls create, and a background
+        thread removes what an earlier process of this instance left. It never delays or refuses the start."""
+        from . import harness_worker
+
+        if not os.environ.get(harness_worker.PROFILE_ENV):
+            return
+        harness_worker.configure_labels(self.instance)
+        layer = getattr(getattr(self.roles, "effective", None), "layer", None) or "-"
+
+        def say(importance: int, block: str, **facts) -> None:
+            _trace(importance, "start", block, self.service_operation, **facts)
+
+        def sweep() -> None:
+            try:
+                harness_worker.sweep_leftovers(say, layer)
+            except Exception:  # noqa: BLE001 - a sweep that fails never stops the service
+                say(8, "HARNESS_LEFTOVERS_SWEPT", containers=0, volumes=0, failed=1, reason="sweep_failed")
+
+        Thread(target=sweep, name="harness-leftovers", daemon=True).start()
 
     def _start_diagnostics_sweep(self) -> None:
         """SPEC-081 amendment 12, part 4: says the diagnostics mode once and keeps the retention of

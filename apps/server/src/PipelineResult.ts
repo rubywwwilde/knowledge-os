@@ -159,7 +159,7 @@ const serviceReasons = new Set([
   "source_changed", "source_missing", "source_unreadable", "source_limit", "unsupported_format",
   "comparison_result_invalid",
   "empty_source", "invalid_text_encoding", "markdown_limit", "source_frontmatter_unclosed", "page_limit", "character_limit", "no_text", "malformed_pdf", "encrypted_pdf",
-  "unexpected_error", "visual_unread", "model_unreachable", "model_timeout", "model_refused",
+  "unexpected_error", "visual_unread", "model_unreachable", "model_timeout", "model_refused", "model_key_refused",
   "model_answer_invalid", "model_answer_truncated", "model_response_limit", "model_budget", "model_allowance", "description_cap", "model_not_configured",
   "page_not_authorized", "source_not_authorized", "no_eligible_text", "section_map_invalid", "section_map_limit", "section_map_unavailable",
   "media_not_configured", "media_dependency_unavailable", "media_probe_failed", "unsupported_media", "media_timeline_invalid",

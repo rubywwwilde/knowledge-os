@@ -92,7 +92,8 @@ class Run:
 
 def broker_limit(monkeypatch, limit):
     control = json.dumps({"key": "k" * 8, "seconds": 5, "limit": limit, "recipient": harness_broker.OPENROUTER_RECIPIENT})
-    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(control.encode() + b"\n")))
+    from harness_support import HeldStdin
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=HeldStdin(control.encode() + b"\n")))
     seen = {}
 
     class Stop(Exception):

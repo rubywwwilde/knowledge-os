@@ -82,6 +82,8 @@ const counters = new Set([
   "chosen_requirement", "chosen_quantity", "chosen_event", "chosen_target", "identity_rows", "identity_conflict",
   "identity_dropped", "lines", "line_cuts", "line_candidates", "cap", "longest_line", "part", "passage", "start_byte", "end_byte", "unreviewed_passages", "unreviewed_bytes", "withheld_chapters",
   "withheld_overview", "withheld_outcomes", "withheld_fields", "clipped_ends", "dropped_after_end", "alignments_dropped",
+  // SPEC-109: the Harness leftovers swept at start.
+  "containers", "volumes", "failed",
   // SPEC-010 amendments 2 and 3: the reply rule's counts, the cut's lost and repeated figures, the view ordering's counts.
   "degenerate_dropped", "dropped_before_start", "clipped_starts", "dropped_chars", "suppressed_ms", "repeated_ms",
   "self_overlap_trimmed", "self_overlap_ms", "subms_dropped", "subms_chars",

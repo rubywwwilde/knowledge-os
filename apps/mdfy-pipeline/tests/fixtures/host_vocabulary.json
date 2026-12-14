@@ -778,7 +778,10 @@
   "language_remark": "counter",
   "source_language": "code",
   "description_language": "code",
-  "changed": "code"
+  "changed": "code",
+  "containers": "counter",
+  "volumes": "counter",
+  "failed": "counter"
  },
  "reasons": [
   "answer_cap_invalid",
@@ -962,7 +965,8 @@
   "xlsx_malformed",
   "xlsx_not_workbook",
   "xlsx_note_invalid",
-  "xlsx_strict_unsupported"
+  "xlsx_strict_unsupported",
+  "model_key_refused"
  ],
  "trace_only_reasons": [
   "profile_missing",
@@ -1192,7 +1196,17 @@
   "json_duplicate_key",
   "json_constant",
   "json_invalid",
-  "json_not_object"
+  "json_not_object",
+  "docker_unavailable",
+  "harness_key_refused",
+  "key_refused",
+  "text_incomplete",
+  "docker_missing",
+  "context_not_local",
+  "image_missing",
+  "image_mismatch",
+  "docker_timeout",
+  "sweep_failed"
  ],
  "comment_trace_only_reasons": "Reasons that appear in trace lines or as a status word of a snapshot, never as a failure reason the host must accept: startup refusals, page-level and discovery-rejection reasons (Rejection codes), and the describe-stage words not_described and not_converted (door.py _note: the service replies with them while a stage has not run; the host reads them as status in checkedSnapshot, not through serviceReason, so the host test keeps them out of the accepted set)."
 }

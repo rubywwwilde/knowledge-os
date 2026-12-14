@@ -248,8 +248,8 @@ def test_the_hand_over_never_edits_the_row_it_hands_over(monkeypatch):
 
 def test_a_deadline_that_falls_mid_stream_ends_the_call_as_without_a_sink_and_the_sink_holds_the_rows_before(monkeypatch):
     class Slow(FakePipe):
-        def __init__(self, docker, args, payload):
-            super().__init__(docker, args, payload)
+        def __init__(self, docker, args, payload, **kw):
+            super().__init__(docker, args, payload, **kw)
             self.rows_to_send = [] if self.broker else [{"type": "session", "sessionId": SESSION},
                                                        {"type": "text", "text": "partial"}]
 

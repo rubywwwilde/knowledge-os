@@ -1063,3 +1063,13 @@ they are stored, may change with them (`src/memory_os/model_roles.py` or the mod
   - If the client gives up, the broker still sends the resend and settles it, and the Harness retries.
   - The resend's own answer still decides: another exhaustion signal latches as E4 says, and the Harness's next
     request is then refused by the latch. So the outcome is the same, one request later.
+
+## Amendment 2026-12-14 · A 401 is a refused key on every route (SPEC-109, part K)
+
+E4 changes for status 401 only, on both routes: an upstream 401 is written `denied reason=key_refused status=401
+permanent=true`, settles at USD 0, is latched like a declared provider's 403 (no later request of the attempt is
+forwarded), and ends the description `failed / model_key_refused` (`harness_reason=harness_key_refused`), an epoch stop.
+On the upstream pin every other status keeps E4's row "Unchanged". A run in which every pass that ran ended without output
+on `harness_upstream` or `harness_upstream_stream` ends `failed / model_unreachable`, no longer `model_answer_invalid`.
+[SPEC-109](SPEC-109-a-refused-key-is-named-and-no-harness-container-outlives-the-service.md),
+[DEC-098](../decisions/DEC-098-a-refused-key-is-latched-and-named-and-upstream-faults-are-not-an-invalid-answer.md).

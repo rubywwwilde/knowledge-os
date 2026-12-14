@@ -32,9 +32,11 @@ MAX_PROPOSAL_BYTES = 384 * 1024
 # The causes the broker reports that end an attempt as `harness_<reason>` (`harness_attempt_budget` and `harness_attempt_requests` for
 # the first two), kept as one constant so that a test can read them (SPEC-081 amendment 7, part 3).
 BROKER_CAUSES = ("budget", "requests", "model", "hosted_tool", "provider", "upstream", "upstream_stream",
-                 "provider_refused", "provider_allowance", "rate_limited")
-# What ends an attempt whatever the worker's exit status: the broker's latched refusal (SPEC-099, E4 (b)).
-LATCHED_CAUSES = ("provider_refused", "provider_allowance")
+                 "provider_refused", "provider_allowance", "rate_limited", "key_refused")
+# What ends an attempt whatever the worker's exit status: the broker's latched refusal (SPEC-099, E4 (b); SPEC-109, K2).
+LATCHED_CAUSES = ("provider_refused", "provider_allowance", "key_refused")
+# The broker's causes a later answer of the model outlives: the upstream was briefly unreachable (SPEC-109, K4).
+PASSING_CAUSES = ("upstream", "upstream_stream", "rate_limited")
 CAUSE_FORM = re.compile(r"[a-z][a-z0-9_]{0,29}")
 MAX_LINE = 768 * 1024
 PILOT_CAP_ENV = "MEMORY_OS_DSH_PILOT_CAP_USD"
@@ -50,6 +52,13 @@ PILOT_DAY = None             # under the `owner` profile: the UTC date PILOT_CHA
 SANDBOX_LOCK = threading.Lock()
 SANDBOX_ENDPOINT = None      # the verified Docker endpoint `E` of this process (amendment 11, part 4)
 SANDBOX_TIMEOUT = 4
+# SPEC-109, C2: the labels every container and volume of a Harness call carries, so that a later start of the same instance can
+# find what a process that died without its cleanup left. `LABELS` is (instance, start), set once per process by
+# `configure_labels`; None (a test, a standalone call) adds no label.
+INSTANCE_LABEL = "knowledge-os.harness.instance"
+START_LABEL = "knowledge-os.harness.start"
+LABELS = None
+LEFTOVER_NAME = re.compile(r"mdfy-harness-[0-9a-f]{16}(?:-[a-z]+)?")
 
 OVERLAY = """\
 - id: session-log-deepseek
@@ -462,7 +471,7 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
     sleep .1
 done
 test -f /work/bridge-ready
-dsh --profile headless --patch /work/inputs/overlay.yml --json \
+timeout -k 5 "$KOS_WORKER_SECONDS" dsh --profile headless --patch /work/inputs/overlay.yml --json \
     --permission-mode workspace-write --approval-policy never -
 python3 /work/inputs/export.py 2>/dev/null || true
 """
@@ -581,7 +590,7 @@ class _PilotBudget:
         # absent. The defaults are the checked route's, so that route's meter is unchanged.
         self.max_requests = max_requests
         self.max_bytes = max_bytes
-        self.latched = None             # the first permanent `provider_refused` or `provider_allowance` row's reason (E4 (b))
+        self.latched = None             # the first permanent `provider_refused`, `provider_allowance` or `key_refused` row's reason
         self.last_refusal = None        # (reason, permanent) of the latest refusal row: the one that ended the pass, if it was refused
         self.requests = {}
         self.outcomes = {}
@@ -662,14 +671,15 @@ class _PilotBudget:
             if reason in ("budget", "content", "hosted_tool", "input", "key", "messages", "model",
                           "path", "provider", "requests", "review_incomplete", "review_shape", "shape",
                           "size", "timeout", "tools", "transport", "upstream", "upstream_stream", "context_length_exceeded",
-                          "provider_refused", "provider_allowance", "rate_limited"):
+                          "provider_refused", "provider_allowance", "rate_limited", "key_refused"):
                 permanent = row.get("permanent") is True
                 if reason in LATCHED_CAUSES and permanent and self.latched is None:
                     self.latched = reason
                 self.last_refusal = (reason, permanent)
                 if reason in ("budget", "requests", "tools"):
                     self.refused["permanent" if permanent else "transient"] += 1
-                more = {"cause": self._cause(row)} if reason in ("provider_refused", "provider_allowance", "rate_limited") else {}
+                more = {"cause": self._cause(row)} if reason in ("provider_refused", "provider_allowance", "rate_limited",
+                                                                 "key_refused") else {}
                 event("harness_model_refused", role=role, reason=reason, permanent=permanent,
                       status=_int(row.get("status"), 599), settled_usd=_usd(self.settled()),
                       inflight_usd=_usd(self.inflight()), **more)
@@ -975,7 +985,10 @@ class _Progress:
 
 
 class _Pipe:
-    def __init__(self, docker, args, payload):
+    def __init__(self, docker, args, payload, hold_stdin=False):
+        # `hold_stdin` (SPEC-109, C1): the payload is written and the pipe stays open until `close`, so that the child's end of
+        # file is this process's end: the broker stops serving when it sees it.
+        self.hold_stdin = hold_stdin
         try:
             self.process = subprocess.Popen(
                 [docker, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -988,7 +1001,7 @@ class _Pipe:
         self.eof = False
         os.set_blocking(self.process.stdin.fileno(), False)
         os.set_blocking(self.process.stdout.fileno(), False)
-        if not self.payload:
+        if not self.payload and not hold_stdin:
             self.process.stdin.close()
 
     @property
@@ -997,7 +1010,7 @@ class _Pipe:
 
     def rows(self, wait=.15):
         readers = [] if self.eof else [self.process.stdout]
-        writers = [] if self.process.stdin.closed else [self.process.stdin]
+        writers = [] if self.process.stdin.closed or not self.payload else [self.process.stdin]
         readable, writable, _ = select.select(readers, writers, [], wait)
         if writable:
             try:
@@ -1007,7 +1020,8 @@ class _Pipe:
                 pass
             except BrokenPipeError:
                 self.payload = memoryview(b"")
-            if not self.payload:
+                self.process.stdin.close()
+            if not self.payload and not self.process.stdin.closed and not self.hold_stdin:
                 self.process.stdin.close()
         if not readable:
             return []
@@ -1236,8 +1250,77 @@ def _archive(view, boundaries, previous=None, transcript=False, extra=None, long
     return archive.getvalue(), {name: len(content) for name, content in data.items()}
 
 
+def _labels():
+    """The `--label` arguments of SPEC-109, C2; none when the process has not configured them."""
+    if LABELS is None:
+        return []
+    return ["--label", f"{INSTANCE_LABEL}={LABELS[0]}", "--label", f"{START_LABEL}={LABELS[1]}"]
+
+
+def configure_labels(instance):
+    """Set this process's labels from the resolved instance directory (its digest, never the path) and a new start value."""
+    global LABELS
+    LABELS = (sha256(str(Path(instance).resolve()).encode()).hexdigest()[:16], uuid.uuid4().hex[:16])
+    return LABELS
+
+
+def _listing(docker, args):
+    """The `name<TAB>start label` rows of a `docker ... --format` listing, or None when the command failed."""
+    try:
+        result = subprocess.run([docker, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=SANDBOX_TIMEOUT,
+                                env=_docker_env())
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    rows = []
+    for line in result.stdout.decode("utf-8", "replace").splitlines():
+        name, _, start = line.partition("\t")
+        if name:
+            rows.append((name.strip(), start.strip()))
+    return rows
+
+
+def sweep_leftovers(trace, layer="-"):
+    """SPEC-109, C3: remove the containers, then the volumes, that carry this instance's label and another start's, left by a
+    process that died without its cleanup. Never raises; logs `HARNESS_LEFTOVERS_SWEPT` once."""
+    if LABELS is None:
+        return None
+    instance, start = LABELS
+    counts = {"containers": 0, "volumes": 0, "failed": 0}
+
+    def swept(reason):
+        trace(8, "HARNESS_LEFTOVERS_SWEPT", containers=counts["containers"], volumes=counts["volumes"],
+              failed=counts["failed"], reason=reason)
+        return counts
+
+    try:
+        sandbox_checked(trace, layer)
+        docker = _docker()
+    except SandboxRefused as refusal:
+        return swept(refusal.check)
+    except RuntimeError:
+        return swept("docker_unavailable")
+    label = f"label={INSTANCE_LABEL}={instance}"
+    form = "{{%s}}\t{{.Label \"%s\"}}"
+    for kind, listing, remove in (
+            ("containers", ["ps", "--all", "--filter", label, "--format", form % (".Names", START_LABEL)],
+             lambda name: ["rm", "--force", name]),
+            ("volumes", ["volume", "ls", "--filter", label, "--format", form % (".Name", START_LABEL)],
+             lambda name: ["volume", "rm", "--force", name])):
+        rows = _listing(docker, listing)
+        if rows is None:
+            counts["failed"] += 1
+            continue
+        for name, made_by in rows:
+            if made_by == start or not LEFTOVER_NAME.fullmatch(name):
+                continue
+            counts[kind if _cleanup(docker, remove(name)) else "failed"] += 1
+    return swept("-")
+
+
 def _container(name):
-    return ["run", "--rm", "-i", "--name", name, "--pull", "never", "--platform", "linux/arm64",
+    return ["run", "--rm", "-i", "--name", name, *_labels(), "--pull", "never", "--platform", "linux/arm64",
             "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
             "--log-driver", "none", "--memory", "1g", "--pids-limit", "100"]
 
@@ -1304,12 +1387,16 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
             nonlocal broker_reason
             _hand(transcript, "broker", row)
             reason = budget.receive(row, event, "generation")
+            if row.get("event") == "outcome" and row.get("complete") is True and broker_reason in PASSING_CAUSES:
+                # SPEC-109, K4: an upstream fault the model answered after is not what ended the attempt; a ceiling or
+                # a refusal of the request itself still is, whatever a request in flight answered after it.
+                broker_reason = None
             broker_reason = reason or broker_reason
 
         try:
             for name in (input_name, socket_name):
                 volumes.append(name)
-                if _run(docker, ["volume", "create", name], b"", deadline, cancelled, event, lambda row: None):
+                if _run(docker, ["volume", "create", *_labels(), name], b"", deadline, cancelled, event, lambda row: None):
                     raise RuntimeError("harness_runtime_unavailable")
             setup_args = [
                 *_container(setup_name), "--network", "none", "--user", "0:0",
@@ -1338,7 +1425,7 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
             control["recipient"] = recipient
             event("harness_lead_input", provider=recipient["provider"], files=_tally(sizes), overlay_sha256=sha256((PASSES_OVERLAY if passes_runtime else overlay(wide)).encode()).hexdigest(),
                   session_id=session, long_source=wide)
-            broker = _Pipe(docker, broker_args, _json(control) + b"\n")
+            broker = _Pipe(docker, broker_args, _json(control) + b"\n", hold_stdin=True)
             _wait_broker(broker, deadline, cancelled, event, receive_broker)
             event("harness_broker_ready", role="generation")
             worker_args = [
@@ -1347,6 +1434,8 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
                 "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=32m,uid=1000,gid=1000",
                 "-e", "TMPDIR=/work", "-e", "DSH_HOME=/work/dsh", "-e", "HOME=/work/home",
                 "-e", "DSH_TELEMETRY_MODE=DISABLED", "-e", "DEEPSEEK_API_KEY=local-transport-only",
+                # SPEC-109, C1: the worker ends by its own clock, so a service that died cannot leave it running.
+                "-e", f"KOS_WORKER_SECONDS={max(1, int(_seconds(deadline)) + 1)}",
                 "--mount", f"type=volume,src={socket_name},dst=/broker,readonly",
                 "--mount", f"type=volume,src={input_name},dst=/work/inputs,readonly",
                 "--entrypoint", "/bin/sh", IMAGE, "-ec", WORKER,

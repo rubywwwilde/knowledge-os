@@ -2,7 +2,9 @@
 worker processes of `generate`. They lived in the test files of the checked route, which SPEC-099 removed."""
 
 import base64
+import io
 from hashlib import sha256
+import threading
 import time
 from types import SimpleNamespace
 import uuid
@@ -42,8 +44,8 @@ class FakePipe:
 
     made = []
 
-    def __init__(self, docker, args, payload):
-        self.args, self.payload = args, bytes(payload)
+    def __init__(self, docker, args, payload, hold_stdin=False):
+        self.args, self.payload, self.hold_stdin = args, bytes(payload), hold_stdin
         self.broker = "generation" in args
         self.process = SimpleNamespace(returncode=0, poll=lambda: None)
         self.sent = False
@@ -69,8 +71,8 @@ def fake_generate(monkeypatch, worker_rows, broker_rows=(), returncode=0):
     FakePipe.made = []
     original = FakePipe.__init__
 
-    def init(self, docker, args, payload):
-        original(self, docker, args, payload)
+    def init(self, docker, args, payload, hold_stdin=False):
+        original(self, docker, args, payload, hold_stdin)
         if self.broker:
             self.rows_to_send = list(broker_rows)
         else:
@@ -100,3 +102,13 @@ def good_worker_rows(view=b"VIEW"):
             {"type": "final", "sessionId": SESSION, "reason": {"kind": "completed"}},
             {"carrier_proposal": base64.b64encode(b'{"a":1}').decode(), "view_sha256": sha256(view).hexdigest(),
              "view_bytes": len(view)}]
+
+
+class HeldStdin(io.BytesIO):
+    """A broker's stdin as the host now gives it (SPEC-109, C1): the control line, then held open, never at its end."""
+
+    def read1(self, size=-1):
+        data = super().read1(size)
+        if not data:
+            threading.Event().wait()           # the host's pipe stays open; the reader is a daemon thread
+        return data

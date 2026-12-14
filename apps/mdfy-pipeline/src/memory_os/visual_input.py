@@ -19,7 +19,8 @@ from .converters.pdf_text import (MAX_ADDITIONS, MAX_IMAGE_EDGE, MAX_PNG_BYTES, 
                                   _normalize, _visual_answer)
 from .language import LANGUAGES
 from .model_roles import PAGE_BUDGET_SECONDS, PAGE_CALLS, ModelError, ModelRoles, page_refusal_of
-from .visual_evidence import picture_event, read_picture, validate_visual_answer
+from .not_run import note_not_run
+from .visual_evidence import MAX_PAGE_ANSWER, complete_text, picture_event, read_picture, validate_visual_answer, validate_visual_shape
 from .visual_render import render_block
 from .visual_structure import check_structure, validate_structure_shape
 
@@ -106,6 +107,12 @@ class VisualReading:
     fallback: str = "none"
     drops: dict | None = None
     checked: object = None
+    lines_added: int = 0               # SPEC-108, R2: lines the answer listed or quoted that completed its text
+    lines_left_out: int = 0            # SPEC-108, D2: lines it listed or quoted that could not complete it
+
+    @property
+    def incomplete(self) -> bool:
+        return self.lines_left_out > 0
 
 
 def _run_child(arguments, data, timeout):
@@ -270,6 +277,8 @@ class VisualSession:
         if earlier is None or len(earlier.text) + self.additions > MAX_ADDITIONS:
             return None
         self.additions += len(earlier.text)
+        if earlier.incomplete:
+            note_not_run("text_incomplete")               # the same picture placed again is counted again (SPEC-108, D2)
         if trace is not None:
             facts = {"picture": ordinal, "mode": mode, "characters": len(earlier.text), "reused": 1}
             if earlier.kind:
@@ -348,6 +357,9 @@ def read_visual(unit: str, ordinal: int, picture: NormalizedPicture, native_text
 
     `native_text` is text of the source outside the picture, never the picture's own transcription. The request
     goes through the traced wrapper `visual_evidence.read_picture`, which writes every `PAGE_MODEL_*` line.
+    A `scan` or `mixed` reading is completed with the printed lines its answer lists and the lines its quotes show that its
+    text lacks (SPEC-108, R1). Lines left out by the size bound mark it `incomplete`: logged `PAGE_TEXT_INCOMPLETE` and
+    counted `text_incomplete` in the item's `jobs_not_run` (D2).
     """
     refusal = session.admit(unit, ordinal, mode, decoded=True)
     if refusal is not None:
@@ -378,6 +390,9 @@ def read_visual(unit: str, ordinal: int, picture: NormalizedPicture, native_text
             return VisualReading(text, [], [], structure=reply, kind=reply["kind"], fallback=checked.fallback,
                                  drops=checked.drops, checked=checked)
         try:
+            validate_visual_shape(reply)
+            reply, recovered, cut = complete_text(reply, native_text,
+                                                  min(MAX_PAGE_ANSWER, max(0, MAX_ADDITIONS - session.additions)))
             evidence = validate_visual_answer(reply, mixed=mode == "mixed", allow_ungrounded=True)
         except ValueError:
             raise PdfReadError("invalid_page_answer") from None
@@ -391,7 +406,8 @@ def read_visual(unit: str, ordinal: int, picture: NormalizedPicture, native_text
             raise PdfReadError("native_text_repeated")
         if len(text) + session.additions > MAX_ADDITIONS:
             raise PdfReadError("model_output_limit")
-        return VisualReading(text, evidence["claims"], evidence["credits"], dropped_claims, dropped_credits)
+        return VisualReading(text, evidence["claims"], evidence["credits"], dropped_claims, dropped_credits,
+                             lines_added=recovered, lines_left_out=cut)
 
     options = {}
     if send_native_context:
@@ -416,6 +432,12 @@ def read_visual(unit: str, ordinal: int, picture: NormalizedPicture, native_text
     session.additions += len(reading.text)
     session._accepted[session._key(picture.source_key, picture.unit, mode, language,
                                   transcription if use_transcription else None)] = reading
+    # SPEC-108: said only for a reading that was accepted.
+    if reading.lines_added:
+        trace(9, "PAGE_TEXT_RECOVERED", picture=ordinal, mode=mode, lines=reading.lines_added)
+    if reading.incomplete:
+        trace(9, "PAGE_TEXT_INCOMPLETE", picture=ordinal, mode=mode, lines=reading.lines_left_out)
+        note_not_run("text_incomplete")
     if mode != "describe":
         trace(9, "PAGE_EVIDENCE_VALIDATED", picture=ordinal, claims=len(reading.claims),
               credits=len(reading.credits), dropped_claims=reading.dropped_claims,

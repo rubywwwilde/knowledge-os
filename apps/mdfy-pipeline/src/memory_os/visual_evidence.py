@@ -1,7 +1,7 @@
 """Validate evidence from a page model and locate it within its rendered answer."""
 
 import re
-from unicodedata import category
+from unicodedata import category, normalize
 
 from .provenance import NativePage, assemble_body
 from .section_evidence import credit_role_supported
@@ -10,6 +10,8 @@ from .section_evidence import credit_role_supported
 MAX_PAGE_ANSWER = 32_000
 MAX_CLAIMS = 16
 MAX_CREDITS = 8
+MAX_LINES = 200              # SPEC-108, R1: the most listed printed lines that complete a reading; more are counted left out
+MAX_TAIL_CHECKED = 1000      # SPEC-108, D2: distinct listed lines past MAX_LINES compared with the text; more count as left out
 CLAIM_LIMITS = {"subject": 160, "relation": 120, "object": 240, "attribution": 160, "quote": 400}
 CREDIT_LIMITS = {"role": 10, "value": 240, "quote": 400}
 CREDIT_ROLES = ("title", "author", "date")
@@ -28,11 +30,12 @@ PAGE_SCHEMA = {
     "type": "object",
     "properties": {
         "text": {"type": "string", "maxLength": MAX_PAGE_ANSWER},
+        "lines": {"type": "array", "maxItems": MAX_LINES, "items": {"type": "string"}},
         "claims": {"type": "array", "maxItems": MAX_CLAIMS, "items": _record_schema(CLAIM_LIMITS)},
         "credits": {"type": "array", "maxItems": MAX_CREDITS,
                     "items": _record_schema(CREDIT_LIMITS, enums={"role": CREDIT_ROLES})},
     },
-    "required": ["text", "claims", "credits"],
+    "required": ["text", "lines", "claims", "credits"],
     "additionalProperties": False,
 }
 
@@ -110,10 +113,18 @@ def _validate_records(records, fields: dict[str, int], limit: int) -> None:
             raise ValueError("invalid_visual_evidence")
 
 
+# An answer stored, or made by a test double, before SPEC-108 has no `lines`: it is valid, and only its quotes complete it.
+_UNLISTED_KEYS = PAGE_SCHEMA["properties"].keys() - {"lines"}
+
+
 def validate_visual_shape(answer) -> None:
     """Check the closed response schema before grounding at the PDF boundary."""
-    if (type(answer) is not dict or answer.keys() != PAGE_SCHEMA["properties"].keys()
+    if (type(answer) is not dict or answer.keys() not in (PAGE_SCHEMA["properties"].keys(), _UNLISTED_KEYS)
             or not _valid_text(answer["text"], MAX_PAGE_ANSWER, multiline=True)):
+        raise ValueError("invalid_visual_evidence")
+    # SPEC-108, R1: `lines` only helps; any list of strings is accepted, and what cannot complete the text is counted.
+    if "lines" in answer and (type(answer["lines"]) is not list
+                              or not all(type(line) is str for line in answer["lines"])):
         raise ValueError("invalid_visual_evidence")
     _validate_records(answer["claims"], CLAIM_LIMITS, MAX_CLAIMS)
     _validate_records(answer["credits"], CREDIT_LIMITS, MAX_CREDITS)
@@ -278,6 +289,105 @@ def _ground_records(records: list[dict], text: str, *, mixed: bool, allow_ungrou
             raise ValueError("invalid_visual_evidence")
         accepted.append(record)
     return accepted
+
+
+# SPEC-108, R2: the typographic variants a page model writes for the same printed text.
+_FOLD = {**dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"), "-"), ord("\u00ad"): None,
+         **dict.fromkeys(map(ord, "\u2018\u2019\u201a\u201b\u2032"), "'"),
+         **dict.fromkeys(map(ord, "\u201c\u201d\u201e\u201f\u2033\u00ab\u00bb"), '"')}
+
+
+def _fold(text: str) -> str:
+    """Text as the completion compares it: NFKC, dashes, quotes and soft hyphens folded, case and runs of space ignored."""
+    return " ".join(normalize("NFKC", text).translate(_FOLD).casefold().split())
+
+
+def _holds(folded: str, part: str) -> bool:
+    """Whether the folded `part` occurs in `folded` as whole words: "2" is not in "12"."""
+    return re.search(r"(?<!\w)" + re.escape(part) + r"(?!\w)", folded) is not None
+
+
+def _printed_lines(item: str) -> list[str]:
+    """An item of `lines` or a quote as the printed lines it holds: split at line breaks, tabs made spaces, empty ones dropped."""
+    return [line for line in (part.replace("\t", " ").strip() for part in _normalize_lines(item).split("\n")) if line]
+
+
+def complete_text(answer: dict, native_text: str = "", limit: int = MAX_PAGE_ANSWER) -> tuple[dict, int, int]:
+    """SPEC-108, R2: the printed lines the answer lists (`lines`), then the lines of the quotes of its claims and its
+    credits, that its `text` lacks are text of the picture that `text` left out; each is added as its own line after the
+    text, in that order, once. Comparisons fold typographic variants, case and spacing and match whole words; a line of
+    fewer than three letters or digits is present only as a whole line. A line in the text or in the native text the
+    reading is checked against is not added. Two listed lines merge only when they are the same line; a quote's line
+    inside an added line is not added, and an added line inside a later line it merges with is replaced by it, in its
+    place. The text comes first: a claim or credit whose quote an added line repeats no longer grounds and is dropped, and
+    counted as any dropped record. A line that cannot be added without harm is counted left out: one holding a native
+    paragraph of 40 or more characters (the reading would repeat native text), one with control characters, a listed
+    line past `MAX_LINES` that neither the text, the native text nor an added line holds (each distinct line once, at most
+    `MAX_TAIL_CHECKED` compared), and a line past `limit` characters of completed text. Returns the answer without `lines`
+    (the same object when it had none and nothing is added), the number of lines added and the number left out (D2). The
+    caller checks the shape first."""
+    text = answer["text"]
+    body, native = _fold(text), _fold(native_text or "")
+    whole = {_fold(line) for line in [*text.splitlines(), *(native_text or "").splitlines()]}
+    paragraphs = [folded for folded in (_fold(part) for part in re.split(r"\n[^\S\n]*\n", _normalize_lines(native_text or "")))
+                  if len(folded) >= 40]
+
+    def short(folded: str) -> bool:
+        return len(re.findall(r"\w", folded)) < 3   # a short line ("2", "B4") is present only as a whole line
+
+    def present(folded: str) -> bool:
+        if short(folded):
+            return folded in whole
+        return _holds(body, folded) or bool(native) and _holds(native, folded)
+
+    def inside(part: str, other: str) -> bool:
+        return part == other if short(part) else _holds(other, part)
+
+    listed = [line for item in answer.get("lines", ()) for line in _printed_lines(item)]
+    quoted = [line for record in (*answer["claims"], *answer["credits"]) for line in _printed_lines(record["quote"])]
+    left_out = 0
+    # Two listed lines are two printed lines: they merge only when they are the same line. A quote's line merges with a
+    # line it is inside or that is inside it, since a quote repeats printed text.
+    added: list[tuple[str, str, bool]] = []         # (line, folded, from a quote)
+    for line, quote in [*((line, False) for line in listed[:MAX_LINES]), *((line, True) for line in quoted)]:
+        if len(line) > limit:                       # can never fit: counted, not compared
+            left_out += 1
+            continue
+        folded = _fold(line)
+        if not folded or present(folded) or any(
+                folded == other or (quote or by_quote) and inside(folded, other) for _, other, by_quote in added):
+            continue
+        if any(category(char) in {"Cc", "Cs", "Zl", "Zp"} for char in line) or any(par in folded for par in paragraphs):
+            left_out += 1
+            continue
+        held = [index for index, (_, other, by_quote) in enumerate(added) if (quote or by_quote) and inside(other, folded)]
+        if held:                                    # a longer one holds added ones: it takes the first one's place
+            added[held[0]] = (line, folded, quote)
+            added = [entry for index, entry in enumerate(added) if index not in held[1:]]
+        else:
+            added.append((line, folded, quote))
+    # Past the first 200, each distinct line counts once, and at most MAX_TAIL_CHECKED of them are compared (a model
+    # repeating itself can list tens of thousands): one that neither the text, the native text nor an added line holds,
+    # one too long to fit, and every distinct line past those is counted left out.
+    recovered = {other for _, other, _ in added}
+    joined = "\n".join(recovered)                # folded lines hold no line break: a match never spans two of them
+    tail = list(dict.fromkeys((_fold(line), False) if len(line) <= limit else (line, True) for line in listed[MAX_LINES:]))
+    left_out += len(tail[MAX_TAIL_CHECKED:]) + sum(
+        1 for folded, long in tail[:MAX_TAIL_CHECKED]
+        if long or folded and not (present(folded) or folded in recovered or not short(folded) and _holds(joined, folded)))
+    added = [line for line, _, _ in added]
+    answer = {key: value for key, value in answer.items() if key != "lines"} if "lines" in answer else answer
+    kept, size = [], len(text.rstrip())
+    for line in added:
+        if size + 1 + len(line) > limit:
+            break
+        kept.append(line)
+        size += 1 + len(line)
+    left_out += len(added) - len(kept)
+    if not kept:
+        return answer, 0, left_out
+    head = text.rstrip()
+    return {**answer, "text": "\n".join([head, *kept] if head.strip() else kept)}, len(kept), left_out
 
 
 def validate_visual_answer(answer, *, mixed: bool = False, allow_ungrounded: bool = False) -> dict:

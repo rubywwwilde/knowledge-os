@@ -1072,10 +1072,13 @@ def _failure(code, check):
 
 
 EPOCH_STOPS = {"harness_deadline", "harness_task_budget", "harness_overlay_inactive", "harness_provider_refused",
-               "harness_provider_allowance"}
-# What an epoch stop raises (SPEC-099, amendment of 2026-12-12, E4): the provider's refusal and its exhausted allowance have their own
-# reasons; the rest end the description as `model_budget`.
-EPOCH_STOP_REASONS = {"harness_provider_refused": "model_refused", "harness_provider_allowance": "model_allowance"}
+               "harness_provider_allowance", "harness_key_refused"}
+# What an epoch stop raises (SPEC-099, amendment of 2026-12-12, E4; SPEC-109, K3): the provider's refusal, its exhausted allowance
+# and a key it does not accept have their own reasons; the rest end the description as `model_budget`.
+EPOCH_STOP_REASONS = {"harness_provider_refused": "model_refused", "harness_provider_allowance": "model_allowance",
+                      "harness_key_refused": "model_key_refused"}
+# SPEC-109, K4: the pass reasons of a fault on the way to the model, not of its answer.
+UPSTREAM_REASONS = frozenset({"harness_upstream", "harness_upstream_stream"})
 
 
 def peak_rss_mib():
@@ -1094,6 +1097,7 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
     latest = None
     passes_run = 0
     stop = "three_passes"
+    empty_reasons = []         # K4: the reason of each pass that ended without output
     # Part I: the source's language (the opening only) and the normalised runs are made once for the run, not for each pass.
     language = source_language(plan)
     named = LANGUAGES.get(language)
@@ -1240,6 +1244,8 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
                   uncertain=uncertain, budget_permanent=int(bool(report.get("budget_permanent"))),
                   settled_usd=harness_enrich._money(cost[0]))
             keeper.close(number)
+        if outcome == "no_output":
+            empty_reasons.append(reason)
         if outcome == "described":
             latest = {"markdown": markdown, "previous": checked.previous, "remarks": remarks_json(checked), "pass": number,
                       "kept": checked.kept, "doc_type": checked.doc_type, "summary": checked.summary,
@@ -1265,6 +1271,9 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
             raise harness_enrich.HarnessFailure("description_cap", "harness_description_cap")
         if stop == "no_time" and passes_run == 0:
             raise harness_enrich.HarnessFailure("model_budget", "deadline")
+        if empty_reasons and len(empty_reasons) == passes_run and set(empty_reasons) <= UPSTREAM_REASONS:
+            # K4: every pass that ran failed on the way to the model; its answer was never seen.
+            raise harness_enrich.HarnessFailure("model_unreachable", "harness_no_description")
         raise harness_enrich.HarnessFailure("model_answer_invalid", "harness_no_description")
     harness_enrich._live(deadline, cancelled)
     source_current()

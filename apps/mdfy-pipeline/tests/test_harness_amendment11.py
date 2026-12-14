@@ -528,6 +528,7 @@ VERIFIED = {
                "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=32m,uid=1000,gid=1000",
                "-e", "TMPDIR=/work", "-e", "DSH_HOME=/work/dsh", "-e", "HOME=/work/home",
                "-e", "DSH_TELEMETRY_MODE=DISABLED", "-e", "DEEPSEEK_API_KEY=local-transport-only",
+               "-e", "KOS_WORKER_SECONDS=S",
                "--mount", "type=volume,src=V,dst=/broker,readonly", "--mount", "type=volume,src=V,dst=/work/inputs,readonly",
                "--entrypoint", "/bin/sh", harness_worker.IMAGE, "-ec", harness_worker.WORKER],
 }
@@ -538,6 +539,7 @@ def normal(args):
     out = []
     for arg in args:
         arg = re.sub(r"src=mdfy-harness-[0-9a-f]{16}-[a-z]+", "src=V", arg)
+        arg = re.sub(r"^KOS_WORKER_SECONDS=[1-9][0-9]*$", "KOS_WORKER_SECONDS=S", arg)
         out.append(re.sub(r"mdfy-harness[-a-z]*-[0-9a-f]{16}(?:-[a-z]+)?", "N", arg))
     return out
 

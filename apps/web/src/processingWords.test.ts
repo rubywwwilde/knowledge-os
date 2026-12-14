@@ -20,6 +20,7 @@ describe("the words of a state", () => {
     const row = (why: string) => describeProcessing({ ...base, state: "ready_base", final: true, why })
     assert.strictEqual(row("not_described").title, "Enrichment is not set up on this server, so it isn't enriched.")
     assert.include(row("model_refused").title, "Enrichment failed (the model refused)")
+    assert.include(row("model_key_refused").title, "Enrichment failed (the model provider did not accept the key)")
     assert.include(row("model_allowance").title, "the subscription's allowance for this period is used up; it resets later")
     assert.include(row("speech_text_not_authorized").title, "the recording isn't approved for enrichment")
   })

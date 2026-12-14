@@ -98,11 +98,11 @@ def test_trace_keys_equal_the_shared_sample(tmp_path, caplog):
     assert seen[0] == set(sample) and seen[1] == set(sample) - optional
 
 
-def prompts(monkeypatch, roles, **keywords):
+def prompts(monkeypatch, roles, unit="picture", **keywords):
     got = []
     monkeypatch.setattr(Role, "ask", lambda self, system, user, schema, timeout, **_: got.append((system, user[0]["text"]))
                         or {"text": "x", "claims": [], "credits": []})
-    read = roles.page_reader("x")
+    read = roles.page_reader("x", unit=unit)
     read(1, b"x", "mixed", **keywords)
     read(2, b"x", "scan", **keywords)
     return got
@@ -114,6 +114,10 @@ def test_without_a_hint_the_request_text_is_the_reference_text(monkeypatch):
     assert sha256(got[0][0].encode()).hexdigest() == SYSTEM_SHA
     assert sha256(got[0][1].encode()).hexdigest() == MIXED_SHA
     assert sha256(got[1][1].encode()).hexdigest() == SCAN_SHA
+    # SPEC-108, R1: a PDF page asks for no listed lines; the rest of its request is a picture's.
+    listed = " List in lines every line of printed text in the image, each exactly as printed, in reading order; empty if none."
+    page = prompts(monkeypatch, roles, unit="page")
+    assert [text.replace(" Return lines empty.", listed) for _, text in page] == [text for _, text in got]
 
 
 def test_a_code_appends_only_the_one_sentence_and_names_the_language(monkeypatch):

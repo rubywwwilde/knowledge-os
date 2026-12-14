@@ -53,6 +53,8 @@ def host_vocabulary_collector():
 
 INVENTED_ENDPOINT = "unix:///invented/docker.sock"
 
+from memory_os.harness_worker import sweep_leftovers as REAL_SWEEP_LEFTOVERS  # noqa: E402
+
 
 @pytest.fixture(autouse=True)
 def sandbox_verified(monkeypatch):
@@ -61,6 +63,11 @@ def sandbox_verified(monkeypatch):
     from memory_os import harness_worker
     monkeypatch.setattr(harness_worker, "SANDBOX_ENDPOINT", INVENTED_ENDPOINT)
     monkeypatch.setattr(harness_worker, "PILOT_DAY", None)
+    # SPEC-109, C2: the container labels are set once per service process; a test's door must not leave them to the next test.
+    monkeypatch.setattr(harness_worker, "LABELS", None)
+    # and a door started under the profile in a test runs no sweep against a real Docker (the sweep's own tests call
+    # `REAL_SWEEP_LEFTOVERS`).
+    monkeypatch.setattr(harness_worker, "sweep_leftovers", lambda trace, layer="-": None)
 
 
 @pytest.fixture

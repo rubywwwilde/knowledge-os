@@ -419,8 +419,10 @@ class Call:
 
     def finish(self):
         cost = self.settled_cost()
-        # Without the upstream pin, a request answered with a status other than 200 before any body settles at 0 (SPEC-099, E3).
-        if self.skipped or (not self.recipient["upstream_pin"] and self.status is not None and self.status != 200):
+        # Without the upstream pin, a request answered with a status other than 200 before any body settles at 0 (SPEC-099, E3);
+        # a key the provider did not accept settles at 0 on every route (SPEC-109, K1).
+        if self.skipped or self.status == 401 or (not self.recipient["upstream_pin"] and self.status is not None
+                                                  and self.status != 200):
             cost = 0.
         short = self.budget.settle(self.upper, cost, self.ceiling, self.basis)
         if short:
@@ -432,7 +434,7 @@ class Call:
                 input_tokens=_count(self.usage.get("input_tokens")),
                 cached_tokens=_usage_cached(self.usage), total_input_tokens=_total_input(self.usage),
                 output_tokens=_count(self.usage.get("output_tokens")),
-                output_capped=self.stop_reason == "max_tokens")
+                output_capped=self.stop_reason == "max_tokens", complete=self.complete)
 
 
 def _context_refusal(response):
@@ -483,7 +485,8 @@ class Handler(BaseHTTPRequestHandler):
         if retry_after is not None:
             self.send_header("Retry-After", str(retry_after))
         self.end_headers()
-        kind = "invalid_request_error" if status == 400 and permanent else "api_error"
+        kind = ("invalid_request_error" if status == 400 and permanent else "authentication_error" if status == 401
+                else "api_error")
         self.wfile.write(_json({"type": "error", "error": {"type": kind, "message": reason}}))
 
     def do_POST(self):
@@ -547,6 +550,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self._reply(latched[0], latched[1], True, cause=latched[2])
                 connection, response = call.open()
             with response:
+                if response.status == 401:
+                    # SPEC-109, K1: the provider did not accept the key, on every recipient. It is latched like a 403: no
+                    # later request of the attempt is forwarded, and the worker is told the cause instead of `upstream`.
+                    cause = _cause(response)
+                    self.server.latch_once((401, "key_refused", cause))
+                    _record("denied", role="generation", reason="key_refused", status=401, permanent=True, cause=cause)
+                    return self._reply(401, "key_refused", True, True)
                 if response.status != 200:
                     if self.server.context_refusal and response.status == 400 and _context_refusal(response):
                         # R6: the provider says the conversation is too long. The pinned adapter reads a 400 whose message holds
@@ -772,13 +782,32 @@ def _bootstrap(argv):
                 raise RuntimeError("input")
             passes[name] = control[name]
     deadline = time.monotonic() + seconds
+    host_gone = _watch_host()
     with UnixServer(key, deadline, session_id, prices, tools, **({} if limit is None else {"limit": limit}),
                     recipient=recipient, **passes) as server:
         os.chmod(SOCKET, 0o666)
         _record("ready")
         server.timeout = .25
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not host_gone.is_set():
             server.handle_request()
+
+
+def _watch_host():
+    """SPEC-109, C1: the host keeps this stdin open after the control line for as long as the call lives. Its end of file means
+    the host is gone or done: the returned event is set and the broker stops serving, so it never outlives a host that died
+    without removing it."""
+    gone = threading.Event()
+
+    def read():
+        try:
+            while sys.stdin.buffer.read1(4096):
+                pass
+        except (OSError, ValueError, AttributeError):
+            pass
+        gone.set()
+
+    threading.Thread(target=read, name="host-watch", daemon=True).start()
+    return gone
 
 
 if __name__ == "__main__":

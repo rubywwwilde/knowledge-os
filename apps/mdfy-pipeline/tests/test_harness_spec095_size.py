@@ -545,7 +545,8 @@ def test_the_broker_control_takes_the_new_fields_up_to_their_constants(monkeypat
     from test_harness_spec095 import broker_limit
     seen, Stop = broker_limit(monkeypatch, 0.5)
     control = json.dumps({"key": "k" * 8, "seconds": 5, "limit": 0.5, "recipient": harness_broker.OPENROUTER_RECIPIENT, **fields})
-    monkeypatch.setattr(sys_stdin(), "buffer", io.BytesIO(control.encode() + b"\n"))
+    from harness_support import HeldStdin
+    monkeypatch.setattr(sys_stdin(), "buffer", HeldStdin(control.encode() + b"\n"))
     if ok:
         with pytest.raises(Stop):
             harness_broker._bootstrap(["generation"])
