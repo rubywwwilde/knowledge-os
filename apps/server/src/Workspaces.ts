@@ -350,7 +350,11 @@ export const workspaceOf = (
     }
     : {
       id: entry.id, name: entry.name, storeId: workspaceStoreId(entry.id), dataDir: dataDirOf(path, root, entry.id),
-      base: `/w/${entry.id}`, env: workspaceEnvironment(serverEnv, entry.settings ?? {}),
+      base: `/w/${entry.id}`,
+      // Its children see the same directories its stack reads through `Config`, never the default's. Today only the search
+      // child resolves one from its environment (`GRAPH_DATA_DIR`, its graph store, SPEC-105); the others get theirs as
+      // arguments.
+      env: { ...workspaceEnvironment(serverEnv, entry.settings ?? {}), ...directoriesOf(dataDirOf(path, root, entry.id)) },
       // The root holds every workspace's data and blob store; the default's blob and graph stores may be elsewhere.
       apart: [root, ...defaultStores]
     }

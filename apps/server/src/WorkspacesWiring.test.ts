@@ -11,6 +11,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { stepEnvironment } from "./PipelineEnvironment.ts"
+import { searchChild } from "./Search.ts"
 import * as Workspaces from "./Workspaces.ts"
 
 // Every start of a child: whose it is, which child, and the environment it was given.
@@ -78,6 +79,9 @@ describe("the children of each workspace", () => {
     vi.stubEnv("MEMORY_OS_PAGE_MODEL", "some/page-model")
     vi.stubEnv("MEMORY_OS_FAULT", "converter_crash")
     vi.stubEnv("MEMORY_OS_DOCLING_PYTHON", "/opt/docling/bin/python")
+    // The default's stores kept elsewhere: another workspace's children must not be pointed at them.
+    vi.stubEnv("BLOB_DIR", "/srv/default-blobs")
+    vi.stubEnv("GRAPH_DATA_DIR", "/srv/default-graph")
     const root = mkdtempSync(join(tmpdir(), "workspaces-wiring-"))
     roots.push(root)
     for (const id of ["b", "c"]) mkdirSync(join(root, "workspaces", id), { recursive: true })
@@ -105,6 +109,18 @@ describe("the children of each workspace", () => {
     for (const each of of("c")) {
       expect(each.env).not.toHaveProperty("MEMORY_OS_DSH_PROFILE")
       expect(each.env).not.toHaveProperty("MEMORY_OS_DSH_PILOT_CAP_USD")
+    }
+    // Each other workspace's children see its own directories, and its search child reads its own graph store.
+    for (const id of ["b", "c"]) {
+      const own = join(root, "workspaces", id)
+      for (const each of of(id)) {
+        expect(each.env?.["DATA_DIR"], `${id} ${each.child}`).toBe(own)
+        expect(each.env?.["BLOB_DIR"], `${id} ${each.child}`).toBe(`${own}/blobs`)
+        expect(each.env?.["GRAPH_DATA_DIR"], `${id} ${each.child}`).toBe(`${own}/graph`)
+      }
+      const search = of(id).find((each) => each.child === "search")!.env!
+      const serve = searchChild.environment("serve", search, { configPath: join(own, "models.toml") }).env
+      expect(serve["KOS_GRAPH_DATA_DIR"], id).toBe(`${own}/graph`)
     }
     // What the pipeline's service step of `c` would be given, by name.
     const serve = stepEnvironment("serve", of("c").find((each) => each.child === "pipeline")!.env!, {}).names

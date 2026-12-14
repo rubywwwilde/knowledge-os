@@ -92,6 +92,21 @@ screenshots, logs, MCP answers and the Verifier's reports are kept beside the st
 - **Phase 4 (a reviewer and checker on Sonnet):** the escaped hint reads the literal `/w/<id>/mcp` on `/w/nope/` and
   `/w/Default/`, and `…/mcp`, `…/w/a/mcp`, `…/w/b/mcp` on `/`, `/w/a/`, `/w/b/library`; no page error. Pass.
 
+- **Phase 5, after the rebase onto `main` (the graph and search lines merged), a Verifier on Opus:** the short path of
+  phase 3 passed again on a restart with four workspaces (objects 9/8/6/0, files 2/4/3/0, the persona words only in their own
+  workspace, the Lake tabs ready without a new pull, 1009 log lines all with their workspace, no `publisher_changed`). The
+  answer from the notes and the graph was checked with the free stand stub of SPEC-105 as the model, `a` and `b` each holding
+  invented graph facts of their own: every answer in `a` (route, MCP, the search page) sent the model only `a`'s facts, and
+  every answer in `b` only `b`'s, also for a question naming the other workspace's people; each workspace's search child had
+  its own `KOS_GRAPH_DATA_DIR` and `KOS_MODELS_CONFIG`.
+
+### A leak the graph line's change exposed
+
+The search child takes its graph store from `GRAPH_DATA_DIR` in its environment (SPEC-105). Another workspace's children
+inherited the server's environment, so with the default's graph store set elsewhere, `b`'s search would have read the
+default's graph. Each workspace's children now get its own `DATA_DIR`, `BLOB_DIR` and `GRAPH_DATA_DIR`
+(`Workspaces.ts`, `workspaceOf`); `WorkspacesWiring.test.ts` fails without the fix.
+
 ### Tests
 
 - AC-4's limit and rollback, AC-5's foreign-store pull, AC-8's graph run `--mcp` address, AC-11 and AC-13 are proven by
@@ -140,3 +155,9 @@ start. `Search.ts` now waits for a starting pipeline, up to 120 s, before it pre
   start race the live check found (D3); the spec's AC-3 trace order was corrected to what the code writes (a workspace is
   registered only after it has started); AC-5's foreign-store pull, AC-8's graph run `--mcp` address and AC-10's settings
   case were proven by route and unit tests, not live.
+- 2026-12-14 · Orchestrator: rebased onto `main` after the graph and search lines; conflicts in `STATE.md` and the web
+  search's answer call resolved, `Search.ts` merged with its graph directory and the wait for the pipeline both kept. The
+  leak of the server's `GRAPH_DATA_DIR` into another workspace's search child fixed. Affected tests (server 111, web 52) and
+  `pnpm check` pass; light review on Sonnet: pass, two nits applied (a comment, a line of `docs/architecture.md`); live check
+  phase 5: pass. Open for the search line: an answer reads the graph unless `graph: false` is sent, while the owner asked for
+  the graph only when it is switched on.
