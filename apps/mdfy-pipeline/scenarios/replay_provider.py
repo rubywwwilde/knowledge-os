@@ -302,6 +302,30 @@ def record_stream(tool, handler, original, stripped):
         if line is None:
             ended = None if recorded else "no_finish"
             break
+        # What arrived counts as received before it is passed on (T-158): a line the client can no longer take still
+        # goes into the partial line's content and reasoning. Only a finish the client was given is recorded.
+        chunk = None
+        text = line.strip()
+        if not recorded and text.startswith(b"data:") and text[5:].strip() != b"[DONE]":
+            try:
+                chunk = json.loads(text[5:])
+            except ValueError:
+                pass
+        choice = {}
+        if isinstance(chunk, dict) and "error" not in chunk:
+            for name in ("id", "created", "model"):
+                if name in chunk:
+                    meta.setdefault(name, chunk[name])
+            choices = chunk.get("choices") or [{}]
+            choice = choices[0] if isinstance(choices[0], dict) else {}
+            delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+            if isinstance(delta.get("content"), str):
+                content.append(delta["content"])
+            for name in ("reasoning", "reasoning_content"):
+                if isinstance(delta.get(name), str):
+                    reasoning.append(delta[name])
+            if isinstance(delta.get("refusal"), str):
+                refusal.append(delta["refusal"])
         try:
             handler.wfile.write(line)
             handler.wfile.flush()
@@ -309,13 +333,6 @@ def record_stream(tool, handler, original, stripped):
             if not recorded:
                 ended = "abandoned"
             break
-        text = line.strip()
-        if recorded or not text.startswith(b"data:") or text[5:].strip() == b"[DONE]":
-            continue
-        try:
-            chunk = json.loads(text[5:])
-        except ValueError:
-            continue
         if not isinstance(chunk, dict):
             continue
         if "error" in chunk:
@@ -324,19 +341,6 @@ def record_stream(tool, handler, original, stripped):
             code = str(code) if isinstance(code, (str, int)) and CODE.fullmatch(str(code)) else None
             error = {"status": response.status, "code": code, "reason": "upstream_error_event"}
             break
-        for name in ("id", "created", "model"):
-            if name in chunk:
-                meta.setdefault(name, chunk[name])
-        choices = chunk.get("choices") or [{}]
-        choice = choices[0] if isinstance(choices[0], dict) else {}
-        delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
-        if isinstance(delta.get("content"), str):
-            content.append(delta["content"])
-        for name in ("reasoning", "reasoning_content"):
-            if isinstance(delta.get(name), str):
-                reasoning.append(delta[name])
-        if isinstance(delta.get("refusal"), str):
-            refusal.append(delta["refusal"])
         if choice.get("finish_reason") is not None:
             finish = choice["finish_reason"]
             message = {"role": "assistant", "content": "".join(content)}

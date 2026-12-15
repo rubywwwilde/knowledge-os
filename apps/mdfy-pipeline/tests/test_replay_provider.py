@@ -174,6 +174,43 @@ def test_a_client_that_closes_right_after_the_finish_reason_still_gets_its_answe
     assert (counts["abandoned"], counts["upstream_incomplete"]) == (0, 0) and not stand.partial.exists()
 
 
+def test_a_line_received_when_the_client_has_gone_is_kept_in_the_partial_line(stand):
+    """T-158: the partial line keeps the content and reasoning *received* from the upstream, so a line that arrived
+    but could not be delivered, because the client had gone, counts too. The client's going is forced exactly on the
+    reasoning line: a handler whose writes fail from that line on."""
+    import socket
+
+    class Gone(OSError):
+        pass
+
+    class Wire:
+        def __init__(self):
+            self.gone = False
+
+        def write(self, data):
+            if self.gone or b"thinking" in data:
+                self.gone = True
+                raise Gone("the client has gone")
+
+        def flush(self):
+            pass
+
+    left, right = socket.socketpair()
+    handler = type("Handler", (), {"wfile": Wire(), "connection": left, "send_response": lambda self, status: None,
+                                   "send_header": lambda self, *pair: None, "end_headers": lambda self: None})()
+    stand.upstream.scripts.append(("events", lambda write: [write(chunk({"content": "part"})),
+                                                            write(chunk({"reasoning": "thinking"})),
+                                                            write(chunk({"content": "x"}))]))
+    try:
+        replay_provider.record_stream(stand.tool, handler, REQUEST, strip_stream(REQUEST)[0])
+    finally:
+        left.close()
+        right.close()
+    partial, = lines_of(stand.partial)
+    assert (partial["ended"], partial["content"], partial["reasoning"]) == ("abandoned", "part", "thinking")
+    assert lines_of(stand.recording) == []
+
+
 def test_a_client_that_disconnects_mid_stream_records_nothing_stops_reading_and_leaves_a_partial_line(stand):
     def endless(write):
         write(chunk({"content": "part"}))
@@ -184,7 +221,12 @@ def test_a_client_that_disconnects_mid_stream_records_nothing_stops_reading_and_
 
     stand.upstream.scripts.append(("events", endless))
     connection, response = post(stand)
-    response.fp.readline()
+    # Hang up once both chunks have reached the client, so that the recorder has surely received them (T-158).
+    for _ in range(8):  # a handful of lines; at the end of the stream readline gives b"" and the assertion fails
+        line = response.fp.readline()
+        if b"thinking" in line or not line:
+            break
+    assert b"thinking" in line
     hang_up(connection, response)
     assert wait(lambda: stand.upstream.write_failed.is_set(), 5)  # the upstream is no longer read
     assert wait(lambda: lines_of(stand.partial))
