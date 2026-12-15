@@ -102,3 +102,12 @@ class TypesRefused(GraphError):
     exit 6, `TYPES_REFUSED` with the reason."""
     exit_code = 6
     event = "TYPES_REFUSED"
+
+
+class MaterialCheckFailed(GraphError):
+    """SPEC-104 A4: the relabel of the runs' material could not read a source's note for a reason that passes by itself (the Lake
+    unreachable or faulting, the pipeline unavailable): exit 5, `reason` `material_check_failed`; no note run starts."""
+    exit_code = 5
+
+    def __init__(self):
+        super().__init__("material_check_failed")

@@ -195,7 +195,8 @@ def test_the_pass_start_event_names_files_and_counts_and_no_text(stand, capsys):
     assert {"files", "known_rows", "known_cut", "header_rows", "header_cut", "header_from", "candidates", "budget_usd", "seconds_left", "mode", "pass",
             "note_left_usd", "command_left_usd", "source_chars", "source_bytes", "read_bytes", "runs", "prompt_sha256"} <= set(start)
     assert start["note_left_usd"] == "0.50000000" and start["command_left_usd"] == "0.50000000" and len(start["prompt_sha256"]) == 16
-    assert start["budget_usd"] == "0.49000000" and start["seconds_left"] == "1770" and start["known_cut"] == "0"     # SPEC-096 (h): the caps' L
+    # `seconds_left` is the pass's deadline less the wall-clock time the run has taken, so a slow machine sees 1769 or less: a range, not a pin.
+    assert start["budget_usd"] == "0.49000000" and 1740 <= int(start["seconds_left"]) <= 1770 and start["known_cut"] == "0"     # SPEC-096 (h): the caps' L
     assert start["share_usd"] == "0.17000000"                                                                         # and the share apart
     config = events(err, "HARNESS_CONFIGURED")[0]
     assert (config["design"], config["note_cap"], config["pass_seconds"]) == ("passes", "0.50", "600")

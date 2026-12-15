@@ -140,6 +140,9 @@ every note once again in any case, so a backfill before that press would read ev
    - **Products.** On either way, a Product object that a claim of Concept or Publication names is retyped in place
      (SPEC-074 Amendment 6): way (a)'s full run, or way (b)'s backfill. `KG retype list --data D --json` shows the
      owner each retype with its quote, and `KG retype undo` takes one back on his word.
+   - **Books typed Work** *[SPEC-104 B2]*. Publication also narrows the bare type Work (exactly that type: never a Task, Project
+     or Meeting), so a book the full run typed Work is retyped in the same way, by the backfill or a later full run; the
+     backfill's known block offers a bare Work object only when the note names it.
    - **Links that do not fit.** Links the new type does not fit stay, and are offered in his inbox as widenings, for him
      to decide.
    - **Tasks.** The note's full run under `3.11` (way (a)) makes no task from the text's calls to its readers. Each old

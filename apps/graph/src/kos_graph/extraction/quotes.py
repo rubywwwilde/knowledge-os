@@ -12,8 +12,14 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from string import punctuation
 
 _WS = re.compile(r"\s+")
+
+# SPEC-104 A6: the speech note's contract (SPEC-010): every ASCII punctuation mark and "·" is written as a decimal character reference.
+# A copy of `speech.timeline.ENTITIES` (this module reads no pipeline code); a test pins it to the pipeline's file character for character.
+ENTITIES = {f"&#{ord(char)};": char for char in punctuation + "\u00b7"}
+ENTITY = re.compile(r"&#[0-9]{1,4};")
 
 
 @dataclass
@@ -23,7 +29,7 @@ class Found:
     byte_range: tuple | None = None
     text: str | None = None   # the note's own text at the range (differs from the quote in whitespace only)
     anchor: str | None = None  # the reader's anchor of the unit's fragment (a staged run keeps it, SPEC-074)
-    match: str | None = None   # amendment 39: `exact`, `whitespace` or `marks`
+    match: str | None = None   # amendment 39: `exact`, `whitespace` or `marks`; SPEC-104 A6: `decoded`
     matches: int = 1           # amendment 39: how often the plain quote occurs in the eligible text (marks only)
 
 
@@ -172,19 +178,54 @@ def plain_pieces(text: str, cells: bool = True) -> list:
     return [p for p in out if p]
 
 
+def decode(text: str) -> tuple:
+    """SPEC-104 A6: the one decoding of the speech note's references. Returns `(decoded, starts, ends)`: the text with each reference of the
+    table read as its character, and for each decoded character the start and the end index in `text` (a decoded character spans its whole
+    reference; any other reference stays as written, one entry per character). A closing `&#46;` therefore ends after its `;`."""
+    out, starts, ends, at = [], [], [], 0
+    for match in ENTITY.finditer(text):
+        char = ENTITIES.get(match[0])
+        if char is None:
+            continue
+        for i in range(at, match.start()):
+            out.append(text[i])
+            starts.append(i)
+            ends.append(i + 1)
+        out.append(char)
+        starts.append(match.start())
+        ends.append(match.end())
+        at = match.end()
+    for i in range(at, len(text)):
+        out.append(text[i])
+        starts.append(i)
+        ends.append(i + 1)
+    return "".join(out), starts, ends
+
+
+def decoded_text(text: str) -> str:
+    return decode(text)[0] if "&#" in (text or "") else (text or "")
+
+
 def check_texts(item: dict) -> list:
     """The texts a check for a name or a date reads in an item's quote: the quote as the note has it (with its marks), first, then its plain
     view's pieces with cell pipes as boundaries, for every found item whatever its `quote_match` (amendment 39; the limit to `marks` was
     lifted after the build, R6-N1). The plain view can only add a pass."""
     quote = item.get("quote_at_range") or item.get("quote") or ""
-    return [quote, *plain_pieces(quote)]
+    texts = [quote, *plain_pieces(quote)]
+    decoded = decoded_text(quote)                  # SPEC-104 A6: the quote read once through the references, beside it, so no check that passes fails
+    if decoded != quote:
+        texts += [decoded, *plain_pieces(decoded)]
+    return texts
 
 
 def mention_in(mention: str, quote: str) -> bool:
     """SPEC-070's `as_written` check (amendment 39, R5-S1): the mention in the quote as written, else in one piece of its plain view."""
     if not mention:
         return False
-    return mention in (quote or "") or any(mention in piece for piece in plain_pieces(quote or ""))
+    if mention in (quote or "") or any(mention in piece for piece in plain_pieces(quote or "")):
+        return True
+    decoded = decoded_text(quote or "")            # SPEC-104 A6: a date written with references in the note is as written once read
+    return decoded != (quote or "") and (mention in decoded or any(mention in piece for piece in plain_pieces(decoded)))
 
 
 def _widen(text: str, kinds: list, start: int, end: int) -> tuple:
@@ -240,6 +281,16 @@ def _locate(eligible, quote: str):
             start = index[at]
             end = index[at + len(wanted) - 1] + 1
             return segment, start, end, "whitespace", 1
+    for segment in eligible.segments:                      # SPEC-104 A6: the segment read through the speech note's references
+        if "&#" not in segment.text:
+            continue
+        decoded, starts, ends = decode(segment.text)
+        if decoded == segment.text:
+            continue
+        collapsed, index = _collapse(decoded)
+        at = collapsed.find(wanted)
+        if at >= 0:
+            return segment, starts[index[at]], ends[index[at + len(wanted) - 1]], "decoded", 1
     return _by_marks(eligible, quote)
 
 
@@ -297,4 +348,5 @@ def record(item: dict, result: Found) -> None:
 def counts(items: list) -> dict:
     """`QUOTES_FOUND`'s amendment-39 fields: quotes found by the marks try, and those of them with more than one match."""
     marks = [i for i in items if i.get("quote_found") and i.get("quote_match") == "marks"]
-    return {"by_marks": len(marks), "marks_ambiguous": sum(1 for i in marks if i.get("quote_matches", 1) > 1)}
+    return {"by_marks": len(marks), "marks_ambiguous": sum(1 for i in marks if i.get("quote_matches", 1) > 1),
+            "by_entities": sum(1 for i in items if i.get("quote_found") and i.get("quote_match") == "decoded")}

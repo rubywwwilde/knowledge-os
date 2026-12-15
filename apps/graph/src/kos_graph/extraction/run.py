@@ -82,7 +82,7 @@ def digests_of(params: Params, prompt_text: str | None, staged: bool) -> str:
     """The run's `prompt_digest`: the direct route's digest for the mode; on the Harness route the passes' (SPEC-096 part 10)."""
     if params.harness is not None:
         from kos_graph.harness import passes
-        return passes.passes_digest()
+        return passes.passes_digest(params.harness.sampling)
     return prompt_mod.staged_digest() if staged else prompt_mod.digest(prompt_text)
 
 
@@ -106,7 +106,7 @@ def _finish(params: Params, run: str, result: str, reason: str | None, counts: d
               proposals=counts.get("proposals", 0), instances=counts.get("instances", 0), suppressed=counts.get("suppressed", 0),
               owner_aliases_dropped=counts.get("owner_aliases_dropped", 0), trashed=counts.get("trashed", 0),
               task_names_with_doer=counts.get("task_names_with_doer", 0), tasks_dropped=counts.get("tasks_dropped", 0), retyped=counts.get("retyped", 0),
-              by_given_name=counts.get("by_given_name", 0), given_name_refused=counts.get("given_name_refused", 0),
+              publications_held=counts.get("publications_held", 0), by_given_name=counts.get("by_given_name", 0), given_name_refused=counts.get("given_name_refused", 0),
               ms=int(counts["seconds"] * 1000))
 
 
@@ -184,8 +184,9 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
                 index.add_rendering(content_id, note_content_id, epoch, run)
             return _skip(params, run, "epoch_updated", started, "unchanged")
 
-    # SPEC-089: the Harness route sends text only; a speech note is refused before any request
-    if params.harness is not None and read.material != "text" and not refused_here:
+    # SPEC-089 as amended by SPEC-104 A3: the Harness route asks the egress question for a transcript as it does for text; a material that is
+    # neither is refused until a specification admits it
+    if params.harness is not None and read.material not in ("text", "transcripts") and not refused_here:
         from kos_graph.harness import config as harness_config
         harness_config.log_refused("harness_material_refused")
         return _not_done(params, run, "harness_material_refused", started, [])
@@ -196,24 +197,26 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
     sl_judged, sl_listed, sl_apart = None, False, False   # the second look's own answer when it goes to another provider or model than the Harness job (SPEC-089)
     asked = params.setup is not None and not refused_here and params.source is not None
     if asked:
+        sources, unknown = egress_mod.other_sources(store), egress_mod.unknown_sources(store)    # SPEC-104 A4: `unknown` is never asked, always not allowed
         if params.harness is not None:
             from kos_graph.harness import config as harness_config
-            refusal, answered = harness_config.egress_check(params.harness.setup, content_id, egress_mod.other_sources(store), run,
-                                                            injected, read.material)
+            refusal, answered = harness_config.egress_check(params.harness.setup, content_id, sources, run, injected, read.material)
             if refusal is None and not harness_config.same_jobs(params.harness.setup, params.setup):
-                refusal, second = model_mod.egress_check(params.setup, content_id, egress_mod.other_sources(store), run, injected, read.material)
+                refusal, second = model_mod.egress_check(params.setup, content_id, sources, run, injected, read.material)
                 if refusal is None:
-                    sl_judged, sl_listed, sl_apart = dict(second.get("also") or {}), second.get("scope") == "listed", True
+                    sl_judged, sl_listed, sl_apart = egress_mod.judge(second.get("also"), unknown), second.get("scope") == "listed", True
+                else:
+                    answered = second                  # SPEC-104 A3: the answer that refused decides how the run ends
         else:
-            refusal, answered = model_mod.egress_check(params.setup, content_id, egress_mod.other_sources(store), run, injected, read.material)
+            refusal, answered = model_mod.egress_check(params.setup, content_id, sources, run, injected, read.material)
         if refusal is not None:
             if read.material == "transcripts" and not answered.get("refused"):   # amendment 34: no consent for a transcript is a standing choice
                 return _skip(params, run, "transcripts_not_allowed", started)
             return _not_done(params, run, refusal, started, [])
-        judged, listed = dict(answered.get("also") or {}), answered.get("scope") == "listed"
+        judged, listed = egress_mod.judge(answered.get("also"), unknown), answered.get("scope") == "listed"
         if egress_mod.filtering(listed, judged):    # amendment 34: also when a source in `also` is judged not allowed, whatever the scope
             params.allowance = egress_mod.Allowance(store, content_id, judged, answered.get("scope") or "listed")
-    elif read.material == "transcripts" and not refused_here:     # fail closed: a speech note never passes without an allowed answer
+    elif read.material == "transcripts" and not refused_here:     # fail closed: a transcript never passes without an allowed answer
         return _skip(params, run, "transcripts_not_allowed", started)
     allowance = params.allowance
     if not sl_apart:
@@ -318,7 +321,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
         digests = prompt_mod.staged_digests()
         if params.harness is not None:                # SPEC-096: the passes' and the runtime pin's digests
             from kos_graph.harness import passes
-            digests = {"harness_passes": passes.passes_digest(), "harness_runtime": passes.runtime_pin_digest()}   # part 10: no prompt of the direct route was sent
+            digests = {"harness_passes": passes.passes_digest(params.harness.sampling), "harness_runtime": passes.runtime_pin_digest()}   # part 10: no prompt of the direct route was sent
         if looked is not None:                        # amendment 28, revision 2: kept beside, not part of `prompt_digest`
             digests = {**digests, "second_look": looked.digest}
         common = dict(run=run, extractor_version=extractor_version, registry_version=view.version, prompt_digest=prompt_digest,
@@ -376,7 +379,6 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
         # the range check of links, then what the proposals came to (SPEC-074)
         checked = stages_mod.check_ranges(items, block=block, index=index, registry=params.registry,
                                           records_meeting=read.records_meeting)
-        log.event(7, "stage", "LINKS_CHECKED", run=run, **checked)
         proposals = _proposal_rows(items)
         root_instance = lambda item: item["kind"] == "object" and (item.get("instance") or {}).get("level") == "root"
 
@@ -460,6 +462,14 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
                                                                            aliases_script_refused=script_refused,
                                                                            repeats=len(repeated)), **sl_counts)
 
+    ranges_before = {id(i): i.get("range") for i in items if i["kind"] == "link"}
+    held, held_counts = batch_mod.hold_publications(items, index, params.registry, labels=block.labels)     # SPEC-104 B9: before anything is stored
+    if staged:
+        # the range check's count, as the hold leaves the ranges: a link the hold judged by a retyped book's type is `ok` now (SPEC-104 B9.1)
+        flipped = sum(1 for i in items if i["kind"] == "link" and ranges_before.get(id(i)) == "out_of_range" and i.get("range") == "ok")
+        checked = {**checked, "ok": checked["ok"] + flipped, "out_of_range": checked["out_of_range"] - flipped}
+        log.event(7, "stage", "LINKS_CHECKED", run=run, **checked)
+    batch_mod.log_held(run, "extract", held)
     kept_links = widening_mod.keep_links(items, labels=block.labels, index=index, registry=params.registry, store=store,
                                          records_meeting=read.records_meeting)       # SPEC-074 Amendment 6, item 8 (B-1)
     named_doer = tasknames.check(items, index, block.labels)      # SPEC-069 amendment 37: a warning only, the name is kept
@@ -495,7 +505,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
               "task_names_with_doer": named_doer, "tasks_dropped": tasks_dropped,
               "by_given_name": sum(1 for d in decisions.values() if d.decision in ("enriched", "retyped") and d.layer == "given_name"),
               "given_name_refused": sum(1 for d in decisions.values() if d.given_refused is not None),
-              "retyped": sum(1 for d in decisions.values() if d.decision == "retyped")}
+              "retyped": sum(1 for i in items if i.get("decision") == "retyped"), **held_counts}      # SPEC-104 B9: the retypes written
     counts["stages"] = dict(stage_stats) if staged else {"single": model_mod.pass_stat(extraction_calls)}
     if sl_stat is not None:
         counts["stages"]["second_look"] = sl_stat

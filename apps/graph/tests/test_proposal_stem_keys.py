@@ -122,7 +122,7 @@ def test_step_four_recomputes_only_the_stem_keys_merges_nothing_and_a_later_prop
     old.close()
     log.setup("00000000-0000-7000-8000-000000000004", 4, "test")
     code, out, err = run(["prepare", "--data", str(folder)], FakeLake(), capsys)
-    assert code == 0 and "STORE_MIGRATED" in err and "from=3" in err and "to=7" in err and "steps=4" in err
+    assert code == 0 and "STORE_MIGRATED" in err and "from=3" in err and "to=8" in err and "steps=5" in err
     s = Store.open(folder)
     for table, text_col in (("inbox_entries", "name"), ("inbox_forms", "form")):
         for r in s.q(f"SELECT {text_col} AS text, stem_key FROM {table}"):
@@ -132,7 +132,8 @@ def test_step_four_recomputes_only_the_stem_keys_merges_nothing_and_a_later_prop
     assert {t: digest_of(s.conn, t, skip=later) for t in others} == others
     assert [r["entry_id"] for r in s.q("SELECT entry_id FROM inbox_entries WHERE status='pending' AND stem_key='ритуал'")] == [
         "P-0001", "P-0002"]                                                                          # still two entries: no merge by code
-    items = [{"kind": "type_proposal", "key": "r.p", "id": "p", "level": "root", "name": "ритуалов", "definition": "d"}]
+    items = [{"kind": "type_proposal", "key": "r.p", "id": "p", "level": "root", "name": "ритуалов", "definition": "d"},
+             {"kind": "object", "key": "r.o", "instance": {"level": "root", "proposal": "p", "proposal_key": "r.p"}}]     # used (SPEC-104 C10.3)
     rows = [{"key": "r.p"}]
     with s.tx():
         placed = place.place(s, "run-1", items, rows)
@@ -149,7 +150,8 @@ def test_a_suppressed_proposals_form_joins_the_rejected_entry_and_its_line_shows
     add_entry(s, "P-0001", "Ритуал", "root", status="rejected")
     add_decision(s, "P-0001")
     for n, form in enumerate(["ритуалы", "ритуалов", "ритуалом", "ритуале", "ритуалу"], 1):
-        items = [{"kind": "type_proposal", "key": f"r.p{n}", "id": f"p{n}", "level": "root", "name": form, "definition": "d"}]
+        items = [{"kind": "type_proposal", "key": f"r.p{n}", "id": f"p{n}", "level": "root", "name": form, "definition": "d"},
+                 {"kind": "object", "key": f"r.o{n}", "instance": {"level": "root", "proposal": f"p{n}", "proposal_key": f"r.p{n}"}}]
         with s.tx():
             placed = place.place(s, f"0000000{n}", items, [{"key": f"r.p{n}"}])
         assert placed.counts["suppressed"] == 1 and items[0]["outcome"] == "suppressed" and items[0]["entry"] == "P-0001"

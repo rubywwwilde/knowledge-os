@@ -3,7 +3,8 @@
 It runs alone in a trusted container, stdlib only (this file is mounted as `/carrier.py` and run with `python3`). The worker reaches it
 through a unix socket in a shared volume and nothing else. It forwards inference requests to the one recipient the host puts on the control
 line (the models file's declared provider, `model_config.harness_route`; OpenRouter with the provider object below, or another provider
-with no upstream pin), rebuilds every request (reasoning off, `temperature` 0, at most 16,384 output tokens), refuses hosted tools and
+with no upstream pin), rebuilds every request (reasoning off, `temperature` 0, at most 16,384 output tokens, each unless the control's `sampling` sets it:
+SPEC-104 C7), refuses hosted tools and
 other models, and writes one JSON line per event to standard output: never a body, never the key.
 
 A fourth refusal is the pass's own (SPEC-096 amendment (k)): a request whose conversation ends with `repeats` tool turns of the same
@@ -22,6 +23,7 @@ latch, so that the Harness's own retry can succeed once the request in flight ha
 writes its own row (the host counts them and logs the first of a run). Every row is written under one lock (the budget's), in the order of the decisions, as one write.
 """
 
+import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -46,9 +48,13 @@ PASSES_REQUEST_MAX_BYTES = 16 * 1024 * 1024     # one request: a memory bound of
 PASSES_MAX_REQUESTS = 4000                      # a pass's requests: a guard against a broken counter (Enrich's R2)
 PASSES_MAX_MESSAGES = 2 * PASSES_MAX_REQUESTS + 2   # the messages of one request: a guard against a broken client (Enrich's, F11)
 REQUESTS_CEILING = PASSES_MAX_REQUESTS
+WRITE_TOOLS = ("write", "edit")                  # SPEC-104 C9.1: the calls that make a turn a write turn
+WRITE_REPEAT_LIMIT = 3                           # the default of the control's `write_repeats`
 POLL_TOOLS = ("job_output", "job_list")          # the Harness's job tools: a quiet job returns the same result each time, which is waiting (SPEC-096 amendment (k), k1)
 MAX_BYTES = 384 * 1024                          # the control line `_bootstrap` reads; no longer the size of a request
 MAX_OUTPUT = 16384
+MAX_OUTPUT_CEILING = 32768                      # SPEC-104 C7.1: the largest reply a control line may ask for
+STREAM_BYTES_PER_TOKEN = 256                    # SPEC-104 C7.4: `MAX_STREAM` is this many bytes for each output token of the cap (4 MiB at 16,384)
 MAX_RESPONSE = 512 * 1024                       # kept for the pin only: the graph's broker has no reply that is not a stream (`MAX_STREAM` bounds it)
 MAX_STREAM = 4 * 1024 * 1024                    # a streamed reply: 16,384 one-token events fit (Enrich's, F12)
 MAX_ERROR_BODY = 16 * 1024
@@ -59,6 +65,9 @@ MAX_IO_SECONDS = 45
 BYTES_PER_TOKEN = 2
 TEMPERATURE = 0
 THINKING = "disabled"
+THINKING_MIN = 1024
+# SPEC-104 C7.1: the control line's `sampling`, each value its default's: temperature and top_p in hundredths, thinking's budget (None: off).
+DEFAULT_SAMPLING = {"temperature": 0, "top_p": None, "thinking_budget": None, "max_output": MAX_OUTPUT}
 QUOTA_CODES = ("insufficient_quota", "billing_hard_limit_reached", "credit_balance_exhausted")
 SOCKET = "/broker/generation.sock"
 USER_AGENT = "knowledge-os/1.0"
@@ -68,6 +77,8 @@ ALLOWANCE_RETRY_SECONDS = 30
 SHORT_RETRY_AFTER = 60
 CAUSE_FORM = re.compile(r"[a-z][a-z0-9_]{0,29}")
 PROVIDER_FORM = re.compile(r"[a-z][a-z0-9_]{0,29}")
+STOP_REASON = re.compile(r"[a-z][a-z_]{0,31}\Z")       # SPEC-104 C6: the reply's stop reason, as the runner reads it
+TOOL_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 MODEL_FORM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 HOST_FORM = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
 PATH_FORM = re.compile(r"/[!-~]{0,254}/messages")
@@ -118,6 +129,10 @@ def _provider(value):
     return value.lower() if isinstance(value, str) and value.lower() in PROVIDERS else None
 
 
+def _dash(value):
+    return "-" if value is None else value
+
+
 def _object(value):
     return value if isinstance(value, dict) else {}
 
@@ -128,7 +143,8 @@ def _cached(value):
     return {}
 
 
-def _content(value, tools, *, result=False):
+def _content(value, tools, *, result=False, thinking=False):
+    """`thinking` admits, in an assistant message only, the thinking blocks a reply carried (SPEC-104 C7.5), copied as they came."""
     if isinstance(value, str):
         return value
     if not isinstance(value, list):
@@ -139,6 +155,12 @@ def _content(value, tools, *, result=False):
         kind = row.get("type")
         if kind == "text" and isinstance(row.get("text"), str):
             selected = {"text": row["text"]}
+        elif thinking and not result and kind == "thinking" and isinstance(row.get("thinking"), str) and isinstance(row.get("signature"), str):
+            blocks.append({"type": kind, "thinking": row["thinking"], "signature": row["signature"]})
+            continue
+        elif thinking and not result and kind == "redacted_thinking" and isinstance(row.get("data"), str):
+            blocks.append({"type": kind, "data": row["data"]})
+            continue
         elif not result and kind == "tool_use" and isinstance(row.get("id"), str) and (
             isinstance(row.get("name"), str) and row["name"] in tools and isinstance(row.get("input"), dict)
         ):
@@ -153,8 +175,26 @@ def _content(value, tools, *, result=False):
     return blocks
 
 
-def _generation_request(body, recipient=None):
-    """The request the broker forwards, rebuilt from what the worker sent, or `ValueError(reason)`."""
+def _sampling(value):
+    """The control line's `sampling` checked against its bounds (SPEC-104 C7.1), as the dict `DEFAULT_SAMPLING` has; `RuntimeError("input")` when
+    it is outside them. Absent is the defaults. A value given equal to its default is the default."""
+    if value is None:
+        return dict(DEFAULT_SAMPLING)
+    if not isinstance(value, dict) or set(value) != set(DEFAULT_SAMPLING):
+        raise RuntimeError("input")
+    temperature, top_p, budget, cap = (value[name] for name in ("temperature", "top_p", "thinking_budget", "max_output"))
+    if (type(temperature) is not int or not 0 <= temperature <= 200
+            or (top_p is not None and (type(top_p) is not int or not 1 <= top_p <= 100))
+            or type(cap) is not int or not 1 <= cap <= MAX_OUTPUT_CEILING
+            or (budget is not None and (type(budget) is not int or not THINKING_MIN <= budget <= cap - 1))):
+        raise RuntimeError("input")
+    return {"temperature": temperature, "top_p": top_p, "thinking_budget": budget, "max_output": cap}
+
+
+def _generation_request(body, recipient=None, sampling=None):
+    """The request the broker forwards, rebuilt from what the worker sent, or `ValueError(reason)`. `sampling` is the control line's (SPEC-104 C7):
+    at the defaults the body is the earlier one byte for byte."""
+    sampling = sampling or DEFAULT_SAMPLING
     if not isinstance(body, dict):
         raise ValueError("shape")
     if body.get("model") not in (MODEL, "deepseek-flash"):
@@ -182,7 +222,8 @@ def _generation_request(body, recipient=None):
         row = _object(message)
         if row.get("role") not in ("user", "assistant"):
             raise ValueError("messages")
-        selected_messages.append({"role": row["role"], "content": _content(row.get("content"), allowed_tools)})
+        selected_messages.append({"role": row["role"], "content": _content(row.get("content"), allowed_tools,
+                                                                           thinking=row["role"] == "assistant" and sampling["thinking_budget"] is not None)})
     output_tokens = body.get("max_tokens", MAX_OUTPUT)
     if type(output_tokens) is not int or output_tokens < 1:
         raise ValueError("shape")
@@ -190,9 +231,18 @@ def _generation_request(body, recipient=None):
     filtered = {"model": recipient["model"]}
     if recipient["upstream_pin"]:          # OpenRouter's upstream table only where the route pins it (SPEC-096 amendment (j), j2)
         filtered["provider"] = PROVIDER
+    cap = sampling["max_output"]
+    max_tokens = min(MAX_OUTPUT, output_tokens) if cap == MAX_OUTPUT else cap      # a cap set apart from the default is the request's, whatever the worker asked
+    if sampling["thinking_budget"] is not None:
+        max_tokens = max(max_tokens, sampling["thinking_budget"] + 1)     # the `messages` protocol refuses a thinking budget that is not below `max_tokens`; the bounds keep it below the cap
     filtered.update({"messages": selected_messages,
-                     "max_tokens": min(MAX_OUTPUT, output_tokens), "stream": True, "thinking": {"type": "disabled"},
-                     "temperature": TEMPERATURE})
+                     "max_tokens": max_tokens,
+                     "stream": True,
+                     "thinking": {"type": "disabled"} if sampling["thinking_budget"] is None
+                     else {"type": "enabled", "budget_tokens": sampling["thinking_budget"]},     # `disabled` is always sent when off: Go thinks when the key is absent
+                     "temperature": TEMPERATURE if sampling["temperature"] == 0 else sampling["temperature"] / 100})
+    if sampling["top_p"] is not None:
+        filtered["top_p"] = sampling["top_p"] / 100
     if "system" in body:
         filtered["system"] = _content(body["system"], {}, result=True)
     if allowed_tools:
@@ -213,7 +263,7 @@ def _generation_request(body, recipient=None):
     return filtered
 
 
-def _turn_signature(assistant, user):
+def _turn_signature(assistant, user, jobs=False):
     """The signature of one tool turn, or `None` when the two messages are not one (SPEC-096 amendment (k), k1): an assistant message holding
     `tool_use` blocks, none of them a job tool, and the user message's `tool_result` blocks answering exactly those ids, each once. The
     signature is, in order, each call's name, input, result strings and `is_error`; ids, `cache_control` and `text` blocks are left out."""
@@ -224,7 +274,7 @@ def _turn_signature(assistant, user):
         return None
     uses = [block for block in said if block.get("type") == "tool_use"]
     results = [block for block in back if block.get("type") == "tool_result"]
-    if not uses or any(block["name"] in POLL_TOOLS for block in uses):
+    if not uses or (not jobs and any(block["name"] in POLL_TOOLS for block in uses)):
         return None
     ids = [block["id"] for block in uses]
     if len(set(ids)) != len(ids) or sorted(block["tool_use_id"] for block in results) != sorted(ids) or len(results) != len(ids):
@@ -237,6 +287,25 @@ def _turn_signature(assistant, user):
         strings = [content] if isinstance(content, str) else [part.get("text") for part in content]
         calls.append([block["name"], block["input"], strings, answer.get("is_error", False)])
     return json.dumps(calls, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def last_turn(messages):
+    """The log's facts of the conversation's last tool turn (SPEC-104 C1): `{"tool", "calls", "sig"}`, each only when it holds. `tool` is the
+    first call's name and `calls` their number (the last assistant message's `tool_use` blocks, the user message after it); `sig` is the first
+    8 hexadecimal digits of the SHA-256 of the turn's record, as an unsigned integer. The record is `_turn_signature`'s text with the job tools
+    included, so `sig` says only whether two turns were the same: nothing of a call, result or name is kept. `{}` when the conversation does
+    not end with a tool turn; no `sig` when the results do not answer exactly the turn's calls."""
+    if len(messages) < 2 or messages[-2].get("role") != "assistant" or messages[-1].get("role") != "user":
+        return {}
+    said = messages[-2].get("content")
+    uses = [block for block in said if block.get("type") == "tool_use"] if isinstance(said, list) else []
+    if not uses or not isinstance(uses[0].get("name"), str):
+        return {}
+    turn = {"tool": uses[0]["name"][:64], "calls": len(uses)}
+    record = _turn_signature(messages[-2], messages[-1], jobs=True)
+    if record is not None:
+        turn["sig"] = int(hashlib.sha256(record.encode()).hexdigest()[:8], 16)
+    return turn
 
 
 def threshold(period, repeats, cycles):
@@ -277,6 +346,32 @@ def repeat_run(messages, repeats, cycles=2, periods=1):
             best = (length, p, False, gap)
     uses = [block for block in messages[-2]["content"] if block.get("type") == "tool_use"]
     return best[0], best[1], best[2], uses[0]["name"], len(uses)
+
+
+def write_repeat_run(messages, limit):
+    """`(seen, stop, tool, calls)` for the rebuilt `messages` (SPEC-104 C9.1): over the whole conversation, how often each write turn's record
+    occurs, consecutive or not. A write turn is a tool turn (as `_turn_signature` defines it) with a call of `write` or `edit`; its record is
+    `_turn_signature`'s. `seen` is the largest count of one record; `stop` is true when one reaches `limit`, with `tool` the first call and `calls`
+    the number of calls of the turn that reached it. Messages that are not a tool turn are skipped; a conversation is counted on its own, and
+    turns the harness compacted out of the history are not seen, so both err toward not stopping."""
+    counts = {}
+    seen, found = 0, None
+    for i in range(len(messages) - 1):
+        assistant, user = messages[i], messages[i + 1]
+        if assistant.get("role") != "assistant" or user.get("role") != "user":
+            continue
+        said = assistant.get("content")
+        uses = [block for block in said if block.get("type") == "tool_use"] if isinstance(said, list) else []
+        if not any(block.get("name") in WRITE_TOOLS for block in uses):
+            continue
+        record = _turn_signature(assistant, user)
+        if record is None:
+            continue
+        counts[record] = counts.get(record, 0) + 1
+        seen = max(seen, counts[record])
+        if found is None and counts[record] >= limit:
+            found = (uses[0]["name"], len(uses))
+    return seen, found is not None, found[0] if found else "-", found[1] if found else 0
 
 
 class Capped(Exception):
@@ -425,7 +520,7 @@ def _context_refusal(body):
 class Call:
     """Records only allowlisted response attributes and bounded counters; never a body."""
 
-    def __init__(self, key, payload, budget, deadline, recipient=None, session=None, repeats=0, period=0):
+    def __init__(self, key, payload, budget, deadline, recipient=None, session=None, repeats=0, period=0, turn=None, sampling=None, asked=None):
         self.key = key
         self.recipient = recipient or OPENROUTER_RECIPIENT
         self.session = session
@@ -437,8 +532,10 @@ class Call:
         if len(self.raw) > PASSES_REQUEST_MAX_BYTES:
             raise Capped("size")
         self.request, self.upper = budget.reserve(len(self.raw), payload["max_tokens"], {
-            "request_bytes": len(self.raw), "temperature": payload["temperature"], "thinking": payload["thinking"]["type"],
-            "repeats": repeats, "period": period})
+            "request_bytes": len(self.raw), "temperature": (sampling or DEFAULT_SAMPLING)["temperature"], "thinking": payload["thinking"]["type"],
+            "top_p": _dash((sampling or DEFAULT_SAMPLING)["top_p"]), "thinking_budget": _dash((sampling or DEFAULT_SAMPLING)["thinking_budget"]),
+            "max_output": payload["max_tokens"], "asked": asked if asked is not None else payload["max_tokens"],     # SPEC-104 C7.7
+            "repeats": repeats, "period": period, **(turn or {})})
         self.status = None
         self.provider = None
         self.usage = {}
@@ -446,6 +543,27 @@ class Call:
         self.allowance = None     # the number at its `drawn_allowance` path, the last seen
         self.complete = False
         self.quota = False
+        self.stop_reason = None   # SPEC-104 C6: how the reply ended and what blocks it opened; types and one tool name, never a content
+        self.blocks = {"text": 0, "thinking": 0, "tool_use": 0}
+        self.first_tool = None
+        self.reasoning = None     # SPEC-104 C7.4: the integer at `usage.opencode.tokens.reasoning`, the last seen
+
+    def shape(self, event):
+        """Reads, from a stream event the broker already relays, the reply's stop reason and the types of its blocks (and the first tool's name).
+        Nothing of a block's text, thinking or input is read."""
+        kind = event.get("type")
+        if kind == "content_block_start":
+            block = _object(event.get("content_block"))
+            name = {"text": "text", "thinking": "thinking", "redacted_thinking": "thinking", "tool_use": "tool_use"}.get(block.get("type"))
+            if name is not None:
+                self.blocks[name] += 1
+                tool = block.get("name")
+                if name == "tool_use" and self.first_tool is None:
+                    self.first_tool = tool if isinstance(tool, str) and TOOL_NAME.match(tool) else "other"
+        elif kind == "message_delta":
+            reason = _object(event.get("delta")).get("stop_reason")
+            if reason is not None:
+                self.stop_reason = reason if isinstance(reason, str) and STOP_REASON.match(reason) else "other"
 
     def open(self):
         connection, response = _request(self.key, self.raw, self.deadline, self.recipient, self.session)
@@ -464,6 +582,9 @@ class Call:
             usage = _object(holder.get("usage"))
             self.usage.update({key: amount for key, amount in usage.items()
                                if key in ("input_tokens", "output_tokens", "cost") and amount is not None})
+            found = _at(usage, ["opencode", "tokens", "reasoning"])      # the one usage path read by name (the models file has no field for it)
+            if found is not None:
+                self.reasoning = found
             for name, path in (("figure", self.recipient["settled_cost"]), ("allowance", self.recipient["drawn_allowance"])):
                 found = None if path is None else _at(usage, path)
                 if found is not None:
@@ -491,7 +612,8 @@ class Call:
                 allowance_usd=_number(self.allowance),
                 charged_upper_usd=(self.upper if cost is None else cost), reserved_usd=self.upper,
                 input_tokens=_count(self.usage.get("input_tokens")), output_tokens=_count(self.usage.get("output_tokens")),
-                quota=self.quota)
+                quota=self.quota, finish=self.stop_reason or "-", text_blocks=self.blocks["text"], thinking_blocks=self.blocks["thinking"],
+                tool_blocks=self.blocks["tool_use"], tool=self.first_tool or "-", reasoning_tokens=_dash(_count(self.reasoning)))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -537,16 +659,20 @@ class Handler(BaseHTTPRequestHandler):
             raw = self.rfile.read(size)
             if len(raw) != size:
                 return self._reply(400, "size")
-            payload = _generation_request(json.loads(raw), self.server.recipient)
+            asking = json.loads(raw)
+            payload = _generation_request(asking, self.server.recipient, self.server.sampling)
             if self.server.latched() is not None:
                 return self._latched()                  # before the reservation: no `request` row and no charge
-            repeats = period = 0
+            repeats = period = seen = 0
             if self.server.repeats is not None:         # SPEC-096 amendments (k), (l): a periodic suffix of up to `periods` turns, `cycles` times over
                 repeats, period, stop, tool, calls = repeat_run(payload["messages"], self.server.repeats, self.server.cycles, self.server.periods)
                 if stop:
                     return self._capped("repeat", repeats=repeats, period=period, tool=tool, calls=calls)     # before the reservation: books 0
+            seen, stop, tool, calls = write_repeat_run(payload["messages"], self.server.write_repeats)
+            if stop and self.server.repeats is not None:    # SPEC-104 C9.1: beside the consecutive rule, which is checked first (both firing is `cycle`)
+                return self._capped("repeat", kind="write", repeats=seen, tool=tool, calls=calls)
             call = Call(self.server.key, payload, self.server.budget, self.server.deadline, self.server.recipient,
-                        self.server.session, repeats, period)
+                        self.server.session, repeats, period, {**last_turn(payload["messages"]), "write_repeats_seen": seen}, self.server.sampling, asking.get("max_tokens", MAX_OUTPUT))
         except Capped as cap:
             return self._capped(cap.reason, cap.permanent)
         except (ValueError, TypeError, RecursionError) as error:
@@ -644,17 +770,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def _stream(self, response, call):
         total = 0
-        while total <= MAX_STREAM:
+        bound = max(MAX_STREAM, STREAM_BYTES_PER_TOKEN * self.server.sampling["max_output"])     # SPEC-104 C7.4: 8 MiB at a cap of 32,768
+        while total <= bound:
             _remaining(call.deadline)
-            line = response.readline(min(65537, MAX_STREAM + 1 - total))
+            line = response.readline(min(65537, bound + 1 - total))
             if not line:
                 return
             total += len(line)
-            if total > MAX_STREAM or len(line) > 65536:     # the total and one line are the same bound, told from a broken stream (F12)
+            if total > bound or len(line) > 65536:     # the total and one line are the same bound, told from a broken stream (F12)
                 raise ValueError("response_size")
             if line.startswith(b"data: ") and line.strip() != b"data: [DONE]":
                 event = json.loads(line[6:])
                 call.observe(event)
+                call.shape(event)
                 for holder in (event, _object(event.get("message"))):
                     if isinstance(holder.get("usage"), dict):
                         holder["usage"] = {key: item for key, item in holder["usage"].items() if item is not None}
@@ -673,8 +801,10 @@ class UnixServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
     request_queue_size = 12
 
-    def __init__(self, key, deadline, budget, path=None, recipient=None, session=None, repeats=None, cycles=2, periods=1):
+    def __init__(self, key, deadline, budget, path=None, recipient=None, session=None, repeats=None, cycles=2, periods=1, sampling=None, write_repeats=WRITE_REPEAT_LIMIT):
         self.key = key
+        self.write_repeats = write_repeats     # the control's `write_repeats` (2 to 1,000), SPEC-104 C9.1
+        self.sampling = sampling or dict(DEFAULT_SAMPLING)     # SPEC-104 C7: the control's `sampling`, already checked
         self.repeats = repeats         # the control's `repeats` (2 to 4,000), or None for a server built without the rule
         self.cycles, self.periods = cycles, periods    # amendment (l): the control's `repeat_cycles` (2 to 1,000) and `repeat_periods` (1 to 8)
         self.deadline = deadline
@@ -765,6 +895,9 @@ def _bootstrap(argv):
     limit, requests, share = control.get("limit"), control.get("requests"), control.get("share")
     repeats = control.get("repeats")
     cycles, periods = control.get("repeat_cycles"), control.get("repeat_periods")
+    write_repeats = control.get("write_repeats", WRITE_REPEAT_LIMIT)     # SPEC-104 C9.1: a control without it keeps the default
+    if type(write_repeats) is not int or not 2 <= write_repeats <= 1000:
+        raise RuntimeError("input")
     if (type(repeats) is not int or not 2 <= repeats <= REQUESTS_CEILING or type(cycles) is not int or not 2 <= cycles <= 1000
             or type(periods) is not int or not 1 <= periods <= 8):
         raise RuntimeError("input")
@@ -780,10 +913,11 @@ def _bootstrap(argv):
     session = control.get("session")
     if not isinstance(session, str) or not SESSION_FORM.fullmatch(session):
         raise RuntimeError("input")
+    sampling = _sampling(control.get("sampling"))
     deadline = time.monotonic() + seconds
     if argv == ["generation"]:
         with UnixServer(key, deadline, Budget(float(limit), requests, float(share), free=recipient["free"]), recipient=recipient, session=session, repeats=repeats,
-                        cycles=cycles, periods=periods) as server:
+                        cycles=cycles, periods=periods, sampling=sampling, write_repeats=write_repeats) as server:
             os.chmod(SOCKET, 0o666)
             _record("ready")
             server.timeout = .25

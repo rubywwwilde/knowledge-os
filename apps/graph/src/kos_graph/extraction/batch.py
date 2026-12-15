@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 import datetime as dt
 import re
 
-from kos_graph import dates as dates_mod
+from kos_graph import dates as dates_mod, log
 from kos_graph.extraction import normalize, quotes, reference as reference_mod
 from kos_graph.extraction.draft import C_NOTE, M_REC, OWNER_LABEL, ikey
 from kos_graph.extraction.registry_view import RESERVED_LINK_TYPES
@@ -479,3 +479,204 @@ def _party_person(value: str, written: list, index):
             return index.get(item["object_id"])
     hits = index.strong_hits("person", value)        # revision 4: a party named only through a hint form is unresolved
     return index.get(hits[0]) if len(hits) == 1 else None
+
+
+# ---- SPEC-104 B9: a planned work is not made a Publication
+
+PUBLICATION = "publication"
+AUTHORED_BY = "authored_by"                        # B9.1: with a `cites` of a supported publication, this to someone but the owner, the note or the recording supports a Publication; `published_by` alone does
+PUBLISHED_BY = "published_by"
+CITES = "cites"                                    # a link of this class to or from another publication supports it
+SUPPORTING = (AUTHORED_BY, PUBLISHED_BY, CITES)    # the classes that can support a Publication; no other link changes the judgement
+HELD = "unsupported"
+
+
+@dataclass
+class Held:
+    item: dict
+    kind: str          # `retype` or `new`
+    type: str          # the type the object keeps (a retype) or is made with (a new one)
+    links: int = 0     # the links of the item taken out because their class does not admit that type
+
+
+def hold_publications(items: list, index, registry, mem=None, labels: dict | None = None) -> tuple:
+    """SPEC-104 B9: judges every Publication item of a run that would retype a known object or make a new one, once the match's decisions and
+    the links are final and before anything of the items is stored; changes the held ones in place and returns `(held, counts)`.
+
+    An item is *supported* (B9.1, the middle rule) when the same run writes, with the item at one end and neither the owner, `C-NOTE` nor
+    `M-REC` at the other, (a) a `published_by`, or (b) an `authored_by` to a person or organization **and** a `cites` to or from
+    another publication (an object already of that type before the run, or an item of the run that is itself supported, through (a) or (b); found by
+    repeating until nothing changes, the author required of every item in branch (b), every round). An unsupported item is held: a retype becomes
+    `enriched` with `retype_held: unsupported` and the object keeps its type; a new object is made of the first root Publication narrows,
+    with `type_held: unsupported`. Each held item also records `held_type` (the type it asked for) and `held_as` (the type the hold gave), which
+    B11 reads. A link of a held item whose class does not admit that type is taken out (`dropped: publication_held`).
+    `mem` (a `MemIndex`, which the fill and the backfill decide on) is given the type back; the note run decides on the store's index,
+    which nothing has written, and passes none. `labels` maps a known object's label to its ID. The rule applies only when the registry's
+    `publication` narrows a root."""
+    none = {"publications_held": 0, "links_held": 0}
+    roots = registry.narrows(PUBLICATION) if registry is not None and PUBLICATION in registry.object_types else []
+    if not roots:
+        return [], none
+    labels = labels or {}
+    objects = [i for i in items if i["kind"] == "object" and not i.get("dropped")]
+    by_key = {}
+    for item in objects:
+        by_key[ikey(item)] = item
+        by_key.setdefault(item.get("id"), item)
+    candidates = [i for i in objects if i.get("type") == PUBLICATION and i.get("decision") in ("retyped", "new", "unsure")]
+    if not candidates:
+        return [], none
+    chosen = {id(i) for i in candidates}
+    by_object: dict = {}
+    for item in objects:
+        if item.get("object_id") and item.get("decision") in ("enriched", "retyped", "new", "unsure"):
+            if item["object_id"] not in by_object or id(item) in chosen:
+                by_object[item["object_id"]] = item
+    owner_id = getattr(mem, "owner_id", None) if mem is not None else None
+    if owner_id is None and hasattr(index, "owner"):
+        owner = index.owner()
+        owner_id = owner.object_id if owner is not None else None
+
+    def type_of(object_id):
+        if mem is not None and object_id in mem.objs:
+            return mem.objs[object_id]["type"]
+        known = index.get(object_id) if hasattr(index, "get") else None
+        return known.type_key if known is not None else None
+
+    def end(token):
+        """`("none",)` for the owner, the note and the recording (they support nothing), `("item", item)`, `("known", object ID)` or None."""
+        if token in (OWNER_LABEL, C_NOTE, M_REC):
+            return ("none",)
+        item = by_key.get(token)
+        if item is not None:
+            if item.get("decision") == "repeat":
+                item = by_key.get(item.get("repeat_of"), item)
+            if item.get("object_id") and item["object_id"] == owner_id:
+                return ("none",)
+            return ("item", item)
+        if token in labels:
+            object_id = labels[token]
+            if object_id == owner_id:
+                return ("none",)
+            return ("item", by_object[object_id]) if object_id in by_object else ("known", object_id)
+        return None
+
+    from kos_graph.widening import _admits
+
+    def kept_type_of(side):
+        """The type an end is judged by when it is an item the owner's undo holds (`retype_held: undone`): `keep_links` judges its links by it."""
+        if side is not None and side[0] == "item" and side[1].get("retype_held") == "undone" and side[1].get("object_id"):
+            return type_of(side[1]["object_id"])
+        return None
+
+    def type_at(side):
+        """The type an end has once the run's retypes are in: a chosen candidate is a Publication; an item, its type; a known object, its type."""
+        if side is None or side[0] == "none":
+            return None
+        if side[0] == "known":
+            return type_of(side[1])
+        return PUBLICATION if id(side[1]) in chosen else side[1].get("type")
+
+    links, relabeled = [], []
+    for link in items:
+        if link["kind"] != "link" or link.get("dropped") or link.get("instance") or link.get("reserved") or not link.get("quote_found", True):
+            continue
+        if link.get("range", "ok") not in ("ok", "out_of_range"):
+            continue
+        tokens = (link.get("from_key", link["from"]), link.get("to_key", link["to"]))
+        a, b = end(tokens[0]), end(tokens[1])
+        cls = registry.classes.get(link["type"])
+        by_label = [token not in by_key and token in labels and side is not None and side[0] == "item" and id(side[1]) in chosen
+                    for token, side in zip(tokens, (a, b))]
+        if link.get("range", "ok") == "out_of_range":
+            # SPEC-104 B9.1: a link that names a known book by its label was judged by the label's type before the run's retype; it counts
+            # when it is in range with the candidate's type at that end and the other end as it is (and is written then, see below)
+            if cls is None or not any(by_label) or a is None or b is None or a[0] == "none" or b[0] == "none":
+                continue
+            if not (_admits(registry, cls, "domain", type_at(a) or "") and _admits(registry, cls, "range", type_at(b) or "")):
+                continue
+            relabeled.append((link, a, b))
+        elif cls is not None:
+            # the undone retype's kept type: `keep_links`, which runs after this, would take such a link out of range (SPEC-104 B9 F10)
+            if any(kept is not None and not _admits(registry, cls, side, kept)
+                   for side, kept in (("domain", kept_type_of(a)), ("range", kept_type_of(b)))):
+                continue
+        links.append((link, a, b))
+
+    def existing(side):
+        """Whether an end is an object already of type Publication before the run."""
+        if side is None or side[0] == "none":
+            return False
+        if side[0] == "known":
+            return type_of(side[1]) == PUBLICATION
+        item = side[1]
+        return id(item) not in chosen and item.get("decision") == "enriched" and type_of(item.get("object_id")) == PUBLICATION
+
+    authored: set = set()                    # SPEC-104 B9.1 (the middle rule): the item has an `authored_by` to someone but the owner, the note, the recording
+    supported: set = set()                   # ... and a `cites` to or from a supported publication (b); or a `published_by` alone (a)
+    for link, a, b in links:
+        for mine, other in ((a, b), (b, a)):
+            if mine is None or mine[0] != "item" or id(mine[1]) not in chosen or other is None or other[0] == "none":
+                continue
+            if link["type"] == AUTHORED_BY and mine is a:
+                authored.add(id(mine[1]))
+            elif link["type"] == PUBLISHED_BY:
+                supported.add(id(mine[1]))
+    for link, a, b in links:
+        for mine, other in ((a, b), (b, a)):
+            if mine is None or mine[0] != "item" or id(mine[1]) not in chosen or other is None or other[0] == "none":
+                continue
+            if id(mine[1]) in authored and link["type"] == CITES and existing(other):
+                supported.add(id(mine[1]))
+    for _ in candidates:
+        grown = False
+        for link, a, b in links:
+            if link["type"] != CITES:
+                continue
+            for mine, other in ((a, b), (b, a)):
+                if (mine is not None and mine[0] == "item" and other is not None and other[0] == "item" and id(mine[1]) in chosen
+                        and id(mine[1]) in authored and id(mine[1]) not in supported and id(other[1]) in supported):
+                    supported.add(id(mine[1]))
+                    grown = True
+        if not grown:
+            break
+
+    held = []
+    for item in candidates:
+        if id(item) in supported:
+            continue
+        if item["decision"] == "retyped":
+            kept_type = item.pop("retyped_from", None) or roots[0]
+            item["decision"], item["retype_held"] = "enriched", HELD
+            item["held_type"], item["held_as"] = item["type"], kept_type      # SPEC-104 B11.1: the type asked for, and the type the hold gave
+            held.append(Held(item, "retype", kept_type))
+        else:
+            kept_type = roots[0]
+            item["held_type"], item["held_as"] = item["type"], kept_type
+            item["type"], item["type_held"] = kept_type, HELD
+            held.append(Held(item, "new", kept_type))
+        if mem is not None and item.get("object_id") in mem.objs:
+            mem.put_back(item["object_id"], kept_type)
+    if held:
+        by_held = {id(h.item): h for h in held}
+        for link, a, b in links:
+            cls = registry.classes.get(link["type"])
+            if cls is None or any(link is other for other, *_ in relabeled):       # a link out of range stays as the range check judged it
+                continue
+            for side, found in (("domain", a), ("range", b)):
+                h = by_held.get(id(found[1])) if found is not None and found[0] == "item" else None
+                if h is not None and not _admits(registry, cls, side, h.type):
+                    link["dropped"] = "publication_held"
+                    h.links += 1
+                    break
+    held_ids = {id(h.item) for h in held}
+    for link, a, b in relabeled:                    # judged against the candidate's type above: in range once the object is a Publication
+        if link.get("dropped") is None and not any(side[0] == "item" and id(side[1]) in held_ids for side in (a, b)):
+            link["range"] = "ok"
+    return held, {"publications_held": len(held), "links_held": sum(h.links for h in held)}
+
+
+def log_held(run: str, stage: str, held: list) -> None:
+    """SPEC-104 B9.5: one `PUBLICATION_HELD` per held item; counts and codes only."""
+    for h in held:
+        log.event(7, stage, "PUBLICATION_HELD", run=run, kind=h.kind, type=h.type, reason="publication_unsupported", links_held=h.links)

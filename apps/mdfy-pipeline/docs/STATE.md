@@ -47,7 +47,7 @@ Models and search: one `models.toml` per instance names each job's model, key re
 
 - A local HTML page whose picture is a separate file beside it is converted without the picture, by the owner's decision (Q-062): the reader opens only the file it is given. A lazy picture (`data-src`, or `srcset` alone) is still named `picture_missing` and not counted ([SPEC-110](specs/SPEC-110-a-picture-beside-a-local-html-page-is-named-and-counted.md), open question).
 - The graph module's own Harness broker still reports a 401 as an invalid answer and leaves containers after a hard stop ([T-127](../tasks/backlog/T-127-the-graph-broker-names-a-refused-key-and-leaves-no-container.md), after the graph broker change of the parallel line lands).
-
+- The graph's own store does not read back a type the owner changes in the app: the Lake keeps the owner's type, but the next graph run that names the object still reasons from the old one ([T-131](../tasks/backlog/T-131-the-graph-reads-the-owners-type-change-back-into-its-store.md); it comes before any graph run on the owner's real workspace). A link class cannot yet be marked timeless, so an authorship written with a date shows on that day only ([T-132](../tasks/backlog/T-132-a-link-class-can-be-timeless.md)).
 - A file of a Docling kind that an earlier reader converted (without the profile: no runtime, or a fallback) keeps its note without a description (`section_map_unavailable`); under the profile a Docling failure fails the unit (`docling_<what happened>`) and no earlier reader converts it.
 - A page reading that loses lines or inserts junk tokens passes the checks; seen on invented pages (T-091).
 - A page-model call logs no tokens or cost (T-092); the Harness calls log theirs.
@@ -77,6 +77,7 @@ Models and search: one `models.toml` per instance names each job's model, key re
 - [T-130](../tasks/active/T-130-forget-a-file.md): "Forget file" erases what was made of a file's bytes that no other file holds, on this machine (Q-067, Q-068, SPEC-112 ready, DEC-100); split into T-130 and T-133 to T-138, with T-139 for the graph's Lake objects; the build waits for the graph broker's change of a parallel line to reach `main`.
 - [T-145](../tasks/active/T-145-enrich-again-from-the-stored-base.md): SPEC-114 ready; the build of the pipeline, server and web parts is under way.
 - [T-144](../tasks/active/T-144-the-describing-model-reads-the-files-names.md): the describing model reads the file's names beside its text, and a summary resting on one is marked `summary_from: name` (Q-070, SPEC-113 ready); being built, the files shared with a parallel line after it releases them.
+- [T-117](../tasks/active/T-117-recordings-by-consent-publications-take-effect-and-a-pass-without-progress-stops.md): a recording the Harness described reaches the graph only by a transcripts rule; a Publication takes effect, narrowing exactly Product or Work (option (b), DEC-091) and needing a publisher, or an author other than the owner with a citation; a Harness pass that repeats a write or idles past its bound stops, and one that kept nothing ends `not_done` (SPEC-104). Built, reviewed and accepted on invented data on its own branch; AC-32, the sampling experiment, is open.
 
 ## Next step
 

@@ -145,11 +145,11 @@ class Registry:
         return list(self.narrowing.get(root or type_key, []))
 
     def narrowing_pair(self, item_type: str, known_type: str) -> bool:
-        """The known object's root is one the item's type narrows (and the two are not already compatible)."""
+        """SPEC-104 B2: the known object's type is itself one the item's type narrows (and the two are not already compatible); a subtype
+        of a narrowed root (a Task under Work) is never narrowed."""
         if not self.narrowing or self.compatible(item_type, known_type):
             return False
-        root = self.root_of(known_type)
-        return root is not None and root in self.narrows(item_type)
+        return known_type in self.narrows(item_type)
 
     def match_compatible(self, item_type: str, known_type: str, ledger=None, retypable: bool = True) -> bool:
         """SPEC-074 Amendment 6, item 2: whether an item of `item_type` may join a known object of `known_type`. `ledger` is the object's
@@ -161,7 +161,7 @@ class Registry:
             return True
         if ledger is not None:
             from_type, to_type, undone = ledger
-            if not undone and from_type in self.object_types and self.compatible(from_type, item_type):
+            if not undone and from_type in self.object_types and from_type == item_type:      # SPEC-104 B2: the former type itself
                 return True
             if undone and to_type in self.object_types and self.compatible(to_type, item_type):
                 return True

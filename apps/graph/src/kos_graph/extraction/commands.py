@@ -11,14 +11,14 @@ from pathlib import Path
 from kos_graph import log, registry as registry_mod
 from kos_graph.errors import GraphError, InputRefused, UsageError
 from kos_graph.extraction import EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, extractor_version, draft as draft_mod, model as model_mod, persist, prompt as prompt_mod
-from kos_graph.extraction import reference as reference_mod, run as run_mod, source as source_mod
+from kos_graph.extraction import material as material_mod, reference as reference_mod, run as run_mod, source as source_mod
 from kos_graph.extraction.index import ObjectIndex
 from kos_graph.extraction.note import ReaderRefused, read_note_bytes
 from kos_graph.extraction.registry_view import ModelView
 from kos_graph.store import Store
 
 COMMANDS = {"prepare", "owner", "process", "show", "export"}
-from kos_graph.harness import route as harness_mod     # noqa: E402  (the Harness route's reasons, SPEC-089)
+from kos_graph.harness import route as harness_mod, sampling as sampling_mod     # noqa: E402  (the Harness route's reasons, SPEC-089)
 MCP_VARIABLE = "KOS_GRAPH_MCP_URL"
 
 
@@ -46,6 +46,7 @@ def add_parsers(top, common) -> None:
     process.add_argument("--spend-cap")                                                   # SPEC-089: USD, the Harness passes of the command
     process.add_argument("--bundle-dir")                                                  # SPEC-096: checking only, each pass's input files
     process.add_argument("--harness-probe", action="store_true")                          # SPEC-089 AC-2: checking only
+    sampling_mod.add_options(process)                                                     # SPEC-104 C7.2: the Harness route's sampling
     show = top.add_parser("show")
     common(show, url=False, test_lake=False)
     show.add_argument("--mcp")
@@ -219,12 +220,11 @@ def _configure(a, environ):
 
 
 def process(run) -> int:
-    before = signal.getsignal(signal.SIGTERM)
+    before = saved_handlers()
     try:
         return _process(run)
     finally:
-        if signal.getsignal(signal.SIGTERM) is not before:      # an in-process caller (a test) gets its own handler back
-            install_term_handler(None, before)
+        restore_handlers(before)       # an in-process caller (a test) gets its own handlers back
 
 
 def _process(run) -> int:
@@ -232,7 +232,7 @@ def _process(run) -> int:
     from kos_graph.session import Session
     a, environ = run.args, os.environ
     harness = a.route == "harness"
-    if not harness and (a.spend_cap is not None or a.harness_probe or a.bundle_dir):
+    if not harness and (a.spend_cap is not None or a.harness_probe or a.bundle_dir or sampling_mod.given(a)):
         raise UsageError("harness_option_on_direct_route")
     if harness and a.passes == "single":            # SPEC-096: the Harness route answers the staged run only
         raise UsageError("harness_staged_only")
@@ -243,6 +243,7 @@ def _process(run) -> int:
             raise UsageError("checking_off")
         return _probe(run)
     cap = _spend_cap(a.spend_cap) if harness else None
+    sampling = sampling_mod.of_args(a) if harness else None       # SPEC-104 C7.2: refused outside the bounds, exit 2
     model_mod.require_live_pass(a.live_pass, a.answer_file, environ)
     # on the Harness route the answer files are one request's attempts: several notes may share them (SPEC-089 "Configuration")
     model_mod.require_checking(a.answer_file, environ, None if harness else a.content_id)
@@ -263,20 +264,22 @@ def _process(run) -> int:
     source, setup, refusal, live = _configure(a, environ)
     harness_route = None
     if harness:
-        harness_route, refusal = _harness_route(a, environ, refusal, cap)
+        harness_route, refusal = _harness_route(a, environ, refusal, cap, sampling)
         install_term_handler(harness_route)        # SPEC-089 Amendment 1: the Harness route only; the direct route installs none
     view = ModelView(registry)
     staged = a.passes == "staged"
     direct_digest = prompt_mod.staged_digest() if staged else prompt_mod.digest()
     if harness:
         from kos_graph.harness import passes as harness_passes
-        direct_digest = harness_passes.passes_digest()
+        direct_digest = harness_passes.passes_digest(harness_route.sampling)
     log.event(8, "extract", "EXTRACTOR_CONFIGURED", variant="model", extractor_version=extractor_version(staged, a.route),
               registry_version=view.version, prompt_digest=direct_digest,
               checking=bool(a.answer_file), mode=a.passes, live_pass=a.live_pass or "-")
     writer = run.lake(store, a.test_lake)         # the guard: a refusal ends the command before any note is read
+    relabelled = material_mod.ensure(store, run.client)       # SPEC-104 A4: right after the guard, when the store's runs are not yet relabelled
+    # (it writes the runs' material labels and check rows, derived data that a refusal below leaves in place)
     registry_mod.precheck(registry, store)                     # every refusal the store alone can give, then
-    registry_mod.record_files(store, composed, run.run_id)     # the first write: after the composition passed
+    registry_mod.record_files(store, composed, run.run_id)     # the first write of the registry: after the composition passed
     registry_mod.ensure(registry, run.client, writer, store)
     run.lake_writer = writer
     session = Session(store, writer, registry, today)
@@ -311,6 +314,8 @@ def _process(run) -> int:
             model_mod.log_provider_refused(stopped["not_started"], getattr(outcome.refused, "status", 403))
             break
     run.result = {**totals, **(stopped or {}), "cost_usd": round(cost, 6), "cost_unknown": cost_unknown}
+    if relabelled is not None:
+        run.result["material_relabel"] = relabelled
     if harness_route is not None:
         run.result["harness_cost_usd"] = round(harness_route.spent, 6)
     if a.passes == "staged":
@@ -323,13 +328,32 @@ def _process(run) -> int:
     return 1 if totals["claims_refused"] else 0
 
 
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)     # SPEC-104 C8: Ctrl-C is handled exactly like the server's stop
+
+
 def install_term_handler(route, handler=None) -> None:
-    """The one place that installs the SIGTERM handler (SPEC-089 Amendment 1): a stopped run ends its attempt in hand cleanly, then ends as
-    SIGTERM ends it. A command that is not the main thread of its process (an embedding caller) keeps the default."""
-    try:
-        signal.signal(signal.SIGTERM, handler if route is None else route.on_sigterm)
-    except ValueError:
-        pass
+    """The one place that installs the stop handler (SPEC-089 Amendment 1, SPEC-104 C8): for SIGTERM and for SIGINT, a stopped run ends its
+    attempt in hand cleanly, then ends by the signal it got. `handler` (with no route) is installed for both. A command that is not the main
+    thread of its process (an embedding caller) keeps the default."""
+    for number in STOP_SIGNALS:
+        try:
+            signal.signal(number, handler if route is None else route.on_signal)
+        except ValueError:
+            pass
+
+
+def saved_handlers() -> dict:
+    """The caller's own handlers of the two stop signals, to give back."""
+    return {number: signal.getsignal(number) for number in STOP_SIGNALS}
+
+
+def restore_handlers(before: dict) -> None:
+    for number, handler in before.items():
+        try:
+            if signal.getsignal(number) != handler and handler is not None:
+                signal.signal(number, handler)
+        except ValueError:
+            pass
 
 
 def _spend_cap(text) -> float:
@@ -345,7 +369,7 @@ def _spend_cap(text) -> float:
     return cap
 
 
-def _harness_route(a, environ, refusal, cap):
+def _harness_route(a, environ, refusal, cap, sampling=None):
     """The Harness route of a command: `(HarnessRoute, refusal)`. The job's refusals (`model_not_configured`, `harness_route_refused`,
     `harness_profile_refused`, a key's) are recorded on every note run like step 1's; they come before the direct job's own."""
     from kos_graph.harness import config as harness_config, route as harness_mod
@@ -355,10 +379,10 @@ def _harness_route(a, environ, refusal, cap):
     except model_mod.ConfigRefused as refused:
         harness_config.log_refused(refused.reason)
         return harness_mod.HarnessRoute(setup=None, cap=cap, checking=checking, answers=getattr(a, "harness_answers", {}),
-                                      bundle_dir=a.bundle_dir), refused.reason
+                                      bundle_dir=a.bundle_dir, sampling=sampling or sampling_mod.Sampling()), refused.reason
     harness_config.log_configured(setup, cap)
     return harness_mod.HarnessRoute(setup=setup, cap=cap, checking=checking, answers=getattr(a, "harness_answers", {}),
-                                  bundle_dir=a.bundle_dir), refusal
+                                  bundle_dir=a.bundle_dir, sampling=sampling or sampling_mod.Sampling()), refusal
 
 
 def _probe(run) -> int:

@@ -29,7 +29,7 @@ class State:
 
 
 def narrowing_counts(store, registry) -> tuple:
-    """SPEC-074 Amendment 6, item 10: `(narrowing pairs, retype pool)`: the pool is the index's objects of a narrowed root, without the
+    """SPEC-074 Amendment 6, item 10: `(narrowing pairs, retype pool)`: the pool is the index's objects whose own type is narrowed (SPEC-104 B2), without the
     owner and without objects whose retype was undone. Neither predicts how many objects retype: the claims decide that."""
     pairs = sum(len(v) for v in registry.narrowing.values())
     narrowed = {k for v in registry.narrowing.values() for k in v}
@@ -38,7 +38,7 @@ def narrowing_counts(store, registry) -> tuple:
     from kos_graph import retype
     undone = {oid for oid, st in retype.states_by_object(store).items() if st[2]}
     pool = sum(1 for r in store.q("SELECT object_id, type_key, owner FROM idx_objects")
-               if not r["owner"] and r["object_id"] not in undone and registry.root_of(r["type_key"]) in narrowed
+               if not r["owner"] and r["object_id"] not in undone and r["type_key"] in narrowed
                and retype.retypable(registry, r["type_key"], False))
     return pairs, pool
 
@@ -179,8 +179,9 @@ def compute(store, composed, price_in=None, price_out=None, route: str | None = 
     mem = MemIndex(store, registry)
     plans = fill_mod.plan_fills(store, registry, mem)
     totals = fill_mod.simulate(store, plans, mem)
-    covered = {p.content_id: p.coverage() for p in plans}      # a link class only when the fill plans a link of it and leaves none out of range
-    backfills = backfill_mod.plan_backfill(store, registry, covered)
+    covered = {p.content_id: p.coverage(p.wrote) for p in plans}      # a link class only when the fill writes a link of it (the hold leaves some out) and leaves none out of range
+    types_after = {oid: obj["type"] for oid, obj in mem.objs.items()}      # the types the fills leave (their retypes, lifts and holds): the apply plans the backfill on them
+    backfills = backfill_mod.plan_backfill(store, registry, covered, types_after, {p.content_id: p.written_ids for p in plans})
     est = backfill_mod.estimate(store, backfills, price_in, price_out)
     plan_part = fill_mod.plan_digest_part(plans)
     back_part = {b.content_id: {b.note_content_id: b.types()} for b in backfills}
@@ -200,9 +201,9 @@ def compute(store, composed, price_in=None, price_out=None, route: str | None = 
         "release": None if rel is None else {"number": rel["number"], "version": rel["version"],
                                               "entries": [_entry_view(e) for e in entries], **counts},
         "from_draft": {
-            "contents": [{"content_id": p.content_id, "objects": len(p.objects), "links": len(p.links), "dates": len(p.dates),
+            "contents": [{"content_id": p.content_id, "objects": len(p.objects), "links": p.link_count if p.link_count is not None else len(p.links), "dates": len(p.dates),
                           "coverage_only": p.coverage_only, "types": sorted(p.types), "items": p.keys()} for p in plans],
-            "objects_new": totals["new"], "objects_unsure": totals["unsure"], "objects_matched": totals["enriched"],
+            "objects_new": totals["new"], "objects_unsure": totals["unsure"], "objects_matched": totals["enriched"], "objects_retyped": totals["retyped"],
             "aliases_not_added": totals["aliases_not_added"], "merges_unquoted": totals["merges_unquoted"],
             "merges_hint_only": totals["merges_hint_only"], "links": totals["links"],
             "links_inverse": totals["links_inverse"], "dates": totals["dates"], "model_calls": 0},

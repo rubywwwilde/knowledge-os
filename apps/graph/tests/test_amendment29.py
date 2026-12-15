@@ -468,7 +468,7 @@ def test_the_fills_endpoint_of_a_repeat_is_its_kept_item_and_the_eligible_text_i
     rep = {"key": "roots.o2", "kind": "object", "type": "task", "quote_found": True, "decision": "repeat", "repeat_of": "roots.o1",
            "object_id": "obj1"}
     draft = {"given": {"labels": {}, "recorded_meeting": None}}
-    ctx = (draft, {"roots.o1": kept, "roots.o2": rep}, {}, {}, set(), type("M2", (), {"objs": {"obj1": 1}})(), None)
+    ctx = (draft, {"roots.o1": kept, "roots.o2": rep}, {}, {}, set(), type("M2", (), {"objs": {"obj1": 1}})(), None, {})   # SPEC-104 B11.3: no held candidates
     assert fill_mod._endpoint("o2", "roots.o2", ctx) == fill_mod._endpoint("o1", "roots.o1", ctx) == {
         "tok": "roots.o1", "type": "task", "label": ("roots.o1", "obj1")}
 

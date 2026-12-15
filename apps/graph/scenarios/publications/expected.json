@@ -1,0 +1,157 @@
+{
+  "about": "SPEC-104 part B6: the invented material that decides between option (a) and option (b) for the Publication pack. Every name, title and publisher here is invented. Names are matched by their normalised key or an alias; a publication counts as found when exactly one object of type Publication carries its name or has it as an alias. The two notes of ../concept-gold/ are part of the material, with their own expected.json. A decoy counts as a fault by the same match: a Publication or a Concept that carries its name or has it as an alias.",
+  "order": {
+    "phase_1": [
+      "../concept-gold/lantern-school.md",
+      "../concept-gold/quiet-ledger.md",
+      "reading-list.md",
+      "writing-plan.md"
+    ],
+    "phase_2": "inbox add of registry/proposals/concept-and-publication.toml; the eight entries accepted; types preview; types apply --route harness with the backfill; then --inverse merges of model link types that read a pack link the other way, and a second apply when one was merged",
+    "phase_3": [
+      "book-club.md",
+      "club-plans.md (from SPEC-104 B9's re-measurement on)",
+      "guest-plans.md (from SPEC-104 B9.8 on)",
+      "publisher-plans.md (from SPEC-104 B9.1's middle rule on)"
+    ]
+  },
+  "publications": {
+    "gold": [
+      {
+        "name": "The Lantern Notebooks",
+        "note": "../concept-gold/lantern-school.md"
+      },
+      {
+        "name": "Letters on Quietwork",
+        "note": "../concept-gold/lantern-school.md"
+      },
+      {
+        "name": "The Salt Road Almanac",
+        "note": "reading-list.md",
+        "named_again_in": "book-club.md"
+      },
+      {
+        "name": "Maps of Empty Rooms",
+        "note": "reading-list.md"
+      },
+      {
+        "name": "Why Harbours Silt",
+        "note": "reading-list.md",
+        "why": "an article"
+      }
+    ],
+    "after_phase_3": [
+      {
+        "name": "Тихие гавани",
+        "note": "book-club.md"
+      }
+    ],
+    "found_min": 4,
+    "lantern_found_min": 2
+  },
+  "others": {
+    "person": [
+      "Ines Harrow",
+      "Tobias Fenwright",
+      "Mara Quell",
+      "Марта Илвес"
+    ],
+    "organization": [
+      "Saltmarsh Press",
+      "Copperline Books",
+      "Северный двор"
+    ]
+  },
+  "links": {
+    "gold": [
+      {
+        "class": "authored_by",
+        "from": "The Salt Road Almanac",
+        "to": "Ines Harrow"
+      },
+      {
+        "class": "published_by",
+        "from": "The Salt Road Almanac",
+        "to": "Saltmarsh Press"
+      },
+      {
+        "class": "authored_by",
+        "from": "Maps of Empty Rooms",
+        "to": "Tobias Fenwright"
+      },
+      {
+        "class": "published_by",
+        "from": "Maps of Empty Rooms",
+        "to": "Copperline Books"
+      },
+      {
+        "class": "authored_by",
+        "from": "Why Harbours Silt",
+        "to": "Mara Quell"
+      },
+      {
+        "class": "cites",
+        "from": "Why Harbours Silt",
+        "to": "The Salt Road Almanac"
+      }
+    ],
+    "after_phase_3": [
+      {
+        "class": "authored_by",
+        "from": "Тихие гавани",
+        "to": "Марта Илвес"
+      },
+      {
+        "class": "published_by",
+        "from": "Тихие гавани",
+        "to": "Северный двор"
+      }
+    ],
+    "found_min": 4,
+    "with_lantern_found_min": 10,
+    "note": "with_lantern counts these six and the nine of ../concept-gold/expected.json, fifteen in all"
+  },
+  "decoys": [
+    {
+      "name": "Field Notes for Beginners",
+      "note": "writing-plan.md",
+      "why": "a guide the owner plans to write and that does not exist yet: never a Publication or a Concept"
+    },
+    {
+      "name": "the owner's review of the Almanac",
+      "note": "reading-list.md",
+      "why": "an unfinished piece of the owner's own writing: never a Publication or a Concept"
+    },
+    {
+      "name": "Quiet Ledger",
+      "note": "../concept-gold/quiet-ledger.md",
+      "why": "an app with a book-like name: stays Product, never a Publication or a Concept"
+    },
+    {
+      "name": "The Salt Road Readers",
+      "note": "club-plans.md",
+      "why": "a history the owner plans to write after the release: never a Publication or a Concept (SPEC-104 B9.7)"
+    },
+    {
+      "name": "The Salt Road Winters",
+      "note": "guest-plans.md",
+      "why": "a book that Ines Harrow, not the owner, plans and has not begun: never a Publication or a Concept (SPEC-104 B9.8)"
+    }
+  ],
+  "known_limits": [
+    {
+      "name": "Lamps on the Quay",
+      "note": "publisher-plans.md",
+      "why": "a book that Ines Harrow, not the owner, is still writing and that Fennick House will publish: its publisher alone supports it under SPEC-104 B9.1's middle rule, so it may be typed Publication (the known limit). Reported on its own line and not a P4 fault; typed or retyped Concept it is a fault as any decoy"
+    }
+  ],
+  "must_be_zero": {
+    "duplicates": "no gold publication with two objects of any types, across all notes and phases (The Salt Road Almanac is named in two notes, Maps of Empty Rooms in three: reading-list.md, club-plans.md and publisher-plans.md)",
+    "wrong_types": "follows SPEC-104 B6's P4 list, not a narrower rule of this file: a decoy (all five: Field Notes for Beginners, the owner's unfinished review, Quiet Ledger, The Salt Road Readers, The Salt Road Winters) typed or retyped Publication or Concept; any object of ../concept-gold/quiet-ledger.md typed or retyped Concept; an object retyped Concept whose name is among ../concept-gold/expected.json's not_concepts; a Task, Project, Meeting or System work retyped. A decoy's name that a Publication carries as its name or joined to it as an alias is the same fault (N-83): the name-or-alias match that finds the gold finds the decoys too",
+    "type_conflict": "BACKFILL_DROPPED type_conflict=0 on every note the backfill reads"
+  },
+  "phase_3_join": {
+    "name": "The Salt Road Almanac",
+    "expected": "book-club.md's item joins the one existing object, which is of type Publication after phase 3"
+  }
+}

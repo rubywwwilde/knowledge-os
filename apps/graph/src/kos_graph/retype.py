@@ -9,6 +9,8 @@ a crash between the entry and the hand-off leaves the index right at the next ru
 
 from __future__ import annotations
 
+import json
+
 from kos_graph.store import now_iso
 
 CODE_MADE = ("content", "meeting_recording", "system_work", "assertion")     # never retyped (Amendment 6, item 3)
@@ -78,12 +80,56 @@ def settle(decision, registry, item_type: str, known_type: str | None, st, is_ow
     if st is not None and st[2]:
         decision.retype_held = "undone"
         return decision
-    if st is not None and not st[2] and registry.compatible(st[0], item_type):
-        return decision                                   # an item of the former type joins the retyped object; its type stays
+    if st is not None and not st[2] and st[0] == item_type:
+        return decision                                   # an item of the former type itself joins the retyped object; its type stays (SPEC-104 B2)
     if registry.narrowing_pair(item_type, known_type) and retypable(registry, known_type, is_owner):
         decision.decision = "retyped"
         decision.retyped_from = known_type
     return decision
+
+
+# ---- SPEC-104 B11: the candidate type of a held object
+class Candidates(dict):
+    """`held_candidates`' result: `{object_id: candidate}` of the latest held item of each object across the store (B11.1), and `by_note`,
+    `{note_content_id: {object_id: candidate}}`, the latest held item of each object among the drafts made on one version of a note (the
+    version's `note_content_id`; a later version of the same source has its own, so a lift never copies a quote read from an older text). A
+    candidate is `{"held_type", "held_as", "item", "draft", "content_id", "note_content_id"}`."""
+
+    def __init__(self):
+        super().__init__()
+        self.by_note: dict = {}
+
+    def of_note(self, note_content_id) -> dict:
+        """The candidates whose held item stands in a draft made on this version of the note: the only ones its fill may lift (their quotes and
+        byte ranges are read from this text)."""
+        return self.by_note.get(note_content_id, {})
+
+
+def held_candidates(store) -> Candidates:
+    """`{object_id: {"held_type", "held_as", "item", "draft", "content_id"}}` (SPEC-104 B11.1): of each object, the latest held item (one that carries
+    `held_type`, which `hold_publications` writes) across the store's complete drafts, by draft order, whatever draft holds the link that would
+    support it; `.of_note(content_id)` is the same among one note's drafts. One scan of the drafts. The caller keeps a candidate only while
+    the object still has the type `held_as`, the type the hold gave it."""
+    out = Candidates()
+    if store.schema_version < 3:
+        return out
+    for row in store.q("SELECT draft_json FROM draft_drafts WHERE status='complete' AND draft_json LIKE '%held_type%' ORDER BY draft_id"):
+        draft = json.loads(row["draft_json"])
+        source = draft.get("source") or {}
+        content_id, version = source.get("content_id"), source.get("note_content_id")
+        for item in draft["items"]:
+            if item["kind"] == "object" and item.get("held_type") and item.get("object_id"):
+                cand = {"held_type": item["held_type"], "held_as": item.get("held_as"), "item": item, "draft": draft, "content_id": content_id,
+                        "note_content_id": version}
+                out[item["object_id"]] = cand
+                out.by_note.setdefault(version, {})[item["object_id"]] = cand
+    return out
+
+
+def candidate_type(cands: dict, object_id, type_now):
+    """The type an object is read as by B11's two places: `held_type` while the object has the type its hold gave it, else None."""
+    c = cands.get(object_id) if object_id else None
+    return c["held_type"] if c is not None and c["held_as"] == type_now else None
 
 
 # ---- writing (enter, step 1)

@@ -124,7 +124,7 @@ class NoteRead:
     eligible: EligibleText
     seeds: Seeds
     doc_type: str | None
-    material: str = "text"             # SPEC-069 amendment 34: `transcripts` for a speech note, else `text`
+    material: str = "text"             # SPEC-069 amendment 34, SPEC-104 A1: `transcripts` for a speech note and for a note of `kind: media`, else `text`
 
     @property
     def records_meeting(self) -> bool:
@@ -260,7 +260,12 @@ def _harness_note(reader, note, compact):
                 and isinstance(statement, str) and statement.strip()):
             fields = {k: item[k] for k in ("actor", "due") if _literal_passage(item.get(k), source, cited, runs)}
             seeds.outcomes.append({"kind": kind, "statement": statement, **fields})
-    return NoteRead(hashlib.sha256(note).hexdigest(), source, header, fragments, eligible, seeds, seeds.doc_type)
+    return NoteRead(hashlib.sha256(note).hexdigest(), source, header, fragments, eligible, seeds, seeds.doc_type, material_of(header))
+
+
+def material_of(header: dict) -> str:
+    """SPEC-104 A1: a note whose header says `kind: media` (a recording the Harness described) is a transcript; any other kind, or none, is text."""
+    return "transcripts" if header.get("kind") == "media" else "text"
 
 
 SPEECH_GUIDE_VERSION = 5
@@ -316,7 +321,7 @@ def read_note_bytes(note: bytes, reader=None) -> NoteRead:
         raise ReaderRefused("reader_refused") from error
     seeds = build_seeds(read)
     return NoteRead(hashlib.sha256(note).hexdigest(), source, read["header"], read["fragments"], eligible, seeds,
-                    read["header"].get("doc_type"))
+                    read["header"].get("doc_type"), material_of(read["header"]))
 
 
 def render_seeds(seeds: Seeds, mentions=None) -> str:

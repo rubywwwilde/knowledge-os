@@ -176,7 +176,7 @@ def test_history_and_store_info(marked, tmp_path, capsys):
     assert code == 6 and "reason=object_not_found" in err
     code, out, err = run(["store", "info", "--data", data], lake, capsys)
     info = json.loads(out)
-    assert code == 0 and info["schema_version"] == 7 and info["test_lake_marker"] and info["counts"]["asrt_assertions"] == 1
+    assert code == 0 and info["schema_version"] == 8 and info["test_lake_marker"] and info["counts"]["asrt_assertions"] == 1
 
 
 def test_a_relayed_operation_id_is_on_every_event(marked, capsys):

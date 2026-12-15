@@ -57,8 +57,13 @@ def finish_run(store, run: str, result: str, reason: str | None, counts: dict | 
 
 
 def set_material(store, run: str, material: str) -> None:
-    """SPEC-069 amendment 34: the material (`text`, `transcripts`) the run's note was read as, set once step 3 has read the note."""
+    """SPEC-069 amendment 34: the material (`text`, `transcripts`) the run's note was read as, set once step 3 has read the note.
+    SPEC-104 A4: the run has read its source's note, so the source's check row says `read` with this material (a relabel does not read it again)."""
+    from kos_graph.extraction import material as material_mod
     store.conn.execute("UPDATE run_runs SET material=? WHERE run=?", (material, run))
+    store.conn.execute("INSERT OR REPLACE INTO run_material_checks (source_content_id, outcome, material, checked_at, operation_id) "
+                       "SELECT source_content_id, 'read', ?, ?, ? FROM run_runs WHERE run=? AND source_content_id IS NOT NULL",
+                       (material, now_iso(), material_mod.operation_id(), run))
 
 
 def close_stopped(store) -> int:

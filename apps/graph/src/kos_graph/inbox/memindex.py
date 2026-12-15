@@ -51,6 +51,7 @@ class MemIndex:
         from kos_graph import retype
         has_ledger = any(r["name"] == "asrt_retypes" for r in store.q("SELECT name FROM sqlite_master WHERE type='table'"))
         self.retypes = retype.states_by_object(store) if has_ledger else {}        # SPEC-074 Amendment 6
+        self.retyped_before: dict = {}      # SPEC-104 B9: object_id -> the `retypes` entry it had before the decision that retyped it (None: none)
 
     def fork(self) -> "MemIndex":
         """A copy that shares the registry and holds its own objects and forms: what is added to it never reaches this one (round 1 of
@@ -62,6 +63,7 @@ class MemIndex:
         other.hint_forms, other.hint_objects = self.hint_forms, self.hint_objects
         other.owner_id = self.owner_id
         other.retypes = self.retypes
+        other.retyped_before = dict(self.retyped_before)
         other.words = self.words.copy()
         return other
 
@@ -69,6 +71,8 @@ class MemIndex:
         """Takes over the objects of a fork (round 1's decisions stand when nothing was refused)."""
         self.objs = other.objs
         self.words = other.words
+        self.retypes = other.retypes
+        self.retyped_before = other.retyped_before
 
     # ---- writing
     def add_object(self, type_key: str, name: str, object_id: str, aliases=()) -> None:
@@ -78,6 +82,25 @@ class MemIndex:
         self.words.add_form(n, object_id, type_key)
         for alias in aliases:
             self.add_alias(object_id, alias)
+
+    def retype(self, object_id: str, type_key: str, state) -> None:
+        """SPEC-074 Amendment 6, as `fillpolicy.decide` makes it: the object takes `type_key` and the ledger entry `state`; what it had before is
+        kept for `put_back` (SPEC-104 B9)."""
+        self.retyped_before[object_id] = self.retypes.get(object_id)
+        self.retypes = {**self.retypes, object_id: state}
+        self.objs[object_id]["type"] = type_key
+
+    def put_back(self, object_id: str, type_key: str) -> None:
+        """SPEC-104 B9: a held Publication item is put back as if its decision had been `held`: the object is of `type_key` (a new object's
+        holding type, a held retype's type before it), its forms are keyed by it, and a retype's entry is what it was before this note."""
+        obj = self.objs[object_id]
+        obj["type"] = type_key
+        for form in obj["forms"]:
+            self.words.add_form(form[1], object_id, type_key)
+        if object_id in self.retyped_before:
+            before = self.retyped_before.pop(object_id)
+            rest = {k: v for k, v in self.retypes.items() if k != object_id}
+            self.retypes = rest if before is None else {**rest, object_id: before}
 
     def add_alias(self, object_id: str, form: str) -> bool:
         n, latin = keys_of(form)

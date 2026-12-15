@@ -31,7 +31,8 @@ SEEN = ["MODEL_CONFIGURED", "RUN_STARTED", "TEST_LAKE_CONFIRMED", "EGRESS_DECIDE
         "MODEL_CALL_SENT", "MODEL_CALL_ANSWERED", "MODEL_CALL_FAILED", "NOTE_RUN_FINISHED", "NOTE_RUN_SKIPPED", "RUN_FINISHED",
         # the events of a run's other stages, which the server's relay must pass whole as well (no `RELAY_DROPPED`)
         "STORE_OPENED", "REGISTRY_LOADED", "REGISTRY_COMPOSED", "REGISTRY_REFUSED", "SCHEMA_ENSURED", "LAKE_WRITE", "OBJECT_CREATED",
-        "ALIAS_ADDED", "ASSERTION_WRITTEN", "PROJECTION_WRITTEN", "MODEL_QUOTA_EXHAUSTED"]
+        "ALIAS_ADDED", "ASSERTION_WRITTEN", "PROJECTION_WRITTEN", "MODEL_QUOTA_EXHAUSTED",
+        "MATERIAL_RELABEL_STARTED", "MATERIAL_RELABEL_FINISHED"]      # SPEC-104 A4: the first `process` of a new store relabels nothing and says so
 
 
 def BASE(data):
@@ -194,7 +195,7 @@ FORMS = {
     "code": ["-32600", "-32601", "429", "insufficient_quota", "invalid_params"],
     "digest": [SHORT],
     "entry": ["P-0001", "P-0142"],
-    "error_class": ["-", "QuotaExhausted", "LakeRefused"],
+    "error_class": ["-", "QuotaExhausted", "LakeRefused", "LakeUnreachable", "LakeProtocolError", "LakeServerFault", "KeyError", "TypeError", "ValueError", "AttributeError"],   # SPEC-104 A4: what `MATERIAL_RELABEL_FAILED` names
     "fault": ["exit:after_object:3", "malformed_first", "quota_at:2"],
     "file": ["F-1", "F-12"],
     "files": [log._value(["F-1", "F-2"]), "2", "-",
@@ -204,7 +205,7 @@ FORMS = {
                           "REMARKS.json": 2, "note/FACTS.json": 291, "note/HEADER_DRAFT.json": 995, "note/SOURCE.md": 800})],
     "key": [SHORT, "found", "-", "registry_key", "has_part.member"],
     "keys": [log._value([SHORT, log.short("b" * 64)])],
-    "kind": ["status", "projection", "registry"],
+    "kind": ["status", "projection", "registry", "retype", "new", "write", "cycle"],      # SPEC-104 B9: `PUBLICATION_HELD kind=`; C9.5: `HARNESS_REPEAT_STOPPED kind=`
     "lake_id": [RUN, "system:thing", "system:number"],
     "material": ["text", "transcripts"],      # SPEC-069 amendment 34
     # The Harness route (SPEC-089, "Log").
@@ -223,7 +224,7 @@ FORMS = {
     "prompt_sha256": [log.short("e" * 64)],
     "seconds": [log._value(20.361)],
     "spend_cap": ["0.100", "-"],
-    "thinking": ["disabled"],
+    "thinking": ["disabled", "enabled"],      # SPEC-104 C7: `enabled` when the command sets a thinking budget
     "tool_calls": ["-", log._value({"read": 4, "bash": 5, "write": 1, "subagent": 2, "workflow": 1})],
     "message": [log._value(QUOTA_MESSAGE), log._value(ALLOWANCE_MESSAGE)],
     "minutes": [log._value(0.5), "12", log._value(1234.567)],
@@ -238,8 +239,9 @@ FORMS = {
     "subject": [RUN, "system:thing"],
     "time_kind": ["point", "interval", "since"],
     "today": [DAY],
-    "tool": ["create_type", "add_value", "bash", "-"],
-    "type": ["person", "organization"],
+    "tool": ["create_type", "add_value", "bash", "write", "other", "-"],      # SPEC-104 C6: also the reply's first tool on `HARNESS_MODEL_OUTCOME`
+    "type": ["person", "organization", "product", "work"],      # SPEC-104 B9: the type a held Publication keeps or is made with
+    "finish": ["end_turn", "tool_use", "max_tokens", "stop_sequence", "other", "-"],      # SPEC-104 C6: how a reply ended
     "version": ["0.1.0", "12", "2.8"],
     "extractor_version": ["0.1.0"],
     "registry_version": ["3", "1.2"],
@@ -250,14 +252,14 @@ FORMS = {
     "host": ["api.openai.com", "openrouter.ai", "127.0.0.1"],
     # SPEC-096 Amendment (f): why a broker refused (`HARNESS_BROKER_REFUSED reason=`), whether the refusal is permanent (`-` when it is no cap's),
     # and the pass's count of refusals for now
-    "reason": ["allowance_signal", "allowance_exhausted", "provider_allowance", "provider_refused", "response_size", "context_length", "upstream_stream", "budget", "harness_budget", "command_cap"],
+    "reason": ["allowance_signal", "allowance_exhausted", "provider_allowance", "provider_refused", "response_size", "context_length", "upstream_stream", "budget", "harness_budget", "command_cap", "material_check_failed", "harness_no_progress", "publication_unsupported"],
     "permanent": ["true", "false", "-"],
     "budget_waits": ["0", "1", "1000"],
     # SPEC-096 Amendment (g): what bound a pass, the collection after the host stopped a draft's agent, and the spend booked at reservations.
     # The server's `graphFields` has no key for these three yet (`bound` and `collect` are codes, `ceiling_usd` a decimal): until it names
     # them its relay drops a `HARNESS_PASS_ENDED` line whole.
-    "bound": ["-", "time", "pass_usd", "note_cap", "command_cap", "budget_waits", "repeat"],
-    "collect": ["-", "ok", "empty", "failed"],
+    "bound": ["-", "time", "pass_usd", "note_cap", "command_cap", "budget_waits", "repeat", "no_progress"],
+    "collect": ["-", "ok", "empty", "failed", "cancelled"],      # SPEC-104 C8: a signal during a draft's collect
     "ceiling_usd": ["0.00000000", "0.02016000"],
     # SPEC-096 Amendment (h): a pass's own share, on `HARNESS_PASS_STARTED` (a decimal key of the server's `graphFields`)
     "share_usd": ["0.17000000"],
@@ -266,6 +268,8 @@ FORMS = {
 GENERAL = {
     # SPEC-069 amendments 37 and 38 and SPEC-074 Amendment 6: counts (the server's classifier keeps any integer)
     "by_marks", "marks_ambiguous",          # SPEC-069 amendment 39
+    "endpoint_via_label", "endpoint_of_conflict",       # SPEC-104 B5
+    "sig", "idle", "idle_max", "idle_bound", "answer_states", "checks", "checks_failed",   # SPEC-104 C1 and C3
     "tasks", "turns", "assistant_turns", "task_without_doer", "doer_not_in_quote", "owner_task_from_assistant", "dependents_dropped", "tasks_dropped",   # SPEC-103 part A3
     "variant_pairs", "spelling_variants", "mentioned", "lake",     # SPEC-103 parts B and E (`object` of MEETING_RENAMED, `files` and `cut` are named already; `lake` is true or false)
     "trashed", "task_names_with_doer", "retyped", "by_given_name", "given_name_refused", "would", "supported", "links_withdrawn",
@@ -284,6 +288,7 @@ GENERAL = {
     "objects_without_passage", "open_release", "outcome", "outcomes", "owner_aliases_dropped", "pages", "pairs", "parties",
     "parties_unresolved", "passages_shown", "passages_withheld", "possibly_same", "prompt_digest", "proposals", "proposed",
     "provider", "quote_not_found", "quote_too_long", "reason", "recorded", "records_meeting", "refs", "refused", "release",
+    "no_instance",      # SPEC-104 C10.4: the proposals no item uses
     "removed", "repeats", "replaced", "request_sha256", "requests", "result", "retry", "root", "rule_hits", "run", "same",
     "schema_version", "scope", "second_look_asked", "second_look_refused", "second_look_same", "skipped", "stage", "state",
     "status", "step", "steps", "suppressed", "to", "tokens_in", "tokens_out", "tokens_reasoning", "tools", "trigger",
@@ -308,6 +313,14 @@ GENERAL = {
     "kept_parts",
     # SPEC-096 amendment (k): the largest run of equal tool turns of a pass
     "repeat_max", "repeat_period", "period",
+    "write_repeat_max", "write_repeats_seen",      # SPEC-104 C9.5: the most times one write turn was seen (`-` when none)
+    # SPEC-104 A4: the relabel of the stored runs' material (`MATERIAL_RELABEL_STARTED`, `_FINISHED`, `_FAILED`), counts only
+    "publications_held", "links_held",      # SPEC-104 B9
+    "took_over", "unknown_types",          # SPEC-104 B10
+    "by_entities",                         # SPEC-104 A6
+    "text_blocks", "thinking_blocks", "tool_blocks",      # SPEC-104 C6
+    "top_p", "thinking_budget", "max_output", "asked", "reasoning_tokens",      # SPEC-104 C7 (hundredths, tokens; `-` when none)
+    "sources", "again", "sources_read", "sources_transcripts", "sources_text", "sources_unknown", "sources_unsettled", "runs_relabelled",
 }
 
 

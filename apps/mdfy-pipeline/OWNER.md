@@ -617,3 +617,19 @@ assignment may narrow it.
 - **Done after the answer:** the specification of this change (SPEC-113) was edited for option (a), its clauses for
   option (c) removed, and a Verifier marked it `ready` the same day. The names go wherever the file's text already
   goes, and `config check` says so. The task T-144 builds it.
+
+## Q-063 · decision · closed · An assistant in a chat note made by Enrich format 1: accept one extra Task, or keep a list of assistant names in code?
+
+- **Created:** 2026-12-14
+- **What is needed:** On a fresh store, a chat note whose Enrich header is format 1 (the default today) does not mark the speaker of an assistant's turns as a product, so the graph can keep one extra Task to the owner from an assistant's turn. Format 2 marks it from the note's own typed mentions.
+- **Options:** (A) Accept the gap and rely on format 2; no list of assistant names goes into code. (B) Keep a list of assistant names in code, with its upkeep and the risk of taking a person with such a name for an assistant.
+- **Owner's answer:** 2026-12-14, in a structured question relayed by the product session: "A: accept, format 2".
+- **Done after the answer:** Recorded in [DEC-089](docs/decisions/DEC-089-an-assistant-in-a-chat-is-known-by-the-note-not-by-a-list-of-names.md) and SPEC-103's Q3; built in [T-116](tasks/active/T-116-graph-objects-and-the-inbox-made-trustworthy.md).
+
+## Q-064 · decision · closed · May the graph's Harness route read a recording the Harness described, when a transcripts rule allows it?
+
+- **Created:** 2026-12-14
+- **What is needed:** A note the Harness described from a recording was read by the graph as text. Read as a transcript, it would be refused on the Harness route before any request (SPEC-089: "the first profile sends text only"), so recordings would get a graph only on the direct route.
+- **Options:** (A) Keep the refusal on the Harness route. (B) The Harness route asks the egress question with material `transcripts` and runs when a rule allows it, as Harness Enrich does.
+- **Owner's answer:** 2026-12-14, in a structured question relayed by the orchestrating session: "B: yes, by the rule".
+- **Done after the answer:** Recorded in [DEC-090](docs/decisions/DEC-090-a-recording-the-harness-described-goes-to-the-graph-by-the-transcripts-rule.md) as an amendment of SPEC-089's choice; built in [T-117](tasks/active/T-117-recordings-by-consent-publications-take-effect-and-a-pass-without-progress-stops.md) (SPEC-104 part A).

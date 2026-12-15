@@ -21,6 +21,7 @@ from kos_graph.store import Store
 
 PACK = Path(__file__).resolve().parents[1] / "registry" / "proposals" / "concept-and-publication.toml"
 TITLE, LEDGER, AUTHOR, WORK = "Harbour Works Agreement", "ledger", "Wen Okafor", "period Q1 2027"
+ORG = "Kestrel Shelving Ltd"      # SPEC-104 B9.1 (the middle rule): a Publication needs a publisher, or an author and a citation, so the note's supplier publishes it
 PERIOD = "It covers the period Q1 2027."
 TODAY = "2027-02-01"
 
@@ -32,7 +33,7 @@ def checking(monkeypatch):
 
 def first_run(lake, data, tmp, capsys, title=TITLE):
     (tmp / "r.json").write_text(roots(obj("o1", "product", title, TITLE), obj("o2", "product", LEDGER, "read-only access to the ledger"),
-                                      obj("o3", "person", AUTHOR, f"By {AUTHOR}"), obj("o4", "work", WORK, PERIOD)))
+                                      obj("o3", "person", AUTHOR, f"By {AUTHOR}"), obj("o4", "work", WORK, PERIOD), obj("o5", "organization", ORG, ORG)))
     (tmp / "l.json").write_text(links(link("l1", "about", "o4", "o1", PERIOD)))
     code, out, err = process(lake, data, capsys, "--passes", "staged", "--content-id", CID, "--answer-file", f"roots:{tmp}/r.json",
                              "--answer-file", f"links:{tmp}/l.json", "--today", TODAY)
@@ -108,7 +109,7 @@ def retyped(tmp_path, capsys, monkeypatch):
     lake, data, tmp = stand(tmp_path, capsys)
     names, known = labels(tmp, lake, data, capsys, monkeypatch)
     out, err = backfill(lake, data, tmp, capsys, obj("b1", "publication", TITLE, TITLE, match=names[TITLE]),
-                        link("b2", "authored_by", "b1", names[AUTHOR], f"By {AUTHOR}"))
+                        link("b2", "authored_by", "b1", names[AUTHOR], f"By {AUTHOR}"), link("b3", "published_by", "b1", names[ORG], ORG))
     return dict(lake=lake, data=data, tmp=tmp, names=names, known=known, err=err)
 
 
@@ -116,11 +117,13 @@ def test_ac25_i_the_pack_narrows_product_and_the_preview_counts_it(tmp_path, cap
     lake, data, tmp = stand(tmp_path, capsys)
     code, out, _ = run(["inbox", "list", "--data", data, "--json"], lake, capsys)
     entries = {e["name"]: e for e in json.loads(out)["entries"]}
-    assert entries["Concept"]["narrows"] == ["product"] and entries["Publication"]["narrows"] == ["product"]
+    assert entries["Concept"]["narrows"] == ["product"] and entries["Publication"]["narrows"] == ["product", "work"]
     p = preview(lake, data, capsys)
-    assert (p["narrows"], p["retype_pool"]) == (2, 2)
+    # SPEC-104 B2 (changed by design): Publication also narrows the bare Work, so the pairs are 3 and the pool holds the fixture's Work
+    # object "period Q1 2027" with its two Products
+    assert (p["narrows"], p["retype_pool"]) == (3, 3)
     assert {e["key"]: e.get("narrows") for e in p["release"]["entries"] if e["kind"] == "object_type"} == {
-        "concept": ["product"], "publication": ["product"]}
+        "concept": ["product"], "publication": ["product", "work"]}
 
 
 @pytest.mark.parametrize("narrows, reason", [('["nothing_here"]', "narrows_invalid"), ('["task"]', "narrows_invalid"),
@@ -158,7 +161,8 @@ def test_ac25_ii_a_backfill_item_retypes_the_product_in_place(retyped):
 def test_ac25_iii_a_match_new_item_retypes_by_its_bare_form_hit(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("KOS_GRAPH_CHECKING", "1")
     lake, data, tmp = stand(tmp_path, capsys, title=f"The {TITLE}")          # the known Product has the article; the item does not
-    out, err = backfill(lake, data, tmp, capsys, obj("b1", "publication", TITLE, TITLE))
+    names, _ = labels(tmp, lake, data, capsys, monkeypatch)
+    out, err = backfill(lake, data, tmp, capsys, obj("b1", "publication", TITLE, TITLE), link("b2", "authored_by", "b1", names[AUTHOR], f"By {AUTHOR}"), link("b3", "published_by", "b1", names[ORG], ORG))      # SPEC-104 B9: an item with no link is held, so it names its author
     assert "type_conflict=0" in err and type_of(data, f"The {TITLE}") == "publication" and len(set_type_writes(lake)) == 1
     assert rows(data, "SELECT COUNT(*) AS n FROM idx_objects WHERE type_key='publication'")[0]["n"] == 1     # no new object
 
@@ -176,7 +180,10 @@ def test_ac25_xi_the_known_rows_say_may_be_and_the_backfill_sentence_ends_with_t
     from kos_graph.harness import passes
     row = next(r for r in retyped["known"] if r.split("\t")[2] == TITLE)
     assert row.split("\t")[4] == "may be: Concept, Publication"
-    assert not any("may be" in r for r in retyped["known"] if r.split("\t")[2] in (AUTHOR, WORK, "Owner Invented"))
+    assert not any("may be" in r for r in retyped["known"] if r.split("\t")[2] in (AUTHOR, "Owner Invented"))
+    # SPEC-104 B2 (changed by design): the bare Work object the note names is marked for Publication only (Concept narrows Product alone)
+    work_row = next(r for r in retyped["known"] if r.split("\t")[2] == WORK)
+    assert work_row.split("\t")[4] == "may be: Publication"
     exception = 'The one exception is a known object whose line says "may be" a new type'
     assert exception in prompt_mod.BACKFILL_PROMPT and all(exception in passes.template(review=r, backfill=True) for r in (False, True))
 
@@ -239,8 +246,9 @@ def test_ac26_iii_an_undo_sets_the_type_back_withdraws_its_own_links_and_fixes_t
     code, out, err = run(["retype", "undo", "--data", data, "--mcp", URL, "--test-lake", "--object", lid, *BY, "--json"], lake, capsys)
     assert code == 0, (out, err[-1500:])
     answer_ = json.loads(out.strip().splitlines()[-1])
-    assert answer_["links_withdrawn"] == 1 and answer_["links"] == [{"class": "authored_by", "other": AUTHOR}]
-    assert "RETYPE_UNDONE" in err and "links_withdrawn=1" in err and AUTHOR not in err
+    assert answer_["links_withdrawn"] == 2 and sorted(answer_["links"], key=lambda x: x["class"]) == [
+        {"class": "authored_by", "other": AUTHOR}, {"class": "published_by", "other": ORG}]      # SPEC-104 B9.1: the retype's two supporting links
+    assert "RETYPE_UNDONE" in err and "links_withdrawn=2" in err and AUTHOR not in err
     assert len(set_type_writes(lake)) == writes + 1 and lake_types(lake, lid) == ["Product"]
     assert type_of(data, TITLE) == "product"
     r = rows(data, "SELECT * FROM asrt_retypes")[0]
@@ -284,7 +292,8 @@ def test_ac25_viii_an_object_the_app_retyped_is_skipped_and_its_claims_entered(t
     lid = lake_id_of(data, TITLE)
     org = next(k for k, o in lake.objs.items() if o.get("name") == "Organization" and "system:type" in o["typeIds"])
     lake.objs[lid]["typeIds"] = [org]
-    out, err = backfill(lake, data, tmp, capsys, obj("b1", "publication", TITLE, TITLE))
+    names, _ = labels(tmp, lake, data, capsys, monkeypatch)
+    out, err = backfill(lake, data, tmp, capsys, obj("b1", "publication", TITLE, TITLE), link("b2", "authored_by", "b1", names[AUTHOR], f"By {AUTHOR}"), link("b3", "published_by", "b1", names[ORG], ORG))      # SPEC-104 B9: supported, so it would retype
     assert not set_type_writes(lake) and "RETYPE_SKIPPED" in err and "reason=type_changed" in err
     assert not rows(data, "SELECT * FROM asrt_retypes")
 
@@ -299,7 +308,7 @@ def test_ac25_ix_the_owner_is_never_retyped(tmp_path, capsys, monkeypatch):
     store = Store.open(data, write=False)
     try:
         reg = compose_for_store(store, [], False, writing=False).registry
-        assert reg.narrows("publication") == ["product"] and reg.narrowing_pair("publication", "product")
+        assert reg.narrows("publication") == ["product", "work"] and reg.narrowing_pair("publication", "product")        # SPEC-104 B2: and Work
         assert not reg.match_compatible("publication", "product", None, retypable=False)
         assert not retype.retypable(reg, "content", False) and not retype.retypable(reg, "product", True)
         d = retype.settle(Decision("x", "enriched", "rule", "o"), reg, "publication", "product", None, True)
@@ -314,8 +323,8 @@ def test_ac25_vi_a_full_run_retypes_a_known_product_named_exactly_and_the_next_r
     apply(lake, data, capsys, "--no-backfill")
     lid = lake_id_of(data, TITLE)
     (tmp / "r2.json").write_text(roots(obj("o1", "publication", TITLE, TITLE), obj("o2", "product", LEDGER, "read-only access to the ledger"),
-                                       obj("o3", "person", AUTHOR, f"By {AUTHOR}"), obj("o4", "work", WORK, PERIOD)))
-    (tmp / "l2.json").write_text(links(link("l1", "about", "o4", "o1", PERIOD), link("l2", "authored_by", "o1", "o3", f"By {AUTHOR}")))
+                                       obj("o3", "person", AUTHOR, f"By {AUTHOR}"), obj("o4", "work", WORK, PERIOD), obj("o5", "organization", ORG, ORG)))
+    (tmp / "l2.json").write_text(links(link("l1", "about", "o4", "o1", PERIOD), link("l2", "authored_by", "o1", "o3", f"By {AUTHOR}"), link("l3", "published_by", "o1", "o5", ORG)))
     for n in range(2):
         code, out, err = process(lake, data, capsys, "--passes", "staged", "--content-id", CID, "--again", "--answer-file",
                                  f"roots:{tmp}/r2.json", "--answer-file", f"links:{tmp}/l2.json", "--today", TODAY)
@@ -350,11 +359,11 @@ def latest_draft(data):
 
 def full_roots(title_type="publication"):
     return roots(obj("o1", title_type, TITLE, TITLE), obj("o2", "product", LEDGER, "read-only access to the ledger"),
-                 obj("o3", "person", AUTHOR, f"By {AUTHOR}"), obj("o4", "work", WORK, PERIOD))
+                 obj("o3", "person", AUTHOR, f"By {AUTHOR}"), obj("o4", "work", WORK, PERIOD), obj("o5", "organization", ORG, ORG))
 
 
 def full_links():
-    return links(link("l1", "about", "o4", "o1", PERIOD), link("l2", "authored_by", "o1", "o3", f"By {AUTHOR}"))
+    return links(link("l1", "about", "o4", "o1", PERIOD), link("l2", "authored_by", "o1", "o3", f"By {AUTHOR}"), link("l3", "published_by", "o1", "o5", ORG))
 
 
 def test_ac26_i_the_lake_value_of_the_kept_link_stays(retyped):
@@ -415,12 +424,13 @@ def test_b3_a_type_the_owner_added_in_the_app_is_never_overwritten(tmp_path, cap
     if command == "retype":
         lake.objs[lid]["typeIds"] = list(lake.objs[lid]["typeIds"]) + [app_type]
         before = list(lake.objs[lid]["typeIds"])
-        out, err = backfill(lake, data, tmp, capsys, obj("b1", "publication", TITLE, TITLE))
+        names, _ = labels(tmp, lake, data, capsys, monkeypatch)
+        out, err = backfill(lake, data, tmp, capsys, obj("b1", "publication", TITLE, TITLE), link("b2", "authored_by", "b1", names[AUTHOR], f"By {AUTHOR}"), link("b3", "published_by", "b1", names[ORG], ORG))      # SPEC-104 B9: supported, so it would retype
         assert lake.objs[lid]["typeIds"] == before and not set_type_writes(lake)
         assert "RETYPE_SKIPPED" in err and "reason=type_changed" in err and not rows(data, "SELECT * FROM asrt_retypes")
     else:
         names, _ = labels(tmp, lake, data, capsys, monkeypatch)
-        backfill(lake, data, tmp, capsys, obj("b1", "publication", TITLE, TITLE, match=names[TITLE]))
+        backfill(lake, data, tmp, capsys, obj("b1", "publication", TITLE, TITLE, match=names[TITLE]), link("b2", "authored_by", "b1", names[AUTHOR], f"By {AUTHOR}"), link("b3", "published_by", "b1", names[ORG], ORG))      # SPEC-104 B9
         lake.objs[lid]["typeIds"] = list(lake.objs[lid]["typeIds"]) + [app_type]
         before, writes = list(lake.objs[lid]["typeIds"]), len(set_type_writes(lake))
         code, out, err = run(["retype", "undo", "--data", data, "--mcp", URL, "--test-lake", "--object", lid, *BY], lake, capsys)
@@ -523,7 +533,7 @@ def test_ac25_xiii_a_trashed_product_is_restored_and_then_retyped(tmp_path, caps
         store.close()
     names, _ = labels(tmp, lake, data, capsys, monkeypatch)
     calls = len(lake.calls)
-    backfill(lake, data, tmp, capsys, obj("b1", "publication", TITLE, TITLE, match=names[TITLE]))
+    backfill(lake, data, tmp, capsys, obj("b1", "publication", TITLE, TITLE, match=names[TITLE]), link("b2", "authored_by", "b1", names[AUTHOR], f"By {AUTHOR}"), link("b3", "published_by", "b1", names[ORG], ORG))      # SPEC-104 B9
     tools = [c[0] for c in lake.calls[calls:] if c[0] in ("restore", "set_type")]
     assert tools[:2] == ["restore", "set_type"] and not lake.objs[lid]["trashed"] and lake_types(lake, lid) == ["Publication"]
 

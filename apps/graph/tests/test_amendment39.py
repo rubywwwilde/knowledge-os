@@ -152,7 +152,7 @@ def test_xiii_the_first_of_two_matches_and_the_count():
     item = {"quote": "итог дня", "quote_found": True}
     quotes.record(item, r)
     assert (item["quote_match"], item["quote_matches"]) == ("marks", 2)
-    assert quotes.counts([item, {"quote_found": True, "quote_match": "exact"}]) == {"by_marks": 1, "marks_ambiguous": 1}
+    assert quotes.counts([item, {"quote_found": True, "quote_match": "exact"}]) == {"by_marks": 1, "marks_ambiguous": 1, "by_entities": 0}
 
 
 # ---- (xiv) to (xiv-d): the checks downstream

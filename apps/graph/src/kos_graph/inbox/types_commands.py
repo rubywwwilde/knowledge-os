@@ -10,10 +10,10 @@ import time
 from kos_graph import retype as retype_mod
 from kos_graph import log, registry as registry_mod
 from kos_graph.errors import TypesRefused, UsageError
-from kos_graph.extraction import model as model_mod, persist
+from kos_graph.extraction import material as material_mod, model as model_mod, persist
 from kos_graph.extraction.index import ObjectIndex
 from kos_graph.extraction.registry_view import ModelView
-from kos_graph.harness import route as harness_route_mod
+from kos_graph.harness import route as harness_route_mod, sampling as sampling_mod
 from kos_graph.inbox import backfill as backfill_mod, fill as fill_mod, preview as preview_mod, release as release_mod, service
 from kos_graph.inbox.memindex import MemIndex
 from kos_graph.store import Store
@@ -47,6 +47,7 @@ def add_parsers(top) -> None:
     ap.add_argument("--route", choices=("direct", "harness"), default="direct")      # SPEC-096 part 8: who answers the backfill's request
     ap.add_argument("--spend-cap")                                                   # USD, the Harness passes of the command
     ap.add_argument("--bundle-dir")                                                  # checking only: each pass's input files
+    sampling_mod.add_options(ap)                                                     # SPEC-104 C7.2: the Harness route's sampling
     for sp in (pv, ap):
         sp.add_argument("--log-level", type=int, default=4)
         sp.add_argument("--operation-id")
@@ -104,7 +105,7 @@ def _configure(answer_dir):
     return model_mod.ModelSource(setup), setup, None
 
 
-def _harness_route(a, refusal, cap):
+def _harness_route(a, refusal, cap, sampling=None):
     """The Harness route of `types apply --route harness`: `(HarnessRoute, refusal)`. A checking run (`--answer-dir`) reads pass N's answer from
     `<content hex>.backfill.<N>.json`; the job's refusals are recorded on every backfill note run as a step 1 refusal is."""
     from kos_graph.harness import config as harness_config, route as route_mod
@@ -113,27 +114,41 @@ def _harness_route(a, refusal, cap):
         setup = harness_config.configure(os.environ, injected=checking)
     except model_mod.ConfigRefused as refused:
         harness_config.log_refused(refused.reason)
-        return route_mod.HarnessRoute(setup=None, cap=cap, checking=checking, answer_dir=a.answer_dir, bundle_dir=a.bundle_dir), \
-            refusal or refused.reason
+        return route_mod.HarnessRoute(setup=None, cap=cap, checking=checking, answer_dir=a.answer_dir, bundle_dir=a.bundle_dir,
+                                      sampling=sampling or sampling_mod.Sampling()), refusal or refused.reason
     harness_config.log_configured(setup, cap)
-    return route_mod.HarnessRoute(setup=setup, cap=cap, checking=checking, answer_dir=a.answer_dir, bundle_dir=a.bundle_dir), refusal
+    return route_mod.HarnessRoute(setup=setup, cap=cap, checking=checking, answer_dir=a.answer_dir, bundle_dir=a.bundle_dir,
+                                  sampling=sampling or sampling_mod.Sampling()), refusal
 
 
 def apply(run) -> int:
+    from kos_graph.extraction import commands as commands_mod
+    before = commands_mod.saved_handlers()
+    try:
+        return _apply(run)
+    finally:
+        commands_mod.restore_handlers(before)       # SPEC-104 C8: an in-process caller gets its own SIGINT and SIGTERM handlers back
+
+
+def _apply(run) -> int:
     from kos_graph.cli import _day
     from kos_graph.extraction import run as run_mod
     from kos_graph.extraction.commands import _url
     from kos_graph.session import Session
     a = run.args
     harness = a.route == "harness"
-    if not harness and (a.spend_cap is not None or a.bundle_dir):
+    if harness:
+        from kos_graph.extraction.commands import install_term_handler
+        install_term_handler(None, harness_route_mod.end_at_once)   # SPEC-104 C8: from the command's start; the route's own handler replaces it before the backfill
+    if not harness and (a.spend_cap is not None or a.bundle_dir or sampling_mod.given(a)):
         raise UsageError("harness_option_on_direct_route")
     if (a.answer_dir or a.bundle_dir) and os.environ.get(model_mod.CHECKING_VARIABLE) != "1":
         raise UsageError("checking_off")
-    cap = None
+    cap = sampling = None
     if harness:
         from kos_graph.extraction.commands import _spend_cap
         cap = _spend_cap(a.spend_cap)
+        sampling = sampling_mod.of_args(a)
     run.store = Store.open(a.data)
     store = run.store
     run_mod.require_owner(ObjectIndex(store))
@@ -151,7 +166,9 @@ def apply(run) -> int:
     today = _day(a.today)
     writer = run.lake(store, a.test_lake)                 # the guard: a refusal ends the command before any write
     store.start_run(run.run_id, "types apply")
-    registry_mod.precheck(composed.registry, store)       # every refusal the store alone can give, then the first write:
+    relabelled = material_mod.ensure(store, run.client)    # SPEC-104 A4: right after the guard, when the store's runs are not yet relabelled
+    # (it writes the runs' material labels and check rows, derived data that a refusal below leaves in place)
+    registry_mod.precheck(composed.registry, store)       # every refusal the store alone can give, then the first write of the registry:
     registry_mod.record_files(store, composed, run.run_id)
     persist.close_stopped(store)
     started = time.perf_counter()
@@ -186,7 +203,7 @@ def apply(run) -> int:
             source, setup, refusal = _configure(a.answer_dir)
             route = None
             if harness:
-                route, refusal = _harness_route(a, refusal, cap)
+                route, refusal = _harness_route(a, refusal, cap, sampling)
                 from kos_graph.extraction.commands import install_term_handler
                 install_term_handler(route)        # SPEC-089 Amendment 1: a stopped command ends its pass in hand cleanly
             known_cut = backfill_mod.selection_cuts(ctx, items, run.client) if source is not None else 0
@@ -220,6 +237,8 @@ def apply(run) -> int:
     backfills["cost_usd"] = round(backfills["cost_usd"], 6)
     run.result = {"release": None if state.release is None else state.release["number"], "version": registry.version,
                   "fills": fills, "backfills": backfills, "claims_refused": refused_claims, **(stopped or {})}
+    if relabelled is not None:
+        run.result["material_relabel"] = relabelled
     if stopped and stopped["stopped"] in ("quota_exhausted", "allowance_exhausted"):
         return 8
     if not_done:

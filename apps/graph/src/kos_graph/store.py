@@ -109,7 +109,21 @@ def _step_0007(conn) -> None:
 
 STEP_0007 = ("0007_trash_retype_given", _step_0007)
 
-MIGRATIONS: list[tuple] = [("0001_store_and_assertions", STEP_0001), STEP_0002, STEP_0003, STEP_0004, STEP_0005, STEP_0006, STEP_0007]
+# SPEC-104 part A4: the relabel of the material of runs already stored. `run_material_changes` holds one row per run whose material changed;
+# `run_material_checks` one row per source whose note was read (by the relabel, or by a note run), so no command reads it again.
+STEP_0008_SQL = """
+CREATE TABLE run_material_changes (
+  change_id INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT NOT NULL, source_content_id TEXT NOT NULL, from_material TEXT,
+  to_material TEXT NOT NULL, at TEXT NOT NULL, operation_id TEXT);
+CREATE INDEX run_material_changes_source ON run_material_changes (source_content_id);
+CREATE TABLE run_material_checks (
+  source_content_id TEXT PRIMARY KEY, outcome TEXT NOT NULL CHECK (outcome IN ('read','refused','gone')), material TEXT,
+  checked_at TEXT NOT NULL, operation_id TEXT)
+"""
+STEP_0008 = ("0008_run_material", STEP_0008_SQL)
+
+MIGRATIONS: list[tuple] = [("0001_store_and_assertions", STEP_0001), STEP_0002, STEP_0003, STEP_0004, STEP_0005, STEP_0006, STEP_0007,
+                           STEP_0008]
 
 ASSERTION_COLUMNS = ("key", "core", "lake_marker", "lake_id", "state", "subject_id", "relation_key", "relation_kind",
                      "value_kind", "value", "valid_from", "valid_to", "time_kind", "precision", "as_written",

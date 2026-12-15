@@ -124,7 +124,7 @@ def test_a_read_tool_answers_what_its_command_prints_but_for_the_run_id(tmp_path
     code, out, _ = run(["registry", "show", "--data", d, "--json"], FakeLake(), capsys)[0:2] + (None,)
     shown = json.loads(out)
     reg = structured(call(d, "registry_show", {"format": "json"}))
-    assert strip(reg) == strip(shown) and reg["version"] == "0.1" and reg["store_version"] == 7
+    assert strip(reg) == strip(shown) and reg["version"] == "0.1" and reg["store_version"] == 8
 
 
 def test_every_writing_tool_gives_what_its_command_gives_on_the_same_state(tmp_path, capsys):

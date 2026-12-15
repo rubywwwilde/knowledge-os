@@ -14,16 +14,34 @@ from kos_graph import log
 from kos_graph.extraction.normalize import normalise
 
 
-def other_sources(store) -> list:
-    """Every source a form or an entry of this store may have come from, to be judged in one call: `(digest raw hex, material)` pairs, a
-    source being `transcripts` when any run of it was (amendment 34; an earlier row and a fill run read as `text`)."""
-    found: dict = {}
+def source_labels(store) -> dict:
+    """The label of every source a form or an entry of this store may have come from, by raw digest (SPEC-104 A4, "Order of the labels"):
+    `transcripts` when any row of the source is; else `text` when any row is `text`; else `unknown` when any row is (the source's note
+    could not be read, or is gone); else (NULL rows only: earlier rows and fill runs) `text`."""
+    seen: dict = {}
     for r in store.q("SELECT source_content_id, material FROM run_runs"):
-        if not r["source_content_id"]:
-            continue
-        digest = r["source_content_id"].split(":", 1)[-1]
-        found[digest] = "transcripts" if "transcripts" in (r["material"], found.get(digest)) else "text"
-    return sorted(found.items())
+        if r["source_content_id"]:
+            seen.setdefault(r["source_content_id"].split(":", 1)[-1], set()).add(r["material"])
+    return {digest: ("transcripts" if "transcripts" in rows else "text" if "text" in rows else "unknown" if "unknown" in rows else "text")
+            for digest, rows in seen.items()}
+
+
+def other_sources(store) -> list:
+    """The sources to be judged in one call: `(digest raw hex, material)` pairs of the sources that are `text` or `transcripts`
+    (amendment 34). A source of unknown material is never sent in `also`: `unknown_sources` names it, `judge` adds it as not allowed."""
+    return sorted((digest, label) for digest, label in source_labels(store).items() if label != "unknown")
+
+
+def unknown_sources(store) -> list:
+    """The sources whose material is `unknown` (SPEC-104 A4): judged not allowed, whatever the rule says, without asking."""
+    return sorted(digest for digest, label in source_labels(store).items() if label == "unknown")
+
+
+def judge(also: dict | None, unknown) -> dict:
+    """An answer's `also` (digest -> allowed) with each `unknown` source added as not allowed."""
+    judged = dict(also or {})
+    judged.update({digest: False for digest in unknown})
+    return judged
 
 
 def filtering(listed: bool, judged: dict | None) -> bool:

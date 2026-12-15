@@ -12,7 +12,7 @@ import re
 import tomllib
 import unicodedata
 
-from kos_graph import log
+from kos_graph import log, retype as retype_mod
 from kos_graph.errors import InboxRefused
 from kos_graph.extraction.index import ObjectIndex
 from kos_graph.extraction.normalize import TABLE, normalise, similarity
@@ -36,7 +36,8 @@ LEVELS = ("root", "subtype", "link")
 
 
 def refuse(reason: str, entry: str = "-", **fields):
-    log.event(9, "inbox", "INBOX_REFUSED", entry=entry, reason=reason)
+    counted = {"unknown_types": len(fields["unknown_types"])} if "unknown_types" in fields else {}      # SPEC-104 B10.2: a count; no key or entry ID in the line
+    log.event(9, "inbox", "INBOX_REFUSED", entry=entry, reason=reason, **counted)
     raise InboxRefused(reason, entry, **fields)
 
 
@@ -256,10 +257,10 @@ def _write_decision(store, entry_id, action, by, basis, fields, run_id) -> None:
                                                   now_iso(), run_id))
 
 
-def _decided(store, entry_id, action) -> int:
+def _decided(store, entry_id, action, **more) -> int:
     status = store.one("SELECT status FROM inbox_entries WHERE entry_id=?", (entry_id,))["status"]
     n = len(open_release(store))
-    log.event(9, "inbox", "INBOX_DECIDED", entry=entry_id, action=action, status=status, open_release=n)
+    log.event(9, "inbox", "INBOX_DECIDED", entry=entry_id, action=action, status=status, open_release=n, **more)
     return n
 
 
@@ -302,8 +303,21 @@ def _instance_endpoint_types(store, row, reg, merged_counts: bool = False) -> tu
     root-level instance counts as its entry's key when that entry is accepted or applied (with `merged_counts`, also as the type it was
     merged into, SPEC-074 Amendment 4's fit rule). Each instance's pair is also left in `pairs` of the answer's third member."""
     index = ObjectIndex(store)
+    ledger = retype_mod.latest_rows(store)          # SPEC-104 B4: read, never written (the callers may still refuse): the latest retype of each object
     cache: dict = {}
     domain, rng, pairs = [], [], []
+    cands = retype_mod.held_candidates(store) if merged_counts else {}      # SPEC-104 B11.2: the inverse fit check alone reads the held object's candidate
+
+    def _type_now(known):
+        """The index row's type, as `retype.reconcile_index` would set it from the latest ledger row (the index may lag a crash)."""
+        row = ledger.get(known.lake_id) if known.lake_id else None
+        return (row["from_type"] if row["undone_at"] else row["to_type"]) if row else known.type_key
+
+    def _candidate(known, draft):
+        """The type the object has now, or the type its latest hold asked for (across all drafts, while the object has the type the hold gave
+        it): the merge is judged on the object, whatever note holds the instance; each fill lifts only what its own note version holds."""
+        now = _type_now(known)
+        return retype_mod.candidate_type(cands, known.object_id, now) or now
 
     def typed(draft, token):
         roots = {i["id"]: i for i in draft["items"] if i.get("stage") == "roots" and i["kind"] == "object"}
@@ -322,11 +336,12 @@ def _instance_endpoint_types(store, row, reg, merged_counts: bool = False) -> tu
                     f = accepted_fields(store, entry)
                     return f["key"] if f else None
                 return None
-            return item.get("type")
+            known = index.get(item["object_id"]) if item.get("object_id") else None      # SPEC-104 B4: the type the object has now
+            return _candidate(known, draft) if known else item.get("type")
         label = draft["given"]["labels"].get(token)
         if label:
             known = index.get(label)
-            return known.type_key if known else None
+            return _candidate(known, draft) if known else None
         return {"M-REC": "meeting", "C-NOTE": "content"}.get(token)
 
     for i in read.counted_instances(store, row["entry_id"]):
@@ -420,10 +435,26 @@ def entry_narrows(row) -> list | None:
     return json.loads(value) if value else None
 
 
-def _check_types(entry, known, values, reason) -> list:
+def _gives(row) -> str:
+    """The key an open object-type entry would have on accept: the one it suggests, else the one `_check_name_key` derives from its name."""
+    suggested = json.loads(row["suggested_json"] or "{}")
+    return suggested.get("key") or _default_key(suggested.get("name") or row["name"], "object_type")
+
+
+def _accept_first(store, entry, unknown: list) -> list:
+    """SPEC-104 B10.2: for each unknown type key, the `pending` or `deferred` object-type entry that would give it on accept (the lowest entry
+    ID when several); an empty list when no open entry gives any of them. Nothing is accepted for the owner."""
+    rows = store.q("SELECT * FROM inbox_entries WHERE kind='object_type' AND status IN ('pending','deferred') AND widens IS NULL "
+                   "AND entry_id<>? ORDER BY entry_id", (entry,))
+    gives = [(_gives(r), r["entry_id"]) for r in rows]
+    return list(dict.fromkeys(first for key in unknown for first in [next((e for k, e in gives if k == key), None)] if first))
+
+
+def _check_types(entry, known, values, reason, store=None) -> list:
     out = list(dict.fromkeys(values))
-    if any(v not in known for v in out):
-        refuse(reason, entry)
+    unknown = [v for v in out if v not in known]
+    if unknown:
+        refuse(reason, entry, unknown_types=unknown, accept_first=_accept_first(store, entry, unknown) if store is not None else [])
     return out
 
 
@@ -439,10 +470,10 @@ def _accept_link(store, row, reg, release, known, suggested, forms, definition, 
         found_d, found_r = _instance_endpoint_types(store, row, reg)
         dom = found_d if dom is None else dom
         rng = found_r if rng is None else rng
-    dom = _check_types(entry, known, dom, "domain_unknown")
+    dom = _check_types(entry, known, dom, "domain_unknown", store)
     if not dom:
         refuse("domain_unknown", entry)
-    rng = _check_types(entry, known, rng, "range_unknown")
+    rng = _check_types(entry, known, rng, "range_unknown", store)
     taken = _taken(reg, release, "link_type")
     if aliases is None:
         aliases = suggested.get("aliases")
@@ -457,8 +488,8 @@ def _accept_widen(store, row, reg, release, known, suggested, definition, domain
     cls = reg.classes.get(key)
     if cls is None or cls.kind != "link":
         refuse("widens_unknown", entry)
-    dom = _check_types(entry, known, domain if domain is not None else suggested.get("domain") or [], "domain_unknown")
-    rng = _check_types(entry, known, range if range is not None else suggested.get("range") or [], "range_unknown")
+    dom = _check_types(entry, known, domain if domain is not None else suggested.get("domain") or [], "domain_unknown", store)
+    rng = _check_types(entry, known, range if range is not None else suggested.get("range") or [], "range_unknown", store)
     if all(d in cls.subject_types for d in dom) and all(r in cls.object_types for r in rng):
         refuse("widen_adds_nothing", entry)
     return {"kind": "widen", "key": key, "name": row["name"], "domain": dom, "range": rng,
@@ -672,6 +703,36 @@ def _open_with_form(store, kind, e) -> dict | None:
     return None
 
 
+def _join(store, existing, e, origin, run_id) -> int:
+    """SPEC-104 B10.1: an added entry (a pack's or the owner's) joins an open entry with a form of its name. Returns 1 when the entry's
+    name and definition became the added entry's, else 0.
+    - `accepted`: nothing of it changes but its forms (the fields recorded at accept are what the release applies);
+    - origin `owner`: the owner's words win: columns and origin stay, the merge keeps the owner's suggested values over the added ones;
+    - origin `model` or `code`, `pending` or `deferred`: the name and definition (and their keys) become the added entry's, the earlier name
+      stays a form, the added values are merged over the earlier ones and the origin becomes the added entry's;
+    - origin `pack`, `pending` or `deferred`: as before, the added values merged over, the columns unchanged."""
+    entry_id, earlier = existing["entry_id"], json.loads(existing["suggested_json"] or "{}")
+    took = 0
+    if existing["status"] != "accepted":
+        if existing["origin"] == "owner":
+            merged, origin = {**_suggested(e), **earlier}, "owner"
+        else:
+            merged = {**earlier, **_suggested(e)}
+            if existing["origin"] in ("model", "code"):
+                n, latin, stem = proposal_keys(e["name"])
+                store.conn.execute("UPDATE inbox_entries SET name=?, normalised=?, latin_key=?, stem_key=?, definition=? WHERE entry_id=?",
+                                   (e["name"], n, latin, stem, e["definition"], entry_id))
+                place.add_form(store, entry_id, existing["name"], run_id)
+                took = 1
+        if e.get("narrows") is not None:
+            store.conn.execute("UPDATE inbox_entries SET narrows=? WHERE entry_id=?", (json.dumps(e["narrows"]), entry_id))
+        store.conn.execute("UPDATE inbox_entries SET suggested_json=?, origin=? WHERE entry_id=?",
+                           (json.dumps(merged, sort_keys=True, ensure_ascii=False), origin, entry_id))
+    for f in [e["name"], *e["aliases"]]:
+        place.add_form(store, entry_id, f, run_id)
+    return took
+
+
 def inbox_add(store, run_id, by=None, basis=None, pack=None, kind=None, level=None, name=None, definition=None, parent=None,
               widens=None, key=None, aliases=None, domain=None, range=None) -> dict:      # noqa: A002
     by, basis = _check_by_basis(by, basis)
@@ -696,20 +757,14 @@ def inbox_add(store, run_id, by=None, basis=None, pack=None, kind=None, level=No
     release = _release_types(store)
     for e in entries:
         _check_add(store, reg, release, e)
-    added = []
+    added, took_over = [], {}
     with store.tx():
         for e in entries:
             existing = _open_with_form(store, e["kind"], e)         # an open entry with the name or a form: options join it as a pack does
             origin = "pack" if pack is not None else "owner"
             if existing is not None:
-                merged = {**json.loads(existing["suggested_json"] or "{}"), **_suggested(e)}
-                if e.get("narrows") is not None:
-                    store.conn.execute("UPDATE inbox_entries SET narrows=? WHERE entry_id=?", (json.dumps(e["narrows"]), existing["entry_id"]))
-                store.conn.execute("UPDATE inbox_entries SET suggested_json=?, origin=? WHERE entry_id=?",
-                                   (json.dumps(merged, sort_keys=True, ensure_ascii=False), origin, existing["entry_id"]))
-                for f in [e["name"], *e["aliases"]]:
-                    place.add_form(store, existing["entry_id"], f, run_id)
                 entry_id, outcome = existing["entry_id"], "joined"
+                took_over[entry_id] = _join(store, existing, e, origin, run_id)
             else:
                 entry_id, outcome = place.next_entry_id(store), "new"
                 n, latin, stem = proposal_keys(e["name"])
@@ -726,5 +781,5 @@ def inbox_add(store, run_id, by=None, basis=None, pack=None, kind=None, level=No
             _write_decision(store, entry_id, "add", by, basis, {"outcome": outcome, "origin": origin}, run_id)
             added.append({"place": e["place"], "outcome": outcome, "entry": entry_id})
     for a in added:
-        _decided(store, a["entry"], "add")
+        _decided(store, a["entry"], "add", took_over=took_over.get(a["entry"], 0))
     return {"added": added}

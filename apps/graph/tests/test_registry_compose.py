@@ -291,7 +291,7 @@ def test_registry_show_prints_the_composed_registry_with_the_file_set_and_reads_
     before = hashlib.sha256((tmp_path / "d" / "graph.sqlite").read_bytes()).hexdigest()
     code, out, err = run(["registry", "show", "--data", data, "--json"], lake, capsys)
     d = json.loads(out)
-    assert code == 0 and d["version"] == "0.2.1" and d["files_version"] == "0.2" and d["store_version"] == 7
+    assert code == 0 and d["version"] == "0.2.1" and d["files_version"] == "0.2" and d["store_version"] == 8
     assert d["files"] == [{"file_id": "F-1", "sha256": hashlib.sha256(ext.read_bytes()).hexdigest()}] and str(tmp_path) not in out
     assert [r["key"] for r in d["roots"]] == ["person", "organization", "product", "work", "badge", "concept"]
     assert [s["key"] for s in next(r for r in d["roots"] if r["key"] == "work")["subtypes"]] == ["project", "task", "meeting", "system_work"]

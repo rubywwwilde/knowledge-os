@@ -166,7 +166,8 @@ def test_a_pack_entry_joins_an_open_entry_that_has_its_name_or_alias_as_a_form_a
     code, out, _ = cmd(capsys, data, "add", "--from", str(PACK), *BY)
     assert code == 0 and out["added"][0] == {"place": 1, "outcome": "joined", "entry": "P-0001"} and out["added"][1]["outcome"] == "new"
     e = rows(data, "SELECT * FROM inbox_entries WHERE entry_id='P-0001'")[0]
-    assert e["origin"] == "pack" and json.loads(e["suggested_json"])["key"] == "concept" and e["definition"] == "Model's words."
+    assert e["origin"] == "pack" and json.loads(e["suggested_json"])["key"] == "concept"
+    assert e["name"] == "Concept" and e["definition"].startswith("An idea, teaching or doctrine")      # SPEC-104 B10.1: the pack's words replace the model's
     assert len(rows(data, "SELECT * FROM inbox_entries")) == 8
     forms = {f["form"] for f in rows(data, "SELECT form FROM inbox_forms WHERE entry_id='P-0001'")}
     assert {"Понятия", "Concept", "Идея"} <= forms
@@ -207,7 +208,7 @@ def make_inbox(data):
 def test_list_shows_pending_and_accepted_by_default_and_the_statuses_asked_for(data, capsys):
     make_inbox(data)
     code, out, _ = cmd(capsys, data, "list", "--json")
-    assert code == 0 and out["store_version"] == 7 and [e["entry"] for e in out["entries"]] == ["P-0001", "P-0003", "P-0005"]
+    assert code == 0 and out["store_version"] == 8 and [e["entry"] for e in out["entries"]] == ["P-0001", "P-0003", "P-0005"]
     first = out["entries"][0]
     assert set(first) == {"entry", "kind", "level", "parent", "name", "forms", "definition", "origin", "status", "notes", "instances",
                           "first_run", "last_run", "release", "merged_into", "notes_ever", "instances_ever", "builtin"}

@@ -439,6 +439,16 @@ def _builtin_text(text: str, proposals: dict) -> str | None:
     return builtin_of(text)
 
 
+def _named_proposal(text: str, proposals: dict, level: str) -> dict | None:
+    """SPEC-104 C11: the one proposal of the answer, of `level` and not built-in, whose name has the keys of a `type` text under the
+    inbox's key rules; None when none or, nothing being guessed, when two or more do (C11.2). It runs after every other resolution,
+    the built-in check included, so a text that names a built-in type never attaches to a proposal (reading note N-86)."""
+    keys = proposal_keys(text)
+    found = [p for p in proposals.values()
+             if p["level"] == level and not p.get("builtin") and same_keys(keys, proposal_keys(p["name"]))]
+    return found[0] if len(found) == 1 else None
+
+
 def _drop(item: dict, reason: str) -> None:
     """An item left out of the answer's taking, kept in the draft with its reason (SPEC-074 step 9); it is listed to no later pass."""
     item["dropped"] = reason
@@ -467,11 +477,17 @@ def _resolve_stage(items: list, ctx: StageContext, proposals: dict) -> None:
                         item["builtin"] = built
                         _drop(item, "builtin")
                         continue
+                if by is None:                      # SPEC-104 C11: the name of the answer's own subtype proposal, after the built-in check
+                    named = _named_proposal(item["type"], proposals, "subtype")
+                    by = ("proposal", named) if named is not None else None
                 if by is None:
                     raise AnswerRejected("unknown_type", where)
                 _apply_subtype(item, by, ctx, where)
             elif ctx.stage in ("links", "backfill") and kind == "link":
                 by = _typed_by(ctx, item["type"], proposals, view.resolve_link_type)
+                if by is None:                      # SPEC-104 C11: the name of the answer's own link proposal
+                    named = _named_proposal(item["type"], proposals, "link")
+                    by = ("proposal", named) if named is not None else None
                 if by is None:
                     raise AnswerRejected("unknown_type", where)
                 item["type_as_given"] = item["type"]
@@ -551,6 +567,10 @@ def _resolve_root_type(item: dict, ctx: StageContext, proposals: dict, where: st
         if text in proposals:
             item["via_proposal"] = proposals[text]["id"]
         return
+    named = _named_proposal(text, proposals, "root")     # SPEC-104 C11: the name of the answer's own root proposal, after the built-in check
+    if named is not None:
+        _as_proposal(item, named, reg=ctx.view.registry)
+        return
     raise AnswerRejected("unknown_type", where)
 
 
@@ -578,12 +598,7 @@ def _resolve_other(item: dict, ctx: StageContext, proposals: dict, text: str) ->
         proposal = proposals[text]
         if proposal.get("builtin"):             # counts as not resolved here: the built-in check comes last
             return False
-        if proposal["existing"] is not None:
-            _as_registry_type(item, proposal["existing"], reg)
-            item["via_proposal"] = proposal["id"]
-        else:
-            item["type"], item["root"] = None, None
-            item["instance"] = {"level": "root", "proposal": proposal["id"]}
+        _as_proposal(item, proposal, reg)
         return True
     found = ctx.forms.get(normalise(text))
     if found is not None and found[0] == "entry":
@@ -594,6 +609,16 @@ def _resolve_other(item: dict, ctx: StageContext, proposals: dict, text: str) ->
         _as_registry_type(item, found[1], reg)
         return True
     return False
+
+
+def _as_proposal(item: dict, proposal: dict, reg) -> None:
+    """An object typed by a root proposal of its answer: typed so when the proposal resolved to a registry type, else its instance."""
+    if proposal["existing"] is not None:
+        _as_registry_type(item, proposal["existing"], reg)
+        item["via_proposal"] = proposal["id"]
+    else:
+        item["type"], item["root"] = None, None
+        item["instance"] = {"level": "root", "proposal": proposal["id"]}
 
 
 def _as_registry_type(item: dict, key: str, reg) -> None:

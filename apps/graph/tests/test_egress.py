@@ -233,7 +233,8 @@ def test_the_inbox_blocks_are_filtered_by_the_origin_of_their_entries_and_forms(
     lake, data, tmp = stand3
     use_file(monkeypatch, tmp, HEAD + OPENAI + JOB + rule("all"))
     answer = roots(proposal("gp", "root", "Gadget", "A device.", QUOTE), proposal("wp", "root", "Widget", "A tool.", QUOTE),
-                   obj("o1", "organization", "Kestrel Shelving Ltd", QUOTE))
+                   obj("o1", "organization", "Kestrel Shelving Ltd", QUOTE),
+                   obj("o2", "gp", "Gadget one", QUOTE), obj("o3", "wp", "Widget one", QUOTE))     # each proposal is used (SPEC-104 C10.3)
     scripted.replies = [priced(answer), priced(links())]
     code, out, err = process(lake, data, capsys, "--passes", "staged", "--content-id", CIDS[1], "--today", "2027-02-01")   # N2, under all
     assert code == 0, (out, err[-600:])

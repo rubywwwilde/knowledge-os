@@ -401,7 +401,7 @@ def repeat_stopped(parts, *, keep=True, collect="ok", row=STOP_ROW):
     """What `run_attempt` gives for a pass the broker stopped for repetition: its forwarded requests (one turn more each), the stop row, the parts exported."""
     state = AttemptState(DIGEST)
     for entry in broker_rows(*[3000] * row["repeats"]):
-        state.receive_broker({**entry, "repeats": entry["request"] - 1, "period": 0 if entry["request"] == 1 else row["period"]}
+        state.receive_broker({**entry, "repeats": entry["request"] - 1, "period": 0 if entry["request"] == 1 else row["period"], "write_repeats_seen": 2}
                              if entry["event"] == "request" else entry)
     state.receive_broker(row)
     if parts:
@@ -549,7 +549,7 @@ def test_37_v_the_stop_is_logged_as_harness_repeat_stopped_in_place_of_the_cap_l
     lines, state = log_of(capsys, [request_row(1, 7), STOP_ROW], number=2)
     stopped = [line for line in lines if "HARNESS_REPEAT_STOPPED" in line]
     assert len(stopped) == 1 and not [line for line in lines if "HARNESS_CAP_REACHED" in line]
-    assert re.search(r"\[IMP:8\].*run=run1 stage=stage pass=2 repeats=8 period=1 tool=bash calls=1$", stopped[0])
+    assert re.search(r"\[IMP:8\].*run=run1 stage=stage pass=2 kind=cycle repeats=8 period=1 tool=bash calls=1$", stopped[0])
     assert "repeats=7" in [line for line in lines if "HARNESS_MODEL_REQUEST" in line][0]
     assert state.stop == "repeat"
 
@@ -559,7 +559,7 @@ FIXTURE = __import__("pathlib").Path(__file__).parent / "fixtures" / "repeat-lin
 
 def route_lines(capsys):
     """The lines the route writes for a pass stopped for repetition, with the stamp and the ids replaced (the relay test fills them in)."""
-    lines, _ = log_of(capsys, [request_row(11, 11, 4), {**request_row(12, 0), "repeats": None, "period": 9}, STOP_ROW_4], number=1)
+    lines, _ = log_of(capsys, [{**request_row(11, 11, 4), "write_repeats_seen": 2}, {**request_row(12, 0), "repeats": None, "period": 9}, STOP_ROW_4], number=1)
     dashed, _ = log_of(capsys, [{"event": "stop", "reason": "repeat", "repeats": 0, "period": 0, "calls": 65, "tool": "Bash"}], number=1)
     lines += dashed
     result = repeat_stopped(TWO, row=STOP_ROW_4)

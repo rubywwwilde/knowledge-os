@@ -175,10 +175,14 @@ def runtime_pin_digest() -> str:
     return sha256("\n".join([pins.PACKAGE_PIN, pins.ACCEPTED_RUNTIME_IMAGE, pins.ACCEPTED_BROKER_SHA256]).encode()).hexdigest()
 
 
-def passes_digest() -> str:
+def passes_digest(sampling=None) -> str:
     """`prompt_digest` of a Harness note run (part 10): the SHA-256 of the draft template's, the review template's and the backfill draft and
-    review templates' SHA-256, the input layout string and the runtime pin digest, joined by line feeds, no final line feed."""
-    return sha256("\n".join([*template_digests(), pins.INPUT_LAYOUT, runtime_pin_digest()]).encode()).hexdigest()
+    review templates' SHA-256, the input layout string and the runtime pin digest, joined by line feeds, no final line feed. A `sampling`
+    (SPEC-104 C7.6) not at its defaults adds one more line, so that an experiment's runs never pass as accepted runs."""
+    lines = [*template_digests(), pins.INPUT_LAYOUT, runtime_pin_digest()]
+    if sampling is not None and not sampling.default:
+        lines.append(sampling.digest_line())
+    return sha256("\n".join(lines).encode()).hexdigest()
 
 
 def render(*, review: bool, backfill: bool, chars: int, runs: list, known_rows: int, known_cut: int, header_cut: int,

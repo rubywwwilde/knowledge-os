@@ -61,9 +61,9 @@ class Stand:
         self.path = str(self.folder / "s.sock")
         self.server = None
 
-    def start(self, budget=None):
+    def start(self, budget=None, sampling=None):      # SPEC-104 C7: `sampling` is the control line's object (hundredths); None is the defaults
         self.server = broker.UnixServer("k", time.monotonic() + 30, budget or broker.Budget(0.29, 80), self.path,
-                                    recipient=self.recipient, session=SESSION)
+                                    recipient=self.recipient, session=SESSION, **({} if sampling is None else {"sampling": sampling}))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def post(self, body, path="/v1/messages"):

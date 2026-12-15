@@ -1,6 +1,6 @@
 # The first types the owner's inbox takes in: Concept and Publication with their links (SPEC-074, "The first types"; Concept's
 # definition and its bar as SPEC-074 Amendment 5 and product decision DEC-384 give them).
-# Generic definitions only. Concept and Publication narrow Product (SPEC-074 Amendment 6). Add it with `kos-graph inbox add --from FILE`, accept each entry on the owner's word, then preview and
+# Generic definitions only. Concept narrows Product; Publication narrows Product and the bare type Work (SPEC-074 Amendment 6, SPEC-104 B2). Add it with `kos-graph inbox add --from FILE`, accept each entry on the owner's word, then preview and
 # apply the release.
 format = "kos-graph.inbox-pack/1"
 
@@ -17,10 +17,10 @@ definition = "An idea, teaching or doctrine, principle or term that the text nam
 kind = "object_type"
 level = "root"
 key = "publication"
-narrows = ["product"]        # SPEC-074 Amendment 6: a release with it retypes a known Product its claims show is one
+narrows = ["product", "work"]   # SPEC-104 B2: a release with it retypes a known Product, or a known object of exactly the type Work, that its claims show is a publication (never a Task, Project or Meeting)
 name = "Publication"
 aliases = ["Публикация", "Книга", "Статья", "Book", "Article"]
-definition = "A written or recorded work that exists apart from this note and can be cited: a book, article, paper, report, chapter, thesis, published talk or post, usually with an author, a title, perhaps a publisher or a year; not the activity of writing it (that is Work) and not this note itself."
+definition = "A written or recorded work that already exists apart from this note and can be cited: a book, article, paper, report, chapter, thesis, published talk or post, usually with an author, a title, perhaps a publisher or a year; not a planned, unfinished or unwritten work, not the activity of writing it (that is Work) and not this note itself."
 
 [[entry]]
 kind = "link_type"

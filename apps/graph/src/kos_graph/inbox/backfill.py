@@ -27,6 +27,7 @@ from kos_graph.extraction.draft import C_NOTE, M_REC, OWNER_LABEL, StageContext,
 from kos_graph.extraction.normalize import keys_of, latin_key, normalise, sentences, stems
 from kos_graph.extraction.stages import _Passes, stage_key
 from kos_graph.extraction import matching as matching_mod
+from kos_graph.extraction.index import ObjectIndex
 from kos_graph.inbox import fill as fill_mod, fillpolicy
 from kos_graph.inbox.memindex import MemIndex
 from kos_graph.registry import CODE_LINKS, _version
@@ -68,14 +69,18 @@ def birth_release(registry, since: str) -> int:
     return 0
 
 
-def plan_backfill(store, registry, covered_extra: dict | None = None) -> list:
+def plan_backfill(store, registry, covered_extra: dict | None = None, types_after: dict | None = None, written: dict | None = None) -> list:
     """The contents with a missing type, in the order of `--all`. `covered_extra` (the preview) names types a simulated fill will
-    cover, as a fill covers them (how `draft`): `{content ID: set of type keys}`."""
+    cover, as a fill covers them (how `draft`): `{content ID: set of type keys}`. `types_after` (the preview) is `{object ID: type}` of the
+    objects as the simulated fills leave them: the apply plans after its fills, on the types they wrote. `written` is `{content ID: object IDs}`
+    the simulated fills write or match, which the stored drafts do not hold yet: the apply's pool counts them from the fills' drafts."""
     if store.schema_version < 3:
         return []
     covered_extra = covered_extra or {}
     all_objects = [t.key for t in registry.ordered_types() if registry.staged_extractable(t)]
     all_links = [k for k, c in registry.classes.items() if c.kind == "link" and k not in CODE_LINKS]
+    narrowing = [k for k in all_objects if registry.narrows(k)]
+    index = ObjectIndex(store) if narrowing else None
     out = []
     for run in fill_mod.latest_full_runs(store):
         version = _version(run["registry_version"])
@@ -87,6 +92,12 @@ def plan_backfill(store, registry, covered_extra: dict | None = None) -> list:
         how = {**{k: "draft" for k in covered_extra.get(cid, set())}, **fill_mod.coverage_how(store, cid, run["note_content_id"])}
         miss_o = [k for k in all_objects if k in new_o and k not in how]
         miss_l = [k for k in new_l if k not in how]
+        again = [k for k in narrowing if k in new_o and how.get(k) == "draft" and k not in miss_o]
+        if again:                                  # SPEC-104 B12.1: a fill reads nothing, so a type only a fill covered is offered again to a known object it narrows
+            row, draft = fill_mod.load_draft(store, run["run"])
+            pool = _retypable(store, index, registry, run["run"], draft, types_after, (written or {}).get(cid, ())) if draft is not None else []
+            again = [k for k in again if any(registry.narrowing_pair(k, t) for t in pool)]
+            miss_o = [k for k in all_objects if k in new_o and (k not in how or k in again)]      # the registry's order, as `may_be_marks` reads it
         if not (miss_o or miss_l):
             continue
         births = [birth_release(registry, registry.object_types[k].since) for k in miss_o] \
@@ -202,18 +213,34 @@ def new_types_text(registry, view, item: BackfillItem, shown: list) -> str:
     return "\n".join(lines)
 
 
-def note_objects(store, item: BackfillItem) -> list:
-    """The objects the note's full run and its fills and backfills wrote or matched, each once, in draft order."""
+def _note_object_ids(store, run: str, draft: dict) -> list:
     found = []
-    drafts = [item.draft]
+    drafts = [draft]
     for row in store.q("SELECT d.draft_json FROM draft_drafts d JOIN run_runs r ON r.run = d.run WHERE r.from_run = ? "
-                       "AND d.status = 'complete' ORDER BY r.started_at, r.rowid", (item.run,)):
+                       "AND d.status = 'complete' ORDER BY r.started_at, r.rowid", (run,)):
         drafts.append(json.loads(row["draft_json"]))
-    for draft in drafts:
-        for i in draft["items"]:
+    for d in drafts:
+        for i in d["items"]:
             if i["kind"] == "object" and i.get("decision") in WRITTEN_NEW and i.get("object_id"):
                 found.append(i["object_id"])
     return list(dict.fromkeys(found))
+
+
+def note_objects(store, item: BackfillItem) -> list:
+    """The objects the note's full run and its fills and backfills wrote or matched, each once, in draft order."""
+    return _note_object_ids(store, item.run, item.draft)
+
+
+def _retypable(store, index, registry, run: str, draft: dict, types_after: dict | None = None, written=()) -> list:
+    """SPEC-104 B12.1: the current types of the note's known objects that a narrowing type could retype (not the owner, none made by code)."""
+    out = []
+    types_after = types_after or {}
+    for object_id in dict.fromkeys([*_note_object_ids(store, run, draft), *written]):
+        known = index.get(object_id)
+        type_key = types_after.get(object_id, known.type_key if known is not None else None)
+        if type_key is not None and retype_mod.retypable(registry, type_key, known.owner if known is not None else False):
+            out.append(type_key)
+    return out
 
 
 def known_block(store, index, registry, item: BackfillItem, eligible_text: str, meeting_id, shown=(), allowance=None) -> tuple:
@@ -242,8 +269,11 @@ def known_block(store, index, registry, item: BackfillItem, eligible_text: str, 
         everything = [k for k in index.all() if k.object_id not in skip]
         taken = set(first)
         for types in pools:
+            # SPEC-074 Amendment 6, SPEC-104 B2: an object that enters only by a narrowing (not by compatibility) is admitted only when the
+            # note's text names it, so the bare Work objects of a store do not crowd out the persons the shown link classes need
             mine = [k.object_id for k in everything if k.object_id not in taken
-                    and any(registry.compatible(k.type_key, t) or registry.narrowing_pair(t, k.type_key) for t in types)]   # SPEC-074 Amendment 6
+                    and (any(registry.compatible(k.type_key, t) for t in types)
+                         or (k.object_id in hits and any(registry.narrowing_pair(t, k.type_key) for t in types)))]
             mine.sort(key=lambda o: (o not in hits, -order.get(o, 0)))       # hits first, then newest first
             ordered += mine
             taken |= set(mine)
@@ -280,11 +310,10 @@ def may_be_marks(registry, requested) -> dict:
 
 
 def may_be_mark(registry, marks: dict, known) -> str:
-    """` | may be: <names>` on the line of a known object of a type a requested type narrows (not the owner, not one made by code)."""
+    """` | may be: <names>` on the line of a known object whose own type a requested type narrows (not the owner, not one made by code)."""
     if not marks or known is None or known.owner:
         return ""
-    root = registry.root_of(known.type_key)
-    names = marks.get(root) if root and retype_mod.retypable(registry, known.type_key, known.owner) else None
+    names = marks.get(known.type_key) if retype_mod.retypable(registry, known.type_key, known.owner) else None   # SPEC-104 B2: its own type
     return f" | may be: {', '.join(names)}" if names else ""
 
 
@@ -370,7 +399,7 @@ def run_backfill(ctx: fill_mod.Context, item: BackfillItem, mem: MemIndex, *, so
     run = str(uuid.uuid7())
     if harness is not None:
         from kos_graph.harness import passes as harness_passes
-        digest, version = harness_passes.passes_digest(), extractor_version(True, "harness")
+        digest, version = harness_passes.passes_digest(harness.sampling), extractor_version(True, "harness")
     else:
         digest, version = backfill_digest(), STAGED_EXTRACTOR_VERSION
     result = {"result": "done", "requests": 0, "tokens_in": 0, "tokens_out": 0, "seconds": 0.0, "claims": 0, "refused": 0}
@@ -416,7 +445,7 @@ def run_backfill(ctx: fill_mod.Context, item: BackfillItem, mem: MemIndex, *, so
         persist.set_material(store, run, read.material)
     if read.eligible.chars > note_mod.MAX_ELIGIBLE_CHARS and harness is None:      # SPEC-096: no length limit in code on the Harness route
         return end("not_done", "note_too_long")
-    if harness is not None and read.material != "text":
+    if harness is not None and read.material not in ("text", "transcripts"):        # SPEC-104 A3: a transcript is asked, as text is
         from kos_graph.harness import config as harness_config
         harness_config.log_refused("harness_material_refused")
         return end("not_done", "harness_material_refused")
@@ -425,24 +454,26 @@ def run_backfill(ctx: fill_mod.Context, item: BackfillItem, mem: MemIndex, *, so
     allowance, judged, listed = None, None, False
     sl_judged, sl_listed, sl_apart = None, False, False       # the second look's own answer when its job is not the Harness job's
     if setup is not None:                                  # amendment 27: the egress rule is honoured per note, before the request (a checking run's too)
+        sources, unknown = egress_mod.other_sources(store), egress_mod.unknown_sources(store)    # SPEC-104 A4
         if harness is not None and harness.setup is not None:
             from kos_graph.harness import config as harness_config
-            egress, answered = harness_config.egress_check(harness.setup, item.content_id, egress_mod.other_sources(store), run, injected,
-                                                           read.material)
+            egress, answered = harness_config.egress_check(harness.setup, item.content_id, sources, run, injected, read.material)
             if egress is None and not harness_config.same_jobs(harness.setup, setup):
-                egress, second = model_mod.egress_check(setup, item.content_id, egress_mod.other_sources(store), run, injected, read.material)
+                egress, second = model_mod.egress_check(setup, item.content_id, sources, run, injected, read.material)
                 if egress is None:
-                    sl_judged, sl_listed, sl_apart = dict(second.get("also") or {}), second.get("scope") == "listed", True
+                    sl_judged, sl_listed, sl_apart = egress_mod.judge(second.get("also"), unknown), second.get("scope") == "listed", True
+                else:
+                    answered = second                  # SPEC-104 A3: the answer that refused decides how the run ends
         else:
-            egress, answered = model_mod.egress_check(setup, item.content_id, egress_mod.other_sources(store), run, injected, read.material)
+            egress, answered = model_mod.egress_check(setup, item.content_id, sources, run, injected, read.material)
         if egress is not None:
             if read.material == "transcripts" and not answered.get("refused"):     # amendment 34: as a note run
                 return end("skipped", "transcripts_not_allowed")
             return end("not_done", egress)
-        judged, listed = dict(answered.get("also") or {}), answered.get("scope") == "listed"
+        judged, listed = egress_mod.judge(answered.get("also"), unknown), answered.get("scope") == "listed"
         if egress_mod.filtering(listed, judged):
             allowance = egress_mod.Allowance(store, item.content_id, judged, answered.get("scope") or "listed")
-    elif read.material == "transcripts":                   # fail closed: a speech note never passes without an allowed answer
+    elif read.material == "transcripts":                   # fail closed: a transcript never passes without an allowed answer
         return end("skipped", "transcripts_not_allowed")
     if sl_apart:
         sl_listed = egress_mod.filtering(sl_listed, sl_judged)
@@ -620,7 +651,13 @@ def run_backfill(ctx: fill_mod.Context, item: BackfillItem, mem: MemIndex, *, so
             i["alias_refused"] = out.refused[ikey(i)]
     repeats_mod.resolve(items)
     checked = _check_links(items, item, registry, mem, label_ids, read.records_meeting, dropped)
+    ranges_before = {id(i): i.get("range") for i in items if i["kind"] == "link"}
+    held, held_counts = batch_mod.hold_publications(items, index, registry, mem=mem, labels=label_ids)      # SPEC-104 B9
+    flipped = sum(1 for i in items if i["kind"] == "link" and ranges_before.get(id(i)) == "out_of_range" and i.get("range") == "ok")
+    checked["ok"] += flipped                      # the check's count, as the hold leaves the ranges
+    checked["out_of_range"] -= flipped
     log.event(7, "stage", "LINKS_CHECKED", run=run, **checked)
+    batch_mod.log_held(run, "extract", held)
     kept_links = widening_mod.keep_links(items, labels=label_ids, index=index, registry=registry, store=store,
                                          records_meeting=read.records_meeting)       # SPEC-074 Amendment 6, item 8 (B-1)
     log.event(8, "backfill", "BACKFILL_DROPPED", run=run, **dropped)
@@ -646,8 +683,8 @@ def run_backfill(ctx: fill_mod.Context, item: BackfillItem, mem: MemIndex, *, so
     log.event(7, "handoff", "BATCH_BUILT", run=run, objects=s["objects"], claims=s["claims"], by_model=s["by_model"],
               by_code=s["by_code"], dates_kept=s["dates_kept"], parties_unresolved=s["parties_unresolved"], complete=False,
               links_self=s["links_self"])
-    counts = {"items": len(items), "created": out.new + out.unsure, "enriched": out.enriched, "retyped": out.retyped, "claims": s["claims"],
-              "aliases": built.aliases_added, "aliases_kept": out.aliases_kept,
+    counts = {"items": len(items), "created": out.new + out.unsure, "enriched": out.enriched, "retyped": out.retyped - sum(1 for h in held if h.kind == "retype"),
+              **held_counts, "claims": s["claims"], "aliases": built.aliases_added, "aliases_kept": out.aliases_kept,
               "aliases_script_refused": out.aliases_script_refused, "merges_unquoted": out.merges_unquoted,
               "merges_hint_only": out.merges_hint_only, "form_weak": out.form_weak, "repeats": len(repeated), "key_ungrounded": out.key_ungrounded,
               "second_look_asked": sl_counts.get("second_look_asked", 0), "second_look_same": sl_counts.get("second_look_same", 0),
@@ -680,6 +717,7 @@ def _convert_draft_rows(store, item: BackfillItem, shown: list, registry, run: s
     for k in shown:
         c = registry.classes[k]
         touched.update(t for t in (*c.subject_types, *c.object_types) if t in item.unread_objects)
+    touched |= set(item.missing_objects)            # SPEC-104 B12.1: a type offered again is read now, whether or not a shown class touches it
     with store.tx():
         for t in sorted(touched):
             store.conn.execute("UPDATE reg_coverage SET how='backfill', run=?, release=? WHERE content_id=? AND note_content_id=? "
@@ -695,7 +733,8 @@ def _totals(calls: list) -> dict:
 
 def _classify(items: list, item: BackfillItem, shown: list, registry) -> dict:
     """Items outside the request are dropped one by one and kept in the draft with their reason (nothing is refused)."""
-    dropped = {"type_not_new": 0, "link_type_not_shown": 0, "endpoint_unknown": 0, "type_conflict": 0}
+    dropped = {"type_not_new": 0, "link_type_not_shown": 0, "endpoint_unknown": 0, "type_conflict": 0,
+               "endpoint_via_label": 0, "endpoint_of_conflict": 0}          # SPEC-104 B5
     missing = set(item.missing_objects)
     for i in items:
         if i.get("dropped"):                         # already dropped by the schema check (`unknown_type`, `unknown_reference`)
@@ -806,18 +845,41 @@ def _check_links(items: list, item: BackfillItem, registry, mem: MemIndex, label
             link = next((x for x in items if x["kind"] == "link" and x["id"] == d["about"]), None)
             if link is not None:
                 d["about_key"] = link["key"]
+    def via_label(token):
+        """SPEC-104 B3: an item dropped `type_not_new` whose `match` is a label of the run, of a known type its own type is compatible with,
+        stands for that label. Returns the label or None."""
+        o = by_id.get(token)
+        if o is None or o.get("dropped") != "type_not_new":
+            return None
+        match = o.get("match", "new")
+        if match in (M_REC, C_NOTE) or match not in label_ids:
+            return None
+        known = mem.type_of(label_ids[match])
+        if known is None or not registry.compatible(o["type"], known):
+            return None
+        return match
     for i in items:
         if i["kind"] != "link" or i.get("dropped"):
             continue
         counts["links"] += 1
+        via = {}
         for name in ("from", "to"):
-            if i[name] in by_id:
+            label = via_label(i[name])
+            if label is not None:
+                via[name] = i[name]
+                i[name] = label
+                i.pop(name + "_key", None)             # the batch prefers the key: a label is what it must read
+            elif i[name] in by_id:
                 i[name + "_key"] = by_id[i[name]]["key"]
+        if via:
+            i["via_item"] = via
         a, b = endpoint(i["from"]), endpoint(i["to"])
         cls = registry.classes[i["type"]]
         if a is None or b is None:
             verdict = "endpoint_unknown"
             dropped["endpoint_unknown"] += 1
+            if any(by_id.get(i[n], {}).get("dropped") == "type_conflict" for n in ("from", "to")):
+                dropped["endpoint_of_conflict"] = dropped.get("endpoint_of_conflict", 0) + 1
         elif (not any(registry.compatible(a, s) for s in cls.subject_types)
               or (cls.object_types and not any(registry.compatible(b, o) for o in cls.object_types))):
             verdict = "out_of_range"
@@ -827,4 +889,6 @@ def _check_links(items: list, item: BackfillItem, registry, mem: MemIndex, label
             verdict = "outside_backfill"
         i["range"] = verdict
         counts[verdict] += 1
+        if via:                                      # every link B3 resolved, whatever its verdict (the other end may stay unknown)
+            dropped["endpoint_via_label"] = dropped.get("endpoint_via_label", 0) + 1
     return counts

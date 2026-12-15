@@ -45,6 +45,16 @@ COLLECT_SECONDS = 10                     # Amendment (g), g1: after the host sto
 REPEAT_LIMIT = 8                         # Amendment (k), k1: the broker ends a pass whose last 8 turns are the same call with the same result (the control's `repeats`)
 REPEAT_CYCLES = 3                        # Amendment (l), l1: a cycle is refused after this many full rounds, and at the least `REPEAT_LIMIT` turns
 REPEAT_PERIOD_MAX = 4                    # the longest cycle (in turns) the rule catches; the control's `repeat_periods`
+# SPEC-104 part C: a pass is stopped when it forwards no more than its idle bound of requests with no new answer state: IDLE_SMALL for a `SOURCE.md`
+# of at most IDLE_SMALL_CHARS characters (C9.2), else `max(IDLE_MIN, ceil(source_chars / IDLE_CHARS))`. The host reads
+# the state with an answer-state check, at most every ANSWER_CHECK_SECONDS and bounded by ANSWER_CHECK_TIMEOUT. None of these is in a digest.
+IDLE_MIN = 120                           # above the 113 requests of the largest recorded pass that ended by itself (a note above IDLE_SMALL_CHARS)
+IDLE_CHARS = 500                         # the bound grows with a note past 60,000 characters
+IDLE_SMALL = 60                          # C9.2: 1.6 times the largest `idle_max` (37) of the 48 passes that answered, all on notes of at most 1,621 characters
+IDLE_SMALL_CHARS = 2000                  # just above the largest note measured; a larger note keeps IDLE_MIN until stands with larger notes give evidence
+WRITE_REPEAT_LIMIT = 3                   # C9.1: the broker refuses a request whose conversation holds one write or edit turn's record this many times, consecutive or not (the control's `write_repeats`)
+ANSWER_CHECK_SECONDS = 10
+ANSWER_CHECK_TIMEOUT = 5
 POLL_TOOLS = ("job_output", "job_list")  # the Harness's job tools: calls of them are not counted toward a run (a quiet job answers the same each time)
 PASSES = 3
 REQUEST_MAX_BYTES = 16 * 1024 * 1024     # one model request: a memory bound of the broker, `broker.PASSES_REQUEST_MAX_BYTES` (its digest is in the prompt digest)

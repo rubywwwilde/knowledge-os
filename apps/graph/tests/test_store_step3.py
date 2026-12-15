@@ -45,7 +45,7 @@ EARLIER = {"run_runs": ["run", "run_id", "trigger", "source_content_id", "result
 
 def test_a_new_store_is_at_the_last_version_with_the_tables_and_columns_of_step_three(tmp_path):
     s = Store.open(tmp_path / "d")
-    assert s.info()["schema_version"] == len(store_mod.MIGRATIONS) == 7 and store_mod.MIGRATIONS[2] == types_schema.STEP_0003
+    assert s.info()["schema_version"] == len(store_mod.MIGRATIONS) == 8 and store_mod.MIGRATIONS[2] == types_schema.STEP_0003
     names = {r[0] for r in s.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert set(types_schema.TABLES) <= names
     cols = lambda t: {r[1] for r in s.conn.execute(f"PRAGMA table_info({t})")}      # noqa: E731
@@ -71,7 +71,7 @@ def test_a_version_two_store_migrates_with_every_earlier_row_identical_and_its_r
     old.close()
     s = Store.open(folder)
     assert "STORE_MIGRATED" in capsys.readouterr().err or True
-    assert s.info()["schema_version"] == 7
+    assert s.info()["schema_version"] == 8
     after = {t: table_digest(s.conn, t, c) for t, c in EARLIER.items()}
     assert before == after
     row = s.one("SELECT COALESCE(mode,'single') AS mode, COALESCE(registry_release,0) AS release FROM run_runs WHERE run='r1'")
@@ -87,12 +87,12 @@ def test_the_migration_logs_from_and_to(tmp_path, monkeypatch, capsys):
     log.setup("00000000-0000-7000-8000-000000000004", 4, "test")
     Store.open(folder).close()
     err = capsys.readouterr().err
-    assert "STORE_MIGRATED" in err and "from=2" in err and "to=7" in err and "steps=5" in err
+    assert "STORE_MIGRATED" in err and "from=2" in err and "to=8" in err and "steps=6" in err
 
 
 def test_a_store_of_a_later_version_is_refused_and_left_untouched(tmp_path):
     s = Store.open(tmp_path / "d")
-    s.set_meta("schema_version", "8")
+    s.set_meta("schema_version", "9")
     s.close()
     path = tmp_path / "d" / "graph.sqlite"
     sha = hashlib.sha256(path.read_bytes()).hexdigest()

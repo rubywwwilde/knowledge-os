@@ -29,7 +29,7 @@ def test_the_preview_names_the_release_the_fills_and_the_digest_and_reads_only(t
     before = rows(data, "SELECT COUNT(*) AS n FROM run_runs")[0]["n"]
     events = lake.events
     p = preview(data, lake, capsys)
-    assert p["store_version"] == 7 and p["version"] == "0.1.1" and p["files_version"] == "0.1"
+    assert p["store_version"] == 8 and p["version"] == "0.1.1" and p["files_version"] == "0.1"
     rel = p["release"]
     assert (rel["number"], rel["version"], rel["object_types"], rel["link_classes"], rel["widens"], rel["by_code"]) == (1, "0.1.1", 1, 1, 3, 3)
     assert [e["key"] for e in rel["entries"]] == ["concept", "developed_by", "mentioned_in", "same_as", "possibly_same_as"]
@@ -201,13 +201,17 @@ def test_a_link_out_of_range_that_the_pack_widens_into_range_is_filled(tmp_path,
     p = preview(data, lake, capsys)
     assert p["release"]["object_types"] == 2 and p["release"]["link_classes"] == 4 and p["release"]["widens"] == 2 + 6
     f = p["from_draft"]
-    assert (f["objects_new"], f["links"]) == (2, 1) and f["contents"][0]["types"] == ["concept", "publication"]
+    assert (f["objects_new"], f["links"]) == (2, 0) and f["contents"][0]["types"] == ["concept", "publication"]
     assert p["backfill"]["notes"] == 1 and p["backfill"]["contents"][0]["types"] == [
-        "developed_by", "authored_by", "published_by", "cites"]          # the link classes the draft holds no instance of
+        "concept", "publication", "developed_by", "authored_by", "published_by", "cites"]      # the held book is a Product the backfill offers both types to (B12); no link class is covered: the fill wrote none
     out, err = apply(data, lake, capsys, p["digest"], "--no-backfill")
-    assert out["fills"]["links"] == 1 and out["fills"]["new"] == 2 and out["claims_refused"] == 0
+    # SPEC-104 B9: the book has no author in the draft, so the fill holds it as a Product and leaves its `about` link out (a Product is no
+    # `about` subject); the fill's count is of the links it writes, so it counts none (the preview counts the same: the plan holds one, the hold leaves it out)
+    assert p["from_draft"]["links"] == out["fills"]["links"] == 0 and out["fills"]["new"] == 2 and out["claims_refused"] == 0 and "PUBLICATION_HELD" in err
+    assert rows(data, "SELECT type_key FROM idx_objects WHERE name='Время институтов'")[0]["type_key"] == "product"
+    assert preview(data, lake, capsys)["backfill"]["contents"] == p["backfill"]["contents"]      # what the apply now plans is what the preview said
     about = rows(data, "SELECT subject_id, value FROM asrt_assertions WHERE relation_key='about'")
-    assert len(about) == 1
+    assert len(about) == 0
     assert rows(data, "SELECT COUNT(*) AS n FROM asrt_assertions WHERE relation_key='mentioned_in'")[0]["n"] == 2
 
 

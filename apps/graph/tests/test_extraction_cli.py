@@ -97,7 +97,7 @@ def test_prepare_creates_the_store_at_version_three_and_opens_it_again(tmp_path,
     assert code == 0 and "action=created" in err and last(out)["command"] == "prepare"
     code, out, err = run(["prepare", "--data", data], FakeLake(), capsys)
     assert code == 0 and "action=opened" in err
-    assert Store.open(data, write=False).info()["schema_version"] == 7
+    assert Store.open(data, write=False).info()["schema_version"] == 8
 
 
 def test_owner_is_recorded_once_and_a_second_call_only_adds_aliases(stand, capsys):

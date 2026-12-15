@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import re
 import select
@@ -26,12 +27,14 @@ from io import BytesIO
 
 from kos_graph.harness import pins
 from kos_graph.harness.inputs import bundle_digest
+from kos_graph.harness.sampling import Sampling
 
 MAX_LINE = 2 * 1024 * 1024        # the export's line carries the answer (at most 1 MiB, several parts together) in base64
 MAX_PASS_LINES = 40_000                 # worker lines a pass may send (Enrich's `PASSES_MAX_STEPS`): a guard, time and money come first
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 CAP_REASONS = {"requests": "harness_attempt_requests", "share": "harness_budget", "budget": "harness_budget", "size": "harness_request_limit",
                "repeat": "harness_repeat"}
+NO_PROGRESS = "harness_no_progress"       # SPEC-104 C4: the host's own stop, from the answer files; not a broker row, so not in CAP_REASONS
 MONEY_STOPS = ("share", "budget")         # Amendment (h): the pass's share (on settled spend) and the caps (on reservations); both are (g)'s (m1)
 INFRASTRUCTURE = ("harness_runtime_unavailable", "harness_sandbox_setup", "harness_broker_unavailable")
 
@@ -275,7 +278,104 @@ for d in /proc/[0-9]*; do
 done
 """
 STOP_GAP = 0.2
-COLLECTS = ("-", "ok", "empty", "failed")
+
+# SPEC-104 C2: the answer-state check. It runs in the worker as the worker's user (`docker exec`), opens the answer files as the export does (no
+# link followed; what is not a regular file is not there) and prints one line: the file count, the total bytes and a digest of the sorted
+# `name size sha256` lines. The folder is its argument. Nothing of a file's content or name leaves it.
+ANSWER_STATE = f"""\
+import signal
+signal.alarm({max(1, pins.ANSWER_CHECK_TIMEOUT - 1)})       # a stuck check dies by itself (no output: a failed check) and leaves no process in the worker
+import json
+import os
+import stat
+import sys
+from hashlib import sha256
+
+limit = {pins.ANSWER_MAX_BYTES}
+folder = os.open(sys.argv[1], os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
+def take(name):
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb") as source:
+            fd = None
+            data = source.read(limit + 1)
+        return len(data), sha256(data).hexdigest()
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+single = take("answer.json")
+chosen = []
+if single is not None:
+    chosen.append(("answer.json",) + single)
+else:
+    for number in range(1, {pins.ANSWER_PARTS} + 1):
+        name = "answer.part" + str(number) + ".json"
+        got = take(name)
+        if got is None:
+            break
+        chosen.append((name,) + got)
+lines = sorted(name + " " + str(size) + " " + digest for name, size, digest in chosen)
+print(json.dumps({{"files": len(chosen), "bytes": sum(size for _, size, _ in chosen),
+                  "digest": sha256("\\n".join(lines).encode()).hexdigest()}}, separators=(",", ":")))
+"""
+ANSWER_STATE_FOLDER = "/work/scratch"
+ANSWER_STATE_LINE_MAX = 4096
+
+
+def parse_answer_state(output):
+    """The answer state of the check's output, `(files, bytes, digest)`, or `None` (a failed check): one strict JSON line of at most 4 KiB with the
+    three fields, each of its form. A state with no file is `(0, 0, "")`."""
+    if not isinstance(output, bytes) or len(output) > ANSWER_STATE_LINE_MAX:
+        return None
+    lines = output.split(b"\n")
+    if lines and lines[-1] == b"":
+        lines.pop()
+    if len(lines) != 1:
+        return None
+    try:
+        row = strict_object(lines[0])
+    except (ValueError, TypeError, RecursionError):
+        return None
+    files, size, digest = row.get("files"), row.get("bytes"), row.get("digest")
+    if set(row) != {"files", "bytes", "digest"} or type(files) is not int or not 0 <= files <= pins.ANSWER_PARTS:
+        return None
+    if type(size) is not int or not 0 <= size <= pins.ANSWER_PARTS * (pins.ANSWER_MAX_BYTES + 1):
+        return None
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return None
+    return (0, 0, "") if files == 0 else (files, size, digest)
+
+
+def answer_state(docker, worker, timeout=None):
+    """One answer-state check in the running worker: `(files, bytes, digest)`, or `None` when it failed, timed out or printed anything else.
+    `timeout` (seconds, at most `ANSWER_CHECK_TIMEOUT`) is the time the pass has left."""
+    wait = pins.ANSWER_CHECK_TIMEOUT if timeout is None else min(pins.ANSWER_CHECK_TIMEOUT, timeout)
+    try:
+        done = subprocess.run([docker, "exec", "--user", "1000:1000", worker, "python3", "-c", ANSWER_STATE, ANSWER_STATE_FOLDER],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=wait)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return parse_answer_state(done.stdout) if done.returncode == 0 else None
+
+
+def idle_bound_for(source_chars):
+    """SPEC-104 C3, C9.2: the requests a pass may forward without a new answer state, from the size of its `SOURCE.md`.
+
+    The step from 60 to 120 between 2,000 and 2,001 characters is deliberate: 60 is measured only for notes up to the 1,621 characters of the
+    largest answered pass, so a larger note keeps the older bound until stands with larger notes give evidence. Do not smooth it."""
+    if source_chars <= pins.IDLE_SMALL_CHARS:
+        return pins.IDLE_SMALL
+    return max(pins.IDLE_MIN, math.ceil(source_chars / pins.IDLE_CHARS))
+COLLECTS = ("-", "ok", "empty", "failed", "cancelled")
 
 
 class InfraError(Exception):
@@ -298,6 +398,7 @@ class Spec:
     repeats: int = pins.REPEAT_LIMIT  # Amendment (k): the broker refuses a request after this many equal tool turns in a row (2 to 4,000)
     repeat_cycles: int = pins.REPEAT_CYCLES        # Amendment (l): the full rounds of a cycle that stop a pass (2 to 1,000)
     repeat_periods: int = pins.REPEAT_PERIOD_MAX   # Amendment (l): the longest cycle caught, 1 to 8; 1 is (k)'s rule
+    write_repeats: int = pins.WRITE_REPEAT_LIMIT   # SPEC-104 C9.1: the broker refuses a request carrying one write or edit turn this many times (2 to 1,000)
     broker_path: object = pins.BROKER_PATH
     recipient: dict | None = None     # the route's recipient (`harness_route`'s answer), put on the broker's control line (SPEC-096 amendment (j), j1)
     session: str | None = None        # the pass's session: one random UUID per pass (j1); None makes the runner draw one
@@ -312,6 +413,8 @@ class Spec:
     runtime_files: dict = field(default_factory=dict)   # more files under `.rt/` (not part of the attested bundle)
     keep_parts: bool = False          # Amendment (g): a draft; at a time or money stop the agent is stopped and the export collected
     collect_seconds: float = pins.COLLECT_SECONDS
+    idle_bound: int | None = None     # SPEC-104 C3: the requests forwarded with no new answer state that stop the pass; None (a checking run, a probe) is no bound
+    sampling: object = None           # SPEC-104 C7: the broker's `sampling` (a `Sampling`); None is the defaults
 
 
 @dataclass
@@ -349,10 +452,16 @@ class Result:
     stop_kind: str | None = None      # Amendment (g): `time` (t), `money` (m1) or `budget_waits` (m2) when time or money ended the pass; (k): `repeat`
     repeat_max: int | None = 0        # Amendment (l), l2: the stop row's `repeats`, else the `repeats` of the request closest to its threshold; None is `-`
     repeat_period: int | None = 0     # its `period`
+    write_repeat_max: int | None = None  # SPEC-104 C9.5: the most times one write or edit turn's record was seen in a conversation (the largest `write_repeats_seen`, and a `kind=write` stop row's `repeats`); None is `-`
     collect: str = "-"                # Amendment (g): `-` (no stop and collection), `ok`, `empty` or `failed`
     bound_reason: str | None = None   # Amendment (g): the stop's reason of a draft whose export goes on to the check (`harness_timeout`, `harness_budget`)
     bound: str = "-"                  # Amendment (g), g3: set by the route (`time`, `pass_usd`, `note_cap`, `command_cap`, `budget_waits`)
     kept_parts: int = 0               # Amendment (g), g3: set by the route after the check
+    idle_max: int | None = None       # SPEC-104 C4: the most requests forwarded with no new answer state; None (`-`) for a pass that ran no worker
+    idle_bound: int | None = None     # the pass's bound, None when it had none
+    answer_states: int | None = None  # distinct non-empty answer states seen
+    checks: int | None = None         # answer-state checks made
+    checks_failed: int | None = None  # of them, failed or timed out
 
     @property
     def ceiling_usd(self) -> float:
@@ -395,9 +504,9 @@ def control_of(spec: Spec, deadline: float) -> dict:
     """The broker's control line for a pass: its caps, its recipient and its session."""
     return {"key": spec.key, "seconds": max(1.0, deadline - time.monotonic()), "limit": spec.limit, "share": spec.share,
             "requests": spec.requests, "repeats": spec.repeats,
-            "repeat_cycles": spec.repeat_cycles, "repeat_periods": spec.repeat_periods,
+            "repeat_cycles": spec.repeat_cycles, "repeat_periods": spec.repeat_periods, "write_repeats": spec.write_repeats,
             "recipient": spec.recipient if spec.recipient is not None else pins.OPENROUTER_RECIPIENT,
-            "session": spec.session or str(uuid.uuid4()), **spec.broker_extra}
+            "session": spec.session or str(uuid.uuid4()), "sampling": (spec.sampling or Sampling()).control(), **spec.broker_extra}
 
 
 def _int(value, ceiling):
@@ -438,8 +547,21 @@ def strict_object(raw):
 class AttemptState:
     """What the event lines of one attempt came to. `receive_worker` and `receive_broker` take parsed lines; `result` is the end."""
 
-    def __init__(self, expected_digest: str, emit=None, pinned: bool = True):
+    def __init__(self, expected_digest: str, emit=None, pinned: bool = True, idle_bound: int | None = None, check=None, clock=None):
         self.expected = expected_digest
+        # SPEC-104 C2, C3: the no-progress bound. `check()` reads the answer state (`(files, bytes, digest)`, or None when it failed); `run_attempt`
+        # sets it once the worker runs and clears it when the loop ends. With no `idle_bound` or no `check` nothing is ever stopped.
+        self.idle_bound = idle_bound
+        self.check = check
+        self.clock = clock or time.monotonic
+        self.forwarded = 0                # `request` rows seen: the requests the broker forwarded
+        self.idle = 0                     # forwarded since the check that last saw progress, or since the start
+        self.idle_max = 0
+        self.seen = set()                 # the non-empty answer states seen
+        self.checks = 0
+        self.checks_failed = 0
+        self.last_check = self.clock()    # when the last check started (the pass's start before the first)
+        self.no_progress = False
         self.pinned = pinned              # the recipient is OpenRouter's pinned route: a reported 0 falls back to the reservation, as before
         self.emit = emit or (lambda kind, **fields: None)
         self.session = None
@@ -460,6 +582,8 @@ class AttemptState:
         self.requests = {}
         self.repeat_closest = None        # Amendment (l), l2: (gap, repeats, period) of the forwarded request closest to its threshold, the earliest on a tie
         self.repeat_stopped = None        # the stop row's checked `(repeats, period)`, None when either failed its check
+        self.stop_write = False           # SPEC-104 C9.1: the repeat stop was the write rule's (`kind=write`)
+        self.write_repeat_max = 0         # C9.5: the largest `write_repeats_seen` of the request rows, and a write stop's `repeats`
         self.stop = None
         self.last_failed = False
         self.last_status = None
@@ -577,12 +701,26 @@ class AttemptState:
                 gap = repeats - max(pins.REPEAT_LIMIT, pins.REPEAT_CYCLES * period)
                 if self.repeat_closest is None or gap > self.repeat_closest[0]:
                     self.repeat_closest = (gap, repeats, period)
-            entry = {"n": n, "repeats": repeats, "period": period, "bytes": _int(row.get("request_bytes"), pins.REQUEST_MAX_BYTES) or 0,
-                     "temperature": row.get("temperature"), "thinking": row.get("thinking"), "status": None, "provider": None,
+            name, calls, sig = row.get("tool"), _int(row.get("calls"), 64), _int(row.get("sig"), 4_294_967_295)      # SPEC-104 C1: each checked, `-` when it fails
+            self.forwarded += 1
+            self.idle += 1
+            self.idle_max = max(self.idle_max, self.idle)
+            seen = _int(row.get("write_repeats_seen"), 1000)                # SPEC-104 C9.5: checked, `-` when it fails
+            if seen is not None:
+                self.write_repeat_max = max(self.write_repeat_max, seen)
+            entry = {"n": n, "repeats": repeats, "period": period, "write_repeats_seen": seen, "bytes": _int(row.get("request_bytes"), pins.REQUEST_MAX_BYTES) or 0,
+                     "tool": None if name is None else (name if isinstance(name, str) and TOOL_NAME.match(name) else "other"),
+                     "calls": calls if calls and calls >= 1 else None, "sig": sig, "idle": self.idle,
+                     "temperature": row.get("temperature"), "thinking": row.get("thinking"),
+                     "top_p": _int(row.get("top_p"), 100), "thinking_budget": _int(row.get("thinking_budget"), 32768),     # SPEC-104 C7.7: each checked, `-` when it fails
+                     "max_output": _int(row.get("max_output"), 32768), "asked": _int(row.get("asked"), 2_000_000_000),
+                     "status": None, "provider": None,
                      "tokens_in": None, "tokens_out": None, "cost": None, "allowance": None,
                      "charged": _number(row.get("charged_upper_usd"), 10) or 0.0}
             self.requests[n] = entry
-            self.emit("model_request", **{k: entry[k] for k in ("n", "repeats", "period", "bytes", "temperature", "thinking")})
+            self.emit("model_request", **{k: entry[k] for k in ("n", "repeats", "period", "write_repeats_seen", "bytes", "tool", "calls", "sig", "idle", "temperature", "thinking",
+                                                                  "top_p", "thinking_budget", "max_output", "asked")})
+            self._watch()
         elif kind == "outcome" and n in self.requests:
             entry = self.requests[n]
             provider = row.get("provider")
@@ -594,7 +732,13 @@ class AttemptState:
             self.last_failed = entry["status"] != 200 or self.broken
             self.broken = False
             self.quota = bool(row.get("quota")) and entry["status"] != 200
-            self.emit("model_outcome", **{k: entry[k] for k in ("n", "status", "provider", "tokens_in", "tokens_out", "cost", "allowance", "charged")})
+            finish, tool = row.get("finish"), row.get("tool")                    # SPEC-104 C6: each checked, `-` when it fails
+            entry.update(finish=finish if isinstance(finish, str) and re.fullmatch(r"[a-z][a-z_]{0,31}", finish) else None,
+                         text_blocks=_int(row.get("text_blocks"), 100_000), thinking_blocks=_int(row.get("thinking_blocks"), 100_000),
+                         tool_blocks=_int(row.get("tool_blocks"), 100_000), reasoning_tokens=_int(row.get("reasoning_tokens"), 2_000_000),
+                         reply_tool=None if not isinstance(tool, str) or tool == "-" else (tool if TOOL_NAME.match(tool) else "other"))
+            self.emit("model_outcome", **{k: entry[k] for k in ("n", "status", "provider", "tokens_in", "tokens_out", "cost", "allowance", "charged",
+                                                                 "finish", "text_blocks", "thinking_blocks", "tool_blocks", "reasoning_tokens")}, tool=entry["reply_tool"])
         elif kind == "stop":
             reason = row.get("reason")
             if reason in CAP_REASONS and self.stop is None:
@@ -604,8 +748,16 @@ class AttemptState:
                     repeats, period = _int(row.get("repeats"), 4000), _int(row.get("period"), 8)
                     repeats, period = repeats or None, period or None       # 1 to 4,000 and 1 to 8: a zero fails
                     calls, tool = _int(row.get("calls"), 64), row.get("tool")
+                    kind = row.get("kind", "cycle")                         # SPEC-104 C9.5: a row without `kind` is the older rule's; a form that is neither fails
+                    kind = kind if kind in ("write", "cycle") else None
+                    self.stop_write = kind == "write"
+                    if self.stop_write:                                     # a write stop has no period; its count is `write_repeat_max`'s too (N-66: the refused request writes no request row)
+                        period = None
+                        written = _int(row.get("repeats"), 1000)
+                        if written:
+                            self.write_repeat_max = max(self.write_repeat_max, written)
                     self.repeat_stopped = (repeats, period) if repeats and period else None
-                    fields = {"repeats": repeats, "period": period, "calls": calls if calls and calls >= 1 else None,
+                    fields = {"rule": kind, "repeats": repeats, "period": period, "calls": calls if calls and calls >= 1 else None,
                               "tool": tool if isinstance(tool, str) and re.fullmatch(r"[a-z][a-z0-9_.:-]{0,63}", tool) else None}
                 self.emit("cap", reason=reason, **fields)
         elif kind == "denied":
@@ -636,6 +788,30 @@ class AttemptState:
                 self.emit("refused", reason=kind[0], status=kind[1], permanent=kind[2],
                           cause=cause if isinstance(cause, str) and re.fullmatch(r"[a-z][a-z0-9_.:-]{0,63}", cause) else "-")
 
+    def _watch(self) -> None:
+        """SPEC-104 C3: after a `request` row, the answer-state check when 10 s have passed since the last began, or at once when `idle` has reached the
+        bound. A check that sees a new non-empty state starts `idle` again; one that sees none, with `idle` at the bound, stops the pass; a failed
+        one never stops it (the time and money bounds hold) and is made again at the next row once `idle` is at the bound."""
+        if self.idle_bound is None or self.check is None or self.no_progress or self.stop:
+            return
+        now = self.clock()
+        due = self.idle >= self.idle_bound or now - self.last_check >= pins.ANSWER_CHECK_SECONDS
+        if not due:
+            return
+        self.last_check = now
+        self.checks += 1
+        got = self.check()
+        if got is None or type(got) is not tuple:
+            self.checks_failed += 1
+            return
+        if got[0] and got not in self.seen:
+            self.seen.add(got)
+            self.idle = 0
+        elif self.idle >= self.idle_bound:
+            self.no_progress = True
+            self.emit("no_progress", requests=self.forwarded, idle=self.idle, idle_bound=self.idle_bound, answer_states=len(self.seen),
+                      checks=self.checks, checks_failed=self.checks_failed)
+
     def result(self, *, returncode, timed_out=False, cancelled=False, seconds=0.0, broker_unavailable=False, exited=True,
                keep_parts=False, collect="-") -> Result:
         out = Result(seconds=round(seconds, 3), requests=[self.requests[k] for k in sorted(self.requests)],
@@ -656,9 +832,14 @@ class AttemptState:
             out.stop_kind = "money"
         elif self.stop == "repeat":
             out.stop_kind = "repeat"
+        elif self.no_progress:
+            out.stop_kind = "no_progress"
+        out.idle_max, out.idle_bound, out.answer_states = self.idle_max, self.idle_bound, len(self.seen)
+        out.checks, out.checks_failed = self.checks, self.checks_failed
         # Amendment (l), l2: a pass the rule stopped takes both from its `stop` row (`-` for both when either failed its check); any other
         # pass from the forwarded request closest to its threshold, 0 and 0 when it forwarded none.
-        if self.stop == "repeat":
+        out.write_repeat_max = self.write_repeat_max
+        if self.stop == "repeat" and not self.stop_write:
             out.repeat_max, out.repeat_period = self.repeat_stopped or (None, None)
         elif self.repeat_closest is not None:
             out.repeat_max, out.repeat_period = self.repeat_closest[1:]
@@ -667,7 +848,7 @@ class AttemptState:
             out.stop_kind = "budget_waits"
         if out.reason == "answer_cut":                       # a cut pass with an export goes on to the host's check like any other answer
             out.cut, out.reason = True, None
-        elif out.reason in ("harness_timeout", "harness_budget", "harness_repeat") and keep_parts and out.stop_kind is not None \
+        elif out.reason in ("harness_timeout", "harness_budget", "harness_repeat", NO_PROGRESS) and keep_parts and out.stop_kind is not None \
                 and len(self.answers) == 1 and self.answers[0][0] is not None:    # Amendment (g): a stopped draft's export goes on to the check
             if self.answers[0][1] != (self.expected, self.answers[0][1][1]):
                 out.reason = "harness_attestation"
@@ -680,8 +861,12 @@ class AttemptState:
         return out
 
     def _reason(self, returncode, timed_out, cancelled, broker_unavailable, out) -> str | None:
+        if cancelled:                                        # SPEC-104 C8: a cancel wins as the reason; the stop it cut short stays in `stop_kind` (the pass's `bound`)
+            return "harness_cancelled"
         if self.stop:                                        # a cap's reason wins over everything else, an earlier upstream failure included
             return CAP_REASONS[self.stop]
+        if self.no_progress:                                 # SPEC-104 C4: the host's own stop; a cap row that came first wins above
+            return NO_PROGRESS
         if timed_out:
             return "harness_timeout"
         if self.overflow:
@@ -785,16 +970,19 @@ class _Pipe:
                 continue
         return parsed
 
-    def close(self):
+    def close(self, keep_output=False, wait=3):
+        """Ends the `docker run` client (its process group) and closes its pipes, waiting at most `wait` seconds for it to end. `keep_output` leaves
+        standard output open, so that the rows the client had already received can still be read to the pipe's end (the cleanup of a pass cut at
+        its start-up ends the broker's client first and drains what it had relayed); the next `close()` closes it."""
         try:
             if self.process.poll() is None:
                 os.killpg(self.process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         try:
-            self.process.wait(timeout=3)
+            self.process.wait(timeout=wait)
         finally:
-            for stream in (self.process.stdin, self.process.stdout):
+            for stream in (self.process.stdin, *([] if keep_output else [self.process.stdout])):
                 try:
                     stream.close()
                 except OSError:
@@ -821,17 +1009,81 @@ def check_runtime() -> None:
         raise InfraError("harness_runtime_unavailable")
 
 
-def _cleanup(docker, args) -> bool:
+REMOVE_SECONDS = 6          # SPEC-104 C8: step 1 of the cleanup, the containers' `rm --force` (both at once), each bounded
+VOLUME_SECONDS = 4          # step 2, after step 1: `volume rm`
+
+
+def _cleanup(docker, args, timeout=8, own_session=True) -> bool:
+    """One `docker` call bounded by `timeout`. The cleanup's calls start in their own session (SPEC-104 C8), so that a second Ctrl-C, which the
+    terminal sends to the foreground group, cannot kill one in flight and leave its container or volume behind."""
     try:
-        result = subprocess.run([docker, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+        result = subprocess.run([docker, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout,
+                                start_new_session=own_session)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0
 
 
+def _end_client(pipe, **options) -> None:
+    """Ends a `docker run` client inside the cleanup, in at most a second, whatever goes wrong: a client that does not end (or a refused signal)
+    must not keep the `rm --force` and `volume rm` calls after it from running; those find the containers by name."""
+    try:
+        pipe.close(wait=1, **options)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def _remove_container(docker, name):
-    _cleanup(docker, ["kill", "--signal=TERM", name])
-    _cleanup(docker, ["rm", "--force", name])
+    """A single `rm --force` (it stops a running container itself), at most `REMOVE_SECONDS`: the setup container of `_run_plain`."""
+    _cleanup(docker, ["rm", "--force", name], REMOVE_SECONDS)
+
+
+def _start_removal(docker, name):
+    """`docker rm --force name` started in the background, in its own session; None when it could not be started."""
+    try:
+        return subprocess.Popen([docker, "rm", "--force", name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    except OSError:
+        return None
+
+
+def _remove_containers(docker, names, broker, state, spec) -> None:
+    """Step 1 of the cleanup (SPEC-104 C8): `rm --force` of the named containers, all at once, each ended after `REMOVE_SECONDS`. The broker's
+    rows are read from the step's start until its pipe ends or `REMOVE_SECONDS` have passed, whichever comes first (not only until the `rm`
+    calls return), so a row it wrote just before its removal is read. A line that cannot be read ends the drain and marks the rows lost; the
+    caller still goes on to step 2."""
+    started = time.monotonic()
+    processes = [p for p in (_start_removal(docker, name) for name in names) if p is not None]
+    reading = broker is not None
+    try:
+        while time.monotonic() - started < REMOVE_SECONDS:
+            running = [p for p in processes if p.poll() is None]
+            if reading and broker.eof:
+                reading = False
+            if not running and not reading:
+                break
+            if reading:
+                try:
+                    for row in broker.rows(wait=.05):
+                        state.receive_broker(row)
+                        if spec.on_broker_row:
+                            spec.on_broker_row(row)
+                except InfraError:                     # a line over `MAX_LINE`: the drain stops, the rows are marked lost, step 2 still runs
+                    state.rows_lost = True
+                    reading = False
+            else:
+                time.sleep(.02)
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 def container_flags(name: str, *, remove=True) -> list:
@@ -888,6 +1140,12 @@ def _guard(deadline, cancelled):
     return None
 
 
+def _check_in_time(docker, identity, deadline):
+    """The answer-state check, never past the pass's time bound: it waits at most what is left, and is not made (a failed check) with under a second left."""
+    left = deadline - time.monotonic()
+    return answer_state(docker, identity, left) if left >= 1.0 else None
+
+
 class _Cancelled(Exception):
     """The caller's cancel hook fired while the volumes, the setup container or the broker were starting (SPEC-089 Amendment 1)."""
 
@@ -913,7 +1171,7 @@ def run_attempt(spec: Spec) -> Result:
     deadline = started + min(spec.seconds, pins.PASS_SECONDS)
     emit = spec.emit or (lambda kind, **fields: None)
     digest = bundle_digest(spec.files)
-    state = AttemptState(digest, emit, pinned=bool((spec.recipient or pins.OPENROUTER_RECIPIENT)["upstream_pin"]))
+    state = AttemptState(digest, emit, pinned=bool((spec.recipient or pins.OPENROUTER_RECIPIENT)["upstream_pin"]), idle_bound=spec.idle_bound)
     docker = docker_command()
     identity = "graph-harness-" + uuid.uuid4().hex[:16]
     broker_name, input_name, setup_name, socket_name = identity + "-broker", identity + "-input", identity + "-setup", identity + "-socket"
@@ -961,6 +1219,8 @@ def run_attempt(spec: Spec) -> Result:
             worker_pipe = _inspect_then_start(docker, identity, broker_name, worker_args, prompt, spec.inspect)
         else:
             worker_pipe = _Pipe(docker, worker_args, prompt)
+        state.check = lambda: _check_in_time(docker, identity, deadline)   # SPEC-104 C2: looked up at each call; the worker's answer files, as the export reads them
+        state.last_check = state.clock()
         while not worker_pipe.done:
             why = _guard(deadline, spec.cancelled)
             if why:
@@ -970,7 +1230,7 @@ def run_attempt(spec: Spec) -> Result:
                 state.receive_broker(row)
                 if spec.on_broker_row:
                     spec.on_broker_row(row)
-            if state.stop or state.overflow:                   # the first cap refusal ends the attempt at once
+            if state.stop or state.overflow or state.no_progress:    # the first cap refusal, or the no-progress bound (SPEC-104 C3), ends the attempt at once
                 break
             if broker.done:
                 broker_unavailable = True
@@ -979,53 +1239,67 @@ def run_attempt(spec: Spec) -> Result:
                 state.receive_worker(row)
                 if spec.on_row:
                     spec.on_row(row)
+        state.check = None                                    # no answer-state check after the loop: the rows still to come only count
         for row in broker.rows(wait=0):
             state.receive_broker(row)
             if spec.on_broker_row:
                 spec.on_broker_row(row)
-        if spec.keep_parts and (timed_out or state.stop in MONEY_STOPS or state.stop == "repeat"):    # Amendment (g), g1: (t), (m1) or, (k), (r) in a draft
+        if spec.keep_parts and (timed_out or state.stop in MONEY_STOPS or state.stop == "repeat" or state.no_progress):    # Amendment (g), g1: (t), (m1) or, (k), (r), SPEC-104 (no progress) in a draft
             collect = _stop_and_collect(docker, identity, worker_pipe, broker, state, spec)
             host_stopped = True
+            if collect == "cancelled":                        # SPEC-104 C8: a signal during the collect goes straight to the cleanup; nothing collected is kept
+                cancelled = True
         exited = worker_pipe.done and not host_stopped                    # a worker the host stopped logs no exit status
         returncode = worker_pipe.process.returncode if worker_pipe.done else 1      # the placeholder 1 still decides `_reason`; it is not logged
-        if not worker_pipe.done:
-            _remove_container(docker, identity)
     except _Cancelled:                                        # stopped before the worker ran: the finally block removes what exists
         cancelled = True
     finally:
+        # The cleanup, in two steps (SPEC-104 C8). Step 1, at most 6 s: the worker's and the broker's `rm --force`, at once, each by name whenever
+        # its client started (a container created just before the client ended is still removed). The worker's client is ended first, so that
+        # no container is still being created when its removal runs; so is the broker's when a cancel cut the start-up (no worker started).
+        # Otherwise the broker's client stays until the drain has read the rows it relays (the last `outcome` of a request, which books it at
+        # what was charged and not at its reservation), and is ended after step 1. Step 2, at most 4 s, after step 1: `volume rm`, even when
+        # a step-1 call failed. No call in the cleanup can keep a later one from running.
+        state.check = None
+        names = []
         if worker_pipe is not None:
-            if not worker_pipe.done:
-                _remove_container(docker, identity)
-            worker_pipe.close()
+            _end_client(worker_pipe)
+            names.append(identity)
         if broker is not None:
-            try:
-                deadline_drain = time.monotonic() + 1
-                if not broker.done:
-                    _remove_container(docker, broker_name)
-                while not broker.eof and time.monotonic() < deadline_drain:
-                    for row in broker.rows(wait=.05):
-                        state.receive_broker(row)
-            finally:
+            if worker_pipe is None:
+                _end_client(broker, keep_output=True)
+            names.append(broker_name)
+        try:
+            if names:
+                _remove_containers(docker, names, broker, state, spec)
+        finally:
+            if broker is not None:
                 state.rows_lost = state.rows_lost or broker.dropped > 0
-                broker.close()
-        if volumes:
-            _cleanup(docker, ["rm", "--force", identity])
-            _cleanup(docker, ["volume", "rm", *volumes])
+                _end_client(broker)
+            if volumes:
+                _cleanup(docker, ["volume", "rm", *volumes], VOLUME_SECONDS)
     result = state.result(returncode=returncode, timed_out=timed_out, cancelled=cancelled, seconds=time.monotonic() - started,
                           broker_unavailable=broker_unavailable, exited=exited, keep_parts=spec.keep_parts, collect=collect)
     result.limit = spec.limit
+    if worker_pipe is None:                                   # SPEC-104 C4: a pass that ran no worker has no idle figures (`-`)
+        result.idle_max = result.idle_bound = result.answer_states = result.checks = result.checks_failed = result.write_repeat_max = None
     return result
 
 
 def _exec(docker, worker, script) -> bool:
-    """One command in the running worker as its own user, bounded by `_cleanup`'s 8 s."""
-    return _cleanup(docker, ["exec", "--user", "1000:1000", worker, "/bin/sh", "-c", script])
+    """One command in the running worker as its own user, bounded by `_cleanup`'s 8 s. It stays in the foreground group (SPEC-104 C8): cut by a
+    signal it fails as any failed exec does, and the collect then sees the cancel at once."""
+    return _cleanup(docker, ["exec", "--user", "1000:1000", worker, "/bin/sh", "-c", script], own_session=False)
 
 
 def _stop_and_collect(docker, worker, worker_pipe, broker, state, spec) -> str:
     """Amendment (g), g1: stops the agent (not the container), then reads the worker's rows until it ends or `collect_seconds` pass. The worker
     script, no longer waiting on the agent, runs the exporter as it always does. The broker's rows are read, but its end is no fault here: at
-    (t) its own seconds end with the pass's, and at (m1) it has stopped (R8-S2). Returns `ok`, `empty` or `failed`."""
+    (t) its own seconds end with the pass's, and at (m1) it has stopped (R8-S2). Returns `ok`, `empty` or `failed`; `cancelled` (SPEC-104 C8) as
+    soon as the cancel hook fires, which is looked at before each `exec`, after each, and on every turn of the reading loops."""
+    def cancelled():
+        return spec.cancelled is not None and bool(spec.cancelled())
+
     def read(wait):
         for row in broker.rows(wait=0):
             state.receive_broker(row)
@@ -1036,20 +1310,35 @@ def _stop_and_collect(docker, worker, worker_pipe, broker, state, spec) -> str:
             if spec.on_row:
                 spec.on_row(row)
 
+    if cancelled():
+        return "cancelled"
     if not worker_pipe.done:
-        if not _exec(docker, worker, STOP_AGENT) and not worker_pipe.done:
+        stopped = _exec(docker, worker, STOP_AGENT)
+        if cancelled():
+            return "cancelled"
+        if not stopped and not worker_pipe.done:
             return "failed"
         gap = time.monotonic() + STOP_GAP
         while time.monotonic() < gap and not worker_pipe.done:
+            if cancelled():
+                return "cancelled"
             read(.05)
         if not worker_pipe.done:
+            if cancelled():
+                return "cancelled"
             _exec(docker, worker, STOP_SWEEP)
+            if cancelled():
+                return "cancelled"
     end = time.monotonic() + spec.collect_seconds
     while not worker_pipe.done and time.monotonic() < end:
+        if cancelled():
+            return "cancelled"
         read(.1)
     if not worker_pipe.done:
         return "failed"
     while not worker_pipe.eof:                               # the rows still in the pipe
+        if cancelled():
+            return "cancelled"
         read(0)
     return "ok" if state.answers else "empty"
 

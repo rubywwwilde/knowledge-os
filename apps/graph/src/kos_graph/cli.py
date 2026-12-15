@@ -20,7 +20,8 @@ from kos_graph.lake import LakeClient
 from kos_graph.store import Store
 
 WRITING = {"lake mark-test", "schema ensure", "enter", "project", "prepare", "owner", "process", "show", "export",
-           "inbox accept", "inbox merge", "inbox defer", "inbox reject", "inbox reopen", "inbox add", "types apply"}
+           "inbox accept", "inbox merge", "inbox defer", "inbox reject", "inbox reopen", "inbox add", "types apply",
+           "store relabel-material"}
 
 
 class Parser(argparse.ArgumentParser):
@@ -77,6 +78,9 @@ def _parser() -> argparse.ArgumentParser:
     info.add_argument("--data", required=True)
     info.add_argument("--log-level", type=int, default=4)
     info.add_argument("--operation-id")
+    relabel = stsub.add_parser("relabel-material")             # SPEC-104 A4: the material of the stored runs, from their notes
+    common(relabel)
+    relabel.add_argument("--again", action="store_true")
     idx = top.add_parser("index")
     isub = idx.add_subparsers(dest="sub", required=True, parser_class=Parser)
     icheck = isub.add_parser("check")
@@ -152,6 +156,8 @@ class Run:
             finally:
                 store.close()
             return 0
+        if cmd == "store relabel-material":
+            return self.relabel_material()
         if cmd == "index check":
             return self.index_check()
         if cmd == "history":
@@ -215,6 +221,17 @@ class Run:
         S.contradictions = res["summary"]["contradictions"]
         self.result = {"batches_detail": res["batches"]}
         return 1 if S.counts["refused"] else 0
+
+    def relabel_material(self) -> int:
+        """SPEC-104 A4: reads the Lake only (after the test-Lake guard) and writes the store only; the store's lock is taken as a writing command takes it."""
+        from kos_graph.extraction import material
+        a = self.args
+        self.store = Store.open(a.data)
+        self.lake(self.store, a.test_lake)             # the guard: a refusal writes nothing
+        self.store.start_run(self.run_id, self.command)
+        counts = material.relabel(self.store, self.client, again=a.again)
+        self.result = {"material_relabel": counts, "material_checked": material.checked(self.store)}
+        return 0
 
     def registry_show(self) -> int:
         from kos_graph import registry_show
@@ -337,7 +354,7 @@ def main(argv=None, transport=None) -> int:
         except GraphError as e:
             code, reason = e.exit_code, e.reason
             if isinstance(e, InboxRefused):          # the refusal's line names the entry, and the one that uses it (SPEC-074)
-                refused_fields = {k: v for k, v in e.fields.items() if k in ("entry", "used_by", "place", "instance")}
+                refused_fields = {k: v for k, v in e.fields.items() if k in ("entry", "used_by", "place", "instance", "unknown_types", "accept_first")}
             if e.exit_code == 6:
                 outcome = "refused"
             else:

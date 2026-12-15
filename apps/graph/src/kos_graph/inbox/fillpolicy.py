@@ -181,8 +181,7 @@ def decide(items: list, mem: MemIndex, *, labels: dict | None = None, shown: fro
             decision = retype.settle(decision, mem.registry, type_key, known["type"], mem.retypes.get(decision.object_id),
                                      decision.object_id == mem.owner_id)
             if decision.decision == "retyped":
-                mem.retypes = {**mem.retypes, decision.object_id: (known["type"], type_key, False)}
-                known["type"] = type_key
+                mem.retype(decision.object_id, type_key, (known["type"], type_key, False))
         if decision.decision in ("enriched", "retyped") and decision.object_id in mem.objs:
             pass
         else:

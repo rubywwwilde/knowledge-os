@@ -15,9 +15,9 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from kos_graph import fault, log
+from kos_graph import fault, log, retype as retype_mod
 from kos_graph.extraction import STAGED_EXTRACTOR_VERSION, batch as batch_mod, conceptbar, draft as draft_mod, givenname, persist, reference as reference_mod
-from kos_graph.extraction.draft import C_NOTE, M_REC, ikey
+from kos_graph.extraction.draft import C_NOTE, M_REC, OWNER_LABEL, ikey
 from kos_graph.extraction.note import Seeds
 from kos_graph.inbox import fillpolicy, read, service
 from kos_graph.inbox.memindex import MemIndex
@@ -140,7 +140,12 @@ class FillPlan:
     done_objects: dict = field(default_factory=dict)  # full item key -> object ID of an instance an earlier fill made
     inverse: set = field(default_factory=set)        # item keys of links filled with their endpoints swapped (an entry merged `--inverse`)
     open_classes: set = field(default_factory=set)   # link classes of which an instance of the full draft is left out of range (Amendment 4)
+    cands: dict = field(default_factory=dict)        # SPEC-104 B11.1: the held objects whose latest held item stands in a draft of this note (the fill lifts only these)
     registry: object = None
+    wrote: set | None = None            # the preview's simulation: the classes of the links the fill writes (the hold leaves some out); None before it
+    written_links: list = field(default_factory=list)   # ... the plan's link items it writes
+    link_count: int | None = None                       # ... the links it writes in all (`tally`: the plan's, and the lifted copies of those the hold had dropped)
+    written_ids: set = field(default_factory=set)       # ... the objects its items write or match, which the backfill's pool counts
 
     def link_classes(self) -> set:
         return {t for t in self.types if self.registry is not None and t in self.registry.classes}
@@ -164,7 +169,7 @@ class FillPlan:
 
 
 def _endpoint(token, key, plan_ctx) -> dict | None:
-    draft, by_key, inst_type, filled, planned, mem, registry = plan_ctx
+    draft, by_key, inst_type, filled, planned, mem, registry, cands = plan_ctx
     labels = draft["given"]["labels"]
     recorded = draft["given"].get("recorded_meeting") is not None
     if key is None:
@@ -174,6 +179,9 @@ def _endpoint(token, key, plan_ctx) -> dict | None:
             return {"tok": C_NOTE, "type": "meeting_recording" if recorded else "content"}
         if token in labels:
             t = mem.type_of(labels[token])
+            held = retype_mod.candidate_type(cands, labels[token], t)          # SPEC-104 B11.3: a held object is read as the type it was held from
+            if held:
+                return {"tok": token, "type": held, "label": (token, labels[token])}      # and is recorded as an endpoint, so the fill judges it again
             return {"tok": token, "type": t} if t else None
         return None
     item = by_key.get(key)
@@ -197,7 +205,9 @@ def _endpoint(token, key, plan_ctx) -> dict | None:
     if item.get("decision") == "recorded_meeting":
         return {"tok": M_REC, "type": "meeting"} if recorded else None
     if item.get("decision") in WRITTEN and item.get("object_id") and item["object_id"] in mem.objs:
-        return {"tok": key, "type": item["type"], "label": (key, item["object_id"])}
+        oid = item["object_id"]
+        held = retype_mod.candidate_type(cands, oid, mem.type_of(oid)) if oid in cands else None      # SPEC-104 B11.3: only a held object is looked up
+        return {"tok": key, "type": held or item["type"], "label": (key, item["object_id"])}
     return None
 
 
@@ -219,6 +229,7 @@ def plan_fills(store, registry, mem: MemIndex) -> list:
         by_content.setdefault(r["content_id"], []).append(r)
     cache: dict = {}
     plans = []
+    candidates = retype_mod.held_candidates(store)           # one scan of the drafts for the whole plan
     for run in latest_full_runs(store):
         cid = run["source_content_id"]
         row, draft = load_draft(store, run["run"])
@@ -228,7 +239,7 @@ def plan_fills(store, registry, mem: MemIndex) -> list:
         covered = coverage_of(store, cid, run["note_content_id"])
         done = done_items(store, run["run"])
         plan = FillPlan(cid, run["note_content_id"], run["epoch"], run["run"], draft, run["registry_version"], sort_key(draft, cid),
-                        done_objects={k: v for k, v in done.items() if v}, registry=registry)
+                        done_objects={k: v for k, v in done.items() if v}, registry=registry, cands=candidates.of_note(run["note_content_id"]))
         inst_type, link_class, objects = {}, {}, []
         for r in by_content.get(cid, []):
             target = entry_target(store, r["entry_id"], cache)
@@ -255,7 +266,7 @@ def plan_fills(store, registry, mem: MemIndex) -> list:
                 plan.objects.append((item, target, r["entry_id"]))
         planned = {i["key"] for i, *_ in plan.objects}
         filled = dict(plan.done_objects)
-        ctx = (draft, by_key, inst_type, filled, planned, mem, registry)
+        ctx = (draft, by_key, inst_type, filled, planned, mem, registry, plan.cands)
         link_keys = set()
         for item in draft["items"]:
             if item["kind"] != "link" or not item.get("quote_found") or item.get("range") not in ("proposed", "out_of_range") \
@@ -265,8 +276,9 @@ def plan_fills(store, registry, mem: MemIndex) -> list:
             cls = registry.classes.get(cls_key) if cls_key else None
             if cls is None or cls.kind != "link":
                 continue
-            a = _endpoint(item["from"], item.get("from_key"), ctx)
-            b = _endpoint(item["to"], item.get("to_key"), ctx)
+            lctx = ctx if cls_key in batch_mod.SUPPORTING else (*ctx[:-1], {})       # a held object is read as its candidate only by a link that can support it
+            a = _endpoint(item["from"], item.get("from_key"), lctx)
+            b = _endpoint(item["to"], item.get("to_key"), lctx)
             if ikey(item) in plan.inverse:                     # an entry merged `--inverse`: the swap goes through the usual range check
                 a, b = b, a
             if a is None or b is None or not _in_range(cls, a, b, registry):
@@ -354,22 +366,142 @@ def concept_bar(store, plan, objects: list, registry) -> dict:
     return conceptbar.apply(objects, conceptbar.paragraph_units(eligible_text(store, plan.run)), registry)
 
 
+# ---- SPEC-104 B11.3: a held object whose supporting link the fill writes is judged again
+
+
+def lifts(plan: FillPlan, links: list, extra: dict, mem: MemIndex, registry, start: int) -> tuple:
+    """`(items, links, labels added)`: for each held object (B11.1's candidate among the drafts of this note, `plan.cands`, still of the type its
+    hold gave it) that is an endpoint of a supporting link (`authored_by`, `published_by`, `cites`) this fill writes, the latest held item of the object as a fill item decided `retyped` to its `held_type` (`retype.settle` admits it: the
+    candidate type narrows the holding type; an object whose retype the owner undid stays `enriched`, `retype_held: undone`), and the item's
+    own links its run dropped only for the hold (`dropped: publication_held`), which `hold_publications` judges with the rest. The links stay
+    in the draft as the hold leaves them: written when the object is retyped, left out when it is held again. A held item of another note's
+    draft is never lifted: its quote and byte range are that note's, so the object stays held and the fill's links to it are out of range."""
+    cands = plan.cands
+    touched = {extra[tok] for link in links if link["type"] in batch_mod.SUPPORTING for tok in (link["from_key"], link["to_key"]) if tok in extra}
+    seen = [oid for oid in dict.fromkeys(extra.values()) if oid in cands and oid in touched]
+    ids: dict = {}                                    # a token of this fill -> the object it stands for (the lifted items' keys, the labels added)
+
+    def ident(tok):
+        return extra.get(tok) or ids.get(tok) or tok
+    written = {(link["type"], ident(link["from_key"]), ident(link["to_key"])) for link in links}      # what the fill already writes: a lifted copy would repeat it
+    items, extra_links, labels, n = [], [], {}, start
+    for oid in seen:
+        known_type = mem.type_of(oid)
+        held_type = retype_mod.candidate_type(cands, oid, known_type)
+        if held_type is None:
+            continue
+        src, src_draft = cands[oid]["item"], cands[oid]["draft"]
+        n += 1
+        item = {"id": f"f{n}", "key": f"f.{n}", "kind": "object", "stage": "fill", "lifted_from": ikey(src), "type": held_type,
+                "name": src["name"], "aliases": list(src.get("aliases", [])), "match": "new", "quote": src["quote"], "quote_found": True,
+                "unit": src.get("unit"), "byte_range": src.get("byte_range"), "anchor": src.get("anchor"), "object_id": oid,
+                "alias_forms": []}
+        for field_ in ("quote_at_range", "quote_match"):
+            if src.get(field_):
+                item[field_] = src[field_]
+        from kos_graph.extraction.matching import Decision
+        d = retype_mod.settle(Decision(item["key"], "enriched", "rule", oid), registry, held_type, known_type, mem.retypes.get(oid),
+                              oid == mem.owner_id)
+        item["decision"], item["layer"] = d.decision, "rule"
+        if d.retyped_from:
+            item["retyped_from"] = d.retyped_from
+            mem.retype(oid, held_type, (known_type, held_type, False))
+        if d.retype_held:
+            item["retype_held"] = d.retype_held
+        items.append(item)
+        ids[item["key"]] = oid
+        by_key = {ikey(i): i for i in src_draft["items"]}
+        by_key.update({i["id"]: i for i in src_draft["items"] if i["kind"] == "object"})
+        src_labels = src_draft["given"]["labels"]
+
+        def token(t, key_):
+            nonlocal labels
+            if t in (ikey(src), src["id"]) or key_ in (ikey(src), src["id"]):
+                return item["key"]
+            if t in (OWNER_LABEL, C_NOTE, M_REC):
+                return t
+            other = by_key.get(key_) or by_key.get(t)
+            object_id = src_labels.get(t) or (other.get("object_id") if other is not None else None)
+            if not object_id:
+                return None
+            tok = f"L:{object_id}"
+            labels[tok] = object_id
+            ids[tok] = object_id
+            return tok
+        if d.decision != "retyped":
+            continue
+        for link in src_draft["items"]:
+            if link["kind"] != "link" or link.get("dropped") != "publication_held":
+                continue
+            mine = {ikey(src), src["id"]}
+            if not ({link.get("from_key"), link["from"], link.get("to_key"), link["to"]} & mine):
+                continue
+            a, b = token(link["from"], link.get("from_key")), token(link["to"], link.get("to_key"))
+            if a is None or b is None:
+                continue
+            signature = (link["type"], ident(a), ident(b))
+            if signature in written:                           # the fill (or an earlier copy) already writes this link
+                continue
+            written.add(signature)
+            n += 1
+            copy = {"id": f"f{n}", "key": f"f.{n}", "kind": "link", "stage": "fill", "lifted_from": ikey(link), "type": link["type"],
+                    "from": a, "to": b, "from_key": a, "to_key": b, "quote": link["quote"], "quote_found": True, "unit": link.get("unit"),
+                    "byte_range": link.get("byte_range"), "anchor": link.get("anchor"), "range": "ok"}
+            for field_ in ("quote_at_range", "quote_match", "inverse"):
+                if link.get(field_):
+                    copy[field_] = link[field_]
+            extra_links.append(copy)
+    return items, extra_links, labels
+
+
 # ---- the preview's simulation --------------------------------------------------------------------------------------------
 
 
+def tally(out, lifted_retyped: int, links: list, lifted_links: list, held: list) -> dict:
+    """What a fill counts, from the policy's counts and the hold's result (SPEC-104 B9.5, B11.5): a held retype counts `enriched` (the object is
+    only matched), not `retyped`; `links` counts the links written, which the hold's `dropped` ones are not. The fill and the preview's simulation count alike."""
+    held_retypes = sum(1 for h in held if h.kind == "retype")
+    return {"enriched": out.enriched + held_retypes, "retyped": out.retyped + lifted_retyped - held_retypes,
+            "links": sum(1 for link in links + lifted_links if not link.get("dropped")),
+            "links_inverse": sum(1 for link in links + lifted_links if not link.get("dropped") and link.get("inverse"))}
+
+
 def simulate(store, plans: list, mem: MemIndex) -> dict:
-    """Each fill's policy, content after content, against `mem` to which each simulated fill's new objects are added."""
-    totals = {"new": 0, "unsure": 0, "enriched": 0, "aliases_not_added": 0, "links": 0, "links_inverse": 0, "dates": 0,
+    """Each fill's policy, content after content, against `mem` to which each simulated fill's new objects are added and in which its retypes
+    are made (with B9's hold and B11.3's lift, as the fill makes them), so that `mem` ends with the types the fills leave."""
+    totals = {"new": 0, "unsure": 0, "enriched": 0, "retyped": 0, "aliases_not_added": 0, "links": 0, "links_inverse": 0, "dates": 0,
               "merges_unquoted": 0, "merges_hint_only": 0}
     for plan in plans:
         items = object_items(plan)
         concept_bar(store, plan, items, mem.registry)
         out = fillpolicy.decide([i for i in items if not i.get("dropped")], mem, reuse=earlier_items(store, plan.run),
                                 text=eligible_text(store, plan.run), content_id=plan.content_id)
-        for name in ("new", "unsure", "enriched", "aliases_not_added", "merges_unquoted", "merges_hint_only"):
+        for name in ("new", "unsure", "aliases_not_added", "merges_unquoted", "merges_hint_only"):
             totals[name] += getattr(out, name)
-        totals["links"] += len(plan.links)
-        totals["links_inverse"] += sum(1 for item, *_ in plan.links if ikey(item) in plan.inverse)
+        enriched, retyped = out.enriched, out.retyped
+        counted = {"links": 0, "links_inverse": 0}
+        written = list(plan.links)
+        if not plan.coverage_only:                  # what the fill will do, with B9's hold and B11.3's lift, so that the preview counts what the apply counts
+            apply_decisions(items, out)
+            links, _, extra = link_items(plan, items, len(items))
+            lifted, lifted_links, lifted_labels = lifts(plan, links, extra, mem, mem.registry, len(items) + len(links) + len(plan.dates))
+            lifted_retyped = sum(1 for i in lifted if i["decision"] == "retyped")
+            held, _ = batch_mod.hold_publications(items + lifted + links + lifted_links, None, mem.registry, mem=mem,
+                                                  labels={**plan.draft["given"]["labels"], **extra, **lifted_labels})
+            counted = tally(out, lifted_retyped, links, lifted_links, held)
+            enriched, retyped = counted["enriched"], counted["retyped"]
+            kept = {link["from_item"] for link in links if not link.get("dropped")}
+            written = [entry for entry in plan.links if ikey(entry[0]) in kept]
+            plan.link_count = counted["links"]
+            plan.wrote = {cls for _, cls, *_ in written}
+            plan.written_links = written
+            plan.written_ids = {i["object_id"] for i in items + lifted
+                                if i["kind"] == "object" and not i.get("dropped") and i.get("object_id")
+                                and i.get("decision") in ("new", "unsure", "enriched", "retyped")}
+        totals["enriched"] += enriched
+        totals["retyped"] += retyped
+        totals["links"] += counted["links"] if not plan.coverage_only else len(written)
+        totals["links_inverse"] += counted["links_inverse"] if not plan.coverage_only else 0
         totals["dates"] += len(plan.dates)
     return totals
 
@@ -436,26 +568,8 @@ def record_coverage(store, plan_content: str, note_content_id: str, types, how: 
                                "VALUES (?,?,?,?,?,?)", (plan_content, note_content_id, t, how, run, release))
 
 
-def run_fill(ctx: Context, plan: FillPlan, mem: MemIndex) -> dict:
-    """One fill run for one content; returns `{result, new, unsure, enriched, links, claims, refused, aliases_not_added}`."""
-    from kos_graph.enter import enter_batches
-    from kos_graph.extraction import run as run_mod
-    store, index, registry, view = ctx.store, ctx.index, ctx.registry, ctx.view
-    started = ctx.clock()
-    run = str(uuid.uuid7())
-    draft0 = plan.draft
-    with store.tx():
-        persist.start_run(store, run=run, run_id=ctx.command_run, trigger="fill", content_id=plan.content_id,
-                          note_content_id=plan.note_content_id, epoch=plan.epoch, extractor_version=STAGED_EXTRACTOR_VERSION,
-                          prompt_digest="-", registry_version=view.version, model="none", injected=False, mode="fill",
-                          registry_release=registry.release_count, from_run=plan.run)
-    log.event(6, "extract", "NOTE_RUN_STARTED", run=run, trigger="fill", content_id=plan.content_id,
-              note_sha256=plan.note_content_id.split(":")[-1], epoch=plan.epoch, model="none", mode="fill")
-    objects = object_items(plan)
-    conceptbar.log_counts(log, run, concept_bar(store, plan, objects, registry))
-    out = fillpolicy.decide([o for o in objects if not o.get("dropped")], mem, reuse=earlier_items(store, plan.run),
-                            text=eligible_text(store, plan.run), content_id=plan.content_id)
-    links, dates, extra = ([], [], {}) if plan.coverage_only else link_items(plan, objects, len(objects))
+def apply_decisions(objects: list, out) -> None:
+    """Writes the policy's decisions (`fillpolicy.decide`'s `out`) onto the fill's object items; a run and the preview's simulation do it alike."""
     for item in objects:
         if item.get("dropped"):                      # a Concept below the bar (SPEC-074 Amendment 5)
             continue
@@ -477,8 +591,39 @@ def run_fill(ctx: Context, plan: FillPlan, mem: MemIndex) -> dict:
             item["aliases_kept"] = out.kept[item["key"]]
         if out.refused.get(item["key"]):
             item["alias_refused"] = out.refused[item["key"]]
-    items = objects + links + dates
-    labels = {**draft0["given"]["labels"], **extra}
+
+
+
+def run_fill(ctx: Context, plan: FillPlan, mem: MemIndex) -> dict:
+    """One fill run for one content; returns `{result, new, unsure, enriched, links, claims, refused, aliases_not_added}`."""
+    from kos_graph.enter import enter_batches
+    from kos_graph.extraction import run as run_mod
+    store, index, registry, view = ctx.store, ctx.index, ctx.registry, ctx.view
+    started = ctx.clock()
+    run = str(uuid.uuid7())
+    draft0 = plan.draft
+    with store.tx():
+        persist.start_run(store, run=run, run_id=ctx.command_run, trigger="fill", content_id=plan.content_id,
+                          note_content_id=plan.note_content_id, epoch=plan.epoch, extractor_version=STAGED_EXTRACTOR_VERSION,
+                          prompt_digest="-", registry_version=view.version, model="none", injected=False, mode="fill",
+                          registry_release=registry.release_count, from_run=plan.run)
+    log.event(6, "extract", "NOTE_RUN_STARTED", run=run, trigger="fill", content_id=plan.content_id,
+              note_sha256=plan.note_content_id.split(":")[-1], epoch=plan.epoch, model="none", mode="fill")
+    objects = object_items(plan)
+    conceptbar.log_counts(log, run, concept_bar(store, plan, objects, registry))
+    out = fillpolicy.decide([o for o in objects if not o.get("dropped")], mem, reuse=earlier_items(store, plan.run),
+                            text=eligible_text(store, plan.run), content_id=plan.content_id)
+    links, dates, extra = ([], [], {}) if plan.coverage_only else link_items(plan, objects, len(objects))
+    apply_decisions(objects, out)
+    lifted, lifted_links, lifted_labels = ([], [], {}) if plan.coverage_only else lifts(plan, links, extra, mem, registry,
+                                                                                         len(objects) + len(links) + len(plan.dates))
+    lifted_retyped = sum(1 for i in lifted if i["decision"] == "retyped")      # before the hold changes a held one back
+    items = objects + lifted + links + lifted_links + dates
+    labels = {**draft0["given"]["labels"], **extra, **lifted_labels}
+    held, held_counts = batch_mod.hold_publications(items, index, registry, mem=mem, labels=labels)      # SPEC-104 B9
+    batch_mod.log_held(run, "fill", held)
+    counted = tally(out, lifted_retyped, links, lifted_links, held)      # B11.3: the lifted holds count; a held retype is `enriched`
+    written_retypes, written_links, enriched = counted["retyped"], counted["links"], counted["enriched"]
     draft = draft_mod.build_draft_staged(
         run=run, extractor_version=STAGED_EXTRACTOR_VERSION, registry_version=view.version,
         registry_release=registry.release_count, prompt_digest="-", prompt_digests={}, content_id=plan.content_id,
@@ -499,16 +644,17 @@ def run_fill(ctx: Context, plan: FillPlan, mem: MemIndex) -> dict:
     log.event(8, "draft", "DRAFT_STORED", run=run, draft_id=draft_id, object=len(objects), link=len(links), value=0,
               date=len(dates), type_proposal=0, failures=0)
     fault.after_fill()                                 # exit:after_fill:<n>, before the hand-off
-    log.event(8, "fill", "FILL_DECIDED", run=run, objects=len(objects), new=out.new, enriched=out.enriched, unsure=out.unsure,
-              aliases_not_added=out.aliases_not_added, aliases_script_refused=out.aliases_script_refused, links=len(links),
-              dates=len(dates), retyped=out.retyped, by_given_name=out.by_given_name, given_name_refused=out.given_name_refused)
-    result = {"new": out.new, "unsure": out.unsure, "enriched": out.enriched, "retyped": out.retyped, "links": len(links), "claims": 0, "refused": 0,
+    log.event(8, "fill", "FILL_DECIDED", run=run, objects=len(objects), new=out.new, enriched=enriched, unsure=out.unsure,
+              aliases_not_added=out.aliases_not_added, aliases_script_refused=out.aliases_script_refused, links=written_links,
+              dates=len(dates), retyped=written_retypes, by_given_name=out.by_given_name, given_name_refused=out.given_name_refused,
+              **held_counts)
+    result = {"new": out.new, "unsure": out.unsure, "enriched": enriched, "retyped": written_retypes, "links": written_links, "claims": 0, "refused": 0,
               "aliases_not_added": out.aliases_not_added}
     params = run_mod.Params(store=store, index=index, registry=registry, run_id=ctx.command_run, trigger="fill")
-    counts = {"items": len(items), "created": out.new + out.unsure, "enriched": out.enriched, "retyped": out.retyped, "claims": 0, "aliases": 0,
+    counts = {"items": len(items), "created": out.new + out.unsure, "enriched": enriched, "retyped": written_retypes, "claims": 0, "aliases": 0,
               "aliases_kept": out.aliases_kept, "aliases_script_refused": out.aliases_script_refused, "merges_unquoted": out.merges_unquoted,
               "merges_hint_only": out.merges_hint_only, "form_weak": out.form_weak, "repeats": 0, "key_ungrounded": out.key_ungrounded, "by_given_name": out.by_given_name,
-              "given_name_refused": out.given_name_refused, "retyped": out.retyped, "second_look_asked": 0, "second_look_same": 0, "second_look_refused": 0, "possibly_same": 0, "calls": 0,
+              "given_name_refused": out.given_name_refused, "retyped": written_retypes, **held_counts, "second_look_asked": 0, "second_look_same": 0, "second_look_refused": 0, "possibly_same": 0, "calls": 0,
               "tokens_in": 0, "tokens_out": 0}
     if plan.coverage_only:
         run_mod._finish(params, run, "done", None, counts, started)

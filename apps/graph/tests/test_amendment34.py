@@ -476,7 +476,7 @@ def test_the_store_step_adds_the_material_once_and_an_earlier_row_reads_as_text(
     assert pairs and all(material == "text" for _, material in pairs)
     s.close()
     again = Store.open(folder)
-    assert again.info()["schema_version"] == 7
+    assert again.info()["schema_version"] == 8
     again.close()
 
 

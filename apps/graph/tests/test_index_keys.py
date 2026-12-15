@@ -51,7 +51,7 @@ def test_the_step_makes_the_tables_of_the_spec_and_a_version_one_store_is_migrat
         old.close()
     assert store_mod.MIGRATIONS[1] == schema.STEP_0002
     s = Store.open(tmp_path / "d")
-    assert s.info()["schema_version"] == 7
+    assert s.info()["schema_version"] == 8
     names = {r[0] for r in s.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert set(schema.TABLES) <= names
     s.close()

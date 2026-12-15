@@ -1,9 +1,9 @@
 """Placing the proposals and instances of a staged run in the inbox (SPEC-074 "Proposals reach the inbox").
 
-Called at step 12, inside the transaction that stores the draft: every proposal and instance of the run is placed, in item order.
+Called at step 12, inside the transaction that stores the draft: every proposal of the run that an item uses, and every instance, is placed, in item order.
 A proposal resolved to a registry type is only recorded (`existing_type`). For each other proposal: a form of a `rejected`
 entry of its kind suppresses it; a form of an open entry of its kind and level (and, for a subtype, parent) joins it (the
-lowest entry ID when several share a key), following an entry merged into another entry; a suppressed proposal's form is added to the rejected entry; otherwise a new `pending` entry of origin `model` is made. A run that ends `not_done` places
+lowest entry ID when several share a key), following an entry merged into another entry; a suppressed proposal's form is added to the rejected entry; otherwise a new `pending` entry of origin `model` is made. A proposal no item of the run uses (SPEC-104 C10.3) is placed nowhere: it is counted `no_instance`. A run that ends `not_done` places
 nothing, because it never reaches step 12.
 """
 
@@ -37,7 +37,8 @@ def add_form(store, entry_id: str, form: str, run: str | None) -> bool:
 class Placed:
     """What placing did, and the rows that need the stored draft's ID."""
     counts: dict = field(default_factory=lambda: {"proposals": 0, "instances": 0, "new": 0, "joined": 0, "suppressed": 0,
-                                                  "existing_type": 0, "builtin": 0, "builtin_items": 0})
+                                                  "existing_type": 0, "builtin": 0, "builtin_items": 0,
+                                                  "no_instance": 0})
     proposal_rows: list = field(default_factory=list)
     instance_rows: list = field(default_factory=list)
 
@@ -83,6 +84,8 @@ def place(store, run: str, items: list, proposals: list) -> Placed:
     placed = Placed()
     by_key = {p["key"]: p for p in proposals}
     entry_of: dict = {}          # proposal key -> (entry ID, outcome)
+    used = {i["instance"].get("proposal_key") for i in items            # SPEC-104 C10.3: a proposal is used only by its instances
+            if i["kind"] in ("object", "link") and i.get("instance") and i["instance"].get("proposal")}
     for item in items:
         if item["kind"] != "type_proposal":
             continue
@@ -97,6 +100,11 @@ def place(store, run: str, items: list, proposals: list) -> Placed:
         if item.get("existing"):
             placed.counts["existing_type"] += 1
             placed.proposal_rows.append((item["key"], None, "existing_type", item["existing"]))
+            continue
+        if item["key"] not in used:              # SPEC-104 C10.3: no entry, no form, no row; it joins and suppresses nothing
+            placed.counts["no_instance"] += 1
+            row["entry"], row["outcome"] = None, "no_instance"
+            item["entry"], item["outcome"] = None, "no_instance"
             continue
         kind = KIND_OF_LEVEL[item["level"]]
         keys = proposal_keys(item["name"])

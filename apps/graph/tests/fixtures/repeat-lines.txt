@@ -1,5 +1,5 @@
-TIME [IMP:7][harness][HARNESS_MODEL_REQUEST] @IDS@ stage=extract pass=1 request=11 repeats=11 period=4 bytes=100 temperature=0 thinking=disabled
-TIME [IMP:7][harness][HARNESS_MODEL_REQUEST] @IDS@ stage=extract pass=1 request=12 repeats=- period=- bytes=100 temperature=0 thinking=disabled
-TIME [IMP:8][harness][HARNESS_REPEAT_STOPPED] @IDS@ stage=extract pass=1 repeats=12 period=4 tool=bash calls=1
-TIME [IMP:8][harness][HARNESS_REPEAT_STOPPED] @IDS@ stage=extract pass=1 repeats=- period=- tool=- calls=-
-TIME [IMP:8][harness][HARNESS_PASS_ENDED] @IDS@ stage=extract pass=1 outcome=described reason=- changed=- requests=12 delegations=0 largest_request_bytes=1000 budget_waits=0 seconds=5.000 cost=0.06000000 uncertain=0 cut=0 parts=0 parts_dropped=0 tokens_out_max=3000 exit_status=- exit_stage=- final_kind=none stderr_cause=unread bound=repeat kept_parts=2 collect=ok ceiling_usd=0.00000000 repeat_max=12 repeat_period=4
+TIME [IMP:7][harness][HARNESS_MODEL_REQUEST] @IDS@ stage=extract pass=1 request=11 repeats=11 period=4 write_repeats_seen=2 bytes=100 tool=- calls=- sig=- idle=1 temperature=0 thinking=disabled top_p=- thinking_budget=- max_output=- asked=-
+TIME [IMP:7][harness][HARNESS_MODEL_REQUEST] @IDS@ stage=extract pass=1 request=12 repeats=- period=- write_repeats_seen=- bytes=100 tool=- calls=- sig=- idle=2 temperature=0 thinking=disabled top_p=- thinking_budget=- max_output=- asked=-
+TIME [IMP:8][harness][HARNESS_REPEAT_STOPPED] @IDS@ stage=extract pass=1 kind=cycle repeats=12 period=4 tool=bash calls=1
+TIME [IMP:8][harness][HARNESS_REPEAT_STOPPED] @IDS@ stage=extract pass=1 kind=cycle repeats=- period=- tool=- calls=-
+TIME [IMP:8][harness][HARNESS_PASS_ENDED] @IDS@ stage=extract pass=1 outcome=described reason=- changed=- requests=12 delegations=0 largest_request_bytes=1000 budget_waits=0 seconds=5.000 cost=0.06000000 uncertain=0 cut=0 parts=0 parts_dropped=0 tokens_out_max=3000 exit_status=- exit_stage=- final_kind=none stderr_cause=unread bound=repeat kept_parts=2 collect=ok ceiling_usd=0.00000000 repeat_max=12 repeat_period=4 write_repeat_max=2 idle_max=12 idle_bound=- answer_states=0 checks=0 checks_failed=0
