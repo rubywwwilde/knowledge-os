@@ -9,6 +9,7 @@ import {
   Crypto,
   DateTime,
   Effect,
+  FileSystem,
   Layer,
   Option,
   Path,
@@ -20,14 +21,17 @@ import {
   Stream
 } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import { randomUUID } from "node:crypto"
 import * as DataDir from "./DataDir.ts"
+import { pipelineTrace } from "./PipelineProcess.ts"
 
 // Each migration runs once, in order. A committed migration is never edited.
 const migrations = SqliteMigrator.fromRecord({
   "0001_stores_and_events": Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
     // `backend_id` is made once per store. A device that synced with another
-    // history, for example after this file was deleted, sees a different one.
+    // history, for example after this file was deleted or copied (the next
+    // migration), sees a different one.
     yield* sql`
       CREATE TABLE stores (
         store_id TEXT PRIMARY KEY,
@@ -46,6 +50,17 @@ const migrations = SqliteMigrator.fromRecord({
         session_id TEXT NOT NULL,
         received_at TEXT NOT NULL,
         PRIMARY KEY (store_id, seq_num)
+      )
+    `
+  }),
+  // The file this history was last opened from, so a start can tell a copy of the file from the file itself
+  // (SPEC-116). The migration only makes the table; `layerChecked` writes the row.
+  "0002_history_file": Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE history_file (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        inode INTEGER NOT NULL
       )
     `
   })
@@ -91,6 +106,11 @@ const fromRow = (row: typeof EventRow.Type): Received => ({
 export class SyncHistory extends Context.Service<SyncHistory, {
   // The store's backend ID, made the first time the store is used.
   readonly backendId: (storeId: string) => Effect.Effect<string>
+  // The last sequence number stored for the store, 0 when it has none.
+  readonly head: (storeId: string) => Effect.Effect<number>
+  // The backend ID the store had before this start gave its history a new one because the file was a copy, or none.
+  // Always none for a history that does not check its file.
+  readonly rotatedFrom: (storeId: string) => Option.Option<string>
   // Appends the events after the store's last one. Refused when the first
   // event's parent isn't the last one: the device then pulls what it missed,
   // rebases and pushes again.
@@ -114,9 +134,9 @@ export class SyncHistory extends Context.Service<SyncHistory, {
   // pulls it directly (ServerLake.ts).
   readonly pull: (storeId: string, after: number, live: boolean) => Stream.Stream<Page>
 }>()("knowledge-os/server/SyncHistory") {
-  // The history on the SQL client the caller provides, migrated by the caller.
-  static readonly layerNoDeps = Layer.effect(
-    SyncHistory,
+  // The history on the SQL client the caller provides, migrated by the caller. `rotated` holds the stores whose
+  // backend ID the start replaced, with the ID each had.
+  static readonly make = (rotated: ReadonlyMap<string, string>) =>
     Effect.gen(function*() {
       const sql = yield* SqlClient.SqlClient
       const crypto = yield* Crypto.Crypto
@@ -128,12 +148,20 @@ export class SyncHistory extends Context.Service<SyncHistory, {
         const fresh = yield* crypto.randomUUIDv7()
         yield* sql`INSERT INTO stores (store_id, backend_id) VALUES (${storeId}, ${fresh}) ON CONFLICT DO NOTHING`
         const rows = yield* sql<{ backend_id: string }>`SELECT backend_id FROM stores WHERE store_id = ${storeId}`
-        return rows[0]!.backend_id
+        const id = rows[0]!.backend_id
+        // The row this call added: every browser that has events from another history of this store will stop.
+        if (id === fresh) {
+          pipelineTrace("SyncHistory", "SYNC_BACKEND_ID_NEW", {
+            operation_id: randomUUID(), store: storeId, backend: id, reason: "new_store"
+          }, 8)
+        }
+        return id
       }, Effect.orDie)
 
       const head = (storeId: string) =>
         sql<{ head: number | null }>`SELECT max(seq_num) AS head FROM events WHERE store_id = ${storeId}`.pipe(
-          Effect.map((rows) => rows[0]?.head ?? EventSequenceNumber.Client.ROOT.global)
+          Effect.map((rows) => rows[0]?.head ?? EventSequenceNumber.Client.ROOT.global),
+          Effect.orDie
         )
 
       const append = Effect.fn("SyncHistory.append")(function*(
@@ -143,7 +171,7 @@ export class SyncHistory extends Context.Service<SyncHistory, {
         const first = batch[0]
         if (first === undefined) return []
         yield* backendId(storeId)
-        const last = yield* head(storeId).pipe(Effect.orDie)
+        const last = yield* head(storeId)
         if (first.parentSeqNum !== last) {
           return yield* new ServerAheadError({
             minimumExpectedNum: EventSequenceNumber.Global.make(last),
@@ -216,13 +244,84 @@ export class SyncHistory extends Context.Service<SyncHistory, {
           return Stream.concat(stored, later)
         }))
 
-      return SyncHistory.of({ backendId, append, read, subscribe, pull })
+      return SyncHistory.of({
+        backendId,
+        head,
+        rotatedFrom: (storeId) => Option.fromNullishOr(rotated.get(storeId)),
+        append,
+        read,
+        subscribe,
+        pull
+      })
     })
-  )
 
-  // The history in a SQLite file. Tests pass ":memory:".
+  static readonly layerNoDeps = Layer.effect(SyncHistory, SyncHistory.make(new Map()))
+
+  // The history in a SQLite file. Tests pass ":memory:". It does not look at the file itself: `layerChecked` does.
   static readonly layer = (filename: string) =>
     SyncHistory.layerNoDeps.pipe(
+      Layer.provide(SqliteMigrator.layer({ loader: migrations })),
+      Layer.provide(SqliteClient.layer({ filename }))
+    )
+
+  // The history in a SQLite file, and a check that the file is the one the history was last opened from. A copy of the
+  // file (a restore, a move to another disk) is another history to every device that synced with the original, so each
+  // of its stores gets a new backend ID and a device that holds events of the original is refused as such (SPEC-116).
+  // Only the file's inode is compared: SQLite writes the file in place, so the inode stays through every start, and a
+  // copy made as a new file gets another. `mv` within one filesystem keeps it, rightly: it is the same history.
+  static readonly layerChecked = (filename: string) =>
+    Layer.effect(
+      SyncHistory,
+      Effect.gen(function*() {
+        const sql = yield* SqlClient.SqlClient
+        const fs = yield* FileSystem.FileSystem
+        const crypto = yield* Crypto.Crypto
+        const operationId = randomUUID()
+        const info = yield* fs.stat(filename).pipe(Effect.orDie)
+        const stores = yield* sql<{ store_id: string; backend_id: string }>`SELECT store_id, backend_id FROM stores`.pipe(
+          Effect.orDie
+        )
+        const rotated = new Map<string, string>()
+        const renewed = new Map<string, string>()
+        let identity: "recorded" | "unchanged" | "copied" | "none" = "none"
+        if (Option.isSome(info.ino)) {
+          const inode = info.ino.value
+          const recorded = yield* sql<{ inode: number }>`SELECT inode FROM history_file WHERE id = 1`.pipe(Effect.orDie)
+          const record = sql`
+            INSERT INTO history_file (id, inode) VALUES (1, ${inode}) ON CONFLICT (id) DO UPDATE SET inode = excluded.inode
+          `
+          if (recorded[0] === undefined) {
+            yield* record.pipe(Effect.orDie)
+            identity = "recorded"
+          } else if (Number(recorded[0].inode) === inode) {
+            identity = "unchanged"
+          } else {
+            identity = "copied"
+            // One transaction: a start that stops halfway leaves the old IDs with the old inode, or the new with the new.
+            const fresh = yield* Effect.forEach(stores, (row) => Effect.map(crypto.randomUUIDv7(), (id) => [row, id] as const))
+            yield* sql.withTransaction(Effect.gen(function*() {
+              for (const [row, id] of fresh) {
+                yield* sql`UPDATE stores SET backend_id = ${id} WHERE store_id = ${row.store_id}`
+              }
+              yield* record
+            })).pipe(Effect.orDie)
+            for (const [row, id] of fresh) {
+              rotated.set(row.store_id, row.backend_id)
+              renewed.set(row.store_id, id)
+            }
+          }
+        }
+        pipelineTrace("SyncHistory", "SYNC_HISTORY_OPENED", {
+          operation_id: operationId, identity, stores: stores.length
+        }, 7)
+        for (const [storeId, from] of rotated) {
+          pipelineTrace("SyncHistory", "SYNC_BACKEND_ID_NEW", {
+            operation_id: operationId, store: storeId, backend: renewed.get(storeId), reason: "file_copied", from
+          }, 9)
+        }
+        return yield* SyncHistory.make(rotated)
+      })
+    ).pipe(
       Layer.provide(SqliteMigrator.layer({ loader: migrations })),
       Layer.provide(SqliteClient.layer({ filename }))
     )
@@ -230,6 +329,6 @@ export class SyncHistory extends Context.Service<SyncHistory, {
   // The history in the configured data directory, created on first start.
   static readonly layerConfig = Layer.unwrap(Effect.gen(function*() {
     const path = yield* Path.Path
-    return SyncHistory.layer(path.join(yield* DataDir.ensured, "sync.sqlite"))
+    return SyncHistory.layerChecked(path.join(yield* DataDir.ensured, "sync.sqlite"))
   }))
 }

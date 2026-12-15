@@ -10,7 +10,7 @@ Knowledge OS keeps its data in LiveStore. Every change is an event. Each device 
 
 For now the whole Lake is one store, with one history. Its ID is the first space's ID, so that later each space can be a store of its own.
 
-Devices exchange events through a sync server. The server puts all events in one order, the order in which they reach it. A device that made changes offline first pulls the events it missed, then replays its own on top of them, then pushes. LiveStore has no conflict handling of its own, so Knowledge OS adds its own rule: when two events change the same thing, the one made later wins, judged by a hybrid logical clock (see "The clock" below), not by the order in which events reach the server.
+Devices exchange events through a sync server. The server puts all events in one order, the order in which they reach it. It refuses, as a different history, a device whose position is past the server's last event. A device that made changes offline first pulls the events it missed, then replays its own on top of them, then pushes. LiveStore has no conflict handling of its own, so Knowledge OS adds its own rule: when two events change the same thing, the one made later wins, judged by a hybrid logical clock (see "The clock" below), not by the order in which events reach the server.
 
 A materializer can't refuse an event. The rules that need to look at the data run on the device before the event is committed, and a refused operation commits nothing. A rule checked on one device can still be broken by an event from another device. The section "What a merge can break" lists these cases.
 

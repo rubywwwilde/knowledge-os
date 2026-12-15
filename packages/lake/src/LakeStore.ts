@@ -22,7 +22,7 @@ import {
   StoreInternalsSymbol
 } from "@livestore/livestore"
 import { trace } from "@opentelemetry/api"
-import { Context, Deferred, Effect, Layer, Schema } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Schema, Scope } from "effect"
 import { key, zero } from "./Hlc.ts"
 import { type Durability, Lake } from "./Lake.ts"
 import type { Argument, Query } from "./queries/query.ts"
@@ -51,6 +51,18 @@ export const workspaceStoreId = (workspaceId: string): string => `workspace-${wo
 // this device can no longer save, such as a materializer failing or the server's history being
 // replaced (docs/architecture.md, "Saving: local or disk").
 export type Stopped = ShutdownDeferred extends Deferred.Deferred<infer A, infer E> ? A | E : never
+
+// The store shut down on purpose before its boot returned, so there is no store to give.
+export class StoreShutdownDuringBoot extends Schema.TaggedError<StoreShutdownDuringBoot>()("StoreShutdownDuringBoot", {}) {}
+
+// The last event, by its global sequence number, that the leader of `store` has applied from its sync backend: the
+// leader sets it after each pulled page is applied. It is the store's internal state, not its public API, which has no
+// word for how far a copy has caught up (the server reads it to give its copy out only once it holds the history).
+export const appliedHead = Effect.gen(function*() {
+  const store = yield* Store
+  const state = yield* store[StoreInternalsSymbol].clientSession.leaderThread.syncState.get
+  return state.upstreamHead.global
+})
 
 export class LakeStore extends Context.Service<LakeStore, {
   readonly clientId: string
@@ -187,6 +199,11 @@ export interface Options {
   // the sync address's query. The web app names a workspace's sync address with it
   // (apps/web/src/lake/worker.ts). None by default.
   readonly syncPayload?: Schema.Json | undefined
+  // Whether construction fails at once when the store shuts down before its boot returns, instead of waiting for the
+  // boot as LiveStore does (until its initial sync's timeout). The server's copy asks for it, so a pull that fails
+  // stops its start. The web app doesn't: its boot doesn't wait for the first sync, and a tab whose server's history was
+  // replaced must still open its own copy and say why it stopped (apps/web/src/lake/runtime.ts).
+  readonly failBootOnShutdown?: boolean | undefined
 }
 
 // The store and its view for apps, built together, so the store's shutdown is the one apps see.
@@ -194,7 +211,7 @@ const opened = (adapter: Adapter, options: Options) =>
   Layer.effectContext(Effect.gen(function*() {
     const shutdown = yield* makeShutdownDeferred
     const schema = options.schema ?? lakeSchema
-    const store = yield* createStore({
+    const create = createStore({
       schema,
       storeId: options.storeId ?? firstSpaceId,
       ...(options.syncPayload === undefined ? {} : { syncPayload: options.syncPayload }),
@@ -205,6 +222,25 @@ const opened = (adapter: Adapter, options: Options) =>
       batchUpdates: options.batchUpdates ?? ((run) => run()),
       shutdownDeferred: shutdown
     })
+    const store = options.failBootOnShutdown !== true
+      ? yield* create
+      : yield* Effect.gen(function*() {
+        // The boot gets a scope of its own, so that a boot that fails or is given up closes what the adapter opened.
+        const outer = yield* Scope.Scope
+        const booting = yield* Scope.fork(outer)
+        // A pull or a materializer that fails during the boot completes the store's shutdown at once, but nothing
+        // interrupts the boot, which waits for its first sync until its timeout. So the boot is raced against the
+        // shutdown, and whichever way the shutdown completed, a boot that did not return fails now.
+        return yield* Effect.raceFirst(
+          create.pipe(Effect.provideService(Scope.Scope, booting)),
+          Deferred.await(shutdown).pipe(
+            Effect.matchEffect({
+              onFailure: (error) => Effect.fail(error),
+              onSuccess: () => Effect.fail(new StoreShutdownDuringBoot())
+            })
+          )
+        ).pipe(Effect.onExit((exit) => Exit.isSuccess(exit) ? Effect.void : Scope.close(booting, exit)))
+      })
     // A materializer that fails in this session marks the store shut down at once, and completes
     // `shutdown` a moment later; one that fails in the leader completes `shutdown` only.
     const isStopped = () => store[StoreInternalsSymbol].isShutdown === true || Deferred.isDoneUnsafe(shutdown)

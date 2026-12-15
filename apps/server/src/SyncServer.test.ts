@@ -1,6 +1,8 @@
 // The sync server on a real port, with devices that run packages/lake and
 // connect through LiveStore's own WebSocket client, as the browser does.
-import { NodeCrypto, NodeFileSystem, NodeHttpServer, NodePath } from "@effect/platform-node"
+// Effect marks its RPC modules unstable; the client below speaks the endpoint's own protocol.
+// @effect-diagnostics unstableApiUsage:off
+import { NodeCrypto, NodeFileSystem, NodeHttpServer, NodePath, NodeSocket } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import * as LakeStore from "@knowledge-os/lake/LakeStore"
 import {
@@ -15,12 +17,16 @@ import {
 } from "@knowledge-os/lake/testing"
 import { makeAdapter } from "@livestore/adapter-node"
 import { makeWsSync } from "@livestore/sync-cf/client"
-import { Context, Duration, Effect, FileSystem, Layer, Schedule } from "effect"
+import { EventSequenceNumber, type LiveStoreEvent } from "@livestore/common/schema"
+import { Context, Duration, Effect, FileSystem, Layer, Option, Schedule, Stream } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
+import { RpcClient, RpcSerialization } from "effect/rpc"
+import { Socket as EffectSocket } from "effect/socket"
+import { afterEach, beforeEach, vi } from "vitest"
 import { createServer as createHttpServer } from "node:http"
 import { createConnection, createServer as createTcpServer, type Socket } from "node:net"
 import { SyncHistory } from "./SyncHistory.ts"
-import { SyncRoutes } from "./SyncServer.ts"
+import { SyncRoutes, SyncRpcs } from "./SyncServer.ts"
 import { Objects } from "@knowledge-os/lake/operations"
 import { Reads } from "@knowledge-os/lake/queries"
 
@@ -184,4 +190,108 @@ describe("Sync server", () => {
       // And the laptop, which pulled the whole history again, has each once too.
       assert.strictEqual(yield* timesCreated(dir, "Notes on Dune"), 1)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer))), 60_000)
+
+  // SPEC-116, AC-3. A LiveStore device cannot send an arbitrary cursor, so these calls come from an RPC client of the
+  // endpoint's own group over the same WebSocket protocol.
+  describe("a device ahead of the history", () => {
+    let records: Array<Record<string, unknown>> = []
+    let spy: ReturnType<typeof vi.spyOn>
+    beforeEach(() => {
+      records = []
+      spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+        for (const line of String(chunk).split("\n")) {
+          if (line.startsWith("{")) records.push(JSON.parse(line) as Record<string, unknown>)
+        }
+        return true
+      })
+    })
+    afterEach(() => spy.mockRestore())
+
+    const event = (seqNum: number): LiveStoreEvent.Global.Encoded => ({
+      name: "v1.ObjectRenamed",
+      args: { id: "dune", name: `name ${seqNum}` },
+      seqNum: EventSequenceNumber.Global.make(seqNum),
+      parentSeqNum: EventSequenceNumber.Global.make(seqNum - 1),
+      clientId: "laptop",
+      sessionId: "tab"
+    })
+    const eventsAfter = (parent: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({ ...event(parent + 1 + i), parentSeqNum: EventSequenceNumber.Global.make(parent + i) }))
+
+    it.live("refuses a pull and a push past the last event as another history, and serves the controls as before", () =>
+      Effect.gen(function*() {
+        const { history, port } = yield* server
+        const storeId = LakeStore.firstSpaceId
+        yield* history.append(storeId, eventsAfter(0, 3))
+        const backendId = yield* history.backendId(storeId)
+        const protocol = yield* Layer.build(
+          RpcClient.layerProtocolSocket().pipe(
+            Layer.provide(EffectSocket.layerWebSocket(`ws://127.0.0.1:${port}/sync`)),
+            Layer.provide(NodeSocket.layerWebSocketConstructor),
+            Layer.provide(RpcSerialization.layerJson)
+          )
+        )
+        const client = yield* RpcClient.make(SyncRpcs).pipe(Effect.provideContext(protocol))
+        const pull = (at: number) =>
+          client["SyncWsRpc.Pull"]({
+            storeId, live: false, cursor: Option.some({ backendId, eventSequenceNumber: EventSequenceNumber.Global.make(at) })
+          }).pipe(Stream.runCollect)
+        const push = (batch: ReadonlyArray<LiveStoreEvent.Global.Encoded>) =>
+          client["SyncWsRpc.Push"]({ storeId, batch, backendId: Option.some(backendId) })
+        const count = history.read(storeId, 0, 100).pipe(Effect.map(({ events }) => events.length))
+
+        const pulled = yield* Effect.flip(pull(5))
+        if (pulled._tag !== "BackendIdMismatchError") return assert.fail(`the pull was refused as ${pulled._tag}`)
+        assert.deepStrictEqual([pulled.expected, pulled.received], [backendId, backendId])
+        const pushed = yield* Effect.flip(push(eventsAfter(5, 1)))
+        assert.strictEqual(pushed._tag, "BackendIdMismatchError")
+        assert.strictEqual(yield* count, 3)
+        assert.deepStrictEqual(
+          records.filter((record) => record.block === "SYNC_REFUSED").map(({ rpc, reason, at, head }) => ({ rpc, reason, at, head })),
+          [{ rpc: "pull", reason: "beyond_head", at: 5, head: 3 }, { rpc: "push", reason: "beyond_head", at: 5, head: 3 }]
+        )
+
+        // The controls.
+        const page = yield* pull(3)
+        assert.deepStrictEqual([page.length, page[0]?.batch.length], [1, 0])
+        yield* push(eventsAfter(3, 1))
+        assert.strictEqual(yield* count, 4)
+        const ahead = yield* Effect.flip(push(eventsAfter(1, 1)))
+        assert.strictEqual(ahead._tag, "ServerAheadError")
+        yield* push([])
+        assert.strictEqual(yield* count, 4)
+        assert.strictEqual(records.filter((record) => record.block === "SYNC_REFUSED").length, 2)
+      }).pipe(Effect.scoped), 60_000)
+
+    // SPEC-116, part D: a stopped browser leaves a trace on the server too.
+    it.live("traces a pull and a push that carry another backend ID", () =>
+      Effect.gen(function*() {
+        const { history, port } = yield* server
+        const storeId = LakeStore.firstSpaceId
+        yield* history.append(storeId, eventsAfter(0, 1))
+        const protocol = yield* Layer.build(
+          RpcClient.layerProtocolSocket().pipe(
+            Layer.provide(EffectSocket.layerWebSocket(`ws://127.0.0.1:${port}/sync`)),
+            Layer.provide(NodeSocket.layerWebSocketConstructor),
+            Layer.provide(RpcSerialization.layerJson)
+          )
+        )
+        const client = yield* RpcClient.make(SyncRpcs).pipe(Effect.provideContext(protocol))
+        const pulled = yield* Effect.flip(
+          client["SyncWsRpc.Pull"]({
+            storeId, live: false,
+            cursor: Option.some({ backendId: "another", eventSequenceNumber: EventSequenceNumber.Global.make(1) })
+          }).pipe(Stream.runCollect)
+        )
+        assert.strictEqual(pulled._tag, "BackendIdMismatchError")
+        const pushed = yield* Effect.flip(
+          client["SyncWsRpc.Push"]({ storeId, batch: eventsAfter(1, 1), backendId: Option.some("another") })
+        )
+        assert.strictEqual(pushed._tag, "BackendIdMismatchError")
+        assert.deepStrictEqual(
+          records.filter((record) => record.block === "SYNC_REFUSED").map(({ rpc, reason }) => ({ rpc, reason })),
+          [{ rpc: "pull", reason: "backend_id" }, { rpc: "push", reason: "backend_id" }]
+        )
+      }).pipe(Effect.scoped), 60_000)
+  })
 })

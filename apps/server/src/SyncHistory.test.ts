@@ -1,7 +1,10 @@
 import { NodeCrypto, NodeFileSystem, NodePath } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { EventSequenceNumber, type LiveStoreEvent } from "@livestore/common/schema"
-import { Effect, FileSystem, Layer, Path, Stream } from "effect"
+import { SqliteClient } from "@effect/sql-sqlite-node"
+import { Effect, FileSystem, Layer, Option, Path, Stream } from "effect"
+import { SqlClient } from "effect/sql"
+import { afterEach, beforeEach, vi } from "vitest"
 import { SyncHistory } from "./SyncHistory.ts"
 
 const event = (seqNum: number, name = "v1.ObjectRenamed"): LiveStoreEvent.Global.Encoded => ({
@@ -17,6 +20,23 @@ const events = (from: number, to: number) => Array.from({ length: to - from + 1 
 const at = (filename: string) => <A, E>(effect: Effect.Effect<A, E, SyncHistory>) =>
   Effect.provide(effect, SyncHistory.layer(filename).pipe(Layer.provide(NodeCrypto.layer)))
 const inMemory = at(":memory:")
+const checkedAt = (filename: string) => <A, E>(effect: Effect.Effect<A, E, SyncHistory>) =>
+  Effect.provide(effect, SyncHistory.layerChecked(filename).pipe(Layer.provide([NodeCrypto.layer, NodeFileSystem.layer])))
+
+// The server's log, as Workspaces.test.ts captures it.
+let records: Array<Record<string, unknown>> = []
+let spy: ReturnType<typeof vi.spyOn>
+beforeEach(() => {
+  records = []
+  spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+    for (const line of String(chunk).split("\n")) {
+      if (line.startsWith("{")) records.push(JSON.parse(line) as Record<string, unknown>)
+    }
+    return true
+  })
+})
+afterEach(() => spy.mockRestore())
+const blocks = (block: string) => records.filter((record) => record.block === block)
 
 const seqNums = (received: ReadonlyArray<{ readonly event: LiveStoreEvent.Global.Encoded }>) =>
   received.map(({ event }) => event.seqNum)
@@ -79,4 +99,118 @@ describe("Sync history", () => {
       // A store the server hasn't seen gets a backend ID of its own.
       assert.notStrictEqual(yield* at(file)(SyncHistory.use((history) => history.backendId("new"))), before)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer))))
+
+  // SPEC-116, AC-1.
+  it.effect("gives a copy of the history file new backend IDs and leaves the original its own", () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "knowledge-os-sync-" })
+      const original = path.join(directory, "original.sqlite")
+      const copy = path.join(directory, "copy.sqlite")
+      const first = yield* checkedAt(original)(Effect.gen(function*() {
+        const history = yield* SyncHistory
+        yield* history.append("one", events(1, 3))
+        yield* history.append("two", events(1, 2))
+        return { one: yield* history.backendId("one"), two: yield* history.backendId("two") }
+      }))
+      assert.strictEqual(blocks("SYNC_HISTORY_OPENED").at(-1)?.identity, "recorded")
+      yield* fs.copyFile(original, copy)
+      records = []
+
+      const copied = yield* checkedAt(copy)(Effect.gen(function*() {
+        const history = yield* SyncHistory
+        const ids = { one: yield* history.backendId("one"), two: yield* history.backendId("two") }
+        assert.deepStrictEqual(seqNums((yield* history.read("one", 0, 100)).events), [1, 2, 3])
+        assert.deepStrictEqual(seqNums((yield* history.read("two", 0, 100)).events), [1, 2])
+        assert.deepStrictEqual(history.rotatedFrom("one"), Option.some(first.one))
+        assert.deepStrictEqual(history.rotatedFrom("two"), Option.some(first.two))
+        return ids
+      }))
+      assert.notStrictEqual(copied.one, first.one)
+      assert.notStrictEqual(copied.two, first.two)
+      assert.notStrictEqual(copied.one, copied.two)
+      assert.deepStrictEqual(blocks("SYNC_HISTORY_OPENED").map(({ identity, stores }) => ({ identity, stores })), [
+        { identity: "copied", stores: 2 }
+      ])
+      const renewed = blocks("SYNC_BACKEND_ID_NEW")
+      assert.deepStrictEqual(
+        renewed.map(({ store, backend, reason, from }) => ({ store, backend, reason, from })).sort((a, b) => String(a.store).localeCompare(String(b.store))),
+        [
+          { store: "one", backend: copied.one, reason: "file_copied", from: first.one },
+          { store: "two", backend: copied.two, reason: "file_copied", from: first.two }
+        ]
+      )
+      assert.strictEqual(new Set(renewed.map((record) => record.operation_id)).size, 1)
+      records = []
+
+      yield* checkedAt(original)(Effect.gen(function*() {
+        const history = yield* SyncHistory
+        assert.strictEqual(yield* history.backendId("one"), first.one)
+        assert.strictEqual(yield* history.backendId("two"), first.two)
+        assert.deepStrictEqual(history.rotatedFrom("one"), Option.none())
+      }))
+      assert.deepStrictEqual(blocks("SYNC_HISTORY_OPENED").map(({ identity }) => identity), ["unchanged"])
+      assert.deepStrictEqual(blocks("SYNC_BACKEND_ID_NEW"), [])
+
+      yield* checkedAt(copy)(Effect.gen(function*() {
+        const history = yield* SyncHistory
+        assert.strictEqual(yield* history.backendId("one"), copied.one)
+        assert.strictEqual(yield* history.backendId("two"), copied.two)
+        assert.deepStrictEqual(history.rotatedFrom("one"), Option.none())
+      }))
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer))))
+
+  // SPEC-116, AC-2.
+  it.effect("records the file of a history made before the record and rotates nothing", () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "knowledge-os-sync-" })
+      const old = path.join(directory, "old.sqlite")
+      const copy = path.join(directory, "copy.sqlite")
+      // A file as a build before this version leaves it: no table, and no row of its migration.
+      const id = yield* at(old)(Effect.gen(function*() {
+        const history = yield* SyncHistory
+        yield* history.append("store", events(1, 2))
+        return yield* history.backendId("store")
+      }))
+      yield* Effect.gen(function*() {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`DROP TABLE history_file`
+        yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 2`
+      }).pipe(Effect.provide(SqliteClient.layer({ filename: old })))
+      yield* fs.copyFile(old, copy)
+      const inode = (yield* fs.stat(copy)).ino
+      records = []
+
+      for (const identity of ["recorded", "unchanged"]) {
+        yield* checkedAt(copy)(Effect.gen(function*() {
+          const history = yield* SyncHistory
+          assert.strictEqual(yield* history.backendId("store"), id)
+          assert.deepStrictEqual(seqNums((yield* history.read("store", 0, 100)).events), [1, 2])
+        }))
+        assert.strictEqual(blocks("SYNC_HISTORY_OPENED").at(-1)?.identity, identity)
+        const recorded = yield* Effect.gen(function*() {
+          const sql = yield* SqlClient.SqlClient
+          return yield* sql<{ inode: number }>`SELECT inode FROM history_file`
+        }).pipe(Effect.provide(SqliteClient.layer({ filename: copy })))
+        assert.deepStrictEqual(recorded.map((row) => Option.some(row.inode)), [inode])
+      }
+      assert.deepStrictEqual(blocks("SYNC_BACKEND_ID_NEW"), [])
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer))))
+
+  // SPEC-116, part D: the line a customer's agent reads to learn that every browser of a store will stop.
+  it.effect("says once, when it makes a store's backend ID, that the store has a new one", () =>
+    inMemory(Effect.gen(function*() {
+      const history = yield* SyncHistory
+      const id = yield* history.backendId("store")
+      yield* history.backendId("store")
+      yield* history.append("store", events(1, 1))
+      assert.deepStrictEqual(
+        blocks("SYNC_BACKEND_ID_NEW").map(({ store, backend, reason }) => ({ store, backend, reason })),
+        [{ store: "store", backend: id, reason: "new_store" }]
+      )
+      assert.strictEqual(blocks("SYNC_BACKEND_ID_NEW")[0]?.importance, 8)
+    })))
 })

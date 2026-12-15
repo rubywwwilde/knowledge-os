@@ -12,8 +12,10 @@ import { BackendIdMismatchError, ServerAheadError, SyncBackend, UnknownError } f
 import { EventSequenceNumber } from "@livestore/common/schema"
 import { SyncMessage } from "@livestore/sync-cf/common"
 import { Effect, Layer, Option, Schema, Stream } from "effect"
+import { randomUUID } from "node:crypto"
 import { Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/rpc"
 import * as LocalOnly from "./LocalOnly.ts"
+import { pipelineTrace } from "./PipelineProcess.ts"
 import { type Page, SyncHistory } from "./SyncHistory.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 
@@ -55,6 +57,23 @@ export const SyncHandlers = SyncRpcs.toLayer(Effect.gen(function*() {
 
   const mismatch = (expected: string, received: string) => new BackendIdMismatchError({ expected, received })
 
+  // A refused request leaves a trace on the server too, since a stopped browser does not retry (SPEC-116).
+  const refused = (storeId: string, rpc: "pull" | "push", fields: Record<string, string | number>) =>
+    Effect.sync(() => pipelineTrace("SyncServer", "SYNC_REFUSED", { operation_id: randomUUID(), store: storeId, rpc, ...fields }, 9))
+
+  // A device whose position is past the store's last event holds events this history does not have: another history
+  // (a restored copy of the file), or events the server lost. On one history a cursor is a number the server once sent,
+  // and a first parent is the upstream head or the last event of a batch the server acknowledged, so neither is beyond
+  // the head. The head is read outside `append`'s lock: it only grows, so a head read too low can only refuse a device
+  // that does not belong to this history anyway.
+  const beyondHead = (storeId: string, rpc: "pull" | "push", backendId: string, at: number) =>
+    Effect.gen(function*() {
+      const head = yield* history.head(storeId)
+      if (at <= head) return
+      yield* refused(storeId, rpc, { reason: "beyond_head", at, head })
+      return yield* mismatch(backendId, backendId)
+    })
+
   const response = (backendId: string, { events, remaining }: Page) =>
     SyncMessage.PullResponse.make({
       batch: events.map(({ event, receivedAt }) => ({
@@ -72,8 +91,10 @@ export const SyncHandlers = SyncRpcs.toLayer(Effect.gen(function*() {
         yield* foreign(storeId)
         const backendId = yield* history.backendId(storeId)
         if (Option.isSome(cursor) && cursor.value.backendId !== backendId) {
+          yield* refused(storeId, "pull", { reason: "backend_id" })
           return yield* mismatch(backendId, cursor.value.backendId)
         }
+        if (Option.isSome(cursor)) yield* beyondHead(storeId, "pull", backendId, cursor.value.eventSequenceNumber)
         const after = Option.match(cursor, {
           onNone: () => EventSequenceNumber.Client.ROOT.global,
           onSome: (at) => at.eventSequenceNumber
@@ -84,7 +105,11 @@ export const SyncHandlers = SyncRpcs.toLayer(Effect.gen(function*() {
       Effect.gen(function*() {
         yield* foreign(storeId)
         const backendId = yield* history.backendId(storeId)
-        if (Option.isSome(known) && known.value !== backendId) return yield* mismatch(backendId, known.value)
+        if (Option.isSome(known) && known.value !== backendId) {
+          yield* refused(storeId, "push", { reason: "backend_id" })
+          return yield* mismatch(backendId, known.value)
+        }
+        if (batch[0] !== undefined) yield* beyondHead(storeId, "push", backendId, batch[0].parentSeqNum)
         yield* history.append(storeId, batch)
         return SyncMessage.PushAck.make({})
       })
