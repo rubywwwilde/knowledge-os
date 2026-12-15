@@ -152,6 +152,8 @@ class Stub:
                         choice["finish_reason"] = stub.finish_reason
                     payload = {"choices": [choice], "provider": stub.upstream,
                                "usage": usage}
+                    if "raw_body" in behaviour:
+                        payload = behaviour["raw_body"]        # a 200 whose body is this JSON value, as it is (SPEC-106 Amendment 7)
                     data = json.dumps(payload).encode()
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")

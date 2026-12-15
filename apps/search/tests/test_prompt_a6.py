@@ -44,7 +44,7 @@ def test_a_cyrillic_question_over_cyrillic_passages_gets_the_short_shape_twice(r
     assert both_end_with(stub, SHORT.format("Cyrillic"))
     assert all("quotation marks" not in m["content"] for m in messages_of(stub)) and "Script:" not in messages_of(stub)[1]["content"]
     line = written(capfd.readouterr().err)
-    assert line["other_script"] == "false" and line["prompt_version"] == "a6"
+    assert line["other_script"] == "false" and line["prompt_version"] == "a8"
 
 
 def test_an_english_question_over_cyrillic_passages_gets_the_long_shape_and_the_quoting_rule(rig, capfd):

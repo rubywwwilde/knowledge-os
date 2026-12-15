@@ -334,7 +334,7 @@ def test_a_cited_answer_is_written_from_the_passages_and_the_call_is_exactly_wha
     for event in ("ANSWER_JOB_CONFIGURED", "ANSWER_JOB_READY", "PROVIDER_CALL", "ANSWER_WRITTEN"):
         assert event in err, event
     written = next(line for line in err.splitlines() if "ANSWER_WRITTEN" in line)
-    for part in ("state=answered", "kept=1", "passages_sent=2", "search_reused=false", "prompt_version=a6", "cost=0.0008", "reason=-"):
+    for part in ("state=answered", "kept=1", "passages_sent=2", "search_reused=false", "prompt_version=a8", "cost=0.0008", "reason=-"):
         assert part in written, part
     assert "job=answer" in next(line for line in err.splitlines() if "PROVIDER_CALL" in line) and "out_tokens=40" in err
     for secret in ("swimming", "Wednesday", "pool opens", stub.key, "Lunch", "Camp week", "Schedule"):

@@ -222,6 +222,8 @@ const searchCounters = new Set([
   "facts_not_selected", "facts_earlier_sent", "facts_scored", "facts_below_score", "route_ms", "select_ms", "retry_ms", "reply_bytes", "out_tokens", "cached_tokens", "in_tokens",
   // SPEC-106: the retry of an answer (how many times, 0 or 1).
   "retried",
+  // SPEC-106 Amendment 7: the shape of the reply an answer's state was judged from (counts only, never its text).
+  "reply_facts_listed", "reply_cites", "reply_statement_chars", "reply_missing_chars",
   // FILL_STOPPED: how many times one batch was refused before the filler stopped.
   "attempts",
   // SPEC-068 Amendment 2: which part of a `QUERY_UNITS` line this is, and how many parts there are.
@@ -245,10 +247,15 @@ const searchCodes = new Set([
   "question_script", "answer_script", "graph_decided_by", "facts_selected_by", "router",
   // The retry: why it was skipped (a reason or `-`) and what came of it (the retried state or the failed call's kind).
   "retry_skipped", "retry_result",
+  // SPEC-106 Amendment 7: the code of the validator's last refusal of the answer's reply (`-` for none).
+  "reply_error",
   // Amendment 4: why a held job refused an answer (the job's own reason), and how an answer's reply ended.
   "held_by", "finish_reason"
 ])
-const searchFlags = new Set(["replaced", "timed_out", "retryable", "search_reused", "transcripts", "owner_seed", "other_script", "answerable_overruled"])
+// `reply_answerable` is SPEC-106 Amendment 7's: the reply's own `answerable`.
+const searchFlags = new Set([
+  "replaced", "timed_out", "retryable", "search_reused", "transcripts", "owner_seed", "other_script", "answerable_overruled", "reply_answerable"
+])
 // A model's name as a provider gives it: `qwen/qwen3-embedding-8b`, one slash at most, no path, no URL.
 // A variant after a colon (`qwen/qwen3-embedding-8b:nitro`) is part of the name.
 const modelName = /^(?:-|[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(?:\/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?)$/

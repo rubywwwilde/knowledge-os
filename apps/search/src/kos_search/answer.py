@@ -29,7 +29,7 @@ from kos_search.rank import TEXT_CHARS, Malformed, check_request, log_entry
 from kos_search.spend import Ledger, today
 from kos_search.textproc import query_stems, stems_of
 
-PROMPT_VERSION = "a6"
+PROMPT_VERSION = "a8"
 ROUTE_VERSION = "r1"
 CHECK_VERSION = "c2"
 KINDS = ("decision", "commitment", "date", "sum", "assignee", "attribution")
@@ -60,6 +60,10 @@ Rules:
 - Write every statement and `missing` in the language of the question, whatever language the passages are in. The question's language is that of its ordinary words, not of the names in it.
 - Write 2 to 5 short statements of plain sentences. No Markdown, no links, no HTML, no anchors, no codes.
 - Every statement cites the numbers of the passages that support it, in `cites`, and says nothing the cited passages do not say.
+- Every statement answers the question asked: it is about the people, organisations and things the question names or describes, or it is a step that leads from them to the answer. Leave out what a passage says about others, even when it shares a word with the question, such as the same role at another company.
+- Keep the details the cited passages give for what you state: a name with its initial or surname as written, dates (also the date a decision, a promise or a message was made, when the passage gives it), figures and amounts, and the conditions, places and formats that go with it, such as online, by a date or only if. When a passage gives a list (members, priorities, conditions), give the whole list. When another passage with the same topic gives the same person's full name, use the full name and cite that passage too.
+- When a later message or note corrects or replaces an earlier one (a new date, a new price, a correction), give the later value as the present one; give the earlier value only when the question asks about the change or the past, and then say that it was replaced.
+- Say who said, wrote, proposed or decided what you state, as the passage names the speaker. In a conversation with an AI assistant (a speaker such as Claude, ChatGPT or Grok), the assistant's words are its advice, not the user's own rule, decision or words; the user's own words are those of the other side of the conversation.
 - Words of a passage in another script than the question's (a name, a time, a figure) may stand only inside double quotation marks, copied exactly.
 - Give each fact once. When several passages say the same thing, write one statement citing all of them.
 - A passage whose header ends with `part` continues in the note; do not say that the rest of it is missing.
@@ -67,6 +71,8 @@ Rules:
 - State a decision as taken only when a passage says it was taken; a proposal, a plan, a discussion or an intention stays one.
 - `facts` lists the numbers of the links a statement uses; it is an empty list when it uses none."""
 PROMPT_LINKS = """- Links from the graph are given after the passages. Each link is a fact read from the passage it names. Use links to join people, tasks, projects, organisations and meetings across passages. A link marked "no longer current" ended or was replaced: say so when you use it, and never give it as the present value. A statement that uses a link cites that passage and lists the link's number in `facts`. Say nothing about a link that is not listed, and do not take a value as known when no link or passage gives it."""
+REMINDER = ("Answer only what the question asks, with the steps that lead to the answer; keep the names, dates, figures and conditions the cited "
+            "passages give for what you state; give the later value where a message corrects an earlier one; say who said or decided it, as the passage names them.")
 PROMPT_TAIL = """- When the passages answer part of the question, set `answerable` to true, give the statements for that part with their citations, and name in `missing_parts` and `missing` what was not found. Set `answerable` to false, with no statements, only when no part of the question is answered, and say so in one sentence in `missing`.
 - Write the statements first. Then, in `missing_parts`, copy word for word from the question each part that your statements do not answer, as a short phrase. When the statements answer everything, `missing_parts` is empty.
 - `missing` is one sentence naming exactly the parts of `missing_parts`, in the question's own words; it holds no double quote characters; it is empty when `missing_parts` is empty. Never name in `missing` something one of your statements gives.
@@ -74,7 +80,7 @@ PROMPT_TAIL = """- When the passages answer part of the question, set `answerabl
 
 
 def script_instruction(script: str | None, other: bool = True) -> str | None:
-    """The instruction of a6 (SPEC-106 Amendment 3), word for word, said as the last line of both messages; None for no script.
+    """The instruction of a6, a7 and a8 (SPEC-106 Amendment 3), word for word, said as the last line of both messages; None for no script.
     The short shape when no passage is in another script than the question's, the long one with the quoting rule when one is."""
     if not script:
         return None
@@ -100,7 +106,7 @@ def other_script(passages: list[dict], script: str | None) -> bool:
 
 
 def system_prompt(links: bool = False, script: str | None = None, other: bool = True) -> str:
-    """a6: the rules with the language rule; the link rules stand only when the block of links is sent; the quoting rule stands
+    """a8 (SPEC-106 Amendment 7; a7 plus a6's count line, "2 to 5 short statements"): the rules with the language rule; the link rules stand only when the block of links is sent; the quoting rule stands
     unless the question has a script and no passage is in another; the script instruction is the last line."""
     instruction = script_instruction(script, other)
     head = PROMPT_HEAD if (other or not script) else PROMPT_HEAD.replace(QUOTE_RULE, "")
@@ -212,48 +218,87 @@ def parse_answer_job(data) -> tuple[str, AnswerSpec | str | None]:
     return "configured", AnswerSpec(job, data["transcripts"], caps[0], caps[1])
 
 
+class _Refusal(ValueError):
+    """A reply the validator refuses, with the fixed code the log gives (SPEC-106 Amendment 7). The message is the code."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+REFUSAL_CODES = ("envelope", "content", "json", "shape", "missing", "missing_parts", "statement", "kinds", "integers")
+
+
 def _content_json(data: dict):
-    """The JSON of a chat completion's content (a fence around it is taken off)."""
-    content = data["choices"][0]["message"]["content"]
+    """The JSON of a chat completion's content (a fence around it is taken off). Refuses as `envelope` (no
+    `choices[0].message.content`), `content` (not a string) or `json` (does not parse)."""
+    try:
+        content = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise _Refusal("envelope") from None
     if not isinstance(content, str):
-        raise ValueError("content")
+        raise _Refusal("content")
     text = content.strip()
     if text.startswith("```"):
         text = re.sub(r"^```[A-Za-z]*\s*|\s*```$", "", text)
-    return json.loads(text)
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise _Refusal("json") from None
 
 
 def _int_list(value) -> list[int]:
     if not isinstance(value, list) or any(type(item) is not int for item in value):
-        raise ValueError("integers")
+        raise _Refusal("integers")
     return list(value)
 
 
 def answer_validator():
-    """The shape of a chat completion whose content is the answer's JSON (a fence around it is taken off)."""
-    def validate(data: dict) -> dict:
+    """The shape of a chat completion whose content is the answer's JSON (a fence around it is taken off). One validator is built
+    per call; it records the code of its last refusal in `validate.code` (None when it refused nothing) before it raises, never the
+    exception's message (SPEC-106 Amendment 7)."""
+    def parse(data: dict) -> dict:
         parsed = _content_json(data)
         if not isinstance(parsed, dict) or type(parsed.get("answerable")) is not bool or not isinstance(parsed.get("statements"), list):
-            raise ValueError("shape")
+            raise _Refusal("shape")
         missing = parsed.get("missing") or ""
         if not isinstance(missing, str):
-            raise ValueError("missing")
+            raise _Refusal("missing")
         parts = parsed.get("missing_parts", [])
         if not isinstance(parts, list) or any(not isinstance(part, str) for part in parts):
-            raise ValueError("missing_parts")
+            raise _Refusal("missing_parts")
         statements = []
         for item in parsed["statements"]:
             if not isinstance(item, dict) or not isinstance(item.get("text"), str) or not isinstance(item.get("cites"), list) \
                     or any(type(c) is not int for c in item["cites"]):
-                raise ValueError("statement")
+                raise _Refusal("statement")
             kinds = item.get("kinds", [])
             if not isinstance(kinds, list) or any(kind not in KINDS for kind in kinds):
-                raise ValueError("kinds")
+                raise _Refusal("kinds")
             statements.append({"text": item["text"], "cites": list(item["cites"]), "facts": _int_list(item.get("facts", [])),
                                "kinds": list(dict.fromkeys(kinds))})
         return {"answerable": parsed["answerable"], "statements": statements, "missing_parts": list(parts),
                 "missing": missing}
+
+    def validate(data: dict) -> dict:
+        try:
+            return parse(data)
+        except _Refusal as refusal:
+            validate.code = refusal.code
+            raise
+        except Exception:
+            validate.code = "other"
+            raise
+    validate.code = None
     return validate
+
+
+def reply_shape(data: dict) -> dict:
+    """What `ANSWER_WRITTEN` says of a valid reply, as counts and one flag, never text (SPEC-106 Amendment 7)."""
+    statements = data["statements"]
+    return {"reply_answerable": data["answerable"], "reply_facts_listed": sum(1 for item in statements if item["facts"]),
+            "reply_cites": sum(len(item["cites"]) for item in statements),
+            "reply_statement_chars": sum(len(item["text"]) for item in statements), "reply_missing_chars": len(data["missing"])}
 
 
 # -- the router (SPEC-106, Part 4) -----------------------------------------------------------------------------------------------
@@ -505,12 +550,14 @@ def passage_block(passage: dict) -> list[str]:
 
 def messages_for(query: str, passages: list[dict], links: list[str] | None = None, script: str | None = None,
                  other: bool | None = None) -> list[dict]:
-    """`script` is a word of `script_of` (`cyrillic`): the script instruction is the last line of both messages (SPEC-106, a5)."""
+    """`script` is a word of `script_of` (`cyrillic`): the script instruction is the last line of both messages (SPEC-106, a5); a8 puts
+    its reminder line after the passages and the links, before it (Amendment 6)."""
     lines = [f"Question: {query}", "", "Passages:"]
     for passage in passages:
         lines += ["", *passage_block(passage)]
     if links:
         lines += ["", "Links from the graph (each read from the passage it names):", *links]
+    lines += ["", REMINDER]
     other = other_script(passages, script) if other is None else other
     instruction = script_instruction(script, other)
     if instruction:
@@ -702,7 +749,10 @@ def check(parsed: dict, passages: list[dict], query: str, facts: dict | None = N
 
     `facts` maps the number of each link sent to its passage's number. `meaning(kept)`, when given, is the meaning check
     (SPEC-105): it runs on the statements the citation check kept, before the state, the script rule and `missing`, and gives
-    (the statements left, its summary)."""
+    (the statements left, its summary).
+
+    With no link sent (`facts` is empty) a statement's own `facts` list refers to nothing: it is not judged, counted or carried on,
+    and the statement is kept with `facts` empty (SPEC-106 Amendment 8). With links sent, a number not sent or repeated removes it."""
     count = len(passages)
     facts = facts or {}
     forms = {p["n"]: [check_form(_model_text(p)), check_form(p["context"][:CONTEXT_CHARS])] for p in passages}
@@ -712,7 +762,7 @@ def check(parsed: dict, passages: list[dict], query: str, facts: dict | None = N
     for statement in parsed["statements"]:
         text = html.unescape(statement["text"])
         cites = statement["cites"]
-        listed = statement.get("facts", [])
+        listed = statement.get("facts", []) if facts else []
         if not cites:
             removed["uncited"] += 1
             continue
@@ -1158,13 +1208,16 @@ class Answerer:
         # (its deadline and one second), so the check does not fail closed on the clock.
         left = self.timing.answer_total - (clock - run.started)
         deadline = max(min(self.timing.answer_deadline, left - self.timing.check_deadline - 1), 1.0)
-        outcome: Outcome = self.job.call(run.operation_id, "query", CHAT_PATH, payload, answer_validator(), len(passages),
+        validator = answer_validator()
+        outcome: Outcome = self.job.call(run.operation_id, "query", CHAT_PATH, payload, validator, len(passages),
                                          hedge_after=hedge, deadline=deadline, session=run.session)
+        run.reply_error = validator.code or "-" if outcome.kind == "bad_answer" else "-"
         answer_ms = int((time.monotonic() - clock) * 1000)
         cost = self.cost_of(outcome, spec)
         run.costs.append(cost)
         run.day_total = self.ledger.settle(row, cost)
         if outcome.ok:
+            run.reply = reply_shape(outcome.data)
             facts = {fact["n"]: fact["passage"] for fact in graph.facts} if graph else {}
 
             def judge(data):
@@ -1177,6 +1230,7 @@ class Answerer:
                 if again is not None:
                     requests += again.requests
                     if again.ok:
+                        run.reply = reply_shape(again.data)
                         checked = judge(again.data)
                         run.retry_result = checked["state"] if checked["reason"] is None else checked["reason"]
                     else:
@@ -1214,14 +1268,16 @@ class Answerer:
             return None
         run.retried = 1
         started = time.monotonic()
+        validator = answer_validator()
         try:
-            outcome: Outcome = self.job.call(run.operation_id, "retry", CHAT_PATH, {**payload, "messages": messages}, answer_validator(),
+            outcome: Outcome = self.job.call(run.operation_id, "retry", CHAT_PATH, {**payload, "messages": messages}, validator,
                                              passages, hedge_after=None, deadline=deadline, session=run.session)
         except BaseException:
             run.costs.append(spec.cap_answer)
             run.day_total = self.ledger.settle(row, spec.cap_answer)
             raise
         run.retry_ms = int((time.monotonic() - started) * 1000)
+        run.reply_error = validator.code or "-" if outcome.kind == "bad_answer" else "-"      # with a retry, the last answer call's
         cost = self.cost_of(outcome, spec)
         run.costs.append(cost)
         run.day_total = self.ledger.settle(row, cost)
@@ -1355,6 +1411,7 @@ class Answerer:
                   facts_uncited=checked["factsUncited"] if checked else 0,
                   graph_passages=len(graph.passages) if graph else 0, graph_passages_cited=len(graph_cited),
                   statements_with_facts=sum(1 for item in kept if item["facts"]),
+                  **(run.reply or {}), reply_error=run.reply_error,
                   check_state=meaning["state"] if meaning else "not_run",
                   answer_ms=answer_ms, requests=requests, cost=format_number(sum(run.costs)) if run.costs else "-",
                   day_cost=format_number(day_total), prompt_version=PROMPT_VERSION,
@@ -1394,6 +1451,8 @@ class _Run:
     held_by: str = "-"
     retry_after_ms: int | None = None
     overruled: bool = False
+    reply: dict | None = None         # the shape of the reply the state was judged from, None when no call returned a valid one (Amendment 7)
+    reply_error: str = "-"            # the code of the last answer call's refusal by the validator, `-` for none
 
     @property
     def graph_state(self) -> str:

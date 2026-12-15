@@ -1315,6 +1315,34 @@ describe("the child's lines", () => {
     }
   })
 
+  // SPEC-106 Amendment 7 (AC-26): the shape of the reply an answer's state was judged from passes the relay, field by field, and a
+  // value of another form drops the whole line.
+  it("keeps the shape of the reply and drops a line whose shape field is not of the form (Amendment 7, AC-26)", () => {
+    const none = "missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0"
+    const shape = " reply_answerable=true reply_facts_listed=3 reply_cites=4 reply_statement_chars=83 reply_missing_chars=0 reply_error=-"
+    const { kept, dropped } = relay(
+      written(none, "rejected", shape),
+      written(none, "answered", shape.replace("reply_answerable=true", "reply_answerable=False")),
+      written(none, "failed", " reply_error=json"),
+      written(none, "rejected", shape.replace("reply_cites=4", "reply_cites=-1")),
+      written(none, "rejected", shape.replace("reply_answerable=true", "reply_answerable=maybe")),
+      written(none, "rejected", shape.replace("reply_error=-", `reply_error=${"e".repeat(65)}`)),
+      written(none, "rejected", shape.replace("reply_error=-", "reply_error=")),
+      written(none, "rejected", shape.replace("reply_missing_chars=0", "reply_missing_chars=many"))
+    )
+    assert.deepStrictEqual(kept.map((line) => line.block), ["ANSWER_WRITTEN", "ANSWER_WRITTEN", "ANSWER_WRITTEN"])
+    assert.lengthOf(dropped, 5)
+    assert.deepInclude(kept[0]!.fields, {
+      reply_answerable: true, reply_facts_listed: 3, reply_cites: 4, reply_statement_chars: 83, reply_missing_chars: 0, reply_error: "-"
+    })
+    assert.strictEqual(kept[1]!.fields.reply_answerable, false)
+    assert.deepInclude(kept[2]!.fields, { state: "failed", reply_error: "json" })
+    assert.notProperty(kept[2]!.fields, "reply_answerable")
+    for (const key of ["reply_answerable", "reply_facts_listed", "reply_cites", "reply_statement_chars", "reply_missing_chars", "reply_error"]) {
+      for (const reserved of ["timestamp", "importance", "function", "block", "source", "child_timestamp"]) assert.notStrictEqual(key, reserved)
+    }
+  })
+
   // SPEC-106 (AC-15): every new field of the answer's, the graph's and the provider's lines passes the relay, and none of the
   // new keys is one the relay reserves.
   it("keeps every new field of SPEC-106 and drops a text where a code or a count stands (AC-15)", () => {

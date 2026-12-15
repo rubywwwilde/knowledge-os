@@ -121,14 +121,15 @@ def test_the_answer_schema_and_validator_carry_facts_and_kinds():
             validate(chat({"answerable": True, "statements": [bad], "missing": ""}))
 
 
-def test_the_prompt_is_a6_and_the_link_rules_stand_only_with_the_block():
-    assert answer_module.PROMPT_VERSION == "a6" and answer_module.CHECK_VERSION == "c2"
+def test_the_prompt_is_a8_and_the_link_rules_stand_only_with_the_block():
+    assert answer_module.PROMPT_VERSION == "a8" and answer_module.CHECK_VERSION == "c2"
     plain, linked = system_prompt(False), system_prompt(True)
     assert "decision" in plain and "Links from the graph" not in plain and "Links from the graph" in linked
     assert linked.replace(answer_module.PROMPT_LINKS + "\n", "") == plain
     message = messages_for("Q?", [{"n": 1, "topic": "t", "context": "c", "text": "body", "sentWhole": True}],
                            ['[G1] task "x" — about → person "y" | passage 1'])[1]["content"]
-    assert message.endswith('Links from the graph (each read from the passage it names):\n[G1] task "x" — about → person "y" | passage 1')
+    assert message.endswith('Links from the graph (each read from the passage it names):\n[G1] task "x" — about → person "y" | passage 1'
+                            "\n\n" + answer_module.REMINDER)
     assert "Links from the graph" not in messages_for("Q?", [{"n": 1, "topic": "t", "context": "c", "text": "b"}])[1]["content"]
 
 
@@ -202,7 +203,27 @@ def test_the_citation_check_removes_an_unknown_or_repeated_fact_and_counts_an_un
         {"text": "Three.", "cites": [1], "facts": [1], "kinds": []}, {"text": "Four.", "cites": [2], "facts": [1], "kinds": []}]}
     got = check(parsed, PASSAGES, "What is it?", {1: 1})
     assert got["removed"]["fact"] == 2 and [s["text"] for s in got["kept"]] == ["Three.", "Four."] and got["factsUncited"] == 1
-    assert check(parsed, PASSAGES, "What is it?")["removed"]["fact"] == 4              # graph off: no link is known
+    none = check(parsed, PASSAGES, "What is it?")             # no link sent (SPEC-106 Amendment 8): `facts` is ignored, the statements stay
+    assert none["removed"]["fact"] == 0 and len(none["kept"]) == 4 and all(s["facts"] == [] for s in none["kept"]) and none["factsUncited"] == 0
+
+
+def test_a_graph_that_found_no_link_ignores_the_facts_a_reply_lists_and_keeps_its_statements(make, capfd):
+    rig = make()
+    rig.result = fake_search([unit(k, f"Invented passage number {k} about the zqxcamp.") for k in range(1, 6)])
+    texts = ["The invented zqxpool opens on Wednesday.", "The invented lunch is served at noon.", "The invented zqxhall is open all week.",
+             "The invented zqxbus leaves at nine."]
+    cites = [[1], [1, 5], [1], [1, 2, 4]]
+    rig.stub.chat_fn = lambda body: {"answerable": True, "missing": "", "missing_parts": [], "statements": [
+        {"text": t, "cites": c, "facts": c, "kinds": []} for t, c in zip(texts, cites)]}
+    got = rig.ask(graph=True, query="What is on at the zqxcamp this week?")["answer"]
+    err = capfd.readouterr().err
+    fields = written(err)
+    assert got["graph"]["state"] == "none_found" and fields["graph"] == "none_found" and fields["facts_sent"] == "0"
+    assert got["state"] == "answered" and len(got["statements"]) == 4 and all(s["facts"] == [] for s in got["statements"])
+    assert fields["removed_fact"] == "0" and fields["facts_cited"] == "0" and fields["facts_uncited"] == "0"
+    assert fields["statements_with_facts"] == "0" and fields["reply_facts_listed"] == "4" and fields["reply_cites"] == "7"
+    for text in ("zqx", *texts):
+        assert text not in err and text.replace(" ", "_") not in err, text
 
 
 def test_the_checks_validator_and_verdict_reading():
@@ -248,7 +269,7 @@ def test_links_reach_the_model_each_with_its_passage_and_no_text_leaves_the_log(
     assert graph_facts and all(f["author"] is None for f in graph_facts) and got["answer"]["statements"][0]["facts"] == [1]
     assert graph_facts[0]["cited"] is True and all(p["author"] is None for p in got["answer"]["passages"])
     line = written(err)
-    assert line["graph"] == "used" and line["prompt_version"] == "a6" and int(line["facts_sent"]) == len(graph_facts)
+    assert line["graph"] == "used" and line["prompt_version"] == "a8" and int(line["facts_sent"]) == len(graph_facts)
     assert line["statements_with_facts"] == "1" and line["facts_cited"] == "1" and int(line["graph_passages"]) >= 1
     for word in ("Timur", "Bekov", "parser", "Dauren", "pilot", "Monday", "retro", "tasks", "1500"):
         assert word not in err, word

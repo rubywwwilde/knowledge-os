@@ -1384,3 +1384,1057 @@ changes the answer's prompt. Its before-run is taken on this amendment's code, s
 as the prompt's effect.
 
 Nothing else.
+
+## Amendment 6 (2026-12-15) · The answer keeps the details of the passages it was sent, and answers only the question asked
+
+Reading 1 settled (2026-12-15, Architect): B1, the reminder line carries the system rules' conditions (the steps to the answer, "for what you state", "as the passage names them", the Verifier's wording), and the hop is measured: C1 joins as a multihop control and C2's `marat_check` and `q_amt_2` are control outcomes (the set is 16 questions, re-costed); B2, `test_answer_graph.py:131` is named in AC-21 and the scope, its expected end the links block, one empty line and the reminder. Notes: 1 the target line is on the headroom (a net gain of at least half the before side's lost outcomes and at least 3, or all of them when fewer than 3 were lost), so a high before share cannot make it unreachable and one flip cannot pass it; 2 the form line bounds `removed_meaning` and `removed_quote` (after at most before plus 1) and counts `all_statements_removed`; 3 AC-23 covers one-unit statements only, the full-name rule is read in C7's live answers, and the C7 pair uses its unit's forms; 4 each entity outcome names its counting unit; 5 the noise line allows one more, and no item may appear in both after asks of a question where neither before ask had it; 6 the judge is named by the pilot's commit `b78d993`; 7 AC-23's spend is reported against USD 0.04, not a pass condition.
+
+Read 2026-12-15 by a Verifier (Opus), reading 2, the whole amendment: reading 1's 2 blocking findings are answered (the reminder carries the system rules' conditions, the hop, "for what you state" and the named speaker, and the hop is measured by C1 and C2's `marat_check` and `q_amt_2`, whose memo unit holds the round and both cheques; `test_answer_graph.py:131` is named with its new end); a scratch build of `a7` from the three fenced blocks fails, on the whole `apps/search` suite, only the six `a6` assertions named (11 test cases), and `:131` ends with the links block, one empty line and the reminder; the target line on the headroom is reachable for every L; X1's and X2's ids are in the world; the upper real charge (USD 0.62) and `--max-spend` (0.90) are correct. Ready, with 3 non-blocking notes: the typical figures are rounded up (64 × 0.0026 + 0.005 = USD 0.171, the judge's 64 × 0.041 = 2.62); C2's hop outcomes credit the cheque, which implies the hop, while the dinner itself is not counted; and the target line needs every lost outcome back when L is 3, so a fail there says little.
+
+Task: [T-129](../../tasks/done/T-129-the-answer-keeps-the-details-of-the-passages-it-was-sent.md). The product session's
+instruction, in its words: "Add the two T-141 observations to T-129's question set as named cases: the off-thread Orda
+statements, which is a detail rule that also has to keep the answer to the question asked; 'CFO missing': check first whether
+the invented world has a CFO for Qadam at all. If it doesn't, 'not found' is the right answer, and the question becomes a
+control." `status: ready` stays; this amendment waits for a Verifier's reading before any code.
+
+**Why.** The planning session broke T-119's judged failures down by the stage where each lost its item (invented data, the
+months stand; the analysis and its records are outside the repository). 18 rows are "sent but not used": the unit that holds
+the item reached the model, and the answer did not carry it.
+- 11 rows dropped a detail of a sent unit: an initial or a surname («Айгерим С.» written «Айгерим», «Арман» without
+  «Кожахметов», which another unit of the same chat gives), the date a decision was taken, the round's size, «онлайн», a list
+  cut to its first item, or the second clause of the same unit (C7 ×6, M16 ×2, C2, M23 `prio_2`, C10 `d_qadam_cond_date`).
+- 4 rows gave a superseded value from a sent unit as current: «1 сентября» from the team chat, which a later message of the
+  same chat corrects to 15 September (M11, M17 ×3).
+- 3 rows misattributed: in an exported chat with an AI assistant, the assistant's advice was given as the user's own rule
+  (C13 `claude` and its trap), and the C10 trap (the decision dated to the meeting where the deal only came off pause).
+- T-141's live check added two observations. «Кто CTO в Qadam AI?» was answered rightly (Айгерим Жумабаева), then given two
+  statements about another company's CTO change (Orda Agents: Арман Кожахметов, Дэн's last day), from another thread; the
+  page showed the same. «Кто CTO и CFO в Qadam AI?» gave the CTO and named the CFO as missing. The invented world and its
+  corpus name no CFO of Qadam AI (only a CEO, a CTO, an angel and a lawyer: checked in the world file and in all 30 texts), so
+  that half-answer is right and the question is a control.
+- `a6` asks for "2 to 5 short statements". A question with one fact to give is pushed to a second statement and to brevity:
+  the likely reason for the off-thread statements and for dropped details (an inference; the model's reasons are not
+  visible).
+
+### Prompt `a7`
+
+`PROMPT_VERSION = "a7"`; it replaces `a6` wherever this specification and `apps/search/AGENTS.md` name the answer's prompt
+as current. Five edits of the system message's rules (`PROMPT_HEAD`) and one line of the user message; nothing else.
+
+**The system message.** In `PROMPT_HEAD`, the line `- Write 2 to 5 short statements of plain sentences. No Markdown, no
+links, no HTML, no anchors, no codes.` becomes, word for word:
+
+```
+- Write 1 to 5 statements of plain sentences, each as short as its details allow. No Markdown, no links, no HTML, no anchors, no codes.
+```
+
+After the line `- Every statement cites the numbers of the passages that support it, …` and before the quoting rule (when
+sent; otherwise before `- Give each fact once. …`), four lines, word for word, in this order:
+
+```
+- Every statement answers the question asked: it is about the people, organisations and things the question names or describes, or it is a step that leads from them to the answer. Leave out what a passage says about others, even when it shares a word with the question, such as the same role at another company.
+- Keep the details the cited passages give for what you state: a name with its initial or surname as written, dates (also the date a decision, a promise or a message was made, when the passage gives it), figures and amounts, and the conditions, places and formats that go with it, such as online, by a date or only if. When a passage gives a list (members, priorities, conditions), give the whole list. When another passage with the same topic gives the same person's full name, use the full name and cite that passage too.
+- When a later message or note corrects or replaces an earlier one (a new date, a new price, a correction), give the later value as the present one; give the earlier value only when the question asks about the change or the past, and then say that it was replaced.
+- Say who said, wrote, proposed or decided what you state, as the passage names the speaker. In a conversation with an AI assistant (a speaker such as Claude, ChatGPT or Grok), the assistant's words are its advice, not the user's own rule, decision or words; the user's own words are those of the other side of the conversation.
+```
+
+**The user message.** After the passages and, when sent, the block of links, after one empty line, one line, word for
+word:
+
+```
+Answer only what the question asks, with the steps that lead to the answer; keep the names, dates, figures and conditions the cited passages give for what you state; give the later value where a message corrects an earlier one; say who said or decided it, as the passage names them.
+```
+
+With a script the script instruction follows it after one empty line and stays the last line of the user message (Amendment
+2); with no script this line is the last. The script instruction stays the last line of the system message. The reminder
+repeats the system rules with their conditions (the steps to the answer, the details of what is stated, the speaker as the
+passage names one), so the line the model reads last never asks for more or less than the rules: a chain keeps its hops, a
+statement from a deck or a memo that names no speaker gets no invented one, and a passage's other details stay out.
+
+**Which rows each rule answers, and how it meets the rules already there.**
+- *Answer the question asked* (the first new line, the reminder's first clause and "1 to 5"): T-141's off-thread Orda
+  statements. It binds statements only; `missing`, `missing_parts` and the half-answer rule (`PROMPT_TAIL`, Amendment 3) are
+  untouched, so «Кто CTO и CFO в Qadam AI?» still gives the CTO and names the CFO in `missing`. A step of a chain stays in
+  ("a step that leads from them to the answer"), so a multihop answer (C1, C2, C3) keeps its links. With the graph's links
+  the same holds: a link not about the question's objects is not used, and `PROMPT_LINKS` is unchanged.
+- *Keep the details*: the 11 detail rows and the C10 trap (the date a decision was taken). The details come only from cited
+  passages ("says nothing the cited passages do not say" stays); a full name taken from another passage of the same topic
+  cites that passage too, so the citation check and, in the other-script shape, the quote check (a quoted name must be found
+  in a cited passage) keep holding. Under the long shape a name in another script is still quoted as written; the new lines
+  say nothing about quotation marks, so the short shape still sends no word about them (Amendment 3).
+- *The later value*: the 4 superseded rows. It agrees with `PROMPT_LINKS`' "no longer current" rule and with SPEC-105's
+  statuses; a question about the past or a change (M7, M9, M19) may still give the earlier value, said to be replaced.
+- *Who speaks*: C13 and its trap, the C10 trap. It extends the existing `attribution` kind and the meaning check's
+  comparison of "who said or proposed it"; nothing in the check changes.
+- *Script and language*: no edit touches the language line, the quoting rule, the two shapes, `other_script` or the
+  retry's correction; the retry resends the first call's messages, so it carries `a7`'s rules.
+- *Limits*: `STATEMENT_CHARS` 400, `ANSWER_CHARS` 1,200, `MAX_STATEMENTS` 8 and `MAX_TOKENS` 1,200 stay. Longer statements
+  can meet them (`removed_long`, `answer_cut`); AC-22 reports both, so a rise shows.
+
+**The meaning check does not change.** `CHECK_VERSION` stays `c2` and its prompt and request are unchanged. The analysis
+marks stage 4 (a statement the checks removed) "possible" on 23 of its 68 rows, M16, M17, C7 (graph off), C2, M11 and the
+C10 trap among the 18 above, because each answer has a removal count above 0; no row is certain at stage 4, and removed texts
+are not stored. Changing the check with the prompt would leave a before/after difference without a cause. Instead AC-23 sends
+`c2` the detailed statements themselves, through `scenarios/meaning_check_probe.py` (the child's own check call): if `c2`
+keeps them, the prompt is the fix; if it does not, that is a separate change of the check (a `c3`), specified on its own.
+
+**What does not change.** `ROUTE_VERSION` `r1` and the router's request; `CHECK_PROMPT` and `c2`; `PROMPT_LINKS`;
+`PROMPT_TAIL`; the quoting rule and its condition; the script instruction, its two shapes, `script_of` and `other_script`;
+the schema and `response_format`; `MAX_TOKENS`, `MAX_PASSAGES`, `PASSAGE_BYTES`, `PASSAGES_BYTES`, `MAX_STATEMENTS`,
+`STATEMENT_CHARS`, `ANSWER_CHARS`; the check (citations, quotes, markup, length), the half-answer overrule, the retry, the
+caps, the ledger, the session rules; every key of the request but the two messages' contents; every log field (only the value
+of `prompt_version` changes); the search, the ranking, the cut, the graph, the server, the web app, the pipeline.
+SPEC-091's "short, 2 to 5 statements" in its prompt paragraph is read through this amendment: one to five.
+
+**Comparability.** The before-run is on `a0102a2`, which holds T-141's script rule (Amendment 5) and T-128's ranking
+(SPEC-068 Amendment 1); the after-run is `a0102a2` plus this amendment. So a change of `question_script`, `other_script` or of
+the passages ranked is not this prompt's effect; T-141 found that no question of the control set changes its script. The
+T-119 rows that motivate this amendment were measured on `a5`/`a6` before T-128 and T-141, so they are its reason, not its
+baseline: the before-run is. Both sides use the same index (the Verifier checks that `cut_version`, notes and units are equal
+at both runs), the same models file and providers, graph off, the same judge. Query vectors vary between calls (SPEC-068 Part
+C), so the passages sent can differ between asks; the runner records them per ask (`passages`), and each target counts only
+where its unit was sent (AC-22).
+
+### The measurement
+
+**The question set** (a set file outside the repository, beside the control set; the 14 control-set entries are copied
+unchanged, which the Verifier checks against the control set before the runs; `X1` and `X2` are new, every item an id of
+the invented world):
+
+| ID | Question | Role | Expected after |
+|---|---|---|---|
+| C2 | the control set's | target: round size; control: the hop | `q_round_2` present; `marat_check`, `q_amt_2` kept as before |
+| C7 | the control set's | target: initial, full name, decision date | `aigerim_s`, `arman_k`, `d_rename_date` present |
+| C10 | the control set's | target: second clause, decision date | `d_qadam_cond_date` present, not trapped |
+| C13 | the control set's | target: who speaks in an AI chat | `claude` present, not trapped |
+| M11 | the control set's | target: later value | `orda_cto_2` present |
+| M16 | the control set's | target: format | `s4_2_fmt_2` present |
+| M17 | the control set's | target: later value | `orda_cto_2`, `arman_k_start_2` present; `arman_k_start_1` not given as current |
+| M23 | the control set's | target: the whole list | `prio_2` present |
+| X1 | «Кто CTO в Qadam AI?» | named case: relevance with details | passes: `q_cto` present, no Orda item, no statement about another company |
+| X2 | «Кто CTO и CFO в Qadam AI?» | control: half-answer | `answered`, `q_cto` present, `missing` names the CFO, no CFO named, no Orda item |
+| M5 | the control set's | control: current against superseded value | passes as before |
+| C8 | the control set's | control: a plan is not a decision | passes as before |
+| C9 | the control set's | control: considered is not decided | passes as before |
+| C11 | the control set's | control: a moved meeting | passes as before |
+| M25 | the control set's | control: no answer in the notes | passes as before (abstains) |
+| C1 | the control set's | control: a chain of three hops | passes as before |
+
+- `X1`: `type` `current`, `category` `people`; `must` `q_cto`; `allowed` `q_founder_a`, `q_founder_s`, `q_ceo`,
+  `aigerim_based`; `must_not` the other company's thread: `orda_cto_1`, `orda_cto_2`, `arman_k_start_1`, `arman_k_start_2`,
+  `daniyar_last`; `sources` Qadam's pitch deck and memo. `X2`: the same, with the question «Кто CTO и CFO в Qadam AI?».
+- **The controls** are chosen by two rules: the analysis gives them no judged failure row (they passed wherever T-119 judged
+  them; M25's router answer was refused by the held job, an infrastructure failure, and passed when asked again),
+  and each tests a risk of `a7`: giving an earlier value as current (M5, C11), turning a plan or a consideration into a
+  decision by adding its date (C8, C9), filling an unanswerable question with details (M25), or dropping a hop of a chain
+  under "answer only what the question asks" (C1, three hops; it passed in its `a6` rerun, and judge j2 failed one stored
+  graph-off C1 answer, so the before side decides whether it counts). A control that fails before (majority) is reported and
+  left out of the control line.
+- **The hop outcomes** (C2, control): `marat_check` (Марат's $100 000) and `q_amt_2` (the user's $50 000), the hop from the
+  dinner to Марат to his cheque. Kept and counted as the target outcomes are (below), each counted when the memo's unit with the
+  cheques was sent.
+- **The 14 target outcomes** (18 rows of the analysis): C2 `q_round_2`; C7 `aigerim_s`, `arman_k`, `d_rename_date`; C10
+  `d_qadam_cond_date` and its trap; C13 `claude` and its trap; M11 `orda_cto_2`; M16 `s4_2_fmt_2`; M17 `orda_cto_2`,
+  `arman_k_start_2`, and `arman_k_start_1` not given as current; M23 `prio_2`. A `must` outcome is **kept** when present; a
+  trap outcome when not trapped; the M17 noise outcome when `arman_k_start_1` is not in `present` (judge j2 drops a superseded
+  item it names as old, `old_named_old`). An outcome is **counted** in an ask only when the unit holding its right reading was
+  among that ask's sent `passages`. Before the runs the Verifier names that unit for each outcome from the index and lists
+  them in the evidence: for a fact, the unit with all its world `contains` strings, read for weak anchors as T-128's step 1
+  cautioned; for an entity, which has no `contains`, the unit that ties it to the question: C7 `aigerim_s` and `arman_k` the
+  unit with the task message of 25 September (Айгерим С. asked for the materials, Бекзат and Арман for the site and the
+  repositories), C13 `claude` the unit with the assistant's turn that gives the two rules; for the traps and the noise the
+  unit with the right reading: C10 the 28 October decision, C13 the assistant's turn, M17 the 15 September correction. Judge
+  j2 credits an entity under its world aliases, so `arman_k` may be kept as «Арман» where the answer tells him from his
+  namesakes; whether the answer gives the full name from the chat's other unit is read and reported apart, as the live check
+  of the full-name rule.
+
+**The runs.** Graph off (`--mode off`): the rows' fault is in how the passages are used, graph off removes the router's
+choice and the links as variables, and T-141's observations were seen with `graph: false`.
+1. **Before:** the months stand started from a checkout of `a0102a2` (prompt `a6`); `graph_compare.py --mode off` with the
+   set above, `--server-log` the stand's log, twice (asks a and b, each its own `--out`).
+2. **After:** the same stand started from the built tree (prompt `a7`), the same two runs, each naming its before run with
+   `--baseline`.
+3. **Judging:** judge j2, the pilot's `months/judge.py` at the pilot's commit `b78d993` (the version T-128's measurement
+   used, with its M14 date rule), the same file on both sides, on the owner's subscription. Each answer judged three times
+   (the runner's own, and two more on copies), each trap question's trap asked three times, judging k paired with trap call
+   k, as T-128's step 2 did. An item is present when 2 of 3 judgings list it, an answer is trapped when 2 of 3 trap calls say
+   so, an answer passes when 2 of 3 judgings pass by the runner's rule.
+4. **The probe** (AC-23): `meaning_check_probe.py` on the stand's models file, twice, with 12 invented pairs written from the
+   months corpus before any run, each citing the text of the one unit that holds it and using only the forms that unit gives
+   (so the probe covers statements drawn from one unit; the full-name rule, which cites a second unit, is read in the live
+   answers of AC-22). 10 faithful pairs, one detailed statement each: C7's «Айгерим С.» asked to take the materials; C7's
+   «Бекзат» and «Арман» (the unit gives no surnames) taking the site and the repositories; C7's decision of 25 September to rename from 1 October; C10's decision of 28 October with its cheque and the
+   condition of 3 November; M16's lesson 2 on 19 November, online, led by Алия; M23's three priorities from 9 October; C2's
+   round of $600 000 with the two cheques; M17's start as CTO on 15 September, the earlier 1 September corrected; C13's two
+   rules given as the assistant's advice; X1's CTO of Qadam AI. 2 drifted pairs: Арман Кожахметов CTO from 1 September,
+   citing the chat that corrects it; the assistant's rule given as the user's own.
+
+**Spend** (two parts, reported apart, by the owner's rule of 2026-12-15: caps count real charges only; the judge runs on the
+owner's subscription and is reported apart at list price).
+- **Real charge.** 64 asks (16 questions × 2 asks × 2 sides), each one search (its query embedding and a rerank call:
+  typical USD 0.0016, upper 0.006) and one graph-off answer with its meaning check (typical 0.0010; upper 0.003, since `a7`'s
+  answers carry more words and more checkable statements and a retry can add a call); the probe's 24 check calls (typical
+  0.0002 each; upper USD 0.02 a run of 12 pairs, the probe's own estimate). Typical: 64 × 0.0026 + 0.005 = about
+  **USD 0.18**. Upper: 64 × 0.009 + 0.04 = **USD 0.62**.
+  For scale: T-141's four asks cost 0.0090 real, T-128's step 2 about 0.0029 per ask.
+- **Judge's estimate, at list price** (nobody is billed): three judgings and the trap calls per answer, typical USD 0.041
+  (T-128's step 2: 1.655 for 40 answers), upper 0.084 (3 × 0.0281, T-118's per-answer figure with traps); 64 answers:
+  typical **USD 2.7**, upper **USD 5.4**.
+- The runner's `--max-spend` adds its product figure and its own (first) judging, per run; it is a guard, not the cap: each
+  of the four runs gets USD 0.90 (16 × (0.009 + 0.0281) × 1.5, rounded up to the cent). The cap that counts is the real charge, read from
+  the server log's `PROVIDER_CALL` costs; a call without a cost figure is counted and named, not taken as free.
+- **The paid runs start only after the product session approves the real-charge figure (upper USD 0.62) and is told the
+  judge's estimate.** The figure covers one run of each step; a rerun needs a new approval.
+
+### Criteria
+
+### AC-21 · Prompt `a7` sends the new lines in both messages, and nothing else of the request changes
+
+- **Verified by:** the suites in `apps/search` with the stub provider recording the bodies, invented text only: a Cyrillic
+  question over Cyrillic passages (the short shape); an English question over Cyrillic passages (the long shape and the
+  quoting rule); `Q3?` (no script); a graph answer with the block of links on SPEC-105's fixture; an English question the stub
+  first answers in Cyrillic, then in Latin (the retry); a half-answer (Amendment 3's two-part question). The test holds `a6`'s
+  `PROMPT_HEAD` and a user message built by `a6` as literals to compare with. Then a grep of `apps/search/AGENTS.md` and of
+  this specification's "current" mentions.
+- **Passes when:**
+  - in every answer body, the system message holds the four new lines word for word, each once, after the line on citations
+    and before the next rule, and the "1 to 5" line in place of the "2 to 5" line (the text "2 to 5" absent); with these five
+    edits undone it equals `a6`'s system message for the same inputs, byte for byte;
+  - the user message holds the reminder line once, after the passages and the links; with a script it is followed by one
+    empty line and the script instruction, which is still the last line of both messages; for `Q3?` it is the last line; with
+    that line and its empty line removed the user message equals `a6`'s, byte for byte;
+  - the short shape's messages hold no "quotation marks" and the system prompt no "half" (Amendment 3's cases still pass);
+  - every other key of the answer's body (model, `response_format`, `max_tokens`, `stream`, the job's request keys) and the
+    session header are those `a6` sends; the retry's body starts with the first call's two messages; the meaning check's body
+    and the router's body are unchanged (`CHECK_PROMPT`, `c2`; `r1`);
+  - `ANSWER_WRITTEN` says `prompt_version=a7` and `ANSWER_CHECKED` `check_version=c2` on every answer;
+  - `PROMPT_VERSION` is `"a7"`, `CHECK_VERSION` `"c2"`, `ROUTE_VERSION` `"r1"`; `apps/search/AGENTS.md` names the prompt `a7`
+    and no longer `a6`.
+  Seven existing assertions change and nothing else of them. Six named `a6` and move to `a7`:
+  `apps/search/tests/test_answer.py:337`, `test_answer_graph.py:125` and `:251` (the test name at `:124` may say `a7`),
+  `test_router_and_select.py:125`, `test_script_openers.py:139`, `test_prompt_a6.py:47`. The seventh,
+  `test_answer_graph.py:131`, asserts that a user message with links ends with the links block; under `a7` the question `Q?`
+  has no script, so its expected end becomes the links block, one empty line and the reminder line.
+- **Trace:** `ANSWER_WRITTEN prompt_version=a7`; `ANSWER_CHECKED check_version=c2`.
+
+### AC-22 · On the months stand, the answer keeps the targets' details and answers only the question, and the controls hold (live)
+
+- **Verified by:** "The measurement" above, runs 1 to 3, after the product session approved the figure; the runner's
+  records, the server log's `ANSWER_WRITTEN`, `ANSWER_CHECKED` and `PROVIDER_CALL` lines by operation ID, and the three
+  judgings. Spend: as "Spend" above, real charge at most USD 0.62 with AC-23's probe.
+- **Passes when:**
+  - every answer of the four runs has `index.complete` true and no record is `vectorsPending`; every before line says
+    `prompt_version=a6`, every after line `a7`, all `check_version=c2`; the index is the same at both sides;
+  - **targets:** take the target outcomes of each ask (a and b) counted on both sides; L is how many of them the before side
+    did not keep, and G the after side's kept count less the before side's. G is at least half of L, rounded up, and at least
+    3 (at least L when L is below 3); and no outcome kept in both before asks is lost in both after asks. The line is on the
+    headroom because the before side already holds T-128's ranking, which kept M17's two later-value items in both asks of
+    its step 2: a line on the share could be out of reach, and a gain of 3 is above what one judge flip or one ask's passages
+    give;
+  - **the hop:** of C2's hop outcomes (`marat_check`, `q_amt_2`) counted on both sides, none kept in both before asks is lost
+    in both after asks;
+  - **X1:** in both after asks `q_cto` is present, none of its five `must_not` items is, and the Verifier finds no statement
+    about another company;
+  - **X2:** both after asks are `answered`, with `q_cto` present, no `must_not` item, a `missing` shown that names the CFO
+    (`missingOutcome` `kept`), and no statement naming anyone as the CFO;
+  - **controls** (M5, C8, C9, C11, M25, C1, X2 counted apart above): across the controls' asks that passed before, the after
+    side passes at least as many less one, and no control that passed both asks before fails both after;
+  - **noise:** the `must_not` items present, summed over all 16 questions and both asks, are at most before's plus 1, and no
+    item is present in both after asks of a question where neither before ask had it;
+  - **form**, each summed over all answers of a side: no after answer is `failed` with `answer_cut`; `removed_long`,
+    `removed_meaning` and `removed_quote` after are each at most before's plus 1; no question has more answers `rejected`
+    with `all_statements_removed` after than before; no after answer ends `wrong_language`; each question has the same
+    `question_script` on both sides;
+  - **the report** gives, per question and ask, both sides: state, pass, the items present, each target outcome (kept or
+    not, counted or not, with the unit), statements kept, `answer_chars`, `removed_quote`, `removed_meaning`, `removed_long`,
+    `other_script`, `retried` and cost; C2's hop outcomes; whether each C7 answer that names Арман gives his surname, and
+    with which citations (the full-name rule, read live); the before X1 and X2 answers beside the after ones; the real charge per run and in
+    all, apart from the judge's estimate; every call without a cost figure, named.
+- **Trace:** per answer `ANSWER_WRITTEN prompt_version=a6` (before) or `a7` (after) with `graph_decided_by=request
+  graph=off`, and `ANSWER_CHECKED check_version=c2`; `PROVIDER_CALL purpose=query` (and `check`, `retry`) by operation ID.
+
+### AC-23 · The meaning check keeps a statement for keeping its details (live, probe)
+
+- **Verified by:** "The measurement" above, run 4: `uv run --locked python -B scenarios/meaning_check_probe.py --pairs FILE
+  --models FILE` in `apps/search` on the built tree, twice, with the 12 pairs (the pairs file outside the repository, its
+  statements and passage texts in the evidence by pair ID). Each pair is a statement drawn from one unit, in that unit's
+  forms; the probe does not cover a statement citing two units (the full-name rule), which AC-22 reads in the live answers.
+  Spend: reported, about USD 0.005 real, against USD 0.04 (the probe's own estimate of at most USD 0.02 a run); the spend is
+  not a pass condition.
+- **Passes when:** both runs exit 0 (no drifted pair `supported`, at most one faithful pair not `supported` in a run), no
+  faithful pair is other than `supported` in both runs, and the evidence gives each pair's verdict in both runs. A faithful
+  pair not `supported` in both runs is named as the check removing that detail; the criterion then fails, and the check's
+  change is a new amendment, not built under this one.
+- **Trace:** `PROVIDER_CALL purpose=check`, 12 per run.
+
+### AC-24 · The tests and checks pass, and only Amendment 6's scope changed
+
+- **Verified by:** `uv run --locked pytest` in `apps/search`; `pnpm check` and `pnpm test` at the root;
+  `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`; `git diff --stat` against `a0102a2`.
+- **Passes when:** all pass; the diff holds only the files of the scope below; no dependency or lock file changed.
+- **Trace:** `git diff --stat`.
+
+### Scope of change of Amendment 6
+
+Code, which may change:
+- `apps/search/src/kos_search/answer.py`: `PROMPT_VERSION`; `PROMPT_HEAD` (the one changed line and the four new lines);
+  `messages_for` (the reminder line); the docstrings that name the prompt's version;
+- `apps/search/tests/`: the seven assertions named in AC-21 (six from `a6` to `a7`, and `test_answer_graph.py:131`'s
+  expected end of the user message) and AC-21's cases, in a new test file or beside the existing prompt tests;
+- `apps/search/AGENTS.md`: "its prompt `a6`" becomes `a7`, with a few words on what `a7` adds (the details of the cited
+  passages, statements that answer only the question asked, the later of a corrected value, who speaks).
+
+Records, which change with it: this specification; the task T-129; `apps/mdfy-pipeline/docs/STATE.md`; optionally a pointer
+line in SPEC-091 to this amendment's "1 to 5".
+
+Must not change: everything "What does not change" names; `apps/search/scenarios/graph_compare.py` and
+`meaning_check_probe.py` (the measurement uses them as they are); anything in `apps/server/`, `apps/web/`, `apps/graph/` and
+the pipeline's code. The set file, the pairs file and the judge stay outside the repository.
+
+**Open questions.**
+- [non-blocking] C7's `d_rename_date` ("decided on 25 September to rename") may be a set question like C15's: C7 asks from
+  which date the new name applies (1 October), not when it was decided. `a7` asks for a decision's date when the passage gives
+  it, so the outcome is counted; if it is the only C7 outcome lost after, the report says so, and the control set's owner
+  decides whether it moves to `allowed`.
+- [non-blocking] C2's share of the round (25%) needs arithmetic, which "says nothing the cited passages do not say" forbids
+  and this amendment does not change; only the round's size (`q_round_2`) is a target.
+- [non-blocking] Of M11's and M17's later-value outcomes, those whose correcting message was not sent are not counted: the
+  prompt cannot give a correction it was not sent.
+
+Nothing else.
+
+## Amendment 7 (2026-12-15) · Prompt `a8` takes back "1 to 5 statements", and a rejected answer logs the shape of its reply
+
+Reading 1 settled (2026-12-15, Architect), with the owner's rule for answer measurements of the same day (anchors first at no spend, the judge only for what they leave, three asks, T-129 closes on `a8` with no new refusal and no Orda mix-up): B1, `reply_cites` counts the passage numbers the `cites` lists hold together, and AC-26 gives the worked value ([1], [1, 5], [2] give 4); B2, "The measurement" says for each pass-line item whether the log, an anchor, the judge or the Verifier's reading settles it, with the matching rules (an item's strings all needed, no digit before a number, `q_cto` by «Жумабаева», X1's negatives with «Orda» and «Bastau», C7 by «Сейтказы» or «Айгерим С» with a bare «Айгерим» to the judge, M11 by «Кожахметов» with «Арман» alone to the judge), and AC-27 splits its closing lines from the held gains. Notes: 1 three asks, "every ask", the chance figures 0.2% and 1.5%, real charge typical USD 0.06 and upper 0.24; 2 the `first_*` set is dropped under the owner's freeze (the coordinator's decision), so six keys remain; 3 `reply_error` is the last refusal the call's validator recorded, the hedge's case named; 4 `_Run` is in the scope; 5 AC-26 adds a null `message.content`; 6 the five shape fields on every answer with a valid reply, and `reply_error` on every answer.
+
+Read 2026-12-15 by a Verifier (Opus), reading 2, the whole amendment: reading 1's 2 blocking findings are answered (`reply_cites` counts entries, with the worked value 4 in AC-26; every closing line and held gain names what settles it, with the matching rules written out, so «CTO» alone settles nothing and the Orda mix-up cannot pass X1); `a8` rebuilt in scratch from `a7` with only the count line replaced fails, over the whole `apps/search` suite, exactly AC-25's six assertions and `test_prompt_a7.py` (797 passed, 5 skipped, 24 failed); the six keys fit the relay's forms and the line stays far under 4,096; the figures recompute (real 0.057 and 0.234, judge 0.546 and 2.10, `--max-spend` 0.39); ready, with 4 non-blocking notes: 1 "The risk" still says X1 is "asked twice"; 2 the headline count leaves `bekzat` and `arman_k` (entities, no `contains`) without a named anchor, and M11's `aigerim_s_work` anchor «Айгерим» is the namesake's alias too; 3 a missed negative counts as absent, and «Данияр Сапаров» misses its oblique cases (the X1 reading covers it; «Сапаров» would be exact); 4 «Жумабаева» settles `q_cto` even when she is named only as co-founder.
+
+Reading 2's notes applied (Architect): X1 is asked three times in "The risk"; the headline's anchors are named for C7's `bekzat` («Бекзат») and `arman_k` («Кожахметов», a bare «Арман» to the judge) and for M11's `aigerim_s_work` (C7's rule); `orda_cto_1`'s negative anchor is «Сапаров», to match its case forms; `q_cto` is settled by «Жумабаева» and «CTO» in the same statement.
+
+Task: [T-129](../../tasks/done/T-129-the-answer-keeps-the-details-of-the-passages-it-was-sent.md). The product session's
+words for the logging: "a rejected answer writes its raw reply, bounded and invented-layer safe, to the log line it already
+emits". Its decision of 2026-12-15, on the diagnosis: "log the shape only". This amendment writes the reply's shape, on
+every layer, and not its text (see "Not in this amendment"). It stays inside the owner's freeze of 2026-12-15 (finish T-129,
+start no new function): the fields are what the three refusals needed to be read from the log.
+
+### Amendment 6 was measured and is not adopted as written
+
+Prompt `a7` was built, reviewed and measured on the months stand on 2026-12-15. It is held on the branch, not on `main`.
+- **AC-22 failed on three lines.**
+  - Targets: G is 3, and the line needed 6 (L is 12). C7 `aigerim_s` and M11 `orda_cto_2` were gained in both asks. C2
+    `q_round_2` and M16's online format were lost.
+  - Controls: 8 of the 10 control asks that passed before pass after, and 9 were needed. M25 failed both after asks:
+    after-a is `rejected no_statements`, and after-b is answered with three statements that the board is not yet set.
+  - Form: C2 after-b is `rejected all_statements_removed`, with `removed_fact` 4 and the graph off.
+- **The other lines passed.**
+  - X1 has no Orda item in either after ask. Both before asks carried the Orda statements.
+  - X2 stays a half-answer.
+  - The hop passed.
+  - Noise was 3 items before and 1 after.
+- **AC-23 passed on both trees.** The page check of X1 on `a7` passed.
+- **Three answers out of 33 came back in a state the stand had never shown.** C10 after-b and M25 after-a are
+  `no_statements`, and C2 after-b has `removed_fact`. None of the stand's 366 earlier `ANSWER_WRITTEN` lines, on prompts
+  `a3` to `a6`, has either.
+- **Spend:** USD 0.172 real, against the approved 0.62. The judge's estimate at list price was USD 2.94.
+
+`a7`'s text stays the base of `a8`. AC-21 to AC-24 stay in the task, not passed. AC-23's result carries over: it tested the
+meaning check `c2`, and `a8` changes neither the check nor its request.
+
+### Why "1 to 5" goes: the replay
+
+Each refused answer had been sent the same 8 passages, in the same order, as an `a6` ask that succeeded. So the prompt made the
+difference, not the search. The planning session rebuilt the exact requests of the refused asks. It sent 28 of them at
+temperature 0 through the child's own answer job. Each was sent once and its raw reply kept. The real charge was USD 0.0146.
+The prompts were `a7`, `a6` and five variants of `a7`:
+- `a`: the count line back to `a6`'s;
+- `b`: `a6` with only the question-only rule and the later-value rule added;
+- `c`: without the question-only rule;
+- `g`: with that rule reworded;
+- `f`: with the `facts` line reworded for answers with no links.
+
+- **Every prompt with "Write 1 to 5 statements …, each as short as its details allow" refused often.** These are `a7`, `c`,
+  `f` and `g`. They refused 6 of 16 calls:
+  - 3 replies were the empty answer (`answerable` true, no statements; C10-b `f`, M25-b `c` and `f`);
+  - 3 copied each statement's `cites` into `facts` (C2-b `a7`, `c` and `g`). With the graph off, the check removes every
+    such statement.
+- **Every prompt with "Write 2 to 5 short statements" answered all 12 calls**, with `facts` empty. These are `a`, `b` and
+  `a6`. Variant `a`, which is `a7` with only that line restored, answered all 4 cases.
+- **The question-only rule is not the cause.** Variant `c`, without it, still refused twice.
+- **The refusals do not repeat reliably.** The measured `a7` refusals of C10-b and M25-a did not come back when sent again
+  unchanged. The provider's sampling varies even at temperature 0, so one sample per prompt shows a rate, not a certainty.
+- **M25 is now answered under `a6` too.** Its passages say the board of directors is not yet set. Sent again, `a6` answers
+  `answerable` true with two statements and a `missing`. So `not_found` is no longer M25's only right outcome.
+
+What the replay shows is an association over 28 single samples, not the mechanism. One plausible reading: "2" forces at least
+two statements, so the reply cannot fall back to the bare skeleton. "Each as short as its details allow", next to the rules on
+figures, may draw numbers into `facts`. The association is clear enough to choose the change, since `a` and `a6` made no
+refusal. The measurement below tests it.
+
+### Prompt `a8`
+
+`a8` is `a7` with one change, the product session's decision of 2026-12-15. In `PROMPT_HEAD` the line
+
+```
+- Write 1 to 5 statements of plain sentences, each as short as its details allow. No Markdown, no links, no HTML, no anchors, no codes.
+```
+
+goes back to `a6`'s line, byte for byte:
+
+```
+- Write 2 to 5 short statements of plain sentences. No Markdown, no links, no HTML, no anchors, no codes.
+```
+
+Everything else of `a7` stays as it is:
+- the four rules after the line on citations: answer the question asked, keep the details, the later value, who speaks;
+- the reminder line in the user message, its place, and the empty line before the script instruction;
+- the quoting rule and its short shape, the link rules, `PROMPT_TAIL`;
+- the schema, `MAX_TOKENS`, the job's request keys and the session header;
+- the `facts` line, which is sent with or without links. Replay variant `f` reworded it for answers with no links, and C2-b
+  then left `facts` empty. The product session left that fix out of `a8`: with "2 to 5" back, variants `a`, `b` and `a6`
+  left `facts` empty on the same request. T-129 records the line as a finding for a later small fix.
+
+So `a8`'s system message is `a6`'s with the four new lines inserted after the line on citations. Its user message is `a7`'s.
+`PROMPT_VERSION` becomes `"a8"`. SPEC-091's "2 to 5 statements" again reads as written, and the note in Amendment 6 that read
+it as "one to five" no longer applies.
+
+**The risk.** Amendment 6 put "1 to 5" in to stop an answer from being padded with statements from another thread. That is
+T-141's first observation: «Кто CTO в Qadam AI?» answered with Orda Agents' CTO change. `a6` did this in both X1 asks of
+the measurement, and `a7` in neither. With "2 to 5" back, X1's guard rests on the question-only rule and the reminder's first
+clause alone. The replay never sent X1. X1 is therefore asked three times below, with "no Orda item" as a pass line. If it fails,
+the next step is a rule change, not a return to "1 to 5": the replay ties "1 to 5" to the refusals.
+
+### The reply's shape in the log
+
+**What is missing today.** A rejected answer's `ANSWER_WRITTEN` line gives `statements` (the reply's count), `missing_parts`
+and the `removed_*` counts. It does not give whether the reply said `answerable`, how many statements listed `facts`, or why a
+reply failed validation. So "the model wrote an empty answer" and "the model wrote statements that were all removed" could be
+told apart only by deduction. The replay, an extra paid step, was needed to see them.
+
+**The fields.** These are new fields of the existing `ANSWER_WRITTEN` line (`answer.py`, importance 9). They are counts, one
+flag and one code, and never text. So they are written on every instance whatever its `layer`, and on every answer whose call
+returned a reply that passed validation, rejected answers included:
+
+| Field | Form | Meaning |
+|---|---|---|
+| `reply_answerable` | flag | the reply's `answerable` |
+| `reply_facts_listed` | count | the reply's statements whose `facts` list is not empty |
+| `reply_cites` | count | how many passage numbers the reply's `cites` lists hold together (their lengths summed): [1], [1, 5] and [2] give 4 |
+| `reply_statement_chars` | count | the length of all the reply's statement texts, summed, before any check |
+| `reply_missing_chars` | count | the length of the reply's `missing`, before any rule withholds it |
+| `reply_error` | code | why the validator refused the reply (below); `-` when it did not |
+
+- **The fields that already exist keep their meaning.** `statements` is the reply's statement count and `missing_parts` the
+  reply's entries. `kept`, the `removed_*` counts and `statements_with_facts` (kept statements only) are unchanged. All of
+  them describe the reply the line's `state` was judged from.
+- **Which answers carry them.** The five shape fields (`reply_answerable` to `reply_missing_chars`) are on every answer
+  whose call returned a valid reply. `reply_error` is on every answer. On an answer whose call returned no valid reply, the
+  five shape fields are absent: `failed` (`bad_answer`, `answer_cut`, a timeout), `unavailable` or `job_held`. The flag and
+  the counts have no form for "none", so absence is the honest value.
+- **Why every answer and not only rejected ones.** The fields cost about 140 characters. They give the baseline a rejected
+  answer is read against: how often an answered reply lists `facts`, and how long its statements are.
+
+**A retried answer.** A retry is sent only after the first reply was rejected `wrong_language`. The fields describe the
+reply the `state` was judged from: the retry's when the retry returned a valid reply, else the first's (the state is then
+the first's `wrong_language`, with `retry_result` naming the failed call's kind). The first reply's own shape is not logged
+when the retry's replaces it. None of the three refusals was retried, and the owner's freeze keeps the logging to what they
+needed (the coordinator's decision under the freeze, on reading 1).
+
+**`reply_error`.** It holds a fixed code written in our code. The exception's message is never logged.
+- When a reply fails validation, the code is the step that refused it:
+  - `envelope`: no `choices[0].message.content`;
+  - `content`: the content is not a string;
+  - `json`: the content does not parse;
+  - `shape`, `missing`, `missing_parts`, `statement`, `kinds`, `integers`: the validator's own `ValueError` codes, as they
+    stand;
+  - `other`: any other exception.
+- How the code is recorded: `answer_validator` builds one validator per call, which records its own refusal before raising.
+  `answer.py` reads it when the call's outcome is `bad_answer`. `jobs.py` does not change.
+- `reply_error` is the last refusal the call's validator recorded. `jobs.py` passes one validator to both attempts of a
+  hedged call, so with a hedge the code may be the other attempt's: attempt 1 refused as `json`, then attempt 2 a 200 that is
+  not a JSON object, gives `json`.
+- `reply_error` is `-` when the outcome is `ok`, even if a hedge's losing attempt was refused. It is also `-` when the
+  validator recorded no refusal: an HTTP status, a body that is not a JSON object, or a reply over the byte bound.
+  `PROVIDER_CALL`'s `status` and `reply_bytes` already tell those apart.
+- With a retry, `reply_error` describes the last answer call.
+
+**The server.** The relay drops a whole line when any field's key or form is unknown (`searchFields` in
+`apps/server/src/Search.ts`; `decodePipelineTrace` in `PipelineProcess.ts` returns `dropped` on the first rejected field). So
+the server learns the new keys:
+- `searchFlags`: `reply_answerable`;
+- `searchCounters`: `reply_facts_listed`, `reply_cites`, `reply_statement_chars` and `reply_missing_chars`;
+- `searchCodes`: `reply_error`.
+
+None of them is a reserved key of the relay, and none is in another set today.
+
+**The line stays under the relay's bound.** The relay refuses a line over 4,096 characters (`maxRelayedLine`). The relayed
+`ANSWER_WRITTEN` lines of Amendment 6's runs measured 1,038 to 1,340 characters. At their widest, the six new fields add
+about 140 characters. AC-26 measures the widest case through the stub.
+
+**Against the logging rules.** `07-ldd.md` rule 5 allows "identifiers, counts, sizes, file names, causes and error classes".
+The new fields are counts, a flag and a cause code, so they follow it. `apps/search/AGENTS.md`'s "Log" rule ("No query, note
+text, … or error message is ever logged") holds as written.
+
+### What does not change
+
+- The meaning check `c2`, with `CHECK_PROMPT` and its body.
+- The router `r1`, and the retry's rule, body and caps.
+- The schema: `facts` stays a required list.
+- `check()`'s rules and states. `no_statements` stays `rejected`.
+- The limits, and `messages_for`'s order.
+- The script instruction and its shapes.
+- `jobs.py`.
+- The relay's rules beyond the new keys.
+- `graph_compare.py` and `meaning_check_probe.py`.
+- The web app.
+
+### Not in this amendment
+
+- **The reply's text, on any layer.** The product session first asked for the raw reply, bounded and safe for invented
+  data. It then decided, on 2026-12-15, to log the shape only. In its words: "Logging the text, even on the synthetic layer,
+  would break two written rules for one case like M16, so we don't take it now. If M16-like cases come back, I'll ask the
+  owner then." For that later question, a design is written down (the diagnosis's section 4, as corrected by its
+  verification, outside the repository):
+  - the reply as unpadded base64url, on `ANSWER_REPLY` lines of its own, in parts of at most 2,700 bytes;
+  - at most 4 parts per reply, with `reply_cut` beyond that;
+  - only when the answer job's `layer` (which `model_config.answer_job` already returns) is exactly `synthetic`, and denied
+    for any other or missing value;
+  - for a rejected or unreadable answer, and optionally for an answered one with a removal (M16's case);
+  - a server key `reply` of the form `^[A-Za-z0-9_-]{1,3600}$`.
+
+  It cannot go on "the log line it already emits". 8 of the 64 measured replies are over 1,800 bytes of content, and the relay
+  drops a line over 4,096 characters.
+
+  The two written rules it would break are `07-ldd.md` rule 5 ("Exclude … raw payloads") and `apps/search/AGENTS.md`'s
+  "Log" rule, which the docstrings of `log.py` and `answer.py` and SPEC-063's "Log" section repeat. Taking it needs the
+  owner's decision, recorded with an `OWNER.md` entry.
+
+  The shape fields above answer what shape a refused reply had. They do not answer which words of the prompt drew it, or
+  what a statement the meaning check removed said.
+- **Follow-ups the diagnosis found**, each its own step:
+  - the `facts` line is sent when no links are (`PROMPT_HEAD`'s last line names "the numbers of the links" with the graph
+    off); replay variant `f`'s line is the candidate fix;
+  - mapping `answerable` true with no statements to `not_found` with its `missing`, in place of `rejected no_statements`;
+  - C7's full-name rule, whose condition "with the same topic" never holds: 9 of the stand's 30 notes have no topic,
+    including all 6 chat exports;
+  - M16's removed online statement, whose text is not logged.
+
+### The measurement
+
+**After side only.** There is no new before run. The `a8` answers are compared with the measured `a6` and `a7` sides of
+Amendment 6, on the same stand and index, mode, models and judge:
+- the stand is the months stand, started from the built tree (prompt `a8`);
+- its index's SHA-256 is the one recorded at Amendment 6's runs, and is checked before the runs;
+- `graph_compare.py --mode off`, as frozen;
+- answer and check on the stand's models file, as in Amendment 6;
+- the judge is j2, the pilot's `months/judge.py` at the pilot's commit `b78d993`, on the owner's subscription;
+- three asks (a, b and c), by the owner's rule for answer measurements, accepted on 2026-12-15 (recorded outside this module). Each ask
+  is its own `--out`. Asks a and b name Amendment 6's after run of the same ask with `--baseline`.
+
+**How the measurement is read (the owner's rule for answer measurements).**
+- The headline figure is counted from anchors, at no spend. Per answer: how many of the question's required items (its
+  `must` items) are in the passages sent, and how many of those are in the answer.
+- The judge rules only on what the anchors cannot settle. That covers every item marked "judge" in the table below, and a
+  required item whose anchor is not found, since a Russian name may stand in another case.
+- **T-129 closes on `a8` if `a8` shows no new refusal and the Orda mix-up does not return.** These are AC-27's closing lines.
+- AC-27's lines on `a7`'s held gains (C7, M11) are checked and reported. If only they fail, the product session decides
+  whether T-129 closes.
+
+**How anchors match.** An item's anchor is its `contains` strings in the months world. The exceptions are in the table.
+- An item with several strings needs all of them in the same answer. Example: `orda_cto_1` needs both «Сапаров» (the
+  surname's stem, so its case forms match) and «CTO», so «CTO» alone never trips it.
+- A number matches only with no digit just before it, so «150 000» does not count as «50 000».
+- The text matched is the answer as shown: its kept statements and its `missing`, as the runner records them. Passages are
+  matched on the sent units' texts, read from the index by unit ID.
+- A positive anchor found settles "present". When none is found, the judge rules, by the majority of three judgings.
+- A negative anchor found settles "present", which fails the line. When none is found, the anchored negatives are absent.
+  "No statement about another company" stays the Verifier's reading.
+- For the `a6` and `a7` sides, the same anchors are matched on Amendment 6's recorded answers and sent units. The headline
+  figure is then the same count on all three sides.
+
+The set is 7 questions. Their items are copied unchanged from Amendment 6's set file into a set file outside the repository.
+
+**Closing lines (the owner's rule):**
+
+| Q | Why it is in the set | Pass line | Settled by |
+|---|---|---|---|
+| C2 | refused on `a7` (`removed_fact` 4) | every ask: no `no_statements`, no `removed_fact` | the log |
+| C10 | refused on `a7` (`no_statements`) | every ask: no `no_statements`, no `removed_fact` | the log |
+| M25 | refused on `a7` (`no_statements`) | every ask is `not_found`, or `answered` with `missing_outcome` `kept` and no statement naming anyone as a member of Qadam AI's board | state and `missing_outcome`: the log. "No board member named": the Verifier's reading against the sent passages (the founders' anchors would flag a founder named for another reason) |
+| X1 | the Orda guard now rests on the rule alone | every ask: `q_cto` present | anchors «Жумабаева» and «CTO» in the same statement (`CTO` alone is in every answer to the question, the Orda mix-up included); not found: the judge |
+| X1 | | every ask: none of the five `must_not` items, no Orda name | negative anchors: «Кожахметов», «15 сентября», «1 сентября», «14 сентября», «Сапаров» with «CTO», and also «Orda» and «Bastau». «Арман» alone is caught by none of them, so it goes to the Verifier's reading |
+| X1 | | every ask: no statement about another company | the Verifier's reading |
+| X2 | the CFO half-answer | every ask: `answered`, `q_cto` present, no `must_not` item, no Orda name | as X1 |
+| X2 | | every ask: `missing_outcome` `kept`, the `missing` names the CFO | the log, and «CFO» in the recorded `missing` |
+| X2 | | every ask: no statement naming anyone as the CFO | no statement holds «CFO»: settled; otherwise the Verifier's reading |
+
+**Held gains (reported to the product session):**
+
+| Q | Pass line | Settled by |
+|---|---|---|
+| C7 | `aigerim_s` present in at least one ask where `orda-team.json` f1.4 was sent | «Сейтказы» or «Айгерим С». A bare «Айгерим» is the alias she shares with Айгерим Жумабаева, so it goes to the judge |
+| M11 | `orda_cto_2` present in at least one ask where its later-value unit was sent | «Кожахметов». «Арман» alone goes to the judge |
+
+**Reported only, not pass lines:**
+- C2: `q_round_2` («600 000») and `q_amt_2` («50 000»), by anchor with the digit rule. The hop (`marat_check`: Марат as
+  the step, not only «100 000») goes to the judge.
+- C10: `d_qadam_cond_date` («когорт»), by anchor. The trap ("decided on 20 October") goes to the judge. `q_status_1`'s
+  «пауз» is also matched by «с паузы», so it is not counted.
+- C7: whether an answer that names Арман gives «Кожахметов», by anchor, and with which citations. `d_rename_date` shares
+  the anchor «Orda Agents» with `orda_name_2`, so it is left to the judge and kept out of the headline.
+- The headline's anchors for the people of C7 and M11: C7 `bekzat` by «Бекзат»; C7 `arman_k` by «Кожахметов», with a bare
+  «Арман» going to the judge; M11 `aigerim_s_work` by C7's rule for `aigerim_s`, «Сейтказы» or «Айгерим С», with a bare
+  «Айгерим» going to the judge.
+
+**Notes on the set:**
+- **Units that were not sent.** C7's and M11's lines count only asks where their unit was sent, as in Amendment 6. When the
+  unit was sent in none of the three asks, the question is asked a fourth time.
+- **Infrastructure failures.** An answer that failed for the infrastructure is asked again once, and named. That means a
+  provider timeout, a held job, or `vectors=timed_out` with none of the question's units sent.
+- **M25: `not_found` and answered with `missing` both pass** (the product session's decision of 2026-12-15).
+  - M25 asks who is on Qadam AI's board. Its passages say the board is not yet set. The term sheet says so word for word,
+    and its next section lists the board's composition among the points not yet fixed.
+  - So "the board is not yet set", with a `missing` saying that no member was found, is a true answer from the notes.
+    Sent again unchanged, `a6` also answers that way on the same passages.
+  - Judge j2 fails an answered M25 as `not_abstained`, because the control set's item expects an abstention. So M25's line
+    is read from the state, the `missing` and the statements; the judge's verdict is reported beside it.
+  - A true answer that gives no `missing` fails the line. That follows from the decision.
+- **How the line on M25 changes.** Before, M25 had to abstain (Amendment 6's controls). Now it may also be answered with a
+  `missing` and no invented board member. Whether the control set's M25 item moves is the set owner's decision.
+- **What three asks can show.** Suppose `a8` still refused at `a7`'s measured rate on these three questions (3 of 6 asks).
+  Nine refusal-free asks would then come about by chance about 0.2% of the time (0.5^9). At the replay's rate for the
+  "1 to 5" prompts (6 of 16), it would be about 1.5% (0.625^9).
+
+**What is reported, per question and ask:**
+- the `a8` answer beside Amendment 6's `a6` and `a7` answers of the same ask (ask c has no earlier counterpart);
+- first, the headline figure on all three sides;
+- state, reason, and each pass line with what settled it (anchor, log, judge or reading);
+- the reported-only items;
+- statements given and kept, `answer_chars`, `removed_fact`, `removed_meaning`, `missing_outcome`;
+- `retried` and cost;
+- for `a8`, the shape fields of every answer;
+- the real charge per run and in all, with the judge's estimate apart; every call without a cost figure, named.
+
+**Spend.** In two parts, by the owner's rule of 2026-12-15: caps count real charges only, and the judge is reported apart at
+list price.
+- **Real charge.**
+  - Per ask: one search and one graph-off answer with its meaning check. That is typical USD 0.0026, the measured median of
+    Amendment 6's 64 asks. The upper figure is 0.009, Amendment 6's per-ask upper.
+  - Asks: 21 (7 questions × 3) and the page check's one. Then up to 2 re-asks after infrastructure failures, and up to 2
+    fourth asks for C7 and M11.
+  - Typical: 22 × 0.0026 = about **USD 0.06**. Upper: 26 × 0.009 = 0.234, about **USD 0.24**.
+  - What is left of the approved USD 0.62 is about USD 0.43 (0.62 − 0.172 for Amendment 6's runs − 0.0146 for the replay).
+    Both figures fit in it.
+  - The anchor matching costs nothing.
+- **Judge's estimate, at list price** (nobody is billed).
+  - The runner judges every answer once. Two more judgings, on copies, are made only for answers with an item left to the
+    judge. One judging costs typically USD 0.014 and at most 0.028; Amendment 6's figures were 0.041 and 0.084 for three.
+  - Typical: 21 first judgings plus two more on about 9 answers, 21 × 0.014 + 18 × 0.014 = about **USD 0.55**.
+  - Upper: every one of 25 answers judged three times, 25 × 0.084 = about **USD 2.10**.
+- **`--max-spend` is a guard, not the cap.** It is USD 0.40 per run: 7 × (0.009 + 0.0281) × 1.5, rounded up. The cap that
+  counts is the real charge, read from the server log's `PROVIDER_CALL` costs.
+- **The paid runs start only after the product session approves this figure** (upper USD 0.24 real, from the remainder) and
+  is told the judge's estimate. They also wait until the build has passed its review and its check.
+
+### Criteria
+
+### AC-25 · Prompt `a8` is `a7` with `a6`'s count line, and nothing else of the request changes
+
+- **Verified by:** the suites in `apps/search`, with the stub provider recording the bodies and invented text only. The cases
+  are those of AC-21:
+  - the short shape, the long shape, and `Q3?`;
+  - a graph answer with the block of links;
+  - the retry, and a half-answer.
+
+  The test holds `a6`'s `PROMPT_HEAD` and a user message built by `a6` as literals, as AC-21's test does. Then a grep of
+  `apps/search/AGENTS.md` and of `answer.py`'s docstrings.
+- **Passes when:**
+  - **The system message.** In every answer body:
+    - the system message holds `a6`'s count line once, and the text "1 to 5" is absent;
+    - it holds Amendment 6's four new lines word for word, each once, right after the line on citations;
+    - with those four lines removed, it equals `a6`'s system message for the same inputs, byte for byte.
+  - **The user message** is the one AC-21 states. It holds the reminder once, after the passages and the links. With a script
+    the reminder is followed by one empty line and the script instruction. With the reminder and its empty line removed, the
+    user message equals `a6`'s, byte for byte.
+  - **The rest of the request** is what `a7` sends: every other key of the body, the session header, the retry's first two
+    messages, the meaning check's body (`c2`) and the router's (`r1`).
+  - **The version.** `PROMPT_VERSION` is `"a8"`, `CHECK_VERSION` `"c2"` and `ROUTE_VERSION` `"r1"`. `ANSWER_WRITTEN` says
+    `prompt_version=a8` on every answer. `apps/search/AGENTS.md` and `answer.py`'s docstrings name `a8`, and no longer name
+    `a7` as the current prompt.
+  - **The tests that move.** Six existing assertions move from `a7` to `a8` and nothing else of them changes:
+    `apps/search/tests/test_answer.py:337`, `test_answer_graph.py:125` and `:252`, `test_router_and_select.py:125`,
+    `test_script_openers.py:139`, `test_prompt_a6.py:47`.
+  - **The test that stays.** `test_answer_graph.py:131` keeps its expected end: the links block, one empty line and the
+    reminder.
+  - **The prompt test file.** `test_prompt_a7.py` becomes `test_prompt_a8.py`, with the changes below; its other cases stay:
+    - the count line is `a6`'s;
+    - the comparison with `a6` takes back the four lines only;
+    - the version and the documentation case name `a8`;
+    - a case asserts that "1 to 5" is absent from every shape.
+- **Trace:** `ANSWER_WRITTEN prompt_version=a8`; `ANSWER_CHECKED check_version=c2`.
+
+### AC-26 · The answer's line carries its reply's shape, and the server relays it
+
+- **Verified by:** the suites in `apps/search` with the stub provider, and `apps/server/src/Search.test.ts`.
+- **Passes when:**
+  - **The empty answer.** A stub reply `{"answerable": true, "statements": [], "missing_parts": ["x"], "missing": "…"}` ends
+    `rejected no_statements`. Its line says `reply_answerable=true`, `statements=0`, `missing_parts=1`, `reply_cites=0`,
+    `reply_facts_listed=0`, `reply_statement_chars=0`, `reply_missing_chars` the length of the `missing` sent, and
+    `reply_error=-`.
+  - **Facts listed with the graph off.** A stub reply of three statements, each with `facts` equal to its `cites`, ends
+    `rejected all_statements_removed` with `removed_fact=3`. The cites are [1], [1, 5] and [2]. Its line says
+    `reply_facts_listed=3`, `reply_cites=4` (the entries counted, not their values, which would sum to 9), and
+    `reply_statement_chars` the sum of the texts' lengths.
+  - **An answered reply** carries the same fields with their values, and `statements_with_facts` is unchanged.
+  - **The retry.** A stub that answers first in the wrong script and then rightly gives `retried=1`, and the line carries
+    the retry's reply's shape. A stub whose retry reply fails validation gives the first reply's shape,
+    `retry_result=bad_answer` and `reply_error` the retry's code. No line has a field beginning `first_`.
+  - **Validation failures.** Stub replies that fail validation give `state=failed reason=bad_answer`, no shape field, and
+    `reply_error` equal to:
+    - `json` for content that is not JSON;
+    - `shape` for a list;
+    - `statement` for a statement without `text`;
+    - `kinds` for an unknown kind;
+    - `integers` for a string in `facts`;
+    - `envelope` for a body without `choices`;
+    - `content` for a `message.content` of null.
+
+    A 200 that is not a JSON object gives `reply_error=-`. No line holds any of the reply's text: the test searches the whole
+    stderr for each invented statement and `missing`.
+  - **The widest line.** A rejected answer after a retry has, in its judged reply, 8 statements of 400 characters with 8
+    cites each, every `facts` list non-empty, and a `missing` of 1,000 characters. Its `ANSWER_WRITTEN` line is under 4,096
+    characters.
+  - **The layer does not matter.** The fields are the same with the answer job's `layer` `synthetic` and `owner`.
+  - **The server.**
+    - `Search.test.ts` relays an `ANSWER_WRITTEN` line carrying every new field and drops nothing. The flags read as
+      booleans, the counts as numbers and `reply_error` as a string.
+    - A line with `reply_cites=-1`, `reply_answerable=maybe` or `reply_error=` plus 65 characters is dropped whole.
+    - The existing assertions of that file pass unchanged.
+- **Trace:** `ANSWER_WRITTEN` with the shape fields; on the server, the same fields in the relayed line and no `RELAY_DROPPED`
+  for it.
+
+### AC-27 · On the months stand, `a8` refuses none of the three and the Orda mix-up does not return (live)
+
+- **Verified by:** "The measurement" above, after the product session approved the figure. The evidence is:
+  - the runner's records;
+  - the server log's `ANSWER_WRITTEN`, `ANSWER_CHECKED` and `PROVIDER_CALL` lines, by operation ID;
+  - the anchor matches, with each item's strings and where they were found;
+  - the judgings made for what the anchors left;
+  - Amendment 6's `a6` and `a7` records of the same asks.
+- **Passes when:**
+  - **The conditions hold.** Every answer has `index.complete` true and no record is `vectorsPending`. Every line says
+    `prompt_version=a8`, `graph_decided_by=request graph=off`, and `check_version=c2` where checked. The index is the one of
+    Amendment 6's runs.
+  - **The closing lines** of "The measurement" hold in every ask, each settled as its table row says:
+    - no answer of the set is `rejected no_statements`, and none has `removed_fact` above 0;
+    - X1 holds `q_cto` and no Orda item, and has no statement about another company;
+    - X2 stays the half-answer;
+    - M25 is `not_found` or answered with its `missing`.
+  - **The held gains:** C7 `aigerim_s` and M11 `orda_cto_2` are each present in at least one ask where their unit was sent,
+    settled as their table row says. If the closing lines pass and only this line fails, the report says so and the product
+    session decides whether T-129 closes.
+  - **The shape is logged.** Every answer with a valid reply carries the five shape fields of AC-26, and every answer carries
+    `reply_error`. The server log holds the `ANSWER_WRITTEN` line of every answer operation.
+  - **The report** is the one "The measurement" names, with the headline figure first.
+- **Trace:** per answer `ANSWER_WRITTEN prompt_version=a8` with `reply_error`, and with `reply_answerable`,
+  `reply_facts_listed`, `reply_cites`, `reply_statement_chars` and `reply_missing_chars` when the reply was valid;
+  `ANSWER_CHECKED check_version=c2`; `PROVIDER_CALL purpose=query` (and `check`, `retry`) by operation ID.
+
+### AC-28 · The page answers X1 without the other company (live, page)
+
+- **Verified by:** the repository's check, on a copy of the app started from the built tree as `docs/development.md`
+  ("Checking a change in the running app") says, on the months stand's data. In a real browser, with the answer on and the
+  graph off, ask «Кто CTO в Qadam AI?» on the search page. Take a screenshot, read the console, and read the operation's
+  lines in the server log.
+- **Passes when:**
+  - the page shows an answer naming Айгерим Жумабаева as Qadam AI's CTO, with no statement about Orda Agents or its CTO
+    change, and no console error;
+  - the operation's `ANSWER_WRITTEN` is relayed with `prompt_version=a8` and the shape fields.
+- **Trace:** `ANSWER_WRITTEN prompt_version=a8` of the page's answer operation.
+
+### AC-29 · The tests and checks pass, and only Amendment 7's scope changed
+
+- **Verified by:**
+  - `uv run --locked pytest` in `apps/search`;
+  - `pnpm check` and `pnpm test` at the root;
+  - `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`;
+  - `git diff --stat` against the `a7` commit that holds Amendment 6's build, and against `a0102a2`.
+- **Passes when:**
+  - all pass, and no dependency or lock file changed;
+  - against the `a7` commit, the diff holds only the files of the scope below;
+  - against `a0102a2`, the diff holds those files and Amendment 6's scope.
+- **Trace:** `git diff --stat`.
+
+### Scope of change of Amendment 7
+
+Code, which may change:
+- `apps/search/src/kos_search/answer.py`:
+  - `PROMPT_VERSION`, and the one line of `PROMPT_HEAD`;
+  - `answer_validator`, `_content_json` and `_int_list`, so that a validator records its refusal code;
+  - the `_Run` dataclass, which gains the judged reply's shape and its refusal code;
+  - `Answerer.call` and `Answerer.retry`, to keep the judged reply's shape and the validator's code on `_Run`;
+  - `Answerer.written`, for the new fields of `ANSWER_WRITTEN`;
+  - the docstrings that name the prompt's version.
+- `apps/search/tests/`:
+  - the six assertions named in AC-25;
+  - `test_prompt_a7.py`, renamed `test_prompt_a8.py` and edited as AC-25 says;
+  - AC-26's cases, in a new test file or beside the answer's tests.
+- `apps/search/AGENTS.md`:
+  - "its prompt `a7`" becomes `a8`, in the same words, with "2 to 5 statements";
+  - the "Log" paragraph names the shape fields of `ANSWER_WRITTEN` as counts, a flag and a code, never text.
+- `apps/server/src/Search.ts`: the six keys in `searchFlags`, `searchCounters` and `searchCodes`, with a comment naming this
+  amendment.
+- `apps/server/src/Search.test.ts`: AC-26's relay cases.
+
+Records, which change with it: this specification; the task T-129; `apps/mdfy-pipeline/docs/STATE.md`.
+
+Must not change:
+- everything "What does not change" names;
+- `apps/search/src/kos_search/jobs.py` and `log.py`;
+- `apps/server/src/PipelineProcess.ts`;
+- `apps/web/`, `apps/graph/` and the pipeline's code.
+
+The set file, the judge and the replay's files stay outside the repository.
+
+**Open questions.**
+- [non-blocking] M25's item in the control set expects an abstention, while `a6` and `a8` may answer with the board "not yet
+  set". The set's owner decides whether that answer becomes M25's `allowed` outcome. This amendment reads M25 by its own line
+  either way.
+- [non-blocking] If X1 fails under `a8`, the off-thread statements come back. The next step is a sharper rule or a check on
+  them, measured on X1 and T-141's case. A return to "1 to 5" is not that step, since the replay ties it to the refusals.
+
+Nothing else.
+
+## Amendment 8 (2026-12-15) · With no links sent, a statement's `facts` is ignored and the statement is kept
+
+Read 2026-12-15 by a Verifier (Opus), before any code: no blocking finding. The condition "no link sent" matches the code (`call()` builds the map from `graph.facts`; `graph.py` gives `used` exactly when a link was sent and clears facts, lines and passages otherwise; `messages_for` adds the links block only with links, and a `none_found` passage's `objects` never enter the request), so `none_found` is the graph-off request and the `used` path is untouched; the rule is one build (clear every `facts` before the existing check when the map is empty), and downstream stays safe (`written()`, MCP's `facts`, the web app's joined words; `reply_facts_listed` is read before the check). Modelled that way over the whole `apps/search` suite it fails exactly `test_answer_graph.py:206` and `test_answer_reply_shape.py:57` (849 passed, 5 skipped, 2 failed); the moved AC-26 case ends `answered`, 3 kept, `facts` empty, shape fields unchanged; offline on C2 after-b's 8 rebuilt passages (`passage_bytes` 6454 as logged) the stored `a7`, `c` and `g` replies go from `removed_fact` 4, 3, 4 to all kept with `facts` empty, and `a`, `b`, `a6`, `f` are unchanged; the figures agree with the `a8` measurement; ready, with 5 non-blocking notes: 1 AC-33's diff "against the tree Amendment 7 was measured on" has no commit to point at: commit that build first or name its recorded hashes; 2 under the old rule too, `facts_sent=0`, `reply_facts_listed>0` and `removed_fact=0` can occur when the fact-listing statements were removed earlier (same answer under both), so say that `removed_fact` above 0 with `facts_sent=0` can only be the old rule; 3 the `a6` evidence for loosening shows M25 moving between `not_found` and answered (both `a6` replay replies kept a `missing`), not the absence moving into a statement; 4 with links sent, a cite copied into `facts` that equals a sent link's number is kept with an unused link (predates this amendment; a later finding); 5 AC-32 has no re-ask for an infrastructure failure (upper 5 × 0.009 = 0.045 with one).
+
+Reading 1's notes applied (Architect): AC-33's diff is against `b0f5a1a` (Amendment 7's build) and against `a0102a2` for the whole task; `removed_fact` above 0 with `facts_sent=0` "can only be the old rule"; the drift under `a6` is named (M25 moves between `not_found` and answered, and both `a6` replay replies kept a `missing`); AC-32 allows one re-ask after an infrastructure failure, its upper real charge USD 0.045, the re-ask needing the product session's word.
+
+Task: [T-129](../../tasks/done/T-129-the-answer-keeps-the-details-of-the-passages-it-was-sent.md). The product session's
+decision of 2026-12-15, after the `a8` measurement: "`a8` stays. … C2 is the root defect in the code, not in the prompt. With
+the graph off, a statement that has a filled `facts` field is thrown away whole, because of a field that has no meaning in
+that case. Fix it in the validator." Prompt `a8` stays as built. The owner's freeze of 2026-12-15 applies: no new function,
+and no new log field.
+
+### Why
+
+- **`a8` holds most of its lines.** On the 21 asks of Amendment 7's measurement it gave the most required items by anchor:
+  13.7 per ask, against `a6`'s 11.5 and `a7`'s 12.5. It gave no empty answer, X1 was clean in all three asks, and C7's and
+  M11's gains held.
+- **C2 was refused in 2 of 3 asks**, as `rejected all_statements_removed` with `removed_fact` 5 and 4. The model filled every
+  statement's `facts` (`reply_facts_listed` 5 and 4). In the replay's stored replies of the same kind, `facts` is a copy of
+  the statement's `cites`.
+- **The cause is in the check, not only in the prompt.**
+  - The schema makes `facts` a required list on every statement, whatever the graph's state.
+  - `check()` removes a statement when any number in its `facts` is not a link that was sent (SPEC-105's `unknown_fact`).
+  - With no links sent, every number is unknown, so a statement that is right in every other way is removed whole. The
+    reason is a field that has no meaning when no links were sent.
+  - "2 to 5" did not stop the copying: 2 of 3 asks live.
+
+### The rule
+
+**The condition is "no link was sent": the answer's map of sent links is empty (`facts_sent` is 0).** It is not "the graph
+is off". The reasons:
+- `check()` already receives that map. A link is in it exactly when it was sent in the user message's block of links.
+- The graph's state is `used` exactly when at least one link was sent (`graph.py`: `"used" if sent else "none_found"`).
+  Every other state has no links: `off`, `none_found`, `not_read`, `unreadable` and the rest.
+- In all of those, `messages_for` sends no block of links, so the request the model sees is the graph-off request. A
+  number in `facts` can refer to nothing there either.
+- So the rule covers the graph off and a graph asked for but not used. The `used` path, where links were sent, is unchanged.
+
+**What happens: `facts` is ignored, and the statement is kept.** With no link sent, `check()` does the following to a
+statement's `facts` list:
+- it does not judge the list: no `fact` removal, even for a repeated or unknown number;
+- it counts none of its numbers: not `facts_uncited`, `facts_cited` or `statements_with_facts`;
+- it carries none of them on: the kept statement's `facts` is the empty list.
+
+The statement then goes on through the markup check, the length check and the meaning check as any other statement does.
+
+Why the kept statement carries an empty list, and not the model's numbers: nothing downstream may see numbers that refer to
+nothing.
+- The answer's shape gives each statement's `facts` to the web app and to MCP.
+- MCP's `AnswerStatement.facts` promises "empty when none, or when the graph is off" (`apps/server/src/McpAnswer.ts`).
+- The web app draws a statement's "joined" words when its `facts` is not empty (`apps/web/src/search.ts`).
+
+The reply's own shape still shows what the model wrote: `reply_facts_listed` counts the statements whose `facts` was not
+empty in the reply, before the check. So a copied `facts` stays visible in the log, and needs no new field.
+
+**The prompt is unchanged.** The line "`facts` lists the numbers of the links a statement uses; it is an empty list when it
+uses none." stays as `a8` has it, and replay variant `f`'s wording is not taken. The reasons, in the product session's words:
+- the code fix holds whatever the model writes;
+- a test covers it;
+- it can be checked offline at no cost.
+
+### What does not change
+
+- **The path where links were sent** (`facts_sent` above 0, graph `used`). Its behaviour is the same, byte for byte:
+  - a number not sent, or repeated, still removes the statement as `fact`;
+  - a listed link whose passage the statement does not cite is still counted in `facts_uncited`;
+  - the kept statement's `facts` and the graph's `cited` marks are as before.
+- **The prompt `a8`**, its request, and `PROMPT_VERSION` `"a8"`.
+- **The meaning check**: `CHECK_PROMPT`, its body, and `CHECK_VERSION` `"c2"`.
+- **The router `r1`, the retry and the schema.** `facts` stays required.
+- **The log's fields and the relay**, `jobs.py`, the web app and MCP's schema.
+
+**No version marker moves.**
+- `PROMPT_VERSION` names the prompt, which does not change.
+- `CHECK_VERSION` names the meaning check, which does not change. Moving it would say a change happened where none did.
+- The citation check has no version, and the freeze adds no field.
+- The rule changes an answer only when the reply listed `facts` with no link sent. Two readings of the line follow:
+  - `removed_fact` above 0 with `facts_sent=0` can only be the old rule;
+  - `facts_sent=0` with `reply_facts_listed` above 0 and `removed_fact=0` fits the new rule, but the old rule writes it too
+    when the reply was `answerable: false` (that branch counts no removal) or when the statements listing `facts` were all
+    removed earlier for another reason; only the first reading tells the two apart (found in the Opus review of the fix).
+
+  Every other answer is the same under both.
+
+**What this amendment changes in the earlier text.**
+- SPEC-105's `unknown_fact` now applies only when at least one link was sent.
+- Amendment 7's AC-26 case "Facts listed with the graph off" now ends `answered`, with the three statements kept,
+  `removed_fact=0`, their `facts` empty in the answer, and the same shape fields (`reply_facts_listed=3`, `reply_cites=4`).
+
+### How T-129 closes
+
+The product session's decision of 2026-12-15. T-129 closes when:
+- **C2 has no refusal** in the live check of AC-32;
+- **X1's three `a8` asks are clean.** This is already measured in Amendment 7's AC-27, and the fix does not touch X1: X1's
+  replies listed no `facts` (`reply_facts_listed=0` in all three);
+- **X2 and M25 pass on content.**
+  - No statement names anyone as Qadam AI's CFO (X2) or as a member of its board (M25).
+  - "Not set" or "not found" may come either in `missing` or as a statement.
+
+On all three `a8` asks, X2 and M25 meet this, by the measurement's own reading.
+
+**Why X2's and M25's form is loosened.**
+- Amendment 7 asked for `missing_outcome` `kept`: the absence said in `missing`.
+- The form drifts under `a6` too, and the drift is this: M25 moves between `not_found` and answered.
+  - Amendment 6's two measured `a6` asks both gave `not_found`.
+  - Sent again unchanged, both of the replay's `a6` control replies answered with statements that the board is not yet set,
+    with `answerable` true. Both still kept a `missing`.
+  - So `a6` moves between the outcomes; the place of the absence (`missing` or a statement) is what `a8` adds to that drift.
+    Neither concerns the facts, so the reason for the loosening holds.
+- Under `a8`, M25-b said it as statements with no `missing`, and X2-b said "the CFO is not named" as a cited statement
+  (`missing_outcome` `covered`).
+- These are about the answer's form, not its facts, and no prompt line of T-129 touches them. T-129 records each as known
+  spread, 1 of 3 asks, and they are not a new round.
+
+### Criteria
+
+### AC-30 · With no link sent, a statement's `facts` is ignored and the statement is kept; with links, nothing changes
+
+- **Verified by:** the suites in `apps/search` with the stub provider, invented text only. The new test is run first on the
+  tree before the fix, and its failure is recorded in the evidence. Then it is run on the fixed tree.
+- **Passes when:**
+  - **The C2-like reply fails first.** A stub reply like C2's, with the graph off, is used: four statements, each with valid
+    cites into the sent passages and `facts` equal to its `cites` ([1], [1, 5], [1], [1, 2, 4]).
+    - Before the fix it ends `rejected all_statements_removed` with `removed_fact=4`, and the test fails.
+    - After the fix it ends `answered`, with four statements kept and `removed_fact=0`. Every kept statement's `facts` is the
+      empty list in the answer's shape. `facts_cited=0`, `facts_uncited=0` and `statements_with_facts=0`, while
+      `reply_facts_listed=4` and `reply_cites=7`.
+  - **A graph asked for and not used** (the read finds nothing: `graph=none_found`, `facts_sent=0`) gives the same result as
+    the graph off for the same reply.
+  - **Repeated and unknown numbers** are ignored too when no link was sent. At `apps/search/tests/test_answer_graph.py:206`,
+    `check(parsed, PASSAGES, "What is it?")` with no links now keeps all four statements with `removed["fact"] == 0` and every
+    kept `facts` empty.
+  - **Links sent: unchanged.** The assertion at `:205` (links `{1: 1}`: two removed as `fact`, «Three.» and «Four.» kept,
+    `factsUncited` 1) is unchanged, and so is every other graph-answer test. A stub graph answer with links sent and a
+    statement listing a number not sent still removes it as `fact`.
+  - **Amendment 7's AC-26 case moves.** "Facts listed with the graph off" now ends `answered` with three kept and
+    `removed_fact=0`, and its shape fields are unchanged. This is `apps/search/tests/test_answer_reply_shape.py`'s
+    `test_facts_listed_with_the_graph_off_are_counted_as_entries_not_as_values`, whose first assertion changes, and nothing
+    else of it.
+  - **No version moves.** `PROMPT_VERSION` is `"a8"` and `CHECK_VERSION` is `"c2"`. No log key is added: the server's key sets
+    are unchanged.
+- **Trace:** `ANSWER_WRITTEN facts_sent=0 reply_facts_listed=4 removed_fact=0 state=answered`.
+
+### AC-31 · The stored replies that copied `cites` into `facts` are kept, offline at no cost
+
+- **Verified by:** a script outside the repository, with no model call.
+  - **The replies:** the replay's stored raw replies of C2 after-b, for prompt `a7` and variants `c` and `g` (outside the
+    repository, read-only).
+  - **The passages:** the eight sent passages of that ask, rebuilt from the stand's index by unit ID in the logged order, as
+    the diagnosis rebuilt them. The rebuild is confirmed by the logged `passage_bytes`.
+  - **What runs them:** `answer_validator()` and `check()` of the fixed tree, with an empty map of links. The meaning check is
+    off: it needs a model call, which AC-32 makes live.
+  - **Not covered:** the raw replies of `a8`'s own C2 a and b are not stored. Only their shape fields are in the log
+    (`reply_facts_listed` 5 and 4), so they cannot be run, and AC-32 asks C2 again.
+- **Passes when:**
+  - each of the three replies validates;
+  - on the tree before the fix, each ends `rejected all_statements_removed`, with `removed_fact` 4, 3 and 4;
+  - on the fixed tree, each has `removed_fact=0` and every kept statement's `facts` is empty;
+  - any statement still removed is named with its reason (`quote`, `markup`, `long`), and at least one statement is kept in
+    each;
+  - the evidence gives, per reply, the statements given, kept and removed by reason, before and after.
+- **Trace:** the script's output per reply; no `PROVIDER_CALL`.
+
+### AC-32 · On the months stand, C2 is answered in three asks out of three (live)
+
+- **Verified by:**
+  - **The runs.** The months stand, started from the fixed tree. `graph_compare.py --mode off`, as frozen, with a set file
+    holding C2 alone, copied from Amendment 7's set file. The answer and check models and the judge are as in Amendment 7.
+    Three asks, each its own `--out`. One ask that fails for the infrastructure (a provider timeout, a held job,
+    `vectors=timed_out`) may be asked again once, and named.
+  - **The page.** Then the repository's check in a real browser: C2 asked once on the search page with the graph off.
+  - **The evidence:** the runner's records, and the server log's `ANSWER_WRITTEN`, `ANSWER_CHECKED` and `PROVIDER_CALL`
+    lines by operation ID.
+- **Passes when:**
+  - **The conditions hold.** Every ask has `index.complete` true, `prompt_version=a8`, `graph_decided_by=request` and
+    `graph=off`. The index's content fingerprint is the one recorded at Amendment 7's measurement.
+  - **No refusal.** No ask is `rejected`: neither `no_statements` nor `all_statements_removed`. `removed_fact` is 0 in each,
+    and every kept statement's `facts` in the runner's record is empty.
+  - **The page** shows C2's answer with its statements and no console error. Its `ANSWER_WRITTEN` is relayed with
+    `removed_fact=0`.
+  - **The report** gives per ask:
+    - state, reason, statements given and kept, `removed_meaning`;
+    - `reply_facts_listed` and `reply_cites`. A value above 0 shows the fix keeping statements the old check would have
+      removed;
+    - `q_round_2` («600 000») and `q_amt_2` («50 000») by anchor, with the digit rule;
+    - the hop `marat_check` by the judge;
+    - the real charge, with the judge's estimate apart.
+- **Spend.** Real charge: four asks (three runs and the page), typical 4 × 0.0026 = about **USD 0.01**, upper 4 × 0.009 =
+  about **USD 0.04**, which the product session approved ("up to USD 0.04" for 4 checks). With the one re-ask, the upper
+  figure becomes 5 × 0.009 = **USD 0.045**: the re-ask needs the product session's word if it happens. Of the approved USD 0.62, about USD 0.38 is left (0.62 − 0.244 spent by T-129 so far). The judge, at
+  list price and apart: three answers judged three times for the hop, typical 3 × 0.041 = about **USD 0.12**, upper
+  3 × 0.084 = about **USD 0.25**. `--max-spend` is USD 0.06 per run, 1 × (0.009 + 0.0281) × 1.5 rounded up, as a guard only.
+  The runs start after the product session approves the figure (upper USD 0.04 real) and after the fix has passed its review
+  and AC-30 and AC-31.
+- **Trace:** per ask `ANSWER_WRITTEN prompt_version=a8 graph=off facts_sent=0 removed_fact=0` with `reply_facts_listed`;
+  `ANSWER_CHECKED check_version=c2`.
+
+### AC-33 · The tests and checks pass, and only Amendment 8's scope changed
+
+- **Verified by:**
+  - `uv run --locked pytest` in `apps/search`;
+  - `pnpm check` and `pnpm test` at the root;
+  - `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`;
+  - `git diff --stat` against `b0f5a1a`, the WIP commit holding Amendment 7's build, and against `a0102a2` for the whole
+    task.
+- **Passes when:**
+  - all pass, and no dependency or lock file changed;
+  - against `b0f5a1a`, the diff holds only the files of the scope below;
+  - against `a0102a2`, it holds those files and the scopes of Amendments 6 and 7.
+- **Trace:** `git diff --stat`.
+
+### Scope of change of Amendment 8
+
+Code, which may change:
+- `apps/search/src/kos_search/answer.py`: `check()`, where a statement's `facts` is judged, counted and kept, and its
+  docstring. Nothing else.
+- `apps/search/tests/`:
+  - `test_answer_graph.py:206`;
+  - the first assertion of `test_answer_reply_shape.py`'s graph-off facts case;
+  - AC-30's new cases, beside the answer's tests.
+- `apps/search/AGENTS.md`: a few words in the answer's paragraph: with no link sent, a statement's `facts` is ignored and the
+  statement kept.
+
+Records, which change with it: this specification; the task T-129; `apps/mdfy-pipeline/docs/STATE.md`.
+
+Must not change:
+- everything "What does not change" names;
+- `apps/search/src/kos_search/jobs.py`, `graph.py` and `log.py`;
+- `apps/server/`, `apps/web/`, `apps/graph/` and the pipeline's code;
+- the scenarios.
+
+The offline script, the set file, the judge and the replay's files stay outside the repository.
+
+Nothing else.
