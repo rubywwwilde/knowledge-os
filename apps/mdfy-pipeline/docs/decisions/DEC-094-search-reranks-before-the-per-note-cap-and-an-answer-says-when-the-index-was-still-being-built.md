@@ -28,7 +28,7 @@ answer's tool both returned `index.complete` false; the web page's answer block 
 nothing, and the answer's log line did not carry it.
 
 The product session decided on 2026-12-15 that line 2's next task
-([T-128](../../tasks/active/T-128-search-keeps-the-unit-that-holds-the-answer-and-says-when-the-index-is-still-being-built.md))
+([T-128](../../tasks/done/T-128-search-keeps-the-unit-that-holds-the-answer-and-says-when-the-index-is-still-being-built.md))
 fixes the cap, measures search and answers before and after with M1, and decides how search and answers say that the index
 is still being built.
 

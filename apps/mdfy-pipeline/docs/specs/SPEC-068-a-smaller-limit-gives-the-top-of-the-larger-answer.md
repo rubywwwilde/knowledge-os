@@ -7,7 +7,7 @@ created: 2026-12-01
 updated: 2026-12-15
 ---
 
-Amended 2026-12-15: [Amendment 1](#amendment-1-2026-12-15) reranks before the per-note cap, makes the web page's answer and the `answer` tool say when the index was still being built, and measures search and answers before and after, M1 included (task [T-128](../../tasks/active/T-128-search-keeps-the-unit-that-holds-the-answer-and-says-when-the-index-is-still-being-built.md), decision [DEC-094](../decisions/DEC-094-search-reranks-before-the-per-note-cap-and-an-answer-says-when-the-index-was-still-being-built.md)). It replaces steps 5 to 10, "The property"'s second consequence and AC-3 below; the rest stands.
+Amended 2026-12-15: [Amendment 1](#amendment-1-2026-12-15) reranks before the per-note cap, makes the web page's answer and the `answer` tool say when the index was still being built, and measures search and answers before and after, M1 included (task [T-128](../../tasks/done/T-128-search-keeps-the-unit-that-holds-the-answer-and-says-when-the-index-is-still-being-built.md), decision [DEC-094](../decisions/DEC-094-search-reranks-before-the-per-note-cap-and-an-answer-says-when-the-index-was-still-being-built.md)). It replaces steps 5 to 10, "The property"'s second consequence and AC-3 below; the rest stands.
 
 Amended again 2026-12-15: [Amendment 2](#amendment-2-2026-12-15) makes the judged runner's record name the units each search returned and the passages each answer sent, writes the same on two new log lines by content ID and unit ID, and makes the web page show a written answer whose `index` it cannot read. It lifts two lines of Amendment 1's "Must not change" narrowly; the rest stands.
 
@@ -155,7 +155,7 @@ Must keep working: SPEC-063's AC-7 (the same order after a rebuild), AC-19 as am
 
 ## Amendment 1 (2026-12-15)
 
-Task: [T-128](../../tasks/active/T-128-search-keeps-the-unit-that-holds-the-answer-and-says-when-the-index-is-still-being-built.md). Decision: [DEC-094](../decisions/DEC-094-search-reranks-before-the-per-note-cap-and-an-answer-says-when-the-index-was-still-being-built.md) (amends [DEC-068](../decisions/DEC-068-search-reranks-a-pool-fixed-before-the-limit-and-cuts-the-notes-after.md) and DEC-065's "Where the reranker cuts"). The product session decided on 2026-12-15 that line 2's next task fixes search's per-note cap, measures search and answers before and after (M1 included), and decides how search and answers say that the index is still being built.
+Task: [T-128](../../tasks/done/T-128-search-keeps-the-unit-that-holds-the-answer-and-says-when-the-index-is-still-being-built.md). Decision: [DEC-094](../decisions/DEC-094-search-reranks-before-the-per-note-cap-and-an-answer-says-when-the-index-was-still-being-built.md) (amends [DEC-068](../decisions/DEC-068-search-reranks-a-pool-fixed-before-the-limit-and-cuts-the-notes-after.md) and DEC-065's "Where the reranker cuts"). The product session decided on 2026-12-15 that line 2's next task fixes search's per-note cap, measures search and answers before and after (M1 included), and decides how search and answers say that the index is still being built.
 
 ### Current state (read in the code at `0c5ce62`)
 
@@ -402,7 +402,7 @@ The Orchestrator writes a dated pointer line to this amendment beside each:
 
 ## Amendment 2 (2026-12-15)
 
-Asked by the product session on 2026-12-15, before T-128's measurement (task [T-128](../../tasks/active/T-128-search-keeps-the-unit-that-holds-the-answer-and-says-when-the-index-is-still-being-built.md), decision [DEC-094](../decisions/DEC-094-search-reranks-before-the-per-note-cap-and-an-answer-says-when-the-index-was-still-being-built.md)). It adds
+Asked by the product session on 2026-12-15, before T-128's measurement (task [T-128](../../tasks/done/T-128-search-keeps-the-unit-that-holds-the-answer-and-says-when-the-index-is-still-being-built.md), decision [DEC-094](../decisions/DEC-094-search-reranks-before-the-per-note-cap-and-an-answer-says-when-the-index-was-still-being-built.md)). It adds
 identifiers to the judged runner's record and two new log lines, and makes the web page read a written answer's `index`
 leniently. It changes no order, prompt, selection, budget, answer shape or existing log line. It costs no paid call.
 
