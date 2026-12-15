@@ -12086,6 +12086,21 @@ product decision 370. No code, server, container or model was run.
 10. **Part 2's `rows` and `R`**: say whether they count the first and end rows. AC-81 says "only its first and
     end rows", and AC-87 says "`rows` above 0".
 
+### Amendment 13, a page over the raster limit is read at a reduced size 2026-12-15
+
+[SPEC-117](SPEC-117-a-pdf-page-larger-than-the-raster-limit-is-read-at-a-reduced-size.md) (task
+[T-154](../../tasks/done/T-154-a-large-pdf-page-gives-a-note.md)) changes what amendment 10 says of
+`pdf_raster_limit`; the text above is kept as it was decided.
+- The hold table's row for `pdf_raster_limit` ("Large page formats", "Kept") no longer holds a file for an
+  oversized page: the route reads a copy of the PDF in which each such page is scaled until one render
+  fits, and holds `pdf_raster_limit` only when that copy cannot be built or still does not fit (its `copy`
+  fact: `unbuilt`, `over_limit` or `over_input`).
+- The acceptance items "an A3 PDF: `pdf_raster_limit`" and "Still held: … the A3 PDF (`pdf_raster_limit`)"
+  now read: an A3 PDF converts from the reading copy and its note's locations are in the original's points
+  (SPEC-117 AC-1 to AC-4); the 129-page PDF is still held `pdf_page_limit`.
+- `pdf_geometry`, the window account, `pdf_book_limit` and the worker's raster guard are unchanged; they
+  are judged on the PDF the worker reads.
+
 ### Changelog
 
 - 2026-12-07 · Part A: probe results and build values recorded (whole overlay rows and an
@@ -12333,3 +12348,5 @@ product decision 370. No code, server, container or model was run.
 - 2026-12-08 · Verifier closing check of amendment 11: the four blocking fixes, the six points and the extra `harness_media_allowed(eff, profile=None)` fix are confirmed against the code (SPEC-092's matrix test holds; SPEC-091's `answer` lines are untouched). The section is `ready`; building it still needs the owner's word.
 - 2026-12-08 · Amendment 12 (product decision 368, "Harness diagnostics kept in the deployed instance for 7 days"): the opt-in `MEMORY_OS_DSH_OWNER_DIAGNOSTICS_DAYS` (1 to 7, only under the profile `owner` on an `owner` file, refused `owner_days_profile` or `owner_days_invalid`); the Harness session exported from the worker as `harness-session.tar.gz` beside today's diagnostics; the 7-day prune with a 1 GiB cap and an hourly sweep; `HARNESS_DIAGNOSTICS_MODE`, `HARNESS_DIAGNOSTICS_PRUNED`, `transcript_bytes` and `check`; the launch change of the deployed instance's entry; AC-81 to AC-87. Section status `draft` for one Verifier reading.
 - 2026-12-08 · Amendment 12 revised after its Verifier reading: the session export from the container (`session.py`, the `WORKER` change, base64 parts) is dropped. The transcript is written on the host, one `harness-call-<K>.jsonl` per Harness call through `keeper.harness_call`, from the worker's `dsh --json` rows, the observer's new armed `carrier_transcript` rows (every session, strings up to 64 KiB) and the broker's rows. It is tied to the call, so the passes of product decision 370 are covered. New per-call line `HARNESS_TRANSCRIPT_KEPT`; `HARNESS_DIAGNOSTICS_KEPT` unchanged; the sweep runs on every instance, stops on `stopping` and carries `operation=`; findings 4 to 12 taken. AC-81 to AC-87 rewritten. Still `draft`.
+- 2026-12-15 · Amendment 13: a PDF page over the raster limit is read at a reduced size from a reading copy
+  (SPEC-117, T-154); `pdf_raster_limit` holds only when the copy cannot be built or does not fit.

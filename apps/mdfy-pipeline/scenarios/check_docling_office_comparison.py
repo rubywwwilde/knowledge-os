@@ -255,9 +255,18 @@ def independent_preflight(fixture, report):
                     "single_lane_and_retained_page_reservation_differs")
         if fixture.key == "native-950":
             require(geometry[0]["width"] == geometry[0]["height"] == 950 and len(extremes) == 1
-                    and extremes[0]["physical"] == [4275, 4275] and extremes[0]["output"] == [2850, 2850]
-                    and guard["physical"] == [4275, 4275] and guard["output"] == [2850, 2850]
-                    and guard["scale"] == 3, "native_950_guard_arithmetic_differs")
+                    and extremes[0]["physical"] == [4275, 4275] and extremes[0]["output"] == [2850, 2850],
+                    "native_950_guard_arithmetic_differs")
+            # SPEC-117: the worker reads a copy scaled by the largest factor of three decimals whose renders fit the
+            # raster limit (the area limit binds a square: 592,592 pt2 is a side of 769.8 pt, so 0.810), and the
+            # receipt names both sizes.
+            [scaled] = guard["scaled"]
+            copy_page = guard["pages"][0]
+            physical = copy_page["scales"][2]["physical"]
+            require(scaled["page"] == 1 and scaled["factor"] == 0.81 and scaled["width"] == scaled["height"] == 950
+                    and abs(scaled["copy_width"] - 950 * 0.81) < 0.01 and copy_page["width"] == scaled["copy_width"]
+                    and copy_page["height"] == scaled["copy_height"]
+                    and max(physical) <= 4096 and prod(physical) <= 12_000_000, "native_950_scaled_copy_differs")
         elif fixture.key == "pdf-total":
             require(not extremes and minimum_pixels > 96_000_000
                     and guard["pixels"] >= minimum_pixels and guard["raster_bytes"] > 384_000_000,
@@ -295,6 +304,16 @@ def asset_observed(original, asset_dir, slot):
     return normalized
 
 
+def original_page(preflight, number):
+    """The page as the person's file has it: the preflight's page, in the original's size when the worker read a scaled
+    copy (SPEC-117 part 2: every location of the receipt is in the original's points)."""
+    page = dict(preflight["pages"][number - 1])
+    for entry in preflight.get("scaled", []):
+        if entry["page"] == number:
+            page.update(width=entry["width"], height=entry["height"])
+    return page
+
+
 def independently_map(fixture, body, report, assets):
     items = report["items"]
     package = original_office(fixture) if fixture.kind != "pdf" else None
@@ -311,7 +330,7 @@ def independently_map(fixture, body, report, assets):
         loc = item["location"]
         if fixture.kind == "pdf":
             if "page" in loc:
-                page = office["preflight"]["pages"][loc["page"] - 1]
+                page = original_page(office["preflight"], loc["page"])
                 require(page["page"] == loc["page"], "wrong_pdf_document_page")
                 box = loc.get("bbox")
                 if isinstance(box, dict):
@@ -399,7 +418,7 @@ def independently_map(fixture, body, report, assets):
                 if isinstance(box, dict):
                     left, top, right, bottom = (box[key] for key in ("l","t","r","b"))
                     if str(box.get("coord_origin", "")).upper().endswith("BOTTOMLEFT"):
-                        height = office["preflight"]["pages"][case["page"] - 1]["height"]
+                        height = original_page(office["preflight"], case["page"])["height"]
                         top, bottom = height - top, height - bottom
                     box = [min(left, right), min(top, bottom), max(left, right), max(top, bottom)]
                 match = all(abs(a-b) <= case["tolerance_pt"] for a, b in zip(box, expected, strict=True))

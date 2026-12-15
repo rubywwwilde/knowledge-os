@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import hashlib
 import html
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -891,14 +892,20 @@ def code_facts(code):
     return {"reason": "-", "docling_reason": code}
 
 
-def note_unread_crops(trial, kind, unread):
+def note_unread_crops(trial, kind, unread, no_text=frozenset()):
     """Count the PDF crops that the page job did not read (SPEC-090: the ledger of the page job).
 
     The Office readers of the other kinds note a picture they did not read themselves; the PDF crops are read in
-    `read_office_slots`, which notes nothing, so the refusals are counted here. Only the default route is counted."""
+    `read_office_slots`, which notes nothing, so the refusals are counted here. Only the default route is counted.
+
+    SPEC-117 part 4: this runs once, after the last `keep_one_reading`. `no_text` holds the picture numbers of the
+    full-page scans whose page ended with no text from any reader; each is counted once, as `no_ocr`, in place of the
+    page job's reason (or with none, when the page job gave none)."""
     if trial.default and kind == "pdf":
-        for reason in unread.values():
-            note_not_run(reason)
+        for picture, reason in unread.items():
+            note_not_run("no_ocr" if picture in no_text else reason)
+        for _ in sorted(set(no_text) - set(unread)):
+            note_not_run("no_ocr")
 
 
 def prepare_office(
@@ -956,7 +963,9 @@ def prepare_office(
                 raise
             unchecked_by(error)
             admission = office.admit(source, kind, trace, profile=True, unchecked=True)
-        preflight = admission.facts
+        # The worker is bound to the facts of the bytes it reads (the reading copy's, when a page was scaled); the
+        # receipt's preflight adds the list of scaled pages (SPEC-117 part 2).
+        preflight = admission.facts | ({"scaled": admission.scaled} if admission.scaled else {})
         verify()
         trace(
             8,
@@ -965,6 +974,14 @@ def prepare_office(
             outcome="admitted",
             bytes_count=len(admission.wire),
         )
+        if admission.scaled:
+            trace(
+                8,
+                "PDF_PAGES_SCALED",
+                pages=len(admission.scaled),
+                smallest_factor=f"{min(entry['factor'] for entry in admission.scaled):.3f}",
+                largest_side_pt=math.floor(max(max(entry["width"], entry["height"]) for entry in admission.scaled) + 0.5),
+            )
         starts = 1
         trace(8, "DOCLING_OFFICE_WORKER_START", kind=kind)
         started = monotonic()
@@ -973,7 +990,7 @@ def prepare_office(
             kind,
             admission.wire,
             deadline=deadline,
-            raster_guard=preflight if kind == "pdf" else None,
+            raster_guard=admission.facts if kind == "pdf" else None,
         )
         duration = int((monotonic() - started) * 1000)
         versions = reply["versions"]
@@ -1008,7 +1025,6 @@ def prepare_office(
         readings, unread, ledger = office.read_office_slots(
             admission, kind, roles, digest, verify, trace, default=trial.default
         )
-        note_unread_crops(trial, kind, unread)
         for reason, count in admission.pruned.items():
             note_not_run(reason, count)
         # SPEC-115: Granite reads the full-page scans the page model did not read. Never on a trial-listed digest.
@@ -1044,6 +1060,12 @@ def prepare_office(
                 granite.finish(trace)
             if scan_facts:
                 trace(8, "DOCLING_SCAN_OCR_DROPPED", **scan_facts)
+        # SPEC-117 parts 2 and 4, once per conversion, after the last `keep_one_reading`: the locations become the
+        # original's, and the unread crops are counted (a scan whose page has no text is counted `no_ocr`).
+        office.to_original_points(admission, records, reply["metrics"])
+        note_unread_crops(
+            trial, kind, unread, office.scans_without_text(items, admission) if kind == "pdf" else frozenset()
+        )
     except (
         office.Held,
         docx.DocxRefusal,
@@ -1080,7 +1102,19 @@ def prepare_office(
             "pptx_legacy_binary",
             "pptx_encrypted",
         }
-        trace(9, "DOCLING_OFFICE_HELD", reason="docling_held", docling_reason=reason, worker_starts=starts)
+        held_copy = (
+            {key: error.facts[key] for key in ("copy", "error_class") if key in error.facts}
+            if isinstance(error, office.Held)
+            else {}
+        )
+        trace(
+            9,
+            "DOCLING_OFFICE_HELD",
+            reason="docling_held",
+            docling_reason=reason,
+            worker_starts=starts,
+            **held_copy,
+        )
         raise ComparisonError(
             "unsupported" if unsupported else "scope", reason
         ) from None

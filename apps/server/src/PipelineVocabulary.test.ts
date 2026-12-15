@@ -97,6 +97,25 @@ describe("the module's vocabulary of trace keys", () => {
     expect(relay(`operation_id=${operation} class=has.dot`).dropped).toHaveLength(1)
   })
 
+  it("relays the lines of a PDF page read at a reduced size, and refuses a copy fact of another form (SPEC-117 part 3)", () => {
+    const lines = [
+      "pages=2 smallest_factor=0.552 largest_side_pt=1584",
+      "reason=docling_held docling_reason=comparison_office_pdf_raster_limit worker_starts=0 copy=unbuilt",
+      "reason=docling_held docling_reason=comparison_office_pdf_raster_limit worker_starts=0 copy=over_limit",
+      "reason=docling_held docling_reason=comparison_office_pdf_raster_limit worker_starts=0 copy=over_input"
+    ]
+    for (const facts of lines) {
+      const { relayed, dropped } = relay(`operation_id=${operation} ${facts}`)
+      expect(dropped, facts).toEqual([])
+      expect(relayed, facts).toHaveLength(1)
+    }
+    const { relayed } = relay(`operation_id=${operation} pages=1 smallest_factor=0.552 largest_side_pt=1584`)
+    expect(relayed[0]!.fields).toMatchObject({ pages: 1, smallest_factor: "0.552", largest_side_pt: 1584 })
+    for (const bad of ["copy=other", "copy=", "smallest_factor=1.5", "smallest_factor=-0.5", "largest_side_pt=wide"]) {
+      expect(relay(`operation_id=${operation} ${bad}`).dropped, bad).toHaveLength(1)
+    }
+  })
+
   it("drops a line whole for a value outside its key's form, and counts it", () => {
     for (const [key, form] of Object.entries(vocabulary.keys)) {
       if (key === "operation_id" || key === "operation" || form === "model") continue

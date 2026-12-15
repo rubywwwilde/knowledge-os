@@ -10,6 +10,7 @@ from ipaddress import ip_address
 import math
 import posixpath
 import re
+import struct
 import xml.etree.ElementTree as ET
 import zipfile
 from urllib.parse import urlsplit
@@ -28,6 +29,8 @@ RASTER_BYTES = 384_000_000
 MAX_WINDOW = 8
 EDGE = 4096
 AREA = 12_000_000
+# The worker's input limit (`INPUT_LIMIT` of `docling_structured_child.py`): a reading copy may not pass it.
+WORKER_INPUT_LIMIT = 32 * 1024**2
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A = pptx.A
 R = pptx.R
@@ -96,6 +99,9 @@ class Admission:
     unchecked: bool = False
     drop: dict = field(default_factory=dict)
     pruned: dict = field(default_factory=dict)
+    # SPEC-117: the pages of a PDF the reading copy scaled, `{page, factor, width, height, copy_width, copy_height}`
+    # (the original's and the copy's sizes in points). `wire` is then the copy, and `facts` are the copy's.
+    scaled: list = field(default_factory=list)
 
 
 def pdf_geometry(source):
@@ -223,6 +229,189 @@ def pdf_geometry(source):
     if chosen is None:
         hold("pdf_book_limit", facts)
     return facts
+
+
+def _refuse_user_unit(source):
+    """The two unsupported names of `pdf_geometry`, spelled or escaped (a `UserUnit` page)."""
+    for token in PDF_NAME.finditer(source):
+        name = PDF_NAME_ESCAPE.sub(lambda escape: bytes([int(escape[1], 16)]), token[1])
+        if name == b"UserUnit":
+            hold("pdf_geometry_unsupported")
+
+
+def _renders_fit(width, height):
+    """Whether every render `pdf_geometry` reckons for a page of this size (scales 1 to 3, the 1.5 bitmap factor,
+    `math.ceil`) stays within `EDGE` and `AREA`."""
+    for scale in (1, 2, 3):
+        out = [math.ceil(width * scale), math.ceil(height * scale)]
+        physical = [math.ceil(width * scale * 1.5), math.ceil(height * scale * 1.5)]
+        if any(max(s) > EDGE or math.prod(s) > AREA for s in (physical, out)):
+            return False
+    return True
+
+
+def _single(value):
+    """A number as PDFium stores it in a page box (a 32-bit float)."""
+    return struct.unpack("f", struct.pack("f", value))[0]
+
+
+def _scaled_size(box, rotation, factor):
+    """The effective size of a page whose box PDFium holds scaled by `factor`: what `get_size` will answer."""
+    left, bottom, right, top = (_single(v * factor) for v in box)
+    width, height = _single(right - left), _single(top - bottom)
+    return (height, width) if rotation in (90, 270) else (width, height)
+
+
+def reading_factor(width, height, box=None, rotation=0):
+    """SPEC-117 part 1.2: the largest scale of three decimals, below 1, at which every render of the page stays
+    within the raster limit; None when no scale of at least 0.001 does. `box` (the effective crop box) and `rotation`
+    make the answer exact for the size PDFium will report on the scaled page."""
+    if box is None:
+        box = (0.0, 0.0, width, height)
+    bound = min(EDGE / (4.5 * max(width, height)), math.sqrt(AREA / (20.25 * width * height)))
+    factor = min(0.999, math.floor(bound * 1000) / 1000)
+    while factor >= 0.001:
+        if _renders_fit(*_scaled_size(box, rotation, factor)):
+            return factor
+        factor = round(factor - 0.001, 3)
+    return None
+
+
+def pdf_oversized(source):
+    """SPEC-117 part 1.1, the first pass: checks each page as `pdf_geometry` does and returns every oversized page,
+    `{page, width, height, box, rotation, factor}` (`factor` None when no scale fits), instead of holding at the
+    first. Any other hold of `pdf_geometry` holds here too, with the same reason. `pdf_geometry` stays as it is."""
+    import pypdfium2
+    from .pdf_text import _pdfium_lock
+
+    _refuse_user_unit(source)
+    found = []
+    with _pdfium_lock, pypdfium2.PdfDocument(source) as document:
+        if not 1 <= len(document) <= 128:
+            hold("pdf_page_limit")
+        for number in range(len(document)):
+            with closing(document[number]) as page:
+                width, height = page.get_size()
+                box, rotation = list(page.get_bbox()), page.get_rotation()
+            if (
+                not all(math.isfinite(x) for x in [width, height, *box])
+                or min(width, height) <= 0
+                or box[2] <= box[0]
+                or box[3] <= box[1]
+                or rotation not in (0, 90, 180, 270)
+            ):
+                hold("pdf_geometry_invalid")
+            spans = [box[2] - box[0], box[3] - box[1]]
+            if rotation in (90, 270):
+                spans.reverse()
+            if not all(math.isclose(a, b, abs_tol=0.001) for a, b in zip((width, height), spans)):
+                hold("pdf_geometry_unsupported")
+            if not _renders_fit(width, height):
+                found.append(
+                    dict(page=number + 1, width=width, height=height, box=box, rotation=rotation,
+                         factor=reading_factor(width, height, box, rotation))
+                )
+    return found
+
+
+def _scale_attachment_points(annotation, factor):
+    """The QuadPoints of a highlight, underline, strike-out, squiggly or link, scaled with the page: PDFium draws such
+    an annotation without an appearance from them, and `FPDFPage_TransformAnnots` moves only its rectangle."""
+    from pypdfium2 import raw
+
+    if not raw.FPDFAnnot_HasAttachmentPoints(annotation):
+        return
+    names = ("x1", "y1", "x2", "y2", "x3", "y3", "x4", "y4")
+    for index in range(raw.FPDFAnnot_CountAttachmentPoints(annotation)):
+        quad = raw.FS_QUADPOINTSF()
+        if not raw.FPDFAnnot_GetAttachmentPoints(annotation, index, quad):
+            raise ValueError("quadpoints")
+        scaled = raw.FS_QUADPOINTSF(*[getattr(quad, name) * factor for name in names])
+        if not raw.FPDFAnnot_SetAttachmentPoints(annotation, index, scaled):
+            raise ValueError("quadpoints")
+
+
+def reading_copy(source, oversized):
+    """SPEC-117 part 1.3: the original's bytes with each oversized page scaled in place, about the origin, by its
+    factor: content, annotations (rectangle, appearance, QuadPoints) and boxes. `page.get_bbox()` is the box PDFium
+    renders, with the page tree's inheritance; it becomes both the MediaBox and the CropBox, times the factor. A
+    BleedBox, TrimBox or ArtBox on the page is set to the same box (PDFium cannot remove one). Returns the bytes."""
+    import ctypes
+
+    import pypdfium2
+    from pypdfium2 import raw
+    from .pdf_text import _pdfium_lock
+
+    with _pdfium_lock, pypdfium2.PdfDocument(source) as document:
+        for entry in oversized:
+            factor = entry["factor"]
+            with closing(document[entry["page"] - 1]) as page:
+                box = list(page.get_bbox())
+                matrix = raw.FS_MATRIX(factor, 0, 0, factor, 0, 0)
+                # PDFium answers false for a page with no content to move (a blank page, or one of annotations only).
+                if raw.FPDFPage_CountObjects(page) and not raw.FPDFPage_TransFormWithClip(page, ctypes.byref(matrix), None):
+                    raise ValueError("transform")
+                raw.FPDFPage_TransformAnnots(page, factor, 0, 0, factor, 0, 0)
+                for index in range(raw.FPDFPage_GetAnnotCount(page)):
+                    annotation = raw.FPDFPage_GetAnnot(page, index)
+                    try:
+                        _scale_attachment_points(annotation, factor)
+                    finally:
+                        raw.FPDFPage_CloseAnnot(annotation)
+                scaled = [v * factor for v in box]
+                page.set_mediabox(*scaled)
+                page.set_cropbox(*scaled)
+                for name in ("bleedbox", "trimbox", "artbox"):
+                    if getattr(page, f"get_{name}")(fallback_ok=False) is not None:
+                        getattr(page, f"set_{name}")(*scaled)
+        out = io.BytesIO()
+        document.save(out)
+    return out.getvalue()
+
+
+def _error_class(error):
+    """The class of an error as a code of the log (up to 30 letters, digits and underscores; never its message)."""
+    return re.sub(r"[^A-Za-z0-9_]", "", type(error).__name__)[:30] or "Error"
+
+
+def pdf_reading(source):
+    """SPEC-117 parts 1.1 to 1.5: `(wire, facts, scaled)` for a PDF. A file with no oversized page is its own wire,
+    byte for byte, with `pdf_geometry`'s facts. With one, the wire is the reading copy and `facts` are the copy's;
+    a copy that cannot be admitted holds `pdf_raster_limit` with the facts of the first oversized page and `copy`."""
+    import pypdfium2
+
+    try:
+        return source, pdf_geometry(source), []
+    except Held as held:
+        if held.args[0] != "comparison_office_pdf_raster_limit":
+            raise
+        first = held.facts
+    oversized = pdf_oversized(source)
+    if not oversized:
+        hold("pdf_raster_limit", first)
+    if any(entry["factor"] is None for entry in oversized):
+        hold("pdf_raster_limit", first | {"copy": "over_limit"})
+    try:
+        wire = reading_copy(source, oversized)
+    except (pypdfium2.PdfiumError, ValueError, OSError) as error:
+        hold("pdf_raster_limit", first | {"copy": "unbuilt", "error_class": _error_class(error)})
+    if len(wire) > WORKER_INPUT_LIMIT:
+        hold("pdf_raster_limit", first | {"copy": "over_input"})
+    try:
+        facts = pdf_geometry(wire)
+    except Held as held:
+        if held.args[0] == "comparison_office_pdf_raster_limit":
+            hold("pdf_raster_limit", first | {"copy": "over_limit"})
+        raise
+    except pypdfium2.PdfiumError as error:
+        # The copy saved but cannot be opened again: it is not a malformed original.
+        hold("pdf_raster_limit", first | {"copy": "unbuilt", "error_class": _error_class(error)})
+    scaled = [
+        dict(page=e["page"], factor=e["factor"], width=e["width"], height=e["height"],
+             copy_width=facts["pages"][e["page"] - 1]["width"], copy_height=facts["pages"][e["page"] - 1]["height"])
+        for e in oversized
+    ]
+    return wire, facts, scaled
 
 
 def worksheet_grids(book, unchecked=False):
@@ -712,12 +901,11 @@ def admit(source, kind, event, *, profile=False, unchecked=False):
         from . import pdf_text
 
         try:
-            admission.facts = pdf_geometry(source)
+            admission.wire, admission.facts, admission.scaled = pdf_reading(source)
         except pypdfium2.PdfiumError as error:
             reason = "encrypted_pdf" if error.err_code == raw.FPDF_ERR_PASSWORD else "malformed_pdf"
             raise pdf_text.PdfReadError(reason) from error
         admission.native = pdf_text.extract_text(source, event, layer_only=True)
-        admission.wire = source
         return admission
     if kind == "docx":
         inspected, admission.native = docx._admit_and_render(source, event)
@@ -1462,10 +1650,107 @@ def keep_one_reading(items, kind, admission, granite=None):
             kept.append(item)
             if item["kind"] == "picture" and item["id"].startswith("full-page-scan:") and page in local:
                 kept.extend(local[page].items)
+    # SPEC-117 part 4: a full-page scan that no reader gave any text says so. The label is made from the page alone, so
+    # a second call (after a Granite failure) sets the same words.
+    by_number = scans_by_number(kept)
+    for number in scans_without_text(kept, admission):
+        by_number[number]["text"] = unread_scan_label(by_number[number]["location"]["page"], admission)
     facts = {"pages": len(read), "items": len(replaced), "unread": len(scans) - len(read) - len(local)}
     if granite is not None:
         facts["local"] = len(local)
     return kept, replaced, facts
+
+
+def _has_text(item):
+    return bool(item.get("rows")) if item["kind"] == "table" else bool(str(item.get("text", "")).strip())
+
+
+def scans_by_number(items):
+    """The full-page scans of a PDF's items by their picture number (the slot's `picture`)."""
+    return {
+        item["location"]["picture"]: item
+        for item in items
+        if item["kind"] == "picture" and str(item["id"]).startswith("full-page-scan:") and "picture" in item["location"]
+    }
+
+
+def scans_without_text(items, admission):
+    """SPEC-117 part 4: the picture numbers of the full-page scans whose page ends with no text item from any reader
+    (the OCR, the page model, Granite). A scan the page model read stands for its page's text."""
+    outcomes = {slot["picture"]: slot.get("outcome") for slot in admission.pictures}
+    with_text = {item["location"].get("page") for item in items if item["kind"] != "picture" and _has_text(item)}
+    return {
+        number
+        for number, scan in scans_by_number(items).items()
+        if outcomes.get(number) != "read" and scan["location"].get("page") not in with_text
+    }
+
+
+def unread_scan_label(page, admission):
+    """The picture's label for a scan from which no text could be read, with the size it was read at when the page was
+    scaled (the factor as a whole percent, half up)."""
+    label = f"No text could be read from the scan on page {page}."
+    for entry in getattr(admission, "scaled", ()):
+        if entry["page"] == page:
+            percent = min(99, (round(entry["factor"] * 1000) + 5) // 10)
+            label += f" The page was read at {percent} % of its size."
+    return label
+
+
+def _clamp(value, high):
+    return min(max(value, 0.0), float(high))
+
+
+def to_original_points(admission, records, metrics):
+    """SPEC-117 part 2: the boxes of the records, the slots and the worker's metrics, in the copy's points, become the
+    original's for each scaled page: every coordinate times the ratio of the original's size to the copy's on its own
+    axis, clamped to the original page, and every `page_width` and `page_height` the original's. A box object is mapped
+    once, whoever shares it (a picture item and its slot do). Page numbers do not change."""
+    ratios = {
+        entry["page"]: (entry["width"] / entry["copy_width"], entry["height"] / entry["copy_height"],
+                        entry["width"], entry["height"])
+        for entry in getattr(admission, "scaled", ())
+    }
+    if not ratios:
+        return
+    seen = set()
+
+    def box(value, page):
+        if not isinstance(value, dict) or id(value) in seen or page not in ratios:
+            return
+        seen.add(id(value))
+        wr, hr, width, height = ratios[page]
+        for key in ("l", "r"):
+            if isinstance(value.get(key), (int, float)):
+                value[key] = _clamp(value[key] * wr, width)
+        for key in ("t", "b"):
+            if isinstance(value.get(key), (int, float)):
+                value[key] = _clamp(value[key] * hr, height)
+
+    def place(location, page=None):
+        # Each region and member carries its own page: an item that starts on a page not scaled can go on to one that is.
+        if not isinstance(location, dict) or id(location) in seen:
+            return
+        seen.add(id(location))
+        page = location.get("page", page)
+        if page in ratios:
+            box(location.get("bbox"), page)
+            if "page_width" in location:
+                location["page_width"] = ratios[page][2]
+            if "page_height" in location:
+                location["page_height"] = ratios[page][3]
+        for region in location.get("regions", ()):
+            place(region, page)
+        for member in location.get("members", ()):
+            place(member, page)
+
+    for record in records:
+        place(record["location"])
+    for slot in admission.pictures:
+        box(slot.get("bbox"), slot.get("page"))
+    for key in ("ocr_regions", "losses"):
+        for entry in metrics.get(key, ()):
+            place(entry)
 
 
 def render_office(items, kind, admission, readings, directory):

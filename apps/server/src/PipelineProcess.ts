@@ -160,7 +160,9 @@ const counters = new Set([
   // The guard on a large body, the process's peak memory and the language remark (SPEC-095 part I): counts only.
   "parse_skipped", "peak_rss_mib", "language_remark",
   // The Granite reading of scans and pictures (SPEC-115): counts only, never a word of a page.
-  "kept_ocr", "budget_ms", "tokens", "disagreed", "scaled", "peak_mib", "local", "unaligned", "swept"
+  "kept_ocr", "budget_ms", "tokens", "disagreed", "scaled", "peak_mib", "local", "unaligned", "swept",
+  // A PDF page read at a reduced size (SPEC-117): how far the largest side of the scaled pages reached, in points.
+  "largest_side_pt"
 ])
 const codes = new Set(["harness_phase", "changed", "address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient", "hint", "map",
   // The guard's reason and the two languages of the check (SPEC-095 part I): codes only.
@@ -209,6 +211,10 @@ const keyForms: Readonly<Record<string, RegExp>> = {
   // The Docling default route (SPEC-090): the code Docling's own attempt ended with, which can be longer than a `code`.
   docling_reason: /^[a-z0-9_.-]{1,72}$/,
   granite_reason: /^[a-z0-9_.-]{1,72}$/,
+  // A PDF page read at a reduced size (SPEC-117): the smallest scale, three decimals below 1, and why a hold's reading
+  // copy was not admitted.
+  smallest_factor: /^0\.\d{1,3}$/,
+  copy: /^(?:unbuilt|over_limit|over_input)$/,
   first_reason: /^[a-z0-9_.-]{1,72}$/,
   second_reason: /^[a-z0-9_.-]{1,72}$/,
   third_reason: /^[a-z0-9_.-]{1,72}$/,

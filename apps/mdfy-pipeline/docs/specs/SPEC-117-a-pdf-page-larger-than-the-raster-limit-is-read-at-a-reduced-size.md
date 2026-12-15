@@ -68,7 +68,9 @@ the OCR read none of its text (open question 2).
 1. A first pass over the original, a function of its own beside `pdf_geometry` (which does not change), checks each
    page as `pdf_geometry` does and reports every oversized page with its effective size, instead of holding at the
    first one. It holds as today for any other reason (`pdf_page_limit`, `pdf_geometry_invalid`,
-   `pdf_geometry_unsupported`). The window account and `pdf_book_limit` are judged only on the PDF the worker reads.
+   `pdf_geometry_unsupported`), whichever page it is on: a file with an oversized first page and an invalid box on a
+   later page is held `pdf_geometry_invalid`, where today it is held `pdf_raster_limit` at the first page. The window
+   account and `pdf_book_limit` are judged only on the PDF the worker reads.
 2. For an oversized page the factor is the largest value of three decimals for which every render of the scaled page
    (scales 1 to 3, the 1.5 bitmap factor, `math.ceil` as today) stays within `EDGE` and `AREA`.
 3. When the file has at least one oversized page, the route builds the reading copy: the original's bytes opened in
@@ -80,14 +82,30 @@ the OCR read none of its text (open question 2).
      an appearance stays on its text;
    - its boxes: the page's MediaBox and CropBox are both set on the page itself to its effective box
      (`page.get_bbox()`, the crop box with the page tree's inheritance, which `pdf_geometry` already uses) times the
-     factor; a BleedBox, TrimBox or ArtBox on the page is dropped. PDFium's `get_mediabox` and `get_cropbox` do not
-     inherit from the page tree (a page whose MediaBox is on `/Pages` reads as US Letter), so they are not used.
+     factor; a BleedBox, TrimBox or ArtBox on the page is set to the same scaled box (PDFium cannot remove a box, and
+     none of them is read by the worker). PDFium's `get_mediabox` and `get_cropbox` do not inherit from the page tree
+     (a page whose MediaBox is on `/Pages` reads as US Letter), so they are not used.
 
    Its `/Rotate` is not touched and no rotation is added. Every other page, and the document's outline, form, optional
    content and other structures, are kept as they are. A polygon, polyline or line annotation keeps its points unscaled
    (PDFium cannot write them); without an appearance stream PDFium draws it neither on the original nor on the copy
    (measured in reading 3), and with one its appearance moves with its rectangle, so the copy shows what the original
    shows.
+
+   **A known limit: pattern fills** (found in the code review of T-154). `FPDFPage_TransFormWithClip` also changes the
+   matrix of each pattern in the page's resources. Where pages share their resources, a pattern is changed once per
+   scaled page and on a page that is not scaled as well (measured: an unscaled A4 page beside an A3 page renders with a
+   mean difference of 31.7, two A3 pages sharing resources 17.5 each); where the resources are inherited from `/Pages`,
+   PDFium leaves the pattern as it was (17.5). PDFium's interface cannot give a page its own copy of its resources. A
+   way around it exists in the same document (measured in the second round of the code review): the scaled page's
+   drawing becomes a form object (`FPDF_NewXObjectFromPage`, `FPDF_NewFormObjectFromXObject`), placed scaled, and the
+   page's content is generated again; the outline and the form stay. It draws all four pattern cases exactly (0.00),
+   and the worker read the page's text whole. It is not taken in this fix: pages with an offset or inherited CropBox
+   and with every box set then differ by 1.03 (AC-3 allows 1), tagged content and duplicated resources are untried
+   risks, and it has not been tried on scans or annotations. It is a follow-up for the product session. A pattern is a
+   fill such as hatching on a drawing: the page's text and its other content are scaled right, so what is read changes
+   only where text lies on a pattern fill. A test pins the limit: the copy is admitted and the text of both pages
+   reads.
 4. `pdf_geometry` runs on the reading copy and its result is the admission's preflight (`preflight.pages` is the
    copy's; the worker is bound to it). The copy is the bytes the worker reads (`admission.wire`). The page count, the
    window account and every hold apply to the copy as they apply to a PDF today. The module's own text reading
@@ -143,8 +161,9 @@ that the page has no text.
 1. A full-page scan whose page ends with no text item from any reader (the OCR, the page model, Granite) keeps its
    picture, and its label says, in words a person reads, that no text could be read from the scan on that page; on a
    scaled page it also says that the page was read at a reduced size, as a whole percent of its size (the factor ×
-   100, rounded half up). This holds for every full-page scan, scaled or not (the product session's answer to open
-   question 1). The label is set in `keep_one_reading`; setting it again on Granite's second call changes nothing.
+   100, rounded half up, at most 99, so a scaled page never reads 100 %). This holds for every full-page scan, scaled
+   or not (the product session's answer to open question 1). The label is set in `keep_one_reading`; setting it again
+   on Granite's second call changes nothing.
 2. Such a page is counted once, with one reason. `note_unread_crops`, which today runs in `prepare_office` right after
    `read_office_slots` (before Granite and `keep_one_reading`), moves to part 2's single point and counts each unread
    slot once there; for a full-page scan whose page ends with no text it counts `no_ocr` in place of the slot's
@@ -218,8 +237,9 @@ boxes and page size in the original's points.
 - **Passes when:** the text layer reads as the same text on an A4 page; the rotated, cropped and inherited-box pages
   read their lines, pass the worker's `pdf-geometry-mismatch` check, and render (scaled back to the original's size)
   within a mean pixel difference of 1 of the original; the annotation and the highlight are drawn over the same text as
-  in the original; the unscaled page renders identically, and the outline's titles and the form's field names are the
-  same as the original's.
+  in the original; the unscaled page renders identically (unless it shares a pattern fill's resources with a scaled
+  page: part 1.3's known limit, which also holds for the scaled page itself), and the outline's titles and the form's
+  field names are the same as the original's.
 - **Trace:** `PDF_PAGES_SCALED`, and the preflight admitted on the copy.
 
 ### AC-4 · Locations and sizes are the original's
@@ -308,3 +328,10 @@ QuadPoints rewrite measured identical to the original on a highlight with and wi
 should-fix was where part 4's count runs (`note_unread_crops` runs before the single point today); the nits were the
 polygon limit, which does not exist, the words of part 5's figures, and what replacing a slot's reason changes. All
 four are answered in the text, and the specification is `ready`.
+
+### The code review of T-154, 2026-12-15
+
+Two reviewers (Opus, Sonnet) of the built change: 0 blocking. Changed here to match: part 1.1 names the order of the
+holds, part 1.3 sets a BleedBox, TrimBox or ArtBox to the scaled box (PDFium cannot remove one) and records the
+pattern fills as a known limit, part 4.1 caps the percent at 99. AC-3 accepts a page with a shared or inherited
+pattern fill outside its render bound, by that limit; nothing else the criteria accept changes.

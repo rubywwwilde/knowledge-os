@@ -163,6 +163,14 @@
   "summary_kinds": {
    "pattern": "(?:(?:digit|month|person)(?:,(?:digit|month|person)){0,2}|-)",
    "sample": "digit,month"
+  },
+  "scale_factor": {
+   "pattern": "0\\.\\d{1,3}",
+   "sample": "0.552"
+  },
+  "copy_reason": {
+   "pattern": "(?:unbuilt|over_limit|over_input)",
+   "sample": "unbuilt"
   }
  },
  "keys": {
@@ -801,7 +809,10 @@
   "changed": "code",
   "containers": "counter",
   "volumes": "counter",
-  "failed": "counter"
+  "failed": "counter",
+  "smallest_factor": "scale_factor",
+  "largest_side_pt": "counter",
+  "copy": "copy_reason"
  },
  "reasons": [
   "answer_cap_invalid",

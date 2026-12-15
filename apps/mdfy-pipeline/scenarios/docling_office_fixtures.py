@@ -111,8 +111,8 @@ def pdf_cases(broad):
         original, probes = make()
         yield Fixture(name + ".pdf", original, probes=tuple(probes),
                       reference_reason="visual_unread" if name == "pdf-scan" else None)
-    yield Fixture("native-950.pdf", native_950(), ("Synthetic table station: cobalt lane 143.",),
-                  candidate_reason="comparison_office_pdf_raster_limit")
+    # SPEC-117: a page of 950 pt is over the raster limit and is read as a copy at the largest factor that fits.
+    yield Fixture("native-950.pdf", native_950(), ("Synthetic table station: cobalt lane 143.",))
     yield Fixture("pdf-escaped-userunit.pdf", native_950(612, 792, b" /User#55nit 2"),
                   ("Synthetic table station: cobalt lane 143.",),
                   candidate_reason="comparison_office_pdf_geometry_unsupported")
