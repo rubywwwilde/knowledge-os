@@ -525,6 +525,56 @@ assignment may narrow it.
   any provider swappable, falling back to search alone on doubt. Facts are chosen by search's reranker, with code selection as
   the fallback. The line's cap is USD 8 at list price in total. The measurement runs in line 2's planning session.
 
+## Q-067 · decision · closed · What removing a watched file erases
+
+- **Created:** 2026-12-15
+- **What is needed:** A file deleted from its watched folder is marked gone, and everything made of its bytes stays: the
+  blob, the note, the search index's passages, words and vectors (a search over all versions still returns its text),
+  and the graph's facts and drafts. The records ask for this (`docs/model.md`, "Nothing is deleted for good"; SPEC-063
+  AC-6; SPEC-094 leaves out a permanent delete). Should removing a file erase its copies, and how?
+- **Options:** (a) "Gone" stays history, and a separate, explicit, irreversible "Forget file" with confirmation erases
+  what was made of the file's bytes that no one else holds, then cleans the stores; (b) erase on "gone": the folder
+  watch can't tell a deletion from a move out of the folder or a folder restored from a backup, so a moved file would
+  lose its copies.
+- **Recommendation:** (a).
+- **Blocks:** [T-130](tasks/active/T-130-forget-a-file.md).
+- **Owner's answer:** 2026-12-15, to a structured question asked by the product session: "Add 'Forget file'." Scope as
+  relayed: "gone" stays history; "Forget file" is explicit, irreversible, confirmed, and erases the blob, the note, the
+  passages, the vectors, the words and the graph's facts and drafts that no one else holds, then cleans the stores. The
+  Lake's version history, which syncs to devices, is not in scope and stays an open question in the specification. Over
+  MCP it must not act without a person's explicit confirmation; the log names what was forgotten by identifier only; a
+  test plants a marker word and finds it in no store afterwards, the SQLite files after cleaning included.
+- **Done after the answer:** SPEC-112 (ready) and DEC-100 are written. The build is split into the server's plan and
+  read paths (T-130), the steps (T-133), the pipeline (T-134), search (T-135), the graph (T-136), the sweep of every
+  store (T-137) and the person's way in, the web app and MCP (T-138).
+
+## Q-068 · decision · closed · What a forget leaves in the Lake, and who confirms it
+
+- **Created:** 2026-12-15
+- **What is needed:** Two choices SPEC-112 left to the owner (part of its open question 1, and question 2). First: after
+  a forget, the Lake on this machine and on every device still holds the graph's objects made from the forgotten
+  content, with their quotes. Should they stay, or go to the trash with the operations that exist? Second: a person
+  confirms a forget in the web app, but the app has no sign-in yet, so an agent that has a shell on the machine (not one
+  that reaches the app only through MCP) could press confirm itself. Build the confirmation now and say so, or wait for
+  sign-in?
+- **Options:** for the graph's objects: move them to the trash with existing operations, without a new sync event, or
+  leave them. For the confirmation: build it now and name the limit on the request page, or wait for sign-in.
+- **Recommendation:** move them to the trash; build the confirmation now and name the limit.
+- **Blocks:** [T-138](tasks/backlog/T-138-a-person-forgets-a-file-in-the-web-app-and-answers-an-agents-request.md),
+  the person's way in (the web action and the agent's request), for the confirmation; the trash step is a task of its
+  own, [T-139](tasks/backlog/T-139-the-graphs-lake-objects-of-a-forgotten-content-go-to-the-trash.md).
+- **Owner's answer:** 2026-12-15, to structured questions asked by the product session, relayed here. The graph's Lake
+  objects made only from forgotten content: "Move to trash". The confirmation in the web app without sign-in: "Yes,
+  name the limit".
+- **Done after the answer:** the trash step is T-139, with a short specification of its own, once the erase on this
+  machine is built (T-130, T-133 to T-137); it makes no new Lake event and rewrites no Lake history. Two Lake questions
+  were not asked and stay open, as Q-067 left them: a Lake event that tells every device a file was forgotten, and
+  erasing the version records and the graph's quote texts from the Lake's history (SPEC-112, open question 1 (a) and
+  (b)); the trashed objects keep their quotes in that history. The person's way in (T-138) is built as SPEC-112 writes
+  it, and the request page names the limit; the confirmation is tied to a person once the app has sign-in. SPEC-112's
+  other open questions, 3 to 8, are taken by the product session at the recommended defaults (not owner decisions) and
+  are recorded there as known limits.
+
 ## Q-069 · decision · closed · One more try when the answer comes back in another language
 
 - **Created:** 2026-12-14
