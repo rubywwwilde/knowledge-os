@@ -56,3 +56,23 @@ def test_without_the_variable_a_closed_stdin_does_not_stop_it(tmp_path):
             process.kill()
             process.wait()
         process.stdout.close(), process.stderr.close()
+
+
+def test_a_stop_while_the_host_keeps_stdin_open_exits_cleanly(tmp_path):
+    # T-153: the host stops the service with SIGTERM while its pipe on stdin is still open. The watch of stdin must not
+    # hold the interpreter's stdin lock at shutdown, or Python aborts ("could not acquire lock ... at interpreter
+    # shutdown"), status -6 (134 in a shell), and macOS writes a crash report.
+    for _ in range(3):
+        process = start(tmp_path, MEMORY_OS_EXIT_WITH_HOST="1")
+        try:
+            process.send_signal(signal.SIGTERM)
+            status = process.wait(timeout=10)
+            err = process.stderr.read()
+            assert status == 0, (status, err[-400:])
+            assert "Fatal Python error" not in err
+            assert "HOST_GONE" not in err
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            process.stdin.close(), process.stdout.close(), process.stderr.close()

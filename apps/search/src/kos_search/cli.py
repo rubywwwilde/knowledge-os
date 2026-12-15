@@ -185,8 +185,12 @@ def serve(directory: Path, port: int) -> int:
         # The host keeps a pipe on this stdin and never writes to it: its end means the host is gone, the same request to
         # stop as SIGTERM. Without the variable nothing is read, so a run from a terminal is not affected.
         def watch_host() -> None:
+            # The descriptor, not `sys.stdin.buffer`: a read of the buffered stream holds its lock while it blocks, and at
+            # any exit while the host's pipe is open the close of stdin at interpreter shutdown cannot take that lock, so
+            # Python aborts with status 134 (T-153).
             try:
-                while sys.stdin.buffer.read(4096):
+                descriptor = sys.stdin.fileno()
+                while os.read(descriptor, 4096):
                     pass
             except (OSError, ValueError, AttributeError):
                 pass

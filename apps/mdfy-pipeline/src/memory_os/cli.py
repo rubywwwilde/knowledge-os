@@ -77,8 +77,12 @@ def _watch_host(stop) -> None:
         return
 
     def wait() -> None:
+        # The descriptor, not `sys.stdin.buffer`: a read of the buffered stream holds its lock while it blocks, and at any
+        # exit while the host's pipe is open (a SIGTERM, a refusal, an abort of the worker) the close of stdin at
+        # interpreter shutdown cannot take that lock, so Python aborts with status 134 (T-153).
         try:
-            while sys.stdin.buffer.read(4096):
+            descriptor = sys.stdin.fileno()
+            while os.read(descriptor, 4096):
                 pass
         except (OSError, ValueError, AttributeError):
             pass

@@ -799,8 +799,13 @@ def _watch_host():
     gone = threading.Event()
 
     def read():
+        # The descriptor, not a read of `sys.stdin.buffer`: a blocked read of the buffered stream holds its lock, and the
+        # close of stdin at interpreter shutdown would then abort Python (T-153). Only the end of file matters here, so
+        # bytes `readline` buffered past the control line need no reading. The descriptor is taken from the buffer, the
+        # same fd 0, because the tests' stand-in for the host's pipe (`HeldStdin`) replaces only `sys.stdin.buffer`.
         try:
-            while sys.stdin.buffer.read1(4096):
+            descriptor = sys.stdin.buffer.fileno()
+            while os.read(descriptor, 4096):
                 pass
         except (OSError, ValueError, AttributeError):
             pass

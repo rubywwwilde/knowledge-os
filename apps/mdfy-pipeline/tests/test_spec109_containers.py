@@ -63,6 +63,28 @@ def test_the_broker_serves_while_its_stdin_is_open_and_exits_at_its_end_of_file(
                 process.wait()
 
 
+def test_the_broker_ends_at_its_deadline_with_stdin_open_without_aborting():
+    # T-153: the watch of stdin must not hold the interpreter's stdin lock when the broker ends on its own (its deadline)
+    # while the host still keeps the pipe open, or Python aborts at shutdown (status -6, a crash report).
+    with tempfile.TemporaryDirectory(prefix="hb") as directory:
+        code = ("from memory_os import harness_broker as broker; "
+                f"broker.SOCKET = {os.path.join(directory, 'g.sock')!r}; "
+                "broker._bootstrap(['generation'])")
+        process = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE)
+        try:
+            process.stdin.write(json.dumps(control(seconds=2)).encode() + b"\n")
+            process.stdin.flush()
+            assert ready(process)
+            assert process.wait(timeout=15) == 0
+            assert b"Fatal Python error" not in process.stderr.read()
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            process.stdin.close(), process.stdout.close(), process.stderr.close()
+
+
 def test_the_host_keeps_the_brokers_stdin_open_and_closes_the_workers():
     with tempfile.TemporaryDirectory() as directory:
         script = Path(directory) / "child.sh"

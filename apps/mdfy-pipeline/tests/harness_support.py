@@ -3,8 +3,8 @@ worker processes of `generate`. They lived in the test files of the checked rout
 
 import base64
 import io
+import os
 from hashlib import sha256
-import threading
 import time
 from types import SimpleNamespace
 import uuid
@@ -105,10 +105,14 @@ def good_worker_rows(view=b"VIEW"):
 
 
 class HeldStdin(io.BytesIO):
-    """A broker's stdin as the host now gives it (SPEC-109, C1): the control line, then held open, never at its end."""
+    """A broker's stdin as the host now gives it (SPEC-109, C1): the control line, then held open, never at its end.
 
-    def read1(self, size=-1):
-        data = super().read1(size)
-        if not data:
-            threading.Event().wait()           # the host's pipe stays open; the reader is a daemon thread
-        return data
+    The control line is read from the buffer; the watch of the host reads the descriptor (T-153), here a pipe whose
+    write end stays open, so the watch blocks as it does under a living host."""
+
+    def __init__(self, data):
+        super().__init__(data)
+        self.pipe = os.pipe()
+
+    def fileno(self):
+        return self.pipe[0]
