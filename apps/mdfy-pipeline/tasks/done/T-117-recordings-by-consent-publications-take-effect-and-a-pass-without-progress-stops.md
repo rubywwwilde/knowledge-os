@@ -50,7 +50,7 @@ is logged by tool and hash. Built and accepted by
 - [x] AC-29 The Harness route's sampling is settable within its bounds, and at the defaults nothing sent changes
 - [x] AC-30 With thinking on, thinking blocks pass both ways; with thinking off they are refused as today
 - [x] AC-31 The fingerprint stays at the defaults and changes with any other setting; the log carries the settings
-- [x] AC-32 Live: the three variants measured, and a winner named only by the rule fixed in advance — moved to [T-140](../active/T-140-the-sampling-experiment-of-the-graphs-harness-route.md) by the product session's decision (2026-12-15)
+- [x] AC-32 Live: the three variants measured, and a winner named only by the rule fixed in advance — moved to [T-140](T-140-the-sampling-experiment-of-the-graphs-harness-route.md) by the product session's decision (2026-12-15)
 - [x] AC-33 SIGINT ends a Harness pass as cleanly as SIGTERM, and the process then ends by SIGINT
 - [x] AC-34 The same write seen three times in a pass stops it as a repeat, consecutive or not
 - [x] AC-35 The idle bound is 60 for a note of at most 2,000 characters and today's above it

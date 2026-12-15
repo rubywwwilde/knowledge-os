@@ -1149,7 +1149,7 @@ the experiment's result.
     - in all about USD 0.65.
 
     Each variant stops at its own cap (`--spend-cap`): A and B USD 0.40 each, C USD 0.60; together USD 1.40, within the owner's
-    USD 1.50.
+    USD 1.50. (During T-140's run the owner raised the whole cap to USD 1.70, "Yes, to $1.70", relayed by the product session.)
   - *What "clearly wins" means, fixed before the run.* B or C wins clearly over A only if all of these hold:
     - its six passes have no reply at the cap;
     - it has at most one pass that produced nothing, and fewer than A;
@@ -1892,9 +1892,15 @@ Kept as history: option (a) was not chosen (DEC-091), so this criterion is not p
   - spend at most USD 1.50 in all, each variant within its own cap.
 - **Trace:** per pass `HARNESS_PASS_STARTED` with the settings, `HARNESS_MODEL_OUTCOME finish=… thinking_blocks=…`,
   `HARNESS_PASS_ENDED`.
-- **Result (2026-12-15):** moved to [T-140](../../tasks/active/T-140-the-sampling-experiment-of-the-graphs-harness-route.md) by the
+- **Result (2026-12-15):** moved to [T-140](../../tasks/done/T-140-the-sampling-experiment-of-the-graphs-harness-route.md) by the
   product session's decision, to run there by C7.8, on the same day as AC-20 instead of a day of its own (T-140 records the day's spend). The scorer's figures are dated by a hash
   committed to before the first paid request, their text entering the evidence later; T-140's result shows that order.
+  Then, the same day: the rule proposes **none**. B (thinking off) fails bar 3 on one note by one gold item; C (thinking on) fails
+  bars 1 and 2 (four replies cut at 32,768, all thinking, and five passes that produced nothing, where at most one is allowed), and
+  15 of its 56 replies spent more than the 8,192 thinking budget; whether C's second request carried the thinking blocks back cannot be read from its bytes and input tokens. No default
+  changes. Spend USD 1.31523 in all. Variant A's graph spend went over its cap (0.502 against 0.40) on runs outside the comparison, a
+  deviation the product session accepted. During the run the whole cap was raised to USD 1.70 by the owner's word, "Yes, to $1.70",
+  relayed by the product session, and C's cap was lowered to 0.45 (T-140 has the details).
 
 ### AC-33 · SIGINT ends a Harness pass as cleanly as SIGTERM, and the process then ends by SIGINT
 
