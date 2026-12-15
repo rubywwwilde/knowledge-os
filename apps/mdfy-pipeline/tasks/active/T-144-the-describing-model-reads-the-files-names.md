@@ -65,6 +65,31 @@ pass.
   agrees. The file named with a steering sentence was described as the table it is, `doc_type: document` (AC-8). No log
   line holds a word of the three names. Recorded for open question 4: the data-room summary names neither Qadam nor the
   data room; the model received the names and quoted none.
+- 2026-12-15 · Reviews, as blocking/should-fix/nit counts by reviewer (O Opus, S Sonnet), summarised from the reports.
+  - SPEC-113 records. Readings before the build (Opus): 4/9/5, then 3/7/8, corrected; a third marked it `ready`.
+    Records: round 1 O 0/4/4, S 0/4/4; round 2 O 0/0/4, S 0/0/5. After the owner's answer (schema order 9, 10, 11), four
+    rounds: O 0/3/4, 0/2/2, 0/0/2, 0/0/2 and S 0/3/4, 0/1/4, 0/1/2, 0/0/0. Settled: an edit of a committed decision
+    reverted; this task stays active until T-133 and T-134 tick AC-1's forget clause and AC-10; the resubmission after a
+    forget placed in T-133.
+  - T-144 code. Round 1: O 0/4/8, S 0/4/9. Should-fix: a name kept decomposed (NFD) never matched a composed quote (both
+    are now compared after NFC); AGENTS.md said schema 9 and `names_left_out`; no AC-5 tests for the `customer` layer or
+    a recording; the door's and the host's name rules had no shared fixture (now `tests/fixtures/name_rules.json`);
+    stale records. Round 2: O 0/1/6, S 0/0/3: the host's `NAMES_UNAVAILABLE` fallback was unrecorded, now in SPEC-113
+    and SPEC-022. Records and fixtures round (S): 0/2/4, both should-fix (a work-log tense, a test count mixing runs
+    before and after two fixes) settled before the commit.
+  - Repeat's limit fix (SPEC-021). Round 1: O 0/1/3, S 0/0/3 (a describe-only repeat started its limit at the reused
+    convert unit; a dropped repeat waited forever). Round 2: O 0/1/4 (the SPEC-021 note written), S 0/0/3. Round 3: O
+    0/2/4, S 0/0/4 (a recovery cannot know a restart is queued: it now retries or ends `restart_unresolved`; the note
+    overclaimed, rewritten).
+  - Queue fix of reported epochs. Round 1: O 1/2/2, S 0/2/2 against the first design (clearing `digest:?`), replaced by
+    a failure that carries the epoch it judged. Round 2: O 1/2/3, S 0/1/3 (blocking: an `again` whose reply was lost was
+    no longer owed, so `handled` counts from admission again; a resend's refusal carried the baseline epoch). Round 3: O
+    0/0/6, S 0/0/4. Its baseline follow-up (a dropped restart recorded its baseline epoch as reported): O 0/1/3, S
+    0/1/1, the one should-fix a stale comment, fixed.
+  - Live checks: SPEC-113 AC-8 and AC-9 passed (USD 0.023) with the repeat's limit; the queue fix passed at USD 0, its
+    no-epoch case rests on tests. Recorded in [the names
+    scenario](../../scenarios/SPEC-113-T-144-names-beside-the-text.md) and [the repeat's
+    scenario](../../scenarios/SPEC-021-a-repeat-and-the-reports-it-owes.md).
 
 ## Work log
 
@@ -101,3 +126,7 @@ pass.
   the full suites ran and their five failing tests are fixed. Committed with the repeat's limit fix as its own defect
   fix. Stopping point: AC-1's forget clause and AC-10 wait for T-133 and T-134; open question 4 (the summary does not
   use the names) goes to the owner.
+- 2026-12-15 · Orchestrator · Open question 4 of SPEC-113 is not put to the owner yet: the product session ruled on
+  2026-12-15 (recorded here) to measure first. The first stage of the volume run, which describes 100 files with their
+  names, counts the summaries marked `summary_from: name` and their kinds; the question goes to the owner only if that
+  count shows a real gap. This replaces the earlier entry's "goes to the owner".
