@@ -4,7 +4,7 @@ title: The Lake keeps its memory and its time per link flat however many links o
 roadmap: R-07
 status: ready
 created: 2026-12-10
-updated: 2026-12-10
+updated: 2026-12-15
 ---
 
 **Status: ready (read 2026-12-10, READING.md round 7).** A root fix in the app (`packages/lake`, `apps/server`) and one
@@ -390,3 +390,108 @@ scripts and outputs in `live/diag-lake/`). All of it is on invented data.
 - [non-blocking] **Filing the upstream report** is a public post, and is the owner's decision. *[2026-12-10]* The text
   is written to the sandbox file of F3.
 - [non-blocking] **Paging of `get_object`** (out of scope above) is a follow-up for its own specification.
+
+## Amendment of 2026-12-15: a folder watch outlives a store error and says so ([T-150](../../tasks/done/T-150-a-folder-watch-outlives-a-store-error-and-says-so.md))
+
+**A correction first (dated 2026-12-15).** "The event" above says `LAKE_STORE_ERROR` has block `mcp` or `route`. The
+code writes it with function `lake` and block `LAKE_STORE_ERROR` (the envelope's block is the event's name), with a
+field `via` (`mcp`, `route` or `watch`) beside `tool` (`LakeStoreError.ts`, `pipelineTrace`); its tests assert that. The
+code is right; read "block `mcp` or `route`" as "`via` `mcp`, `route` or `watch`".
+
+**Why.** A trial on an invented stand (`chmod a-w` on one workspace's Lake store folder, then a file dropped into its
+watched folder) showed the watch die on the first store error: one `LAKE_STORE_ERROR` line with `via` `watch` and
+`tool` `folder_watch`, then nothing. Files dropped later were never seen, no line said the watch had ended, the
+service's state of that folder kept `problem: null`, and adding the folder again answered 200 and did not start it.
+Only a restart of the server found the files. The cause: `reportingStoreErrors` logs the store error and raises it
+again as a defect (`LakeStoreError.ts`); the watch's loop catches and repeats only typed errors (`FolderWatch.ts`,
+`watch`), so the defect ended the loop; the fiber the service forks (`FolderWatches.ts`, `start`) has nothing watching
+its end, so it was neither logged nor recorded, and `add` returns early for any root in `running`.
+
+**What changes** (in `apps/server/src/FolderWatch.ts`, `FolderWatches.ts` and their tests, and `docs/architecture.md`):
+
+1. **A failed pass, whatever the cause, is a failed pass.** The watch's loop treats a defect of a pass (a store error
+   included) as it treats a typed failure: it logs the sentence it logs today ("Folder watch made no pass over the
+   watched folder <folder>: <reason> It changed nothing, and tries again in a minute."), reports the reason through
+   `failed`, so the folder's `problem` says it, and tries again a minute later. The reason is fixed text: when the
+   workspace's Lake store has stopped (`isStopped()` of the store), "The Lake store of this workspace has stopped; the
+   server must be restarted."; otherwise "An error inside the server stopped the pass (<class>)." where <class> is the
+   defect's `_tag`, else its `name`, else `unknown`. No message of the defect, no path but the folder's own, no file
+   content. Interruption of the watch's own fiber (a watch stopped, the server ending) is not a failure: it ends the loop as
+   today and reaches no handler (Effect skips recovery handlers of a fiber being interrupted). A cause that reaches the
+   handler while the fiber is not being interrupted is a failed pass whatever it holds, an inner interruption included
+   (class `interrupted`): it is logged, reported and retried like any other.
+   **Log volume while a store is stopped:** the first failing commit writes one `LAKE_STORE_ERROR` (function `lake`,
+   `via` `watch`, `tool` `folder_watch`); later passes fail at their first read of the folder list (`WatchedFolders.ts`, which is not wrapped and does not change),
+   so each later minute writes only the watch's sentence, one per folder; a pass that sees a new file and reaches a
+   commit before that read writes one more `LAKE_STORE_ERROR` (one per file dropped meanwhile, not per minute; seen in
+   the live check). The sentence is a line of the server's Effect logger, which goes to standard output; the trace lines
+   (`LAKE_STORE_ERROR`, `FOLDER_WATCH_ENDED`) go to standard error. A reader of standard error alone sees the store
+   error, not the sentence: recorded as a finding, not changed here.
+2. **A watch that ends on its own is logged and recorded.** The watch's fiber writes, from inside itself (so the trace
+   carries its workspace), when it ends for any reason other than interruption: one JSON trace line in the envelope of
+   `pipelineTrace`, `FOLDER_WATCH_ENDED` (function `FolderWatches`, block `FOLDER_WATCH_ENDED`, importance 10), with
+   `folder_id`, `outcome` (`success` or `defect`) and `error_class` (the class as in 1, `-` for `success`), no path. The
+   folder's state gains `ended: true` and `problem` "The watch of this folder stopped (<class>)." An ended watch stays
+   in the service's list as `watched: true` with that problem, and `stop` removes it as it removes a live one.
+   Invariant: an entry of `running` that is not ended has a fiber in the `FiberMap`.
+3. **Adding a folder whose watch ended starts it again.** `add` of a folder whose entry is ended starts a new watch
+   with `resumed: true` (it catches up on renames made while nothing watched), clears `ended` and the problem, and
+   answers as today. A live watch is left as it is. An `add` that falls between a fiber's end and its `ended` mark
+   starts nothing; the next `add` restarts it.
+
+4. **A pass after a failed one offers its folder again.** The first pass that succeeds after a pass that died with a
+   defect asks the pipeline for a partial reconciliation of that folder's current versions (`complete: false`, the
+   offer `reoffer` makes: lookup, then submit or observe), so a version whose commit landed but whose pass died before its hand-off is offered without a restart. The offer runs
+   beside the watch, as a child of its fiber (a stop interrupts it), and the watch does not wait for it: a slow or
+   retried lookup never holds the folder's passes. The log of that reconciliation is the existing one; it does not say
+   that every candidate was passed by. An offer that fails writes one trace line, `FOLDER_REOFFER_FAILED` (function
+   `Pipeline`, importance 6) with `folder_id` and `error_class`, no path, and is not retried until the next pass after a
+   defect.
+
+No route or MCP tool reads the service's list of watches today, so `problem` and `ended` are seen in its unit tests and
+in the log only; a person sees the log's sentence and `FOLDER_WATCH_ENDED`. The Lake store itself is not restarted: a
+stopped store stays stopped until the server restarts (the owner's decision of 2026-12-11 defers the server's exit on a
+stopped store, with a supervisor). With 1, the folder's passes fail every minute while the store is stopped, each
+saying so, and the first pass after a restart finds every file dropped meanwhile, as before. Retrying a defect that is
+a bug costs one pass and one sentence per minute per folder (about 1,440 lines a day) and may copy again the bytes of
+the files a failing pass recorded; neither is a regression, since today the watch dies.
+
+**Accepted when.**
+
+1. Unit tests:
+   - (a) a pass that dies with a defect (a store error from the Lake layer) is followed, one retry interval later, by
+     another pass that sees a file added since; the folder's `problem` names the failure in the words of 1, and is `null` again after a pass succeeds; with the store's `isStopped` stubbed true as well,
+     the problem is the stopped-store sentence; The test sets the test clock to the wall time first
+     (`TestClock.setTime(Date.now())`), so the folder's real files are not ahead of the clock, or gives the watch a
+     test-only retry interval whose default is one minute;
+   - (c) a watch whose fiber ends with a defect outside the loop (a `FileSystem` whose `watch` throws on its first
+     call, which happens in the watch's body before the loop's handler) is logged `FOLDER_WATCH_ENDED` with
+     `outcome` `defect` and recorded `ended` with its problem; `add` of that folder then starts a new watch, which
+     passes once; `stop` of an ended watch removes its entry;
+      - (b) a guard: interruption of a watch (stop) is not reported as a failure, writes no `FOLDER_WATCH_ENDED` and
+     starts no new pass; an inner interruption that reaches the loop's handler is a failed pass (`interrupted`), and the
+     watch then records a file written after it;
+   - (d) a pass whose commit of a new version succeeds and which then dies with a defect before the hand-off: the next
+     pass, which succeeds, makes the pipeline offer that version (a partial reconciliation of the folder); a pass after a typed failure or after a successful pass asks for none (both asserted); a pass whose offer never
+     ends is followed by the next pass on time; and a test of `Pipeline`'s own offer of a folder shows it registers that
+     folder's current versions only (not a gone file, not another folder's) with `complete: false`.
+   (a), (c) and (d) fail on the code before this amendment; (b) passes on it too.
+2. Live, on the invented stand with no models (`lake-stop`), the trial's steps: stop the store of a non-default
+   workspace with `chmod a-w` on its folder; drop a file into its watched folder; the log has `LAKE_STORE_ERROR` (`via` `watch`) and the watch's sentence (the first may name `CommitNotApplied` when
+   the store's stop is not yet seen; the later ones carry the stopped-store reason); over the next two minutes drop two more
+   files: each minute brings one more sentence for that folder (the watch is alive), no `FOLDER_WATCH_ENDED` appears,
+   and the server's other workspace keeps working; restore the folder's permissions and restart the server through the stand's tool: every file dropped during the
+   stop is handed over (`HANDOFF_ENQUEUED`) and the counts match the disk. No model is called. Part 4 needs a commit
+   that lands and a pass that dies after it, with the store running; if the stand cannot produce that state, the check
+   says so and test (d) covers it.
+
+**Findings recorded, not fixed here** (T-150's task file keeps them):
+
+- An upload answered 500 while the store is stopped leaves its bytes in the blob store with no file that names them.
+- While a store is stopped, `POST /processing` answers its rows `unavailable` / `unexpected` while the pipeline still
+  reads `ready`; saying that the store stopped belongs to the deferred work on the server's exit.
+
+**Must not change.** The watch's pass (part 4 acts after a pass, not inside it), its debounce and its one-minute retry interval (a test-only override is
+allowed), `LAKE_STORE_ERROR` and its fields, the routes and their answers, the web app, `WatchedFolders.ts`, the Lake.
+`docs/architecture.md`, "Which folders are watched", gains one sentence: a watch outlives a failed pass, says why, and a
+watch that ended is started again by adding its folder.

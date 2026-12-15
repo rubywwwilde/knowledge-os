@@ -18,11 +18,12 @@
 import { Caller, owner } from "@knowledge-os/lake/Caller"
 import type { LakeStore } from "@knowledge-os/lake/LakeStore"
 import type { Lake } from "@knowledge-os/lake/operations"
-import { Context, Crypto, DateTime, Effect, FiberMap, FileSystem, Layer, Option, Path, Ref, Schema, Semaphore } from "effect"
+import { Cause, Context, Crypto, DateTime, Effect, Exit, FiberMap, FileSystem, Layer, Option, Path, Ref, Schema, Semaphore } from "effect"
 import * as fs from "node:fs/promises"
 import { BlobStore } from "./BlobStore.ts"
 import * as FolderWatch from "./FolderWatch.ts"
 import { isInside } from "./Inside.ts"
+import { pipelineTrace } from "./PipelineProcess.ts"
 import { attempt, type Unreadable } from "./Unreadable.ts"
 import { WatchedFiles } from "./WatchedFiles.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
@@ -54,8 +55,9 @@ export const FolderState = Schema.Struct({
   watched: Schema.Boolean,
   // Null until the first pass, and for a folder that isn't watched.
   lastPass: Schema.NullOr(LastPass),
-  // Why the watch couldn't make its latest pass, such as a disk that isn't plugged in. Null
-  // when the latest pass was made.
+  // Why the watch couldn't make its latest pass, such as a disk that isn't plugged in or a store
+  // error, or, for a watch whose fiber ended on its own, that it stopped. Null when the latest
+  // pass was made.
   problem: Schema.NullOr(Schema.String)
 })
 export interface FolderState extends Schema.Schema.Type<typeof FolderState> {}
@@ -64,6 +66,8 @@ interface Running {
   readonly folderId: string
   readonly lastPass: typeof LastPass.Type | null
   readonly problem: string | null
+  // The watch's fiber ended on its own: the folder is still asked for, and adding it starts a new watch.
+  readonly ended: boolean
 }
 
 export interface Options {
@@ -105,7 +109,7 @@ export class FolderWatches extends Context.Service<FolderWatches, {
           })
 
         const start = Effect.fnUntraced(function*(root: string, folderId: string, resumed = false) {
-          yield* Ref.update(running, (all) => new Map(all).set(root, { folderId, lastPass: null, problem: null }))
+          yield* Ref.update(running, (all) => new Map(all).set(root, { folderId, lastPass: null, problem: null, ended: false }))
           yield* FiberMap.run(
             watches,
             root,
@@ -121,8 +125,30 @@ export class FolderWatches extends Context.Service<FolderWatches, {
                   },
                   problem: null
                 })),
-              failed: (reason) => put(root, (was) => ({ ...was, problem: reason }))
-            }, resumed).pipe(Effect.provideContext(context))
+              failed: (reason) => put(root, (was) => ({ ...was, problem: reason })),
+              recovered: Effect.flatMap(FolderWatch.PipelineReoffer, (reoffer) => reoffer(folderId))
+            }, resumed).pipe(
+              Effect.provideContext(context),
+              // A watch that ends for any reason but interruption says so, from inside its own fiber so the line names
+              // its workspace, and the folder's state records it. A watch only ends this way by a defect outside its loop.
+              Effect.onExit((exit) => {
+                if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return Effect.void
+                const errorClass = Exit.isFailure(exit) ? FolderWatch.classOfCause(exit.cause) : "-"
+                return Effect.sync(() =>
+                  pipelineTrace("FolderWatches", "FOLDER_WATCH_ENDED", {
+                    folder_id: folderId,
+                    outcome: Exit.isFailure(exit) ? "defect" : "success",
+                    error_class: errorClass
+                  }, 10)
+                ).pipe(
+                  Effect.andThen(
+                    put(root, (was) => was.folderId !== folderId || was.ended
+                      ? was
+                      : { ...was, ended: true, problem: `The watch of this folder stopped (${errorClass}).` })
+                  )
+                )
+              })
+            )
           )
         })
 
@@ -181,7 +207,14 @@ export class FolderWatches extends Context.Service<FolderWatches, {
             Effect.mapError((error) => new CantWatch({ message: error.message }))
           )
           const now = yield* Ref.get(running)
-          if (now.has(root)) return yield* stateOf(root)
+          // A watch that ended on its own is started again; it catches up on what happened while nothing watched.
+          const known = now.get(root)
+          if (known?.ended === true) {
+            yield* start(root, known.folderId, true)
+            yield* Effect.logInfo(`Folder watch: asked in the web app to watch ${root}; its watch had ended and starts again.`)
+            return yield* stateOf(root)
+          }
+          if (known !== undefined) return yield* stateOf(root)
           for (const other of now.keys()) {
             if (yield* overlap(root, other)) {
               return yield* new CantWatch({

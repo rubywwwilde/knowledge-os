@@ -28,6 +28,7 @@ import {
 } from "@knowledge-os/lake/operations"
 import * as Queries from "@knowledge-os/lake/queries"
 import {
+  Cause,
   Clock,
   Context,
   Crypto,
@@ -38,6 +39,7 @@ import {
   Path,
   Queue,
   Ref,
+  Result,
   Schedule,
   Schema,
   Stream
@@ -114,6 +116,15 @@ export const registrationFor = (
 // The normal server installs a pipeline sink. Isolated watches can run without a worker.
 export const PipelineHandoff = Context.Reference<(registration: Registration) => Effect.Effect<void>>(
   "knowledge-os/server/PipelineHandoff",
+  { defaultValue: () => () => Effect.void }
+)
+
+// The pipeline's offer of one folder's current versions again, as a partial reconciliation (`complete: false`, the
+// offer `reoffer` makes): lookup, then submit or observe. The watch asks for it once, after the first pass that
+// succeeds following a pass that died with a defect, so a version whose commit landed but whose pass died before
+// its hand-off is offered without a restart. The normal server installs it (`Pipeline.layer`); isolated watches ask nothing.
+export const PipelineReoffer = Context.Reference<(folderId: string) => Effect.Effect<void>>(
+  "knowledge-os/server/PipelineReoffer",
   { defaultValue: () => () => Effect.void }
 )
 
@@ -417,6 +428,28 @@ export interface Options {
   // be longer than the pauses of a program that writes a file in parts, and it is how long a
   // saved file takes to show in the Lake. 5 seconds when left out.
   readonly settle?: Duration.Input | undefined
+  // How long the watch waits after a failed pass before it tries again. The tests shorten it. 1 minute when left out.
+  readonly retry?: Duration.Input | undefined
+}
+
+// The class of a defect, for a sentence that must name no message: its `_tag`, else its `name`, else `unknown`; a name that isn't a plain identifier is no class.
+const className = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+export const classOf = (defect: unknown): string => {
+  if (typeof defect === "object" && defect !== null) {
+    const { _tag, name } = defect as { readonly _tag?: unknown; readonly name?: unknown }
+    for (const each of [_tag, name]) {
+      if (typeof each === "string" && className.test(each)) return each
+    }
+  }
+  return "unknown"
+}
+
+// The class of the first defect in a cause; `interrupted` for a cause that holds only an inner interruption, `unknown`
+// when it has none.
+export const classOfCause = (cause: Cause.Cause<unknown>): string => {
+  const defect = Cause.findDefect(cause)
+  if (Result.isSuccess(defect)) return classOf(defect.success)
+  return Cause.hasInterrupts(cause) ? "interrupted" : "unknown"
 }
 
 // What a watch tells whoever started it, so the web app can show how a folder is doing
@@ -426,6 +459,8 @@ export interface Report {
   readonly passed: (result: PassResult, at: number) => Effect.Effect<void>
   // No pass could be made over the folder, and why. The watch tries again in a minute.
   readonly failed: (reason: string) => Effect.Effect<void>
+  // The first pass that succeeded after a pass that died with a defect: the folder's versions are offered to the pipeline again.
+  readonly recovered?: Effect.Effect<void> | undefined
 }
 
 // Fails when the server keeps its data in the folder at `root`.
@@ -463,6 +498,10 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
 
     const quiet = Duration.fromInputUnsafe(options.quiet ?? Duration.seconds(2))
     const settle = Duration.fromInputUnsafe(options.settle ?? Duration.seconds(5))
+    const retry = Duration.fromInputUnsafe(options.retry ?? Duration.minutes(1))
+    const store = yield* LakeStore
+    // Whether the last failed pass died with a defect, and no pass has succeeded since.
+    const afterDefect = yield* Ref.make(false)
 
     // The first pass always reports. A later one reports when it changed something, or when what
     // it couldn't read is no longer the same.
@@ -499,6 +538,10 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
       // time: the log warns of it once.
       const now = yield* Clock.currentTimeMillis
       if (report !== undefined) yield* report.passed(result, now)
+      if (yield* Ref.getAndSet(afterDefect, false)) {
+        // Beside the watch, as its child (a stop interrupts it), and not waited for: a slow or retried lookup never holds the passes.
+        if (report?.recovered !== undefined) yield* Effect.forkChild(report.recovered)
+      }
       const waited = yield* Ref.get(waiting)
       const waits = new Map<string, { readonly writtenAt: number; readonly named: boolean }>()
       const written: Array<string> = []
@@ -546,13 +589,32 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
       Stream.debounce(quiet),
       Stream.runForEach(() => look)
     )
+    // A pass that failed, whatever the cause, is a failed pass: a typed failure says why itself, a defect (a store error
+    // included, which `reportingStoreErrors` logs and raises again) is told in words that carry no message. A stop of the
+    // watch is no failure: it ends the loop and reaches no handler.
+    const why = (cause: Cause.Cause<unknown>): string => {
+      const error = Cause.findErrorOption(cause)
+      if (Option.isSome(error)) {
+        const typed = error.value as { readonly _tag?: string; readonly reason?: string; readonly message?: string }
+        return typed._tag === "Unreadable" ? typed.reason ?? "" : typed.message ?? ""
+      }
+      return store.isStopped()
+        ? "The Lake store of this workspace has stopped; the server must be restarted."
+        : `An error inside the server stopped the pass (${classOfCause(cause)}).`
+    }
+    // A cause that reaches this handler is a failed pass whatever it holds: a defect, and an inner interruption (class
+    // `interrupted`) too. A real stop of the watch's own fiber skips every recovery handler and reaches none.
     yield* watching.pipe(
-      Effect.catch((error) => {
-        const reason = error._tag === "Unreadable" ? error.reason : error.message
+      Effect.catchCause((cause) => {
+        const reason = why(cause)
+        const typed = Option.isSome(Cause.findErrorOption(cause))
         return Effect.logWarning(
           `Folder watch made no pass over the watched folder ${root}: ${reason} It changed nothing, and tries again in a minute.`
-        ).pipe(Effect.andThen(report === undefined ? Effect.void : report.failed(reason)))
+        ).pipe(
+          Effect.andThen(typed ? Effect.void : Ref.set(afterDefect, true)),
+          Effect.andThen(report === undefined ? Effect.void : report.failed(reason))
+        )
       }),
-      Effect.repeat(Schedule.spaced(Duration.minutes(1)))
+      Effect.repeat(Schedule.spaced(retry))
     )
   })

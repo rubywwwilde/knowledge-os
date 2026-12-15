@@ -9,11 +9,14 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { Reads } from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { inMemory, type Provided } from "@knowledge-os/lake/testing"
-import { Context, type Crypto, Duration, Effect, FileSystem, Layer, Path, type Scope } from "effect"
+import { MaterializeError, SqliteError, UnknownError } from "@livestore/common"
+import { Context, type Crypto, Duration, Effect, FileSystem, Fiber, Layer, Logger, Path, type Scope, Stream } from "effect"
 import { HttpRouter } from "effect/http"
 import { createHash } from "node:crypto"
+import { vi } from "vitest"
 import { BlobStore } from "./BlobStore.ts"
 import { FolderRoutes } from "./FolderRoutes.ts"
+import { PipelineHandoff, PipelineReoffer } from "./FolderWatch.ts"
 import { FolderWatches } from "./FolderWatches.ts"
 import { eventually } from "./testing.ts"
 import { WatchedFiles } from "./WatchedFiles.ts"
@@ -314,5 +317,303 @@ describe("The folders the server watches", () => {
       // A page of another site, open in a browser on this machine, is refused.
       const other = yield* ask("/folders", { path: library }, { origin: "https://example.com" })
       assert.strictEqual(other.status, 403)
+    }))
+})
+
+// A watch outlives a failed pass and says so (SPEC-100, amendment of 2026-12-15; T-150). The Lake and the file system are
+// given faults by flags a test flips, and the watches wait 200 milliseconds, not a minute, before they try again.
+describe("A folder watch that fails", () => {
+  const fault: { commits: boolean; stopped: boolean; handoff: boolean; reofferNever: boolean; watch: false | "throw" | "interrupt" | "free text" } = {
+    commits: false,
+    stopped: false,
+    handoff: false,
+    reofferNever: false,
+    watch: false
+  }
+  const stoppedStore = new UnknownError({
+    cause: new MaterializeError({
+      cause: new SqliteError({ query: { sql: "INSERT INTO objects", bindValues: {} }, code: 19, cause: new Error("UNIQUE constraint failed") })
+    })
+  })
+
+  // What the pipeline is offered: each hand-off that was made, and each offer of a folder again.
+  const handedOff: Array<string> = []
+  const reoffered: Array<string> = []
+  let offersInterrupted = 0
+
+  const faulty = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.updateContext(effect, (context: Context.Context<R>) =>
+      Context.makeUnsafe(new Map([[PipelineHandoff.key, (registration: { readonly path?: string }) =>
+        fault.handoff
+          ? Effect.die(new Error("invented hand-off failure"))
+          : Effect.sync(() => { handedOff.push(String((registration as { fileId: string }).fileId)) })],
+      [PipelineReoffer.key, (folderId: string) =>
+        Effect.sync(() => { reoffered.push(folderId) }).pipe(Effect.andThen(fault.reofferNever
+          ? Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => { offersInterrupted += 1 })))
+          : Effect.void))],
+      ...[...context.mapUnsafe].map(([key, service]) => [
+        key,
+        key === LakeStore.key
+          ? {
+            ...(service as LakeStore["Service"]),
+            stopped: Effect.succeed(stoppedStore as never),
+            isStopped: () => fault.stopped
+          }
+          : key === "knowledge-os/lake/Lake"
+          ? {
+            ...(service as object),
+            commit: (...args: ReadonlyArray<unknown>) =>
+              fault.commits
+                ? Effect.die({ _tag: "CommitNotApplied", message: "The commit did not advance the local head." })
+                : (service as { commit: (...a: ReadonlyArray<unknown>) => unknown }).commit(...args)
+          }
+          : key === FileSystem.FileSystem.key
+          ? {
+            ...(service as FileSystem.FileSystem),
+            watch: (...args: Parameters<FileSystem.FileSystem["watch"]>) => {
+              if (fault.watch === "throw") throw new Error("invented watch failure with a secret message")
+              // A defect whose name is free text, as a library may throw.
+              if (fault.watch === "free text") throw { name: "Failed to open /private/invented/path: secret message" }
+              // An inner cause that is interruption only (a child that was interrupted and joined), the watch's own fiber not interrupted.
+              // The watch builds its stream once and runs it every round, so the fault is read when the stream runs.
+              const real = (service as FileSystem.FileSystem).watch(...args)
+              if (fault.watch === "interrupt") {
+                const interrupted = Stream.fromEffect(Effect.gen(function*() {
+                  const child = yield* Effect.forkChild(Effect.never)
+                  yield* Fiber.interrupt(child)
+                  return yield* Fiber.join(child)
+                }))
+                return Stream.suspend(() => fault.watch === "interrupt" ? interrupted : real) as never
+              }
+              return (service as FileSystem.FileSystem).watch(...args)
+            }
+          }
+          : service
+      ])] as Array<[string, unknown]>)) as Context.Context<R>
+    )
+
+  const startedFaulty = Layer.build(
+    FolderWatches.layer({ watch: { quiet: Duration.millis(50), settle: Duration.millis(100), retry: Duration.millis(200) } })
+  ).pipe(Effect.map((context) => Context.get(context, FolderWatches)), faulty)
+
+  // The lines the test's work writes to stderr, whole lines, kept out of the test's output.
+  const written: Array<string> = []
+  // What the watches log through Effect's logger, which does not go to stderr.
+  const logged: Array<string> = []
+  const everything = () => written.join("") + logged.join("\n")
+  const lines = (block: string) =>
+    written.join("").split("\n").filter((line) => line.includes(`"${block}"`)).map((line) => JSON.parse(line) as Record<string, unknown>)
+  const faultyServer = <E>(name: string, body: (parent: string) => Effect.Effect<void, E, Needs>) =>
+    withServer(name, (parent) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          fault.commits = false
+          fault.stopped = false
+          fault.watch = false
+          fault.handoff = false
+          fault.reofferNever = false
+          handedOff.length = 0
+          reoffered.length = 0
+          offersInterrupted = 0
+          written.length = 0
+          logged.length = 0
+          return vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+            written.push(String(chunk))
+            return true
+          })
+        }),
+        () => body(parent).pipe(Effect.provide(Logger.layer([Logger.make((options) => { logged.push(String(options.message)) })]))),
+        (spy) => Effect.sync(() => spy.mockRestore())
+      ))
+
+  faultyServer("goes on after a pass dies of a store error, names the reason, and records what it missed", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const library = yield* folder(parent, "Library", { "a.md": "first" })
+      const watches = yield* startedFaulty
+      const added = yield* watches.add(library)
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 1))
+
+      fault.commits = true
+      yield* fs.writeFileString(`${library}/b.md`, "second")
+      const problem = Effect.map(watches.list, (all) => all[0]?.problem)
+      yield* eventually(Effect.map(problem, (text) => text === "An error inside the server stopped the pass (CommitNotApplied)."))
+      assert.deepStrictEqual(yield* pathsIn(added.folderId), ["a.md"])
+      assert.deepStrictEqual(lines("FOLDER_WATCH_ENDED"), [])
+
+      // With the store's `isStopped` true the reason is the stopped store's.
+      fault.stopped = true
+      yield* eventually(Effect.map(problem, (text) =>
+        text === "The Lake store of this workspace has stopped; the server must be restarted."))
+      assert.notInclude(everything(), "UNIQUE constraint failed: ")
+      assert.include(logged.join("\n"), "made no pass over the watched folder")
+
+      // The fault ends: the next pass sees the file added meanwhile, and the problem is gone.
+      fault.commits = false
+      fault.stopped = false
+      yield* eventually(Effect.map(pathsIn(added.folderId), (paths) => paths.includes("b.md")))
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === null && all[0]?.lastPass?.files === 2))
+      assert.deepStrictEqual(lines("FOLDER_WATCH_ENDED"), [])
+    }))
+
+  faultyServer("logs and records a watch that ends on its own, and starts it again when its folder is added", (parent) =>
+    Effect.gen(function*() {
+      const library = yield* folder(parent, "Library", { "a.md": "first" })
+      const watches = yield* startedFaulty
+      fault.watch = "throw"
+      const added = yield* watches.add(library)
+      const ended = "The watch of this folder stopped (Error)."
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === ended))
+      assert.deepStrictEqual(
+        (yield* watches.list).map((state) => [state.path, state.watched, state.problem]),
+        [[library, true, ended]]
+      )
+      const [line, ...more] = lines("FOLDER_WATCH_ENDED")
+      assert.lengthOf(more, 0)
+      assert.deepInclude(line, { function: "FolderWatches", folder_id: added.folderId, outcome: "defect", error_class: "Error", importance: 10 })
+      assert.notInclude(everything(), "secret message")
+      assert.deepStrictEqual(yield* pathsIn(added.folderId), [])
+
+      // Adding the folder again starts a watch, which passes.
+      fault.watch = false
+      const again = yield* watches.add(library)
+      assert.strictEqual(again.folderId, added.folderId)
+      yield* eventually(Effect.map(pathsIn(added.folderId), (paths) => paths.length === 1))
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 1 && all[0]?.problem === null))
+      assert.lengthOf(lines("FOLDER_WATCH_ENDED"), 1)
+    }))
+
+  faultyServer("takes an ended watch off the list when it is stopped", (parent) =>
+    Effect.gen(function*() {
+      const library = yield* folder(parent, "Library", { "a.md": "first" })
+      const watches = yield* startedFaulty
+      fault.watch = "throw"
+      const added = yield* watches.add(library)
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem !== null))
+      fault.watch = false
+      yield* watches.stop(added.folderId)
+      assert.deepStrictEqual(
+        (yield* watches.list).map((state) => [state.path, state.watched, state.problem]),
+        [[library, false, null]]
+      )
+    }))
+
+  faultyServer("offers its folder to the pipeline once, after the first pass that succeeds after a pass that died", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const library = yield* folder(parent, "Library", { "a.md": "first" })
+      const watches = yield* startedFaulty
+      const added = yield* watches.add(library)
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 1))
+      // A pass that met no failure asks for no offer.
+      assert.deepStrictEqual(reoffered, [])
+      const offered = handedOff.length
+
+      // The commit of the new file lands, and the pass dies before the hand-off.
+      fault.handoff = true
+      yield* fs.writeFileString(`${library}/b.md`, "second")
+      yield* eventually(Effect.map(watches.list, (all) =>
+        all[0]?.problem === "An error inside the server stopped the pass (Error)."))
+      assert.include(yield* pathsIn(added.folderId), "b.md")
+      assert.lengthOf(handedOff, offered)
+      assert.deepStrictEqual(reoffered, [])
+
+      // The next pass succeeds: the pipeline is offered the folder's versions again, once.
+      fault.handoff = false
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === null))
+      assert.deepStrictEqual(reoffered, [added.folderId])
+      yield* fs.writeFileString(`${library}/c.md`, "third")
+      yield* eventually(Effect.map(pathsIn(added.folderId), (paths) => paths.includes("c.md")))
+      yield* Effect.sleep(Duration.millis(500))
+      assert.deepStrictEqual(reoffered, [added.folderId])
+    }))
+
+  faultyServer("takes the stop of a live watch for no failure", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const library = yield* folder(parent, "Library", { "a.md": "first" })
+      const watches = yield* startedFaulty
+      const added = yield* watches.add(library)
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 1))
+      const before = logged.length
+      yield* watches.stop(added.folderId)
+      yield* fs.writeFileString(`${library}/after-stop.md`, "written after the stop")
+      // Longer than the retry the watch would take after a failure, and than a pass after a change.
+      yield* Effect.sleep(Duration.millis(800))
+      assert.deepStrictEqual(lines("FOLDER_WATCH_ENDED"), [])
+      assert.notInclude(logged.slice(before).join("\n"), "made no pass")
+      // No pass ran: the file written after the stop is not in the Lake.
+      assert.deepStrictEqual(yield* pathsIn(added.folderId), ["a.md"])
+      assert.deepStrictEqual((yield* watches.list).map((state) => [state.watched, state.problem]), [[false, null]])
+    }))
+
+  faultyServer("takes an inner interruption for a failed pass: the watch stays alive and records a file written later", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const library = yield* folder(parent, "Library", { "a.md": "first" })
+      const watches = yield* startedFaulty
+      fault.watch = "interrupt"
+      const added = yield* watches.add(library)
+      yield* eventually(Effect.map(watches.list, (all) =>
+        all[0]?.problem === "An error inside the server stopped the pass (interrupted)."))
+      assert.include(logged.join("\n"), "made no pass over the watched folder")
+      assert.deepStrictEqual(lines("FOLDER_WATCH_ENDED"), [])
+      fault.watch = false
+      yield* fs.writeFileString(`${library}/later.md`, "written after the fault")
+      yield* eventually(Effect.map(pathsIn(added.folderId), (paths) => paths.includes("later.md")))
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === null))
+    }))
+
+  faultyServer("does not wait for the offer: one that never ends delays no pass, and a stop interrupts it", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const library = yield* folder(parent, "Library", { "a.md": "first" })
+      const watches = yield* startedFaulty
+      const added = yield* watches.add(library)
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 1))
+      fault.reofferNever = true
+      fault.handoff = true
+      yield* fs.writeFileString(`${library}/b.md`, "second")
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem !== null))
+      fault.handoff = false
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === null))
+      assert.lengthOf(reoffered, 1)
+      // The offer is still out; the folder's next file is recorded all the same.
+      yield* fs.writeFileString(`${library}/c.md`, "third")
+      yield* eventually(Effect.map(pathsIn(added.folderId), (paths) => paths.includes("c.md")))
+      assert.strictEqual(offersInterrupted, 0)
+      yield* watches.stop(added.folderId)
+      assert.strictEqual(offersInterrupted, 1)
+    }))
+
+  faultyServer("asks for no offer after a typed failure", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const library = yield* folder(parent, "Library", { "a.md": "first" })
+      const watches = yield* startedFaulty
+      yield* watches.add(library)
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 1))
+      // The folder goes: the pass fails with a typed failure (it can't list the folder).
+      yield* fs.remove(library, { recursive: true })
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem !== null))
+      assert.notInclude(String((yield* watches.list)[0]?.problem), "An error inside the server")
+      assert.deepStrictEqual(lines("FOLDER_WATCH_ENDED"), [])
+      yield* fs.makeDirectory(library)
+      yield* fs.writeFileString(`${library}/back.md`, "back")
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === null))
+      yield* Effect.sleep(Duration.millis(400))
+      assert.deepStrictEqual(reoffered, [])
+    }))
+
+  faultyServer("names a defect's class only when it is a plain name", (parent) =>
+    Effect.gen(function*() {
+      const library = yield* folder(parent, "Library", { "a.md": "first" })
+      const watches = yield* startedFaulty
+      fault.watch = "free text"
+      yield* watches.add(library)
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === "The watch of this folder stopped (unknown)."))
+      assert.deepStrictEqual(lines("FOLDER_WATCH_ENDED").map((line) => line.error_class), ["unknown"])
+      assert.notInclude(everything(), "secret message")
+      assert.notInclude(everything(), "/private/invented")
     }))
 })

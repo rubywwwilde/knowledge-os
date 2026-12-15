@@ -1,13 +1,13 @@
 import * as Queries from "@knowledge-os/lake/queries"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
-import { Config, Context, Effect, FiberSet, Layer } from "effect"
+import { Cause, Config, Context, Effect, FiberSet, Layer } from "effect"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { channel } from "node:diagnostics_channel"
 import { BlobStore } from "./BlobStore.ts"
 import { makeNamesOf } from "./FileNames.ts"
 import * as DataDir from "./DataDir.ts"
-import { PassCounters, PipelineHandoff, registrationFor, type PassCountersState } from "./FolderWatch.ts"
+import { classOfCause, PassCounters, PipelineHandoff, PipelineReoffer, registrationFor, type PassCountersState } from "./FolderWatch.ts"
 import { makeUploadHandoff, makeUploadNames, fileName as uploadNamesFile, UploadHandoff, uploadRegistrations } from "./UploadNames.ts"
 import type { ExtractGraphJob, ModelsCheck } from "./ModelConfigCheck.ts"
 import { disabledPipelineProcess, pipelineTrace, startPipelineProcess } from "./PipelineProcess.ts"
@@ -217,7 +217,25 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   // The hand-off the watch calls after each commit: in memory, at once, with no wait and no failure.
   const handoff = (registration: Registration) => Effect.sync(() => queue.enqueue(registration))
   const uploadHandoff = makeUploadHandoff({ names, enqueue: (registration, origin) => queue.enqueue(registration, origin) })
+  // The watch's offer of one folder's current versions again after a pass that died: a partial reconciliation, as `reoffer` makes.
+  const reofferFolder = (folderId: string) =>
+    Effect.gen(function*() {
+      const run = randomUUID()
+      const found: Array<Registration> = []
+      for (const file of store.run(Queries.filesIn, folderId)) {
+        if (file.gone || file.version === null || file.path === null) continue
+        found.push(registrationFor(file.id, run, file.version.contentId, file.path))
+      }
+      yield* Effect.promise((signal) => queue.reconcile(found, signal, { complete: false }))
+    }).pipe(Effect.catchCauseIf(
+      // A stop of the watch interrupts the offer: that is no failure. Any other end leaves one line, with the class only.
+      (cause) => !Cause.hasInterruptsOnly(cause),
+      (cause) => Effect.sync(() => pipelineTrace("Pipeline", "FOLDER_REOFFER_FAILED", {
+        folder_id: folderId, error_class: classOfCause(cause), workspace
+      }, 6))
+    ))
   return Context.make(PipelineHandoff, handoff).pipe(
+    Context.add(PipelineReoffer, reofferFolder),
     Context.add(UploadHandoff, uploadHandoff), Context.add(PassCounters, counters), Context.add(PipelineView, PipelineView.of(view.service)),
     Context.add(GraphJobCheck, GraphJobCheck.of({ latest: Effect.sync(() => graphCheck) })),
     Context.add(ModelsPageCheck, ModelsPageCheck.of({ latest: Effect.sync(() => modelsPage) }))
