@@ -49,6 +49,7 @@ Models and search: one `models.toml` per instance names each job's model, key re
 - A file of a Docling kind that an earlier reader converted (without the profile: no runtime, or a fallback) keeps its note without a description (`section_map_unavailable`); under the profile a Docling failure fails the unit (`docling_<what happened>`) and no earlier reader converts it.
 - A page reading that loses lines or inserts junk tokens passes the checks; seen on invented pages (T-091).
 - A page-model call logs no tokens or cost (T-092); the Harness calls log theirs.
+- A Russian question that names things in Latin («Кто CTO в Qadam AI?») is rejected `wrong_language`: SPEC-106's script rule takes the sentence's first capital for a name, so the Latin names outvote the Russian words. Found in T-128's live check; its fix waits for a SPEC-106 amendment.
 - A provider's server error is not told from its refusal and retried ([T-031](../tasks/backlog/T-031-tell-a-refusal-from-a-server-error-and-retry-the-error.md)).
 - A recording near 120 minutes converts inside the 20-minute limit only with the accelerator (Q-016), and the trace does not say which was used (T-028).
 - The watched-text example driver fails on an allowed model retry (T-029).
@@ -71,7 +72,7 @@ Models and search: one `models.toml` per instance names each job's model, key re
 - [T-102](../tasks/active/T-102-enrich-on-flash-the-next-round.md): frozen by product decision 351; no work is done on it.
 - [T-116](../tasks/active/T-116-graph-objects-and-the-inbox-made-trustworthy.md): the graph keeps a Task only with its doer, asks about a spelling variant of a person, names no object by a hash, links a named file, and the inbox reads plainly (SPEC-103); built and accepted on invented data on its own branch, except the Harness task counts of
   AC-3 and AC-4 (model judgment), AC-11 live and AC-12 (waits for line 2's months graph).
-- [T-128](../tasks/active/T-128-search-keeps-the-unit-that-holds-the-answer-and-says-when-the-index-is-still-being-built.md): search reranks before the per-note cap, so the unit that holds the answer is no longer dropped (M1), and an answer says when the index was still being built (SPEC-068 Amendment 1, ready; DEC-094); being built; the paid before/after measurement waits for the product session's approval of its figure.
+- [T-128](../tasks/active/T-128-search-keeps-the-unit-that-holds-the-answer-and-says-when-the-index-is-still-being-built.md): search reranks before the per-note cap, so the unit that holds the answer is no longer dropped (M1), and an answer says when the index was still being built (SPEC-068 Amendments 1 and 2; DEC-094). Built, reviewed, live-checked and committed (`ac005f9`): the reranker sees the first 20 of the fused order before the cap (M1's f5 leads its note), the page and the answer tool say when the index was still being built, and the logs name the returned units and the passages given by ID. Open: the paid before/after measurement (AC-13 to AC-17) and the live `no_passages` form of the page's line.
 
 ## Next step
 

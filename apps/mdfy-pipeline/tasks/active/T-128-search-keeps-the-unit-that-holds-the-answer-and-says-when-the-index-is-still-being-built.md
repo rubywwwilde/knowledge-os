@@ -18,24 +18,77 @@ and the answers before and after (M1 included), and makes search and its answers
 
 Set by SPEC-068's Amendments 1 and 2.
 
-- [ ] AC-11
-- [ ] AC-12
+- [x] AC-11
+- [x] AC-12
 - [ ] AC-13
 - [ ] AC-14
 - [ ] AC-15
 - [ ] AC-16
 - [ ] AC-17
 - [ ] AC-18
-- [ ] AC-19
-- [ ] AC-20
-- [ ] AC-21
-- [ ] AC-22
-- [ ] AC-23
-- [ ] AC-24
-- [ ] AC-25
-- [ ] AC-26
+- [x] AC-19
+- [x] AC-20
+- [x] AC-21
+- [x] AC-22
+- [x] AC-23
+- [x] AC-24
+- [x] AC-25
+- [x] AC-26
 
 ## Evidence
+
+Code: `ac005f9` (built and checked as `dba4e3d` on `3661776`; rebased onto T-121's `bc85fa2`, which shares no file with it,
+the T-128 diff byte-identical; after the rebase the server's search, relay and answer-tool tests pass, 136, and
+`pnpm check` is clean). Reviews: Opus and Sonnet, each passing the whole change and again the one post-review fix.
+
+- AC-11, AC-12: `apps/search/tests/test_rank_limit.py` (a passage beyond the cap reaches the reranker and leads its note;
+  the recorded answers changed only where the spec says, (a) and (b)), with `test_providers.py` and `test_semantic.py`
+  (the repeated-cards rule still guarded: the test fails when the rule is disabled). Live, on the months stand: M1's
+  question on the page (`limit` 20, `unitsPerNote` 3), search op `755c4a3e…`: `rerank_notes` 7, `beyond_cap` 3, the term
+  sheet's f5 1st of 21 and first of its note.
+- AC-14, unit part: `apps/search/tests/test_sent_passages.py` (6 tests): the sent set, the skips of `passages_of`,
+  `--compare`, the exit codes. Its stand part (the 40 questions before and after, S, n and the marks) is Part C step 2 of
+  the measurement, so AC-14 stays open until it runs.
+- AC-19: `apps/server/src/McpAnswer.test.ts`: `complete` on every `MCP_ANSWER_READ` path, equal to the returned
+  `index.complete` where the child answers. Live, accepted with two deviations from the criterion's stand:
+  - pending: on a throwaway copy of the months stand, MCP `answer` op `da736ff5…` returned `index` {pendingVectors 313,
+    complete false} and its line said `complete=false`;
+  - after: on that copy the reading after indexing came from the page's answer `23e8bf10…` (`channel=http`, the same
+    `answerFor` path), which logged `complete=true`; the MCP tool's `true` came from the months stand with nothing
+    pending, op `9e94b5b9…` (an answer that was itself rejected `wrong_language`, with `index.complete` true);
+  - the copy ran on the stand's cloud providers, not on AC-18's stub stand with a local embedding.
+  The tool's description holds the sentence on `index.complete` false.
+- AC-20 and AC-26: one recorded run on `ac005f9`, 2026-12-15 from 12:18Z: `uv run --locked pytest` in `apps/search` 741
+  passed, 5 skipped (load average 4.61 at its start); `pnpm check` exit 0 (load 5.01); `pnpm test` exit 0, lake 141,
+  server 985, web 337 (load 12.83 at its end); `gm.py check` 0 errors. `git diff --stat 0c5ce62 ac005f9` outside the
+  module's records: 30 files, the files of both amendments' scope plus T-121's two code files; the two code reviewers reported the scope
+  and that AC-2's and AC-4's tests pass unchanged, AC-1/AC-9 and AC-3 changed only as the spec reads them, and the work
+  log names each changed assertion. `QUERY_ANSWERED` carries `rerank_notes` and `beyond_cap`, relayed by the server
+  (`Search.test.ts`, `test_review_fixes.py`). No lock file changed.
+- AC-21: `apps/search/tests/test_graph_compare.py`, 9 new tests: `resultUnits`, `passages`, `passagesSent`, their `null` and
+  `[]` cases, a bad body and an unread search.
+- AC-22: `apps/search/tests/test_log_names_units.py`. Live: op `755c4a3e…` one `QUERY_UNITS` line of 21 entries in the
+  page's order (21 of 21); op `036e518a…` (`limit` 50, `unitsPerNote` 10, 29 units) parts 1/2 (24) and 2/2 (5); over
+  the stand's run, 84 `QUERY_ANSWERED`, each with its `QUERY_UNITS`, every entry well formed, `RELAY_DROPPED` 0.
+- AC-23: `test_answer.py`, `test_answer_graph.py`, `test_answer_faults.py` (the job gate, `requests=0`). Live: op
+  `784a23a7…`, `ANSWER_PASSAGES` the line right before `ANSWER_WRITTEN`, its 8 entries equal to the answer's `passages`
+  n 1..8, `requests` 1.
+- AC-24: `apps/server/src/Search.test.ts` pushes lines of the longest form the spec computes (24 and 14 entries of 136
+  characters, with a 36-character operation ID; 3,418 and 2,038 characters by the spec's reading) through the real
+  `pipelineStderr` and finds them whole, and drops and counts seven malformed forms; the mirror and the length bound in
+  `test_review_fixes.py`; the entry form in `test_log_names_units.py`.
+- AC-25: `apps/web/src/search.test.ts`: an `index` lacking a field, with `complete` a string, or null decodes, shows the
+  answer and gives no line; a well-formed one gives the line.
+- AC-18, live part, not yet complete: on a throwaway copy of the months stand, with an invented 300-section note's vectors
+  filling, the answered block's last line read "Indexing wasn't finished (0 notes, 238 passages waiting): this answer may
+  miss something.", after every other line of the block, and after indexing the line was gone (screenshots). Not
+  reached: the `no_passages` form, since a question of nonsense words still found passages by meaning; it is covered by
+  the unit tests and the end-to-end case, and its live part stays open. The line's place before "Try again" is the unit
+  tests' case for `rejected`; an answered block shows no such button.
+- AC-13, AC-14 (stand part), AC-15, AC-16, AC-17: the paid before/after measurement (Part C), run by the planning
+  session on the months stand: "before" at `3661776`, "after" at `ac005f9`.
+- Spend of the live check: real charge about USD 0.044 (0.0071 on the months stand, 0.0372 on its copy, mostly Enrich of
+  the invented notes); no judge. Records: the planning session's, outside the repository.
 
 ## Work log
 
@@ -108,4 +161,15 @@ Set by SPEC-068's Amendments 1 and 2.
   progress alone, which also changed the returned `index.complete` (it could say complete while 5 passages waited). Part B
   overrides only the paths that return no `index`; a child's refusal returns one. Reverted by the Orchestrator to the
   returned index's own value, and the test now expects `complete` false with 5 passages waiting.
+
+### 2026-12-15 · Orchestrator · committed; live check
+- Review notes kept here, not as evidence: two reviewers fed 24 awkward IDs (Cyrillic, 65 characters, empty, a
+  newline, other content-ID forms) through `log_entry` and the server's form, all accepted (their reports).
+- Live check by the planning session on a stand started from the tested tree: items 1, 2, 3, 5 and 6 pass; item 4 (the
+  page's line) passes for the answered form and its removal, its `no_passages` form not reached. Evidence above.
+- Committed as `dba4e3d`, rebased onto `bc85fa2` (T-121) as `ac005f9`, `main` moved to it; not pushed.
+- Found in the live check, outside this task: a Russian question naming things in Latin («Кто CTO в Qadam AI?») is
+  rejected `wrong_language` by SPEC-106's script rule, which takes the sentence's first capital for a name. Reported to the
+  product session; its fix needs a SPEC-106 amendment and waits for its decision on the task.
+- Stopping point: the measurement (AC-13 to AC-17) and the live `no_passages` form of AC-18 remain.
 
