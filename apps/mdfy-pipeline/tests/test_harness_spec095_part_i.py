@@ -617,7 +617,8 @@ def test_the_cap_stops_each_adversarial_shape_with_at_most_2_million_tokens_with
     row = child(shape, size, mode="parse", trace=True)
     assert row["skip"] == skip, row
     assert row["tokens"] <= hv.PARSE_MAX_TOKENS and (skip != TOKENS or row["tokens"] == hv.PARSE_MAX_TOKENS), row
-    assert row["seconds"] < 10 * 4, row                        # tracemalloc slows the parse several times; the plain run is below
+    # The time is judged on the plain run below. tracemalloc slows this parse about nine times (q20 at 2 MiB: 2.7-3.2 s plain,
+    # 25-35 s traced), and a loaded machine pushed the traced run past a bound of four times (T-142).
     assert row["traced_peak_mib"] <= 1024, row                 # the traced run's RSS also holds tracemalloc's own tables: not bounded
     plain = child(shape, size, mode="parse")
     assert plain["skip"] == skip and plain["seconds"] < 10 and plain["peak_mib"] <= 1024, plain
