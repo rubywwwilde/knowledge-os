@@ -12,10 +12,11 @@ updated: 2026-12-15
 
 Part A2 of [SPEC-112](../../docs/specs/SPEC-112-forget-a-file.md): the server runs a started forget's steps in order,
 calls the pipeline, search and the graph, removes the blob and its own records of an erased content, resumes a forget
-that stopped, and lets a content that a new file holds again leave the forget at once. Needs T-130. A2 touches
-`Search.ts`, which the parallel lines also change. The build waits for line 1 (the parallel line building the graph
-broker change) and line 2 (T-128) to reach `main`; before it, the files this part touches (SPEC-112, "Scope of change")
-are named to the other lines.
+that stopped, and lets a content that a new file holds again leave the forget at once. Needs T-130. After SPEC-113
+(T-144) it also submits each kept content again with its remaining holders' names (SPEC-112, "Edits after SPEC-113"). A2
+touches `Search.ts`, which the parallel lines also change. The build waits for line 1 (the parallel line building the
+graph broker change) to reach `main` (line 2's change is there); before it, the files this part touches (SPEC-112,
+"Scope of change") are named to the other lines.
 
 ## Acceptance criteria
 
@@ -23,6 +24,8 @@ are named to the other lines.
 - [ ] AC-8 · The blob and the server's own records of an erased content go; a kept content keeps its blob
 - [ ] AC-10 · A forget that stops or meets a module that is down finishes later, once, and serves nothing meanwhile
 - [ ] AC-11 · A content held again leaves the forget at once and is made again for the new file
+- [ ] SPEC-113 AC-1, its forget clause · After a forget of one of two holders, the server's submission leaves the
+  pipeline's list of names with the other holder's name only and starts no work
 
 ## Evidence
 

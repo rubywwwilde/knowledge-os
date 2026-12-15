@@ -13,12 +13,13 @@ updated: 2026-12-15
 Part A5 of [SPEC-112](../../docs/specs/SPEC-112-forget-a-file.md): `kos-graph forget` and `kos-graph store clean` erase
 the graph store's facts, drafts and inbox entries that only the forgotten content gave, rewrite what other contents
 share, write nothing to the Lake, and clean `graph.sqlite`; the server's graph slot runs them and maps their exit codes.
-The build waits for line 1 (the parallel line building the graph broker change) and line 2 (T-128) to reach `main`;
-before it, the files this part touches (SPEC-112, "Scope of change") are named to the other lines.
+The build waits for line 1 (the parallel line building the graph broker change) to reach `main` (line 2's change is
+there); before it, the files this part touches (SPEC-112, "Scope of change") are named to the other lines.
 
 ## Acceptance criteria
 
-- [ ] AC-9 · The graph erases what only a forgotten content gave its store, rewrites what it shares, and writes nothing to the Lake
+- [ ] AC-9 · The graph erases what only a forgotten content gave its store, rewrites what it shares, and writes nothing
+  to the Lake
 
 ## Evidence
 

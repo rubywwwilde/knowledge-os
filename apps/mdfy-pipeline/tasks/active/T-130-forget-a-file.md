@@ -18,13 +18,14 @@ else holds, then cleans the stores. [SPEC-112](../../docs/specs/SPEC-112-forget-
 task is part A1, the server's plan of a forget, its record, and the read paths that from the first step serve nothing of
 an erased content and make nothing of it again. The steps are T-133, the stores T-134 to T-136, the sweep of every store
 T-137, and the person's way in, the web app and MCP, T-138; the graph's Lake objects go to the trash in T-139. The build
-waits for line 1 (the parallel line building the graph broker change) and line 2 (T-128) to reach `main`; A1 touches
-`Search.ts` and `GraphInbox.ts`, which the parallel lines also change.
+waits for line 1 (the parallel line building the graph broker change) to reach `main` (line 2's change is there); A1
+touches `Search.ts` and `GraphInbox.ts`, which the parallel lines also change.
 
 ## Acceptance criteria
 
 - [ ] AC-1 · The plan erases a content only when no other file holds it, over every version this machine knows
-- [ ] AC-2 · A watched file still in its folder is refused, the others can be forgotten, and only the operation or the armed test route starts a forget
+- [ ] AC-2 · A watched file still in its folder is refused, the others can be forgotten, and only the operation or the
+  armed test route starts a forget
 - [ ] AC-4 · From step 1 on, no path serves what was made of an erased content, and none fails on its missing blob
 - [ ] AC-5 · Nothing on this machine makes an erased content again
 

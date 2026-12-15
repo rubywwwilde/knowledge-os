@@ -11,15 +11,18 @@ updated: 2026-12-15
 ## Goal
 
 Part A3 of [SPEC-112](../../docs/specs/SPEC-112-forget-a-file.md): the pipeline service gains `POST /v1/items/forget`
-and `POST /v1/store/clean`, drops the item's queued and running work, erases everything it keeps for it (schema 9 with
-its high-water mark) and cleans `door.sqlite3`. Touches `apps/server/src/PipelineProcess.ts`, which line 3, a parallel
-line of work on the pipeline's relay, also changes: agree the order with line 3 before the build. The build waits for
-line 1 (the parallel line building the graph broker change) and line 2 (T-128) to reach `main`; before it, the files
-this part touches (SPEC-112, "Scope of change") are named to the other lines.
+and `POST /v1/store/clean`, drops the item's queued and running work, erases everything it keeps for it (schema 11 with
+its high-water mark; 9 and 10 are taken first by a parallel line and by SPEC-113) and cleans `door.sqlite3`. Touches
+`apps/server/src/PipelineProcess.ts`, which line 3, a parallel line of work on the pipeline's relay, also changes: agree
+the order with line 3 before the build. The build waits for line 1 (the parallel line building the graph broker change)
+to reach `main` (line 2's change is there); before it, the files this part touches (SPEC-112, "Scope of change") are
+named to the other lines.
 
 ## Acceptance criteria
 
 - [ ] AC-6 · The pipeline erases an item, its work in hand and everything it keeps for it, and cleans its store
+- [ ] SPEC-113 AC-10 · A forget of the only holder erases the content's row of file names, and the marker sweep finds
+  no forgotten name in the door's store
 
 ## Evidence
 

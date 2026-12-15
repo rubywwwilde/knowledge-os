@@ -13,12 +13,13 @@ updated: 2026-12-15
 Part A4 of [SPEC-112](../../docs/specs/SPEC-112-forget-a-file.md): the search child gains `POST /v1/forget` and `POST
 /v1/clean`, erases a content's passages, words and vectors and the forgotten file's rows of a kept content, empties the
 answer cache, and cleans its index with FTS5 secure-delete and `optimize`. A4 touches `Search.ts`, which the parallel
-lines also change. The build waits for line 1 (the parallel line building the graph broker change) and line 2 (T-128) to
-reach `main`; before it, the files this part touches (SPEC-112, "Scope of change") are named to the other lines.
+lines also change. The build waits for line 1 (the parallel line building the graph broker change) to reach `main` (line
+2's change is there); before it, the files this part touches (SPEC-112, "Scope of change") are named to the other lines.
 
 ## Acceptance criteria
 
-- [ ] AC-7 · The search child erases a content with every row that names it, and the forgotten file's rows of a kept content, and cleans its index
+- [ ] AC-7 · The search child erases a content with every row that names it, and the forgotten file's rows of a kept
+  content, and cleans its index
 
 ## Evidence
 

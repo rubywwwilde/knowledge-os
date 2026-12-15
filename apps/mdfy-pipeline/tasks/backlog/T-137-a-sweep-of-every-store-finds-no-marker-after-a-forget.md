@@ -16,7 +16,8 @@ included; the log and the record hold identifiers only. Closes part A; needs T-1
 
 ## Acceptance criteria
 
-- [ ] AC-12 · On the test stand, a sweep of every store finds the markers before the forget and nothing after it, and the log and record hold identifiers only
+- [ ] AC-12 · On the test stand, a sweep of every store finds the markers before the forget and nothing after it, and
+  the log and record hold identifiers only
 
 ## Evidence
 

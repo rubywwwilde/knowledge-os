@@ -170,8 +170,8 @@ The erase steps of forgets (1 to 8) run one forget at a time per workspace, each
 |---|---|---|
 | 1. Record | server | the forget's row in the record, with the plan. From here every path answers as in the table above |
 | 2. Withhold in search | server, search child | C is sent to the child with the exclusion mark the trash uses (SPEC-094), so it is left out under both `versions` and from the answer cache until step 5; F stops being a holder |
-| 3. Hand-off | server | the server's queue (intake, observations) and the view's memory drop C's digests |
-| 4. Pipeline | pipeline, `POST /v1/items/forget` (below) | first the pipeline's own in-memory work for the digest: its queued submissions and restarts are dropped, and a submission being hashed (`taking`) or a unit running for the item ends first (below); then the item's rows in `items` (note and `previous_note` included), `events`, `attempts`, `speech_checkpoints` and `fragment_metadata`; the Docling receipts and assets of the digest; the Harness diagnostics folders of the item (`diagnostics/harness/<item>-<epoch>/`); any other file the instance keeps by the digest or the item |
+| 3. Hand-off | server | the server's queue (intake, observations) and the view's memory drop C's digests; each kept content that F held is submitted again with the names of its remaining holders (SPEC-113), so F's name leaves the pipeline's list |
+| 4. Pipeline | pipeline, `POST /v1/items/forget` (below) | first the pipeline's own in-memory work for the digest: its queued submissions and restarts are dropped, and a submission being hashed (`taking`) or a unit running for the item ends first (below); then the item's rows in `items` (note and `previous_note` included), `events`, `attempts`, `speech_checkpoints`, `fragment_metadata` and the file names SPEC-113 keeps; the Docling receipts and assets of the digest; the Harness diagnostics folders of the item (`diagnostics/harness/<item>-<epoch>/`); any other file the instance keeps by the digest or the item |
 | 5. Search | search child, `POST /v1/forget` (below); `DELETE /v1/notes/{contentId}` keeps its meaning for the reconciliation | C's rows in `notes`, `units`, `cards`, `docs`, `words`, `vectors`, `note_terms`, `holders`, `note_files` and `in_trash`; for each kept content K, the rows of `holders` and `note_files` that name F; every cached answer (the cache is emptied: a forget is rare) |
 | 6. Blob | server | the blob of C, removed only when C has not been held again (below, "Bytes that arrive again") |
 | 7. Server records | server | F's row in `upload-names.sqlite`; rows of `watched-files.sqlite` with C's hash or F's last path (a new file at that path then loses its cache row too and is read once more, which is harmless); anything the server keeps in memory by C or F |
@@ -202,7 +202,8 @@ conversion, 1,800 s for a description), and the step waits that long.
 back, which the server's follower reads as a new store (`Search.ts`, "A position that went back"). So the store keeps a
 high-water mark: a column `high_water` in the one row of `publication_stream`, raised to the highest number erased; a
 new event takes the next number above both the table's highest and the mark, and the head is the larger of the two.
-This is schema version 9 of `door.sqlite3`, with its migration (logged `MIGRATION_STARTED` and `MIGRATION_FINISHED`, run
+This is schema version 11 of `door.sqlite3` (9 is a parallel line's, 10 SPEC-113's: the migrations run in the order
+the changes are merged), with its migration (logged `MIGRATION_STARTED` and `MIGRATION_FINISHED`, run
 by `memory-os migrate` as the others).
 
 ### The graph's store (step 8)
@@ -523,9 +524,10 @@ The numbers are kept as first drafted; each criterion names its part.
 
 - **Verified by:** pipeline tests (`apps/mdfy-pipeline/tests`) with an instance holding invented items: X, whose note
   and `previous_note` carry marker M, with events, attempts, a speech checkpoint, fragment metadata, a Docling receipt
-  with assets and a Harness diagnostics folder, its note written twice (two epochs) so an earlier copy sits in the
-  store's free space; Q, submitted but still in the worker's queue behind a held unit; R, being hashed; Y, untouched. A
-  scan of the instance's files for M (bytes, case-insensitive) before and after. A store of schema 8 for the migration.
+  with assets, a Harness diagnostics folder and a row of file names (SPEC-113), its note written twice (two epochs) so
+  an earlier copy sits in the store's free space; Q, submitted but still in the worker's queue behind a held unit; R,
+  being hashed; Y, untouched. A scan of the instance's files for M (bytes, case-insensitive) before and after. A store
+  of schema 10 for the migration.
 - **Passes when:**
   - before the erase, the scan finds M in `door.sqlite3`, the receipt and the diagnostics folder (the control);
   - `POST /v1/items/forget` for X answers `done` with the counts; then X has 0 rows in each table, no receipt, no
@@ -545,8 +547,8 @@ The numbers are kept as first drafted; each criterion names its part.
     again;
   - a second call, and a call for an unknown digest, answer `done` with counts 0;
   - a submit of X's digest after the erase makes a new item from scratch;
-  - a schema-8 store is migrated to 9 by `memory-os migrate` with `MIGRATION_STARTED` and `MIGRATION_FINISHED`, and its
-    items and feed are unchanged.
+  - a schema-10 store is migrated to 11 by `memory-os migrate` with `MIGRATION_STARTED` and `MIGRATION_FINISHED`, and
+    its items and feed are unchanged.
 - **Trace:** `ITEM_FORGOTTEN` with `digest`, `item_id`, counts and `dropped`; `STORE_CLEANED store=door`.
 
 ### AC-7 · (A4) The search child erases a content with every row that names it, and the forgotten file's rows of a kept content, and cleans its index
@@ -787,8 +789,9 @@ A1; A6 closes A1 to A5; B starts once A6 is accepted.
   test setting).
 
 **Files A2 touches** (the server: steps, blob, records, resume, held again):
-- `apps/server/src/Forget.ts` (the steps, their order, retries, resume, the held-again rule, the cleaning step) and
-  `Forget.test.ts`;
+- `apps/server/src/Forget.ts` (the steps, their order, retries, resume, the held-again rule, the cleaning step, and
+  step 3's submission of each kept content again with its remaining names, through the `namesOf` that `Pipeline.ts`
+  provides by SPEC-113's part 1) and `Forget.test.ts`;
 - `apps/server/src/Search.ts` (the exclusion mark for forgotten contents, the gate after a child restart, the client of
   `POST /v1/forget` and `POST /v1/clean`), `SearchFake.ts`, `Search.test.ts`;
 - `apps/server/src/PipelineQueue.ts`, `PipelineView.ts`, `PipelineViewLive.ts` (drop a digest; defer a hand-off while a
@@ -800,10 +803,10 @@ A1; A6 closes A1 to A5; B starts once A6 is accepted.
 
 **Files A3 touches** (the pipeline):
 - `apps/mdfy-pipeline/src/memory_os/door_http.py` (the two routes in `_ROUTES`), `door_store.py` (the erase, the
-  cleaning, schema 9 with `high_water` and its migration, the version gate accepting 8 to migrate it), `door.py`
+  cleaning, schema 11 with `high_water` and its migration, the version gate accepting 10 to migrate it), `door.py`
   (dropping queued work from every map that tracks it, `_take` taking the head only when it is still the entry it read,
   `item_busy`, the unit's cancellation check), `converters/docling_route.py` (the receipts and assets of a digest),
-  `harness_enrich.py` (the diagnostics of an item), `cli.py` (`migrate` to schema 9), with tests in
+  `harness_enrich.py` (the diagnostics of an item), `cli.py` (`migrate` to schema 11), with tests in
   `apps/mdfy-pipeline/tests/`;
 - `apps/server/src/PipelineProcess.ts` (the pipeline relay's classifier for the new keys) and its fixtures;
 - docs: `apps/mdfy-pipeline/AGENTS.md` (the two routes), `apps/mdfy-pipeline/docs/architecture/MAP.md` if a module is
@@ -894,10 +897,10 @@ above; the finding lines are removed here as answered. Architect's correction, 2
 - B2: step 4 drops queued submissions and restarts, waits on `taking` and running units; AC-6 gains Q and R.
 - B3: "The graph's store" decides shared assertions (rewritten to the earliest remaining batch), forms, names, inbox
   entries, `asrt_emptied` and `asrt_retypes`; AC-9 tests each.
-- S1 high-water mark, schema 9; S2 the unit's cancellation check, with question 7 for readers that ignore it; S3 the
-  cleaning order with a checkpoint first, and `checkpoint_busy`; S4 cleaning as step 9; S5 the sweep's `-wal` and log
-  rules; S6 `POST /processing`; S7 the Example; S8 "The modules' new interfaces"; S9 `searchFields`; S10 the test route
-  armed only on a `synthetic` layer; S11 the parts A1 to A6; S12 Open question 2.
+- S1 high-water mark, schema 9 (now 11, see the last section); S2 the unit's cancellation check, with question 7 for
+  readers that ignore it; S3 the cleaning order with a checkpoint first, and `checkpoint_busy`; S4 cleaning as step 9;
+  S5 the sweep's `-wal` and log rules; S6 `POST /processing`; S7 the Example; S8 "The modules' new interfaces"; S9
+  `searchFields`; S10 the test route armed only on a `synthetic` layer; S11 the parts A1 to A6; S12 Open question 2.
 - Nits: AC-12 item 1 names where each marker is expected; step 7 says what the path-keyed delete costs; the folder table
   row in A1; Docker volumes of killed calls in "Out of scope".
 
@@ -929,3 +932,19 @@ Recording only, no change to a behaviour of part A: the owner's answers of Q-068
 "What stays in the Lake", the Example and "Out of scope"; questions 3 to 8 marked known limits; the parts' task
 numbers; Part B's limit paragraph, its confirm step's words on the graph's objects and AC-16's bullet that the request
 page's help names the limit. Read by the two reviewers of the records change, not by a Verifier.
+
+### Edits after SPEC-113, 2026-12-15
+
+SPEC-113 (the describing model reads the file's names) is built before part A and keeps the names of a content's
+files in a table of its own in `door.sqlite3`, schema 10. Three edits here change part A's behaviour as its Verifier
+passed it:
+
+- step 4 erases that table's rows with the item, and AC-6's invented item X has such a row;
+- part A3's schema is 11, not 9 (9 is a parallel line's change, 10 SPEC-113's: the migrations run in the order the
+  changes are merged), so AC-6's migration starts from a store of schema 10;
+- step 3: after a forget, the server submits each kept content that the forgotten file held again, with the names of
+  its remaining holders, so the forgotten file's name leaves the pipeline's list; the content's summary may still name
+  it until it is described again, a limit SPEC-113 states. Part A2 (T-133) builds this, and SPEC-113's AC-1 (its
+  forget clause) and AC-10 are checked there and in part A3 (T-134).
+
+A Verifier reads these edits with parts A2 and A3 before T-133 and T-134 are built.

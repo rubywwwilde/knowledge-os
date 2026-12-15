@@ -590,7 +590,7 @@ assignment may narrow it.
   the answer's cap and time, and is logged as `retried` or `retry_skipped` with no text. If it fails too, the page
   shows the refusal with "Try again".
 
-## Q-070 · decision · open · May a file's names go to the describing model with its text?
+## Q-070 · decision · closed · May a file's names go to the describing model with its text?
 
 - **Created:** 2026-12-15
 - **What is needed:** Whether the model that writes a note's summary may also see the names under which the person
@@ -611,6 +611,9 @@ assignment may narrow it.
   summary reaches search, the graph and the note. The cost: folder names, which may name a client, a person or a
   project the file never names, go to the describing model with the text; and a summary built from them goes wherever
   the note goes, to search's and the graph's models and to every copy of the file in another folder.
-- **Blocks:** [T-144](tasks/backlog/T-144-the-describing-model-reads-the-files-names.md).
-- **Owner's answer:**
-- **Done after the answer:**
+- **Blocks:** [T-144](tasks/active/T-144-the-describing-model-reads-the-files-names.md).
+- **Owner's answer:** 2026-12-15, to a structured question asked by the product session, relayed here: "Yes, with the
+  text" (option (a)).
+- **Done after the answer:** the specification of this change (SPEC-113) was edited for option (a), its clauses for
+  option (c) removed, and a Verifier marked it `ready` the same day. The names go wherever the file's text already
+  goes, and `config check` says so. The task T-144 builds it.
