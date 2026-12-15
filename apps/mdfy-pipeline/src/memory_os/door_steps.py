@@ -515,12 +515,22 @@ def _earlier_convert(item, roles, trace):
 
 
 
+def _base_epoch_ok(saved, item) -> bool:
+    """A provenance's `base_epoch` (SPEC-114) is a whole number of an epoch before the current one."""
+    base_epoch = saved.get("base_epoch")
+    return type(base_epoch) is int and 0 <= base_epoch < item["epoch"]
+
+
 def _verified_text_body(item: Row, source, base: dict) -> str:
     """Bind a fresh local conversion, including its source metadata, to this epoch."""
     saved = json.loads(item["provenance"])
+    # A describe-only epoch (SPEC-114) moves the provenance to itself and adds `base_epoch`, the conversion's epoch.
+    expected = {"epoch": item["epoch"], "note_sha256": base["sha256"]}
+    if type(saved) is dict and "base_epoch" in saved and _base_epoch_ok(saved, item):
+        expected["base_epoch"] = saved["base_epoch"]
     if (type(saved) is not dict or type(saved.get("epoch")) is not int
             or base != _note(source.markdown)
-            or saved != {"epoch": item["epoch"], "note_sha256": base["sha256"]}):
+            or saved != expected):
         raise ValueError("section_map_invalid")
     return split_note(source.markdown)[1]
 
@@ -598,7 +608,7 @@ def _spans_of_ranges(body, ranges):
     return spans
 
 
-def _describe_harness(item, roles, trace, deadline, cancelled, profile, instance=None):
+def _describe_harness(item, roles, trace, deadline, cancelled, profile, instance=None, fault_cap=False):
     """Describe the stored base's body of any kind on the text route (SPEC-081 amendment 10, parts 3 to 6)."""
     from . import harness_enrich, harness_structured
     from .harness_validation import ValidationError
@@ -639,7 +649,8 @@ def _describe_harness(item, roles, trace, deadline, cancelled, profile, instance
                 raise ValidationError(INVALID_BASE_INVALID)
             if base["sha256"] != item["note_sha256"]:
                 raise ValidationError(INVALID_BASE_DIGEST_MISMATCH)
-            if type(saved) is not dict or saved.get("epoch") != item["epoch"]:
+            if (type(saved) is not dict or saved.get("epoch") != item["epoch"]
+                    or ("base_epoch" in saved and not _base_epoch_ok(saved, item))):
                 raise ValidationError(INVALID_PROVENANCE_EPOCH_MISMATCH)
             _, body = split_note(base["markdown"])
             if media:
@@ -681,7 +692,8 @@ def _describe_harness(item, roles, trace, deadline, cancelled, profile, instance
             grown = deadline - DESCRIBE_SECONDS + harness_enrich.PASSES_SECONDS
         try:
             markdown = harness_enrich.run(body, spans, header, keys, trace, deadline if grown is None else grown, cancelled,
-                                          current, diagnostics=diagnostics, reader=reader, item_starts=starts)
+                                          current, diagnostics=diagnostics, reader=reader, item_starts=starts,
+                                          **({"fault_cap": True} if fault_cap else {}))
         except OSError as error:
             # T-142: the source's own checks during the run raise SourceError. An OSError from the Harness's processes,
             # pipes or files is not a fault of the source, so it is not named `source_unreadable`.
@@ -706,7 +718,8 @@ def _describe_harness(item, roles, trace, deadline, cancelled, profile, instance
         return StepResult("failed", "section_map_invalid")
 
 
-def describe(item: Row, roles: ModelRoles, trace, deadline: float, cancelled=None, instance=None) -> StepResult:
+def describe(item: Row, roles: ModelRoles, trace, deadline: float, cancelled=None, instance=None,
+             fault_cap=False) -> StepResult:
     """Describe one converted item on the Harness passes route, the only Enrich (SPEC-099). A kind whose route is
     `none` is skipped with a stated reason and nothing is sent."""
     profile = os.environ.get("MEMORY_OS_DSH_PROFILE")
@@ -714,7 +727,7 @@ def describe(item: Row, roles: ModelRoles, trace, deadline: float, cancelled=Non
     effective = getattr(roles, "effective", None)
     routes = model_config.describe_routes(effective, os.environ)
     if routes["media" if media else "text"] == "harness":
-        return _describe_harness(item, roles, trace, deadline, cancelled, profile, instance)
+        return _describe_harness(item, roles, trace, deadline, cancelled, profile, instance, fault_cap)
     reason = ("profile_missing" if profile is None else "media_not_allowed")
     trace(9, "HARNESS_NOT_PUBLISHED", reason="model_not_configured", harness_reason=reason)
     _not_run(trace, "harness_generate", "model_not_configured", item["sha256"])

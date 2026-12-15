@@ -94,6 +94,8 @@ export const VersionView = Schema.Struct({
   handOff: HandOff,
   // The worker replied for an older submission while the host was catching up with this version.
   awaitingHandoff: Schema.optionalKey(Schema.Literal(true)),
+  // SPEC-114: this host admitted a describe-only restart of the version and the service has not opened its epoch yet.
+  askedAgain: Schema.optionalKey(Schema.Literal("describe")),
   service: Schema.optionalKey(ServiceView),
   failure: Schema.optionalKey(ReadFailure)
 })

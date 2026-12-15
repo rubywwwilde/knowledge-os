@@ -493,8 +493,9 @@ def test_the_store_migrates_from_schema_six_and_keeps_jobs_not_run(tmp_path, cap
     store.close()
     assert any("MIGRATION_STARTED" in m and "from_version=6" in m for m in caplog.messages)
     # The chain from schema 6 runs to the store's current version (7 added `convert_jobs_not_run`; 8, the layer's
-    # publication sequence and fragment metadata, SPEC-031's migration rule), and the jobs-not-run column is kept.
-    assert SCHEMA_VERSION == 8
+    # publication sequence and fragment metadata, SPEC-031's migration rule; 9, the kept base of SPEC-114), and the
+    # jobs-not-run column is kept.
+    assert SCHEMA_VERSION == 9
     assert any("MIGRATION_FINISHED" in m and f"to_version={SCHEMA_VERSION}" in m for m in caplog.messages)
     with closing(sqlite3.connect(instance / "door.sqlite3")) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION

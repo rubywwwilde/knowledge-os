@@ -115,6 +115,9 @@ const VersionAnswer = Schema.Struct({
   })).annotate({
     description: "Pictures or pages the conversion did not read, by job and reason; present only on ready and ready_base."
   })),
+  enrichAgain: Schema.optionalKey(Schema.Boolean.annotate({
+    description: "Present, and true, only when the description failed or hit its spend cap and enrich_again can run it again from the stored base."
+  })),
   stages: Schema.NullOr(Schema.Struct({ epoch: Schema.Int, convert: Stage, describe: Stage })).annotate({
     description: "The pipeline's own answer for the content: null when the pipeline has none yet. " +
       "It can show the previous run's stages while the state says queued."
@@ -156,6 +159,7 @@ const ProcessingTool = Tool.make("processing", {
     "content ID, size and epoch when the pipeline holds a note, and the pipeline's stages. A pipeline that is not " +
     "running is an answer: pipeline says so, and each version reads what the mapping gives it: unavailable with the " +
     "pipeline's state as why, or its hand-off state (a file gone from its watched folder stays not_watched). " +
+    "A version whose description failed, or hit its spend cap, says enrichAgain: true, and enrich_again may run it again. " +
     "It changes nothing.",
   parameters: Schema.Struct({
     fileIds: Schema.optionalKey(
@@ -200,6 +204,7 @@ const versionAnswer = (fileId: string, view: VersionView, result: Processing): t
     final: result.final,
     running: result.running === true,
     ...(result.notRead === undefined ? {} : { notRead: result.notRead }),
+    ...(result.enrichAgain === true ? { enrichAgain: true } : {}),
     // `note` is given exactly when the column says the pipeline holds one, with the column's digest.
     note: result.note && result.noteSha256 !== undefined && service?.note != null
       ? { contentId: `sha256:${result.noteSha256}`, bytes: service.note.bytes, epoch: service.epoch }

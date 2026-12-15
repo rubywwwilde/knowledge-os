@@ -31,6 +31,7 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Context, Effect, Layer, Schema } from "effect"
 import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
+import { EnrichAgainTool } from "./McpEnrichAgain.ts"
 import { InboxToolHandlers, InboxTools } from "./McpInbox.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 import { PipelineToolHandlers, PipelineTools, ReadNoteTool } from "./McpPipeline.ts"
@@ -583,6 +584,7 @@ export const McpRoutes = Layer.mergeAll(
   McpServer.toolkit(InboxTools),
   ReadFileTool,
   ReadNoteTool,
+  EnrichAgainTool,
   McpServer.layerHttp({
     name: "knowledge-os",
     version: "0.0.0",

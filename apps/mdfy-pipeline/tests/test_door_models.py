@@ -39,8 +39,8 @@ def test_upgrade_schema_one_preserves_final_no_model_note(tmp_path):
         assert upgraded["note"] == legacy["note"]
         assert door.changes(0, 200, digest, "feed")["items"] == events
         # SPEC-031: the chain 1 -> ... -> SCHEMA_VERSION runs on an old instance. The layer's own step (7 -> 8)
-        # adds the publication sequence and the fragment-metadata table, so the version is the store's current one.
-        assert SCHEMA_VERSION == 8 and door.status("status")["schema_version"] == SCHEMA_VERSION
+        # adds the publication sequence and the fragment-metadata table (9: the kept base of SPEC-114), so the version is the store's current one.
+        assert SCHEMA_VERSION == 9 and door.status("status")["schema_version"] == SCHEMA_VERSION
     with closing(sqlite3.connect(instance / "door.sqlite3")) as db:
         assert "publication_seq" in {row[1] for row in db.execute("PRAGMA table_info(items)")}
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name = 'fragment_metadata'").fetchone()

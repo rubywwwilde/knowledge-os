@@ -406,6 +406,26 @@ describe("AC-3 the hand-off view", () => {
     expect(version.service).toMatchObject({ known: true })
   })
 
+  it("carries askedAgain on a known version only while a describe-only restart of it is admitted and unacknowledged (SPEC-114)", async () => {
+    const h = current
+    h.blob(1, "text")
+    h.file({ id: "up", contentId: contentOf(1), path: null, folderId: null })
+    h.rows.set("up", "up.txt")
+    h.script.set(hex(1), finalSnapshot(hex(1)))
+    expect((await h.states(["up", 1])).versions[0]).not.toHaveProperty("askedAgain")
+    let acknowledge: ((info: { baseline: number; epoch: number | undefined }) => void) | undefined
+    h.client.again = async (ctx) => {
+      acknowledge = ctx.acknowledged
+      return Object.assign(() => new Promise<never>(() => {}), {})
+    }
+    void Effect.runPromise(h.view.service.reprocess(contentOf(1), "describe"))
+    await h.time.settle()
+    expect((await h.states(["up", 1])).versions[0]).toMatchObject({ askedAgain: "describe", service: { known: true } })
+    acknowledge?.({ baseline: 0, epoch: 2 })
+    await h.time.settle()
+    expect((await h.states(["up", 1])).versions[0]).not.toHaveProperty("askedAgain")
+  })
+
   it("knows an unknown file ID, and a content with no bytes that is not the file's current version", async () => {
     const h = current
     h.blob(1, "text"); h.file({ id: "a", contentId: contentOf(1), path: "a.txt" })

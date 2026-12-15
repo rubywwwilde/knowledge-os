@@ -61,6 +61,8 @@ export const progressEvery = 2000
 export const slowEvery = 10_000
 // A request that hasn't answered by then has failed.
 export const requestLimit = 10_000
+// How many answers a version asked to be enriched again is asked about while its answer stays final.
+export const forcedAsks = 5
 
 const keyOf = (version: VersionKey): string => JSON.stringify([version.fileId, version.contentId, version.name])
 // The version apart from its name, to show the old answer until the new key's first one comes.
@@ -85,6 +87,10 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
   const checkedAgainstNote = new Set<string>()
   // Keys whose "Not supported" might be stale, and when to ask for them again.
   const suspect = new Map<string, { checks: number; due: number }>()
+  // Versions asked to be enriched again (SPEC-114): asked about at once and at the progress cadence, though their answer is final, until an
+  // answer says they are not or `forcedAsks` answers came; and who waits for the next answer of each.
+  const forced = new Map<string, number>()
+  const waiting = new Map<string, Array<() => void>>()
   let pipeline: Availability | undefined
   let failed = false
   let inFlight = false
@@ -114,7 +120,7 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
     for (const [key, entry] of registered) {
       const answer = answers.get(key)
       const check = suspect.get(key)
-      if (answer === undefined || !isFinal(answer) || (check !== undefined && check.due <= now())) {
+      if (answer === undefined || !isFinal(answer) || forced.has(key) || (check !== undefined && check.due <= now())) {
         found.push(entry.version)
       }
     }
@@ -153,6 +159,7 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
     if (open.length === 0) return undefined
     if (failed) return slowEvery
     if (pipeline?.state === "starting") return progressEvery
+    if (open.some((version) => forced.has(keyOf(version)))) return progressEvery
     const seen = open.map((version) => answers.get(keyOf(version)))
     const ready = pipeline?.state === "ready"
     return ready && seen.some((answer) => answer !== undefined && isProgress(answer.state)) ? progressEvery : slowEvery
@@ -188,6 +195,8 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
   // and what it brings later is ignored.
   const askOnce = async (versions: ReadonlyArray<VersionKey>): Promise<boolean> => {
     let abandoned = false
+    // Only those who were waiting when this request started get its answer: a recheck made while it was in flight gets the next one.
+    const waitersAtStart = new Map(versions.map((version) => [keyOf(version), [...(waiting.get(keyOf(version)) ?? [])]] as const))
     const controller = new AbortController()
     let limit: unknown
     const timedOut = new Promise<false>((resolve) => {
@@ -220,6 +229,11 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
           const answer = parsed[index]!
           answers.set(key, answer)
           lastOfVersion.set(versionOf(version), answer)
+          const asks = forced.get(key)
+          if (asks !== undefined) {
+            if (!answer.final || asks + 1 >= forcedAsks) forced.delete(key)
+            else forced.set(key, asks + 1)
+          }
           if (answer.note && !contentWithNote.has(version.contentId)) {
             contentWithNote.add(version.contentId)
             noted.add(version.contentId)
@@ -249,6 +263,13 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
     })()
     const ok = await Promise.race([answered, timedOut])
     deps.clearTimeout(limit)
+    // Whoever waits for the next answer of these versions has it, or knows the request failed.
+    for (const [key, done] of waitersAtStart) {
+      const rest = (waiting.get(key) ?? []).filter((each) => !done.includes(each))
+      if (rest.length === 0) waiting.delete(key)
+      else waiting.set(key, rest)
+      for (const each of done) each()
+    }
     return ok
   }
 
@@ -321,13 +342,35 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
     }
   }
 
+  // The person asked for the version to be enriched again and the server took the request: ask about it at once, and then as for any version in
+  // progress. Settles when the next answer for it has arrived, or the request for it failed.
+  const recheck = (version: VersionKey): Promise<void> => {
+    start()
+    const key = keyOf(version)
+    forced.set(key, 0)
+    const next = new Promise<void>((resolve) => {
+      const list = waiting.get(key) ?? []
+      list.push(resolve)
+      waiting.set(key, list)
+    })
+    // Not before the floor since the last start, as every ask.
+    if (registered.has(key)) askSoon(0)
+    else {
+      // Nobody draws it now: nothing will ask, so nothing is awaited.
+      forced.delete(key)
+      waiting.delete(key)
+      return Promise.resolve()
+    }
+    return next
+  }
+
   const seen = (version: VersionKey): Seen => ({
     processing: answers.get(keyOf(version)) ?? lastOfVersion.get(versionOf(version)),
     pipeline,
     failed
   })
 
-  return { register, seen, registeredCount: () => registered.size }
+  return { register, seen, recheck, registeredCount: () => registered.size }
 }
 
 export type ProcessingStore = ReturnType<typeof createProcessingStore>

@@ -575,8 +575,9 @@ def case_again(run):
     item = run.host.item(zip_digest)
     assert item["final"] and item["kind"] == "unknown" and item["stages"]["convert"]["reason"] == "unsupported_source"
     refusal = json.loads(request(run.host.pipeline_port, "POST", f"/v1/notes/{sha((run.inbox / 'structure.docx').read_bytes())}/again",
-                                 {"step": "describe"}, token=run.host.owned["token"], expected=422))
-    assert refusal["errors"][0]["code"] == "step_not_supported"
+                                 {"step": "describe"}, token=run.host.owned["token"], expected=409))
+    # SPEC-114: a DOCX may be described again from its base; with no Harness profile here the route is refused.
+    assert refusal["errors"][0]["code"] == "model_not_configured"
     say("again", kinds=len(wanted) + 1)
 
 

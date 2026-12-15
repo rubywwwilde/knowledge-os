@@ -307,8 +307,9 @@ def test_the_http_route_accepts_the_step_and_refuses_other_values_and_keys(tmp_p
         assert status == 200
         for body in ({"step": "other"}, {"step": 7}, {"step": None}, {"steps": "describe"}, {"step": ["describe"]}):
             assert call(port, "POST", f"/v1/notes/{digest}/again", body=json.dumps(body), **JSON)[0] == 400
+        # SPEC-114: a describe-only request is for every kind; a PDF with no text route is refused by the route, not the kind.
         status, result = call(port, "POST", f"/v1/notes/{digest}/again", body=json.dumps({"step": "describe"}), **JSON)
-        assert (status, result["errors"][0]["code"]) == (422, "step_not_supported")
+        assert (status, result["errors"][0]["code"]) == (409, "model_not_configured")
         status, result = call(port, "POST", f"/v1/notes/{digest}/again", body=json.dumps({"step": "full"}), **JSON)
         assert status == 200 and result["again"]["step"] == "full"
 
@@ -354,7 +355,7 @@ def test_a_missing_or_failed_base_is_refused(tmp_path, model, kwargs):
         refused(service, digest, 409, "base_unavailable")
 
 
-def test_a_pdf_and_a_text_item_answer_that_the_step_is_not_supported(tmp_path, model, monkeypatch):
+def test_a_pdf_and_a_text_item_are_refused_by_their_route_not_their_kind(tmp_path, model, monkeypatch):
     monkeypatch.delenv("MEMORY_OS_DSH_PROFILE")   # with a profile the conversion of a PDF takes the comparison route
     pdf_source, pdf_digest = make_source(tmp_path)
     text = tmp_path / "note.txt"
@@ -367,8 +368,9 @@ def test_a_pdf_and_a_text_item_answer_that_the_step_is_not_supported(tmp_path, m
         service.submit(str(text), 30, "text", format="text", expected_sha256=text_digest)
         settle(service, pdf_digest)
         settle(service, text_digest)
-        refused(service, pdf_digest, 422, "step_not_supported")
-        refused(service, text_digest, 422, "step_not_supported")
+        # SPEC-114 amends SPEC-011: the kind no longer decides; with no text route each is `model_not_configured`.
+        refused(service, pdf_digest, 409, "model_not_configured")
+        refused(service, text_digest, 409, "model_not_configured")
         # The ordinary request still restarts them, with no step on the event.
         reply = service.again(pdf_digest, 30, "full")
         assert reply["again"]["step"] == "full" and reply["final"] is True
@@ -477,7 +479,7 @@ def test_the_order_of_refusals_is_media_then_not_final_then_base_then_authorizat
         refused(service, digest, 409, "speech_text_not_authorized")
 
 
-def test_a_non_media_item_is_refused_even_while_a_restart_is_pending(tmp_path, model, monkeypatch):
+def test_a_non_media_item_joins_a_pending_restart_like_any_kind(tmp_path, model, monkeypatch):
     monkeypatch.delenv("MEMORY_OS_DSH_PROFILE")
     source, digest = make_source(tmp_path)
     instance = tmp_path / "instance"
@@ -490,9 +492,8 @@ def test_a_non_media_item_is_refused_even_while_a_restart_is_pending(tmp_path, m
         hold.released.clear()
         hold.entered.clear()
         assert service.again(digest, 0, "full")["again"]["step"] == "full" and hold.entered.wait(5)
-        with pytest.raises(DoorError) as error:
-            service.again(digest, 0, "describe", step="describe")
-        assert (error.value.status, error.value.code) == (422, "step_not_supported")
+        joined = service.again(digest, 0, "describe", step="describe")
+        assert joined["again"]["step"] == "full" and len(service.queue) == 1   # SPEC-114: joined, as for media
         hold.released.set()
         settle(service, digest)
 

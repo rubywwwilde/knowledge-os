@@ -97,11 +97,11 @@ const rows: Array<Row> = [
   ["15 described, a restart pending", given(done({ state: "done" })), ready,
     { state: "ready", final: false, note: true }],
   ["15 described with the reviews cut short by the spend cap", given(done({ state: "done", reason: "described_capped" }, { final: true })), ready,
-    { state: "ready", why: "described_capped", final: true, note: true, noteSha256: note.sha256 }],
+    { state: "ready", why: "described_capped", final: true, note: true, noteSha256: note.sha256, enrichAgain: true }],
   ["15 described, and the description may not be in the file's language", given(done({ state: "done", reason: "described_language_remark" }, { final: true })), ready,
     { state: "ready", why: "described_language_remark", final: true, note: true, noteSha256: note.sha256 }],
   ["17 enrichment failed at the description's spend cap", given(done({ state: "failed", reason: "description_cap" }, { final: true })), ready,
-    { state: "ready_base", why: "description_cap", final: true, note: true }],
+    { state: "ready_base", why: "description_cap", final: true, note: true, enrichAgain: true }],
   ["16 enrichment skipped, a restart pending", given(done({ state: "skipped", reason: "model_not_configured" })), ready,
     { state: "ready_base", why: "model_not_configured", final: false, note: true }],
   ["15 enriched", given(done({ state: "done" }, { final: true })), ready,
@@ -109,7 +109,7 @@ const rows: Array<Row> = [
   ["16 enrichment skipped", given(done({ state: "skipped", reason: "model_not_configured" }, { final: true })), ready,
     { state: "ready_base", why: "model_not_configured", final: true, note: true }],
   ["17 enrichment failed", given(done({ state: "failed", reason: "model_refused" }, { final: true })), ready,
-    { state: "ready_base", why: "model_refused", final: true, note: true }],
+    { state: "ready_base", why: "model_refused", final: true, note: true, enrichAgain: true }],
   ["18 waiting for a model that never comes", given(done({ state: "waiting", reason: "not_described" }, { final: true })), ready,
     { state: "ready_base", why: "not_described", final: true, note: true }],
   ["19 waiting to enrich", given(done({ state: "waiting" })), ready, { state: "enriching", final: false, note: true }],
@@ -212,5 +212,91 @@ describe("SPEC-111 AC-2 notRead follows the convert stage's list, on ready and r
     const got = processingOf(given(known({ convert: { state: "waiting", jobsNotRun: lost }, running: "convert" })), ready, undefined, 0)
     assert.strictEqual(got.state, "converting")
     assert.isFalse("notRead" in got)
+  })
+})
+
+describe("SPEC-114 AC-5 enrichAgain is offered exactly for the outcomes S1 names", () => {
+  const offeredFailures = [
+    "model_refused", "model_key_refused", "model_allowance", "description_cap", "model_answer_invalid", "model_answer_truncated",
+    "model_timeout", "model_unreachable", "model_budget", "attempts_exhausted", "unexpected"
+  ]
+  const notOffered = [
+    // The stored base or the file itself failed: a repeat ends the same way.
+    "section_map_invalid", "local_document_note_invalid", "source_changed", "source_missing", "source_unreadable", "some_unlisted_reason"
+  ]
+  const skips = [
+    "model_not_configured", "not_described", "egress_not_allowed", "no_eligible_text", "section_map_unavailable",
+    "speech_text_not_authorized", "description_not_built"
+  ]
+  const of = (describe: Stage, over: Parameters<typeof known>[0] = {}) => processingOf(given(done(describe, { final: true, ...over })), ready, undefined, 0)
+
+  for (const reason of offeredFailures) {
+    it(`is true on a final failed description (${reason})`, () => {
+      const got = of({ state: "failed", reason })
+      assert.strictEqual(got.state, "ready_base")
+      assert.strictEqual(got.enrichAgain, true)
+    })
+    it(`is absent on the same failure while it is not final or is running (${reason})`, () => {
+      assert.isFalse("enrichAgain" in of({ state: "failed", reason }, { final: false }))
+      assert.isFalse("enrichAgain" in of({ state: "failed", reason }, { final: false, running: "describe" }))
+    })
+  }
+  for (const reason of notOffered) {
+    it(`is absent on a failure a repeat cannot cure (${reason})`, () => {
+      assert.isFalse("enrichAgain" in of({ state: "failed", reason }))
+    })
+  }
+  for (const reason of skips) {
+    it(`is absent on a skip, which is not a failure (${reason})`, () => {
+      assert.isFalse("enrichAgain" in of({ state: "skipped", reason }))
+    })
+  }
+
+  it("is queued, with the note kept, only for a version this host asked again that the service has not started on", () => {
+    const asked = (describe: Stage, over: Parameters<typeof known>[0] = {}) =>
+      processingOf({ ...given(done(describe, { final: false, ...over })), askedAgain: "describe" }, ready, undefined, 0)
+    for (const describe of [{ state: "done", reason: "described_capped" }, { state: "failed", reason: "model_timeout" }, { state: "skipped", reason: "model_not_configured" }] as const) {
+      const got = asked(describe)
+      assert.deepStrictEqual([got.state, got.why, got.final, got.note], ["queued", "enrich_again_waiting", false, true])
+      assert.isFalse("enrichAgain" in got)
+      // The same shape with no ask (a pending submission of the same bytes) keeps its old row.
+      const plain = of(describe, { final: false })
+      assert.notStrictEqual(plain.why, "enrich_again_waiting")
+      assert.strictEqual(plain.state, describe.state === "done" ? "ready" : "ready_base")
+    }
+    // Once the epoch is open the ask is over: at work it is what it was, and final it is ready.
+    assert.strictEqual(asked({ state: "waiting" }).state, "enriching")
+    assert.strictEqual(asked({ state: "done", reason: "described" }, { running: "describe" }).state, "ready")
+    assert.strictEqual(asked({ state: "done", reason: "described" }, { final: true }).state, "ready")
+  })
+
+  it("says media on the capped note of a recording only, so the page does not promise a plain base for it", () => {
+    assert.strictEqual(of({ state: "done", reason: "described_capped" }, { kind: "media" }).media, true)
+    assert.isFalse("media" in of({ state: "done", reason: "described_capped" }, { kind: "pdf" }))
+    assert.isFalse("media" in of({ state: "failed", reason: "model_timeout" }, { kind: "media" }))
+  })
+
+  it("is true on a final ready note whose reviews the spend cap cut short, and only then among ready notes", () => {
+    assert.strictEqual(of({ state: "done", reason: "described_capped" }).enrichAgain, true)
+    assert.isFalse("enrichAgain" in of({ state: "done", reason: "described" }))
+    assert.isFalse("enrichAgain" in of({ state: "done", reason: "described_language_remark" }))
+    assert.isFalse("enrichAgain" in of({ state: "done", reason: "described_capped" }, { final: false }))
+  })
+
+  it("is absent on every other state", () => {
+    for (const view of [
+      given(known({ convert: { state: "failed", reason: "model_unreachable" }, final: true })),
+      given(done({ state: "waiting" })),
+      given(done({ state: "waiting", reason: "not_described" }, { final: true })),
+      { contentId: id, handOff: { kind: "not_handed_over", reason: "not_watched" } } as VersionView,
+      given(undefined, { reason: "invalid_response", retryable: false })
+    ]) assert.isFalse("enrichAgain" in processingOf(view, ready, undefined, 0))
+  })
+
+  it("is not given to a version the host is handing over, whose answer is the old one", () => {
+    const old = done({ state: "failed", reason: "model_unreachable" }, { final: true })
+    const got = processingOf({ contentId: id, handOff: { kind: "held", where: "submitting" }, service: old }, ready, undefined, 0)
+    assert.strictEqual(got.state, "queued")
+    assert.isFalse("enrichAgain" in got)
   })
 })

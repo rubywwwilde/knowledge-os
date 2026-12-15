@@ -58,6 +58,13 @@ export const jobsNotRunOf = (value: unknown): ReadonlyArray<JobNotRun> | undefin
 export interface ViewQueue {
   readonly held: (key: string, fileId?: string, hasHint?: boolean) => Held | undefined
   readonly admissions: (digest: string) => number
+  /** A describe-only restart admitted by `reprocess` whose request has not ended (SPEC-114). */
+  readonly askedAgain?: (
+    digest: string,
+    seen?: { readonly epoch: number; readonly final: boolean; readonly running: boolean; readonly started?: number }
+  ) => boolean
+  /** The count of the service's answers to describe-only asks, taken before a status read starts. */
+  readonly answers?: () => number
   readonly submissionId: (digest: string, hint: string | undefined) => string | undefined
   readonly dropRecord: (key: string) => "dispatch_failed" | "lookup_failed" | "overflow" | undefined
   readonly generation: () => number
@@ -355,6 +362,7 @@ export function makePipelineViewService(deps: ViewDeps) {
       ? [...new Set(versions.filter((_, index) => costs(decided[index]!)).map((ref) => contentHash(ref.contentId)!))]
       : []
     const eligible = new Map(asked.map((digest) => [digest, neverOffered(digest) && passesBefore.started === passesBefore.handedOff]))
+    const readStarted = queue.answers?.() ?? Number.MAX_SAFE_INTEGER
     const reading = asked.length === 0 ? undefined : yield* Effect.promise(() => statusRead((client) => client.lookupMany(contextFor(asked[0]!), asked)))
     const byDigest = new Map<string, ItemRow | null | LookupRefusal>()
     const unreadableRows = new Set<string>()
@@ -419,7 +427,12 @@ export function makePipelineViewService(deps: ViewDeps) {
       if (row.kind === "unknown" && row.final && submissionId !== undefined && row.refusal?.submission_id === submissionId) {
         return { contentId: ref.contentId, handOff, ...waitForHandoff, failure: { reason: row.refusal.reason, retryable: false } }
       }
-      return { contentId: ref.contentId, handOff, ...waitForHandoff, service: knownOf(row) }
+      const service = knownOf(row)
+      const asked = service.known && service.itemId !== null &&
+          queue.askedAgain?.(digest, { epoch: service.epoch, final: service.final, running: service.running !== null, started: readStarted }) === true
+        ? { askedAgain: "describe" as const }
+        : {}
+      return { contentId: ref.contentId, handOff, ...waitForHandoff, ...asked, service }
     })
     const result: StatesAnswer = { availability: answer, versions: out }
     return result

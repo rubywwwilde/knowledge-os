@@ -27,6 +27,8 @@ import * as fs from "node:fs/promises"
 import { BlobStore, blobDir } from "./BlobStore.ts"
 import { ContentRoutes } from "./Content.ts"
 import * as DataDir from "./DataDir.ts"
+import { EnrichAgain } from "./EnrichAgain.ts"
+import { EnrichAgainRoutes } from "./EnrichAgainRoutes.ts"
 import { FolderRoutes } from "./FolderRoutes.ts"
 import { FolderWatches } from "./FolderWatches.ts"
 import { GraphInbox } from "./GraphInbox.ts"
@@ -89,22 +91,27 @@ const SearchLive = Search.layer.pipe(Layer.provideMerge(PipelineLive), Layer.pro
 // pipeline's availability and its models check, which the same pipeline layer gives.
 const GraphLive = GraphRun.layer.pipe(Layer.provide(PipelineLive), Layer.provide(NodeServices.layer))
 
+// "Enrich again" (SPEC-114): the one request behind the Note panel's button and the MCP tool `enrich_again`, with the ledger of the agents'
+// daily limit in this workspace's data directory. It reads the pipeline's view and its latest models check.
+const EnrichAgainLive = EnrichAgain.layer.pipe(Layer.provide(PipelineLive), Layer.provide(NodeServices.layer))
+
 // The graph module's inbox of proposed types, asked through its own MCP server for one session at a time (GraphInbox.ts). It reads the run's status and starts the apply through the same `GraphLive`.
 const GraphInboxLive = GraphInbox.layer.pipe(Layer.provide(GraphLive), Layer.provide(NodeServices.layer))
 
 // One workspace's app: MCP, sync, the bytes of files for download (Content.ts), the server's folders for the web app
 // (FolderRoutes.ts), a file uploaded there (Upload.ts), where the pipeline stands with a file and the note it made
 // (ProcessingRoutes.ts), the read-only Models page's answer (ModelsRoutes.ts), the button that runs the graph
-// (GraphRunRoutes.ts), the owner's inbox of proposed types and its apply (GraphInboxRoutes.ts, and the MCP tools of
+// (GraphRunRoutes.ts), the request to enrich a version again (EnrichAgainRoutes.ts, and the MCP tool of McpEnrichAgain.ts), the owner's inbox of proposed types and its apply (GraphInboxRoutes.ts, and the MCP tools of
 // McpInbox.ts), and the built web app when WEB_DIR names one (WebApp.ts), on the workspace's own services. The routes
 // register on the `HttpRouter` the construction gives each workspace. `HttpPlatform` and `Etag` come from
 // `layerHttpServices`, never from a layer that would listen again. The services stay in what the stack gives, so a
 // request of the workspace runs with them.
 export const app = Layer.mergeAll(
-  McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, ProcessingRoutes, ModelsRoutes, SearchRoutes, GraphRunRoutes,
+  McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, ProcessingRoutes, EnrichAgainRoutes, ModelsRoutes, SearchRoutes, GraphRunRoutes,
   GraphInboxRoutes, WebApp.layerConfig
 ).pipe(
   Layer.provideMerge(NodeHttpServer.layerHttpServices),
+  Layer.provideMerge(EnrichAgainLive),
   Layer.provideMerge(GraphInboxLive),
   Layer.provideMerge(WatchLive),
   Layer.provideMerge(SearchLive),

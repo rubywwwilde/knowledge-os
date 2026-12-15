@@ -898,3 +898,11 @@ again). Its log line is `MODEL_JOB_NOT_RUN reason=text_incomplete`, with `PAGE_T
   slice". [SPEC-110](SPEC-110-a-picture-beside-a-local-html-page-is-named-and-counted.md),
   [SPEC-111](SPEC-111-the-web-app-says-when-a-pictures-text-was-left-out-and-when-the-key-was-refused.md).
 
+
+## Amendment of 2026-12-15: `harness_generate` gains two keys ([SPEC-114](SPEC-114-enrich-again-from-the-stored-base.md))
+
+- The job `harness_generate` takes two more optional keys: `mcp_enrich_again` (a boolean, default `false`) and
+  `mcp_spend_per_day` (USD 0.50 to 10, default 2.00 when the switch is on; given without the switch, or out of range, it is
+  `field_type_invalid`). Both are unknown on any other job.
+- `config check --json` carries them in that job's row (`mcp_enrich_again` boolean, `mcp_spend_per_day` number or `null`)
+  whatever the job's state, as `app_spend_cap` travels in its job's row.

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { describeProcessing, ProcessingAnswer, reasonWords, shownOf } from "./processingWords.ts"
+import { describeProcessing, enrichAgainTitle, enrichAgainWaiting, enrichAgainWaitingCell, ProcessingAnswer, reasonWords, shownOf } from "./processingWords.ts"
 
 const base = { contentId: "sha256:x", final: false, note: false }
 
@@ -210,5 +210,49 @@ describe("the answer's notRead", () => {
     const answer = { contentId: "sha256:x", state: "ready", final: true, note: true }
     assert.deepStrictEqual(decode({ ...answer, notRead: [{ job: "j", reason: "r", units: 3 }] }).notRead, [{ job: "j", reason: "r", units: 3 }])
     assert.strictEqual(decode(answer).notRead, undefined)
+  })
+})
+
+describe("Enrich again words (SPEC-114)", () => {
+  it("has a tooltip that says what a repeat costs and that it may end the same way", () => {
+    const title = enrichAgainTitle({ state: "ready_base", why: "model_timeout" })
+    assert.include(title, "from its stored base, with no new conversion")
+    assert.include(title, "up to USD 0.50")
+    assert.include(title, "end the same way")
+    assert.notInclude(title, "partial description")
+  })
+
+  it("adds, for a capped description, that the partial one is replaced by the plain base meanwhile", () => {
+    const title = enrichAgainTitle({ state: "ready", why: "described_capped" })
+    assert.include(title, "The partial description is replaced by the plain base while the new one runs.")
+    assert.include(title, "A repeat that fails leaves the plain base.")
+  })
+
+  it("does not promise a plain base for a recording's capped description, which keeps its note", () => {
+    const title = enrichAgainTitle({ state: "ready", why: "described_capped", media: true })
+    assert.notInclude(title, "plain base")
+    assert.notInclude(title, "partial description")
+    assert.include(title, "up to USD 0.50")
+  })
+
+  it("has words for a day's model budget that ran out, and reads the flag only as true", () => {
+    assert.strictEqual(reasonWords("model_budget"), "the day's model budget or the description's time ran out")
+    const decode = Schema.decodeUnknownSync(ProcessingAnswer)
+    const answer = { contentId: "sha256:x", state: "ready_base", final: true, note: true, why: "model_budget", enrichAgain: true }
+    assert.strictEqual(decode(answer).enrichAgain, true)
+    const { enrichAgain: _dropped, ...without } = answer
+    assert.isUndefined(decode(without).enrichAgain)
+  })
+})
+
+describe("a version asked to be enriched again that has not started (SPEC-114)", () => {
+  it("is queued, with a sentence that says it waits and that the note shown is the current one", () => {
+    const shown = describeProcessing({ contentId: "sha256:x", state: "queued", why: "enrich_again_waiting", final: false, note: true }, undefined)
+    assert.strictEqual(shown.label, "Queued")
+    // The cell gets the short words; the longer sentence, which points at the note below, is the Note panel's alone.
+    assert.strictEqual(shown.title, enrichAgainWaitingCell)
+    assert.strictEqual(shown.title, "Waiting to be enriched again.")
+    assert.notInclude(shown.title, "note below")
+    assert.include(enrichAgainWaiting, "The note below is the current one")
   })
 })

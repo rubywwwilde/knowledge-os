@@ -473,7 +473,7 @@ def read_receipt(directory, digest, epoch, unit, markdown, provenance):
         report = json.loads(data)
         header, body = split_note(markdown)
         note_hash = sha(markdown.encode())
-        if ((provenance["epoch"], provenance["unit"]) != (epoch, unit)
+        if ((common.bound_epoch(provenance), provenance["unit"]) != (epoch, unit)
                 or (report["source_sha256"], report["epoch"], report["unit"]) != (digest, epoch, unit)
                 or (report["kind"], report["mode"]) != ("image", MODE)
                 or (header["kind"], header["converter"], header["sha256"]) != ("image", common.READER, digest)

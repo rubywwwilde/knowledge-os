@@ -149,3 +149,27 @@ describe("a generated workspace ID", () => {
     expect(existsSync(join(root, "workspaces", made.id))).toBe(true)
   })
 })
+
+describe("the Enrich-again route of each workspace (SPEC-114)", () => {
+  it("is served by the default and by every other workspace, each over its own Lake: a file unknown to one is refused there", async () => {
+    const root = mkdtempSync(join(tmpdir(), "workspaces-wiring-"))
+    roots.push(root)
+    mkdirSync(join(root, "workspaces", "b"), { recursive: true })
+    writeFileSync(join(root, "workspaces.json"), JSON.stringify({ version: 1, workspaces: [entry("b")] }))
+    const port = await startIn(root, false)
+    const post = async (path: string) => {
+      const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ fileId: "no-such-file", contentId: `sha256:${"a".repeat(64)}` })
+      })
+      return { status: response.status, json: await response.json() as { reason?: string }, operation: response.headers.get("x-operation-id") }
+    }
+    for (const path of ["/processing/enrich-again", "/w/default/processing/enrich-again", "/w/b/processing/enrich-again"]) {
+      const answer = await post(path)
+      expect([answer.status, answer.json.reason], path).toEqual([404, "unknown_file"])
+      expect(answer.operation, path).toMatch(/^[0-9a-f-]{36}$/)
+    }
+    // No workspace has the ledger yet: a web request never opens one.
+    expect(existsSync(join(root, "workspaces", "b", "enrich-again-mcp.sqlite3"))).toBe(false)
+  })
+})

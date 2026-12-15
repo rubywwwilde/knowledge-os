@@ -300,3 +300,12 @@ To tell the shared-pipeline session: the tools read `PipelineView.states`, `Pipe
 - [non-blocking] The "new note" signal for R-07 is not specified here: one record per verified final note `{ fileId, contentId, noteContentId, epoch }`, fixed with the note's home (the owner's open choice at the product level).
 
 Read on 2026-11-30 by one Verifier; corrected by 12 findings (2 blocking).
+
+## Amendment of 2026-12-15: the pipeline's tools gain one that acts ([SPEC-114](SPEC-114-enrich-again-from-the-stored-base.md))
+
+- `processing`'s `VersionAnswer` gains `enrichAgain` (boolean, present only when true).
+- The tool `enrich_again` is added: `{ fileId, contentId }`, hints `readOnly: false`, `destructive: false`,
+  `idempotent: false`, `openWorld: true`. It starts one description of the file's current version from its stored base, is
+  off unless the workspace's models file sets `mcp_enrich_again`, and is counted against a daily limit for agents. The
+  statement that the pipeline's tools only read is replaced by this one for that tool; `processing` and `read_note` are
+  unchanged.

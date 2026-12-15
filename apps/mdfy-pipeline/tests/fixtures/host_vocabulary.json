@@ -176,6 +176,8 @@
   "attempt": "counter",
   "attempt_limit_usd": "usd",
   "available_evidence": "counter",
+  "base_epoch": "counter",
+  "base_kept": "counter",
   "base_note_sha256": "digest",
   "baseline": "counter",
   "basis": "code",

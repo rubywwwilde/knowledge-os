@@ -1015,12 +1015,194 @@ describe("reprocess is bounded in time", () => {
     await time.settle()
     expect(settled).toBe(false)
     await time.advance(2)
-    expect(await late).toEqual({ ok: false, reason: "pipeline_unavailable", retryable: true })
+    expect(await late).toEqual({ ok: false, reason: "not_acknowledged", retryable: true })
     answer?.()
     // Quick: the acknowledgement comes at once and is the answer, without waiting for the deadline.
     const quick = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => ({
       ...fake.client, again: async (ctx) => { ctx.acknowledged?.({ baseline: 4, epoch: 1 }); return Object.assign(async () => ok(ctx.digest), {}) as never } }) })
     quick.ready(connect)
     expect(await quick.reprocess(contentOf(2), "full")).toEqual({ ok: true, baseline: 4, epoch: 1 })
+  })
+
+  it("remembers a describe-only ask until the service acknowledges it, and not for a full restart or a refusal (SPEC-114)", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    let answer: (() => void) | undefined
+    fake.client.again = async (ctx, step) => {
+      if (ctx.digest === hex(3)) {
+        return Object.assign(async () => { throw new Error("unused") }, { refused: { ok: false as const, digest: ctx.digest, reason: "step_not_supported" } }) as never
+      }
+      await new Promise<void>((resolve) => { answer = resolve })
+      ctx.acknowledged?.({ baseline: 3, epoch: step === "describe" ? 7 : undefined })
+      return Object.assign(async () => ok(ctx.digest), {}) as never
+    }
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    expect(queue.askedAgain(hex(1))).toBe(false)
+    const asked = queue.reprocess(contentOf(1), "describe")
+    await time.settle()
+    expect(queue.askedAgain(hex(1))).toBe(true)
+    // Not acknowledged in time: the request stays admitted, and so does the ask.
+    await time.advance(REPROCESS_ACK_MS + 1)
+    expect(await asked).toEqual({ ok: false, reason: "not_acknowledged", retryable: true })
+    expect(queue.askedAgain(hex(1))).toBe(true)
+    // The service takes it and opens the epoch: the ask is over.
+    answer?.()
+    await time.settle()
+    expect(queue.askedAgain(hex(1))).toBe(false)
+    // A full restart is not an ask for a description; a refused request ends at once.
+    void queue.reprocess(contentOf(2), "full")
+    await time.settle()
+    expect(queue.askedAgain(hex(2))).toBe(false)
+    await queue.reprocess(contentOf(3), "describe")
+    await time.settle()
+    expect(queue.askedAgain(hex(3))).toBe(false)
+  })
+
+  it("keeps a describe-only ask the service acknowledged without an epoch, until the request ends (SPEC-114)", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    let finish: (() => void) | undefined
+    fake.client.again = async (ctx) => {
+      // The service queued the request behind other work: acknowledged, no epoch yet.
+      ctx.acknowledged?.({ baseline: 3, epoch: undefined })
+      return Object.assign(async () => { await new Promise<void>((resolve) => { finish = resolve }); return ok(ctx.digest) }, {}) as never
+    }
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    const asked = queue.reprocess(contentOf(1), "describe")
+    await time.settle()
+    expect((await asked).ok).toBe(true)
+    expect(queue.askedAgain(hex(1))).toBe(true)
+    finish?.()
+    await time.settle()
+    expect(queue.askedAgain(hex(1))).toBe(false)
+  })
+
+  describe("the ask is kept by the service's facts (SPEC-114)", () => {
+    // A queue whose service takes the describe-only request without an epoch (baseline 4), and whose watch then ends as the test says.
+    const asking = (ending: () => Promise<unknown>, acknowledge: (ctx: { acknowledged?: (info: { baseline: number; epoch: number | undefined }) => void }) => void =
+      (ctx) => ctx.acknowledged?.({ baseline: 4, epoch: undefined })) => {
+      const time = new Time()
+      const fake = fakeClient(time, {})
+      fake.client.again = async (ctx) => {
+        acknowledge(ctx)
+        return Object.assign(ending, {}) as never
+      }
+      const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+      queue.ready(connect)
+      return { time, queue, fake }
+    }
+    const seen = (epoch: number, over: Partial<{ final: boolean; running: boolean; started: number }> = {}) => ({ epoch, final: false, running: false, ...over })
+    const deadline = async () => ({ ok: false, digest: hex(1), reason: "deadline", retryable: true })
+
+    it("keeps the ask when the watch ends at a passed limit while the service still holds the request", async () => {
+      const { time, queue } = asking(deadline)
+      await queue.reprocess(contentOf(1), "describe")
+      await time.settle()
+      expect(queue.askedAgain(hex(1), seen(4))).toBe(true)
+    })
+
+    it("ends the ask on a refusal that is final, and on a result", async () => {
+      const { time, queue } = asking(async () => ({ ok: false, digest: hex(1), reason: "step_not_supported", retryable: false }))
+      await queue.reprocess(contentOf(1), "describe")
+      await time.settle()
+      expect(queue.askedAgain(hex(1))).toBe(false)
+    })
+
+    it("ends the ask when the row's epoch passes the one asked about, and while something runs it is not waiting", async () => {
+      const { time, queue } = asking(() => new Promise(() => {}))
+      await queue.reprocess(contentOf(1), "describe")
+      await time.settle()
+      expect(queue.askedAgain(hex(1), seen(4))).toBe(true)
+      expect(queue.askedAgain(hex(1), seen(4, { running: true }))).toBe(false)
+      expect(queue.askedAgain(hex(1), seen(4))).toBe(true)
+      expect(queue.askedAgain(hex(1), seen(5))).toBe(false)
+      expect(queue.askedAgain(hex(1), seen(4))).toBe(false)
+    })
+
+    it("ends the ask when the service dropped the request it acknowledged: the row is final at the same epoch", async () => {
+      const { time, queue } = asking(() => new Promise(() => {}))
+      await queue.reprocess(contentOf(1), "describe")
+      await time.settle()
+      expect(queue.askedAgain(hex(1), seen(4))).toBe(true)
+      expect(queue.askedAgain(hex(1), seen(4, { final: true }))).toBe(false)
+      expect(queue.askedAgain(hex(1))).toBe(false)
+    })
+
+    it("N1: a refusal in the acknowledgement ends the ask even when retryable, and a final row ends a watch that ended retryably", async () => {
+      // The service refused with queue_full: the request is not held.
+      const time = new Time()
+      const fake = fakeClient(time, {})
+      fake.client.again = async (ctx) => Object.assign(async () => ok(ctx.digest), {
+        refused: { ok: false as const, digest: ctx.digest, reason: "queue_full", retryable: true }
+      }) as never
+      const refusing = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+      refusing.ready(connect)
+      expect(await refusing.reprocess(contentOf(1), "describe")).toMatchObject({ ok: false, reason: "queue_full" })
+      await time.settle()
+      expect(refusing.askedAgain(hex(1))).toBe(false)
+      // A watch that ended at its limit, never acknowledged: a read that sees the row final ends the ask.
+      const { time: time2, queue } = asking(deadline, () => {})
+      void queue.reprocess(contentOf(1), "describe")
+      await time2.settle()
+      expect(queue.askedAgain(hex(1), seen(4))).toBe(true)
+      expect(queue.askedAgain(hex(1), seen(4, { final: true }))).toBe(false)
+      // And it does not come back as a false wait when a later row at the same epoch is not final.
+      expect(queue.askedAgain(hex(1), seen(4))).toBe(false)
+    })
+
+    it("N2: a request still held by the host survives a child exit and its re-sending, and once ended a child change clears the ask", async () => {
+      const time = new Time()
+      const fake = fakeClient(time, {})
+      let sent = 0
+      // The submission never gets its reply: the job is held in `submitting` across the child's exit.
+      fake.client.again = () => { sent += 1; return new Promise<never>(() => {}) }
+      const held = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+      held.ready(connect)
+      void held.reprocess(contentOf(1), "describe")
+      await time.settle()
+      expect(sent).toBe(1)
+      held.exited("fictional")
+      held.ready(connect)
+      await time.settle()
+      expect(held.askedAgain(hex(1), seen(4))).toBe(true)
+      // The watch ended at its limit and the job is over: the child it last went to is gone, so the ask is too.
+      const ended = asking(deadline)
+      await ended.queue.reprocess(contentOf(1), "describe")
+      await ended.time.settle()
+      expect(ended.queue.askedAgain(hex(1), seen(4))).toBe(true)
+      ended.queue.exited("fictional")
+      ended.queue.ready(connect)
+      expect(ended.queue.askedAgain(hex(1), seen(4))).toBe(false)
+    })
+
+    it("N3: the epoch asked about is the acknowledgement's baseline, so a first read after the epoch opened does not wait", async () => {
+      const { time, queue } = asking(() => new Promise(() => {}))
+      await queue.reprocess(contentOf(1), "describe")
+      await time.settle()
+      // The first read the view makes already sees epoch 5, past the baseline 4.
+      expect(queue.askedAgain(hex(1), seen(5))).toBe(false)
+    })
+
+    it("N3: a read that started before the answer cannot end the ask by seeing the old row final", async () => {
+      const { time, queue } = asking(() => new Promise(() => {}))
+      const before = queue.answers()
+      await queue.reprocess(contentOf(1), "describe")
+      await time.settle()
+      expect(queue.answers()).toBeGreaterThan(before)
+      expect(queue.askedAgain(hex(1), seen(4, { final: true, started: before }))).toBe(true)
+      expect(queue.askedAgain(hex(1), seen(4, { final: true, started: queue.answers() }))).toBe(false)
+    })
+
+    it("is not overwritten or ended by a second describe-only request the queue refuses as busy", async () => {
+      const { time, queue } = asking(() => new Promise(() => {}))
+      await queue.reprocess(contentOf(1), "describe")
+      await time.settle()
+      const second = await queue.reprocess(contentOf(1), "describe")
+      await time.settle()
+      expect(second).toMatchObject({ ok: false, reason: "digest_busy" })
+      expect(queue.askedAgain(hex(1), seen(4))).toBe(true)
+    })
   })
 })

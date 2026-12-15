@@ -487,3 +487,29 @@ describe("the processing store", () => {
     })
   })
 })
+
+describe("the processing store's recheck (SPEC-114)", () => {
+  it("asks about a final version at once, and settles with the answer that began after the call", async () => {
+    const world = setup(new Map([[sha(1), { state: "ready_base", why: "model_timeout", note: true }]]))
+    const store = createProcessingStore(world.deps)
+    store.register(version(1))
+    await vi.advanceTimersByTimeAsync(100)
+    assert.strictEqual(world.asked.length, 1)
+    // A final version is not asked again by itself.
+    await vi.advanceTimersByTimeAsync(30_000)
+    assert.strictEqual(world.asked.length, 1)
+    let settled = false
+    const done = store.recheck(version(1)).then(() => { settled = true })
+    assert.isFalse(settled)
+    await vi.advanceTimersByTimeAsync(1)
+    await done
+    assert.strictEqual(world.asked.length, 2)
+  })
+
+  it("settles at once for a version that is not registered", async () => {
+    const world = setup(new Map())
+    const store = createProcessingStore(world.deps)
+    await store.recheck(version(9))
+    assert.strictEqual(world.asked.length, 0)
+  })
+})

@@ -35,7 +35,19 @@ export type Processing = {
   // What the conversion did not read, by job and reason (SPEC-111 W2): only on `ready` and `ready_base`, and only
   // when the service's convert stage carried a well-formed list.
   readonly notRead?: ReadonlyArray<JobNotRun>
+  // SPEC-114, S1: present (true) only on a final version whose last enrichment failed on the model's side, on its time, spend or
+  // an error of ours, or hit the spend cap: the description can be run again from the stored base.
+  readonly enrichAgain?: true
+  // Present (true) with `enrichAgain` on a capped description of a recording: its capped note is kept, not replaced by the plain base.
+  readonly media?: true
 }
+
+// The reasons of a failed description that a repeat can cure (SPEC-114, S1). Anything else, such as `section_map_invalid`
+// or `source_changed`, is the stored base or the file itself failing: only a new conversion helps, and the button does not convert.
+export const enrichAgainReasons: ReadonlySet<string> = new Set([
+  "model_refused", "model_key_refused", "model_allowance", "description_cap", "model_answer_invalid", "model_answer_truncated",
+  "model_timeout", "model_unreachable", "model_budget", "attempts_exhausted", "unexpected"
+])
 
 // How long a `given` version the service doesn't know yet counts as on its way to the pipeline.
 export const handedWithin = 60_000
@@ -118,14 +130,14 @@ export const processingOf = (
       : of(id, "not_handed_over", false, "not_handed_yet")
   }
   if (service === undefined) return unexpected(id)
-  const answer = fromService(id, service)
+  const answer = fromService(id, service, view.askedAgain === "describe")
   return handingOver && answer.final ? of(id, "queued", false, "host_queue") : answer
 }
 
 // A state the mapping doesn't know may be a step the service has added: it is asked again, not frozen.
 const unexpected = (id: string) => of(id, "unavailable", false, "unexpected_state")
 
-const fromService = (id: string, s: Known): Processing => {
+const fromService = (id: string, s: Known, askedAgain: boolean): Processing => {
   // 10
   if (s.itemId === null) return of(id, "queued", false, "pipeline_intake")
   const convert = s.convert
@@ -151,15 +163,26 @@ const fromService = (id: string, s: Known): Processing => {
   }
   if (convert.state !== "done") return unexpected(id)
   const describe = s.describe
+  // SPEC-114: a describe-only epoch this host asked for and the service has not opened yet (its one worker is busy) leaves the last
+  // stages in place with the item not final and nothing running. That is waiting, not ready: the old note stays the current one.
+  // The same shape without the ask (a pending submission of the same bytes) keeps its old row.
+  if (askedAgain && !s.final && s.running === null && (describe.state === "done" || describe.state === "failed" || describe.state === "skipped")) {
+    return of(id, "queued", false, "enrich_again_waiting", s)
+  }
   // 15-19
   // SPEC-095: a description whose later reviews the spend cap cut short is still ready; the page says so.
   if (describe.state === "done") {
     // SPEC-095 part I-3: a description that may not be in the file's language is ready too, and the page says so.
     const why = describe.reason === "described_capped" || describe.reason === "described_language_remark" ? describe.reason : undefined
-    return of(id, "ready", s.final, why, s)
+    const ready = of(id, "ready", s.final, why, s)
+    return s.final && describe.reason === "described_capped" ? { ...ready, enrichAgain: true, ...(s.kind === "media" ? { media: true as const } : {}) } : ready
   }
   if (describe.state === "skipped" || describe.state === "failed") {
-    return of(id, "ready_base", s.final, describe.reason, s)
+    const base = of(id, "ready_base", s.final, describe.reason, s)
+    // Offered by the reason (SPEC-114, S1): the listed ones are failures; the skips' reasons are not in the list.
+    return s.final && describe.reason !== undefined && enrichAgainReasons.has(describe.reason)
+      ? { ...base, enrichAgain: true }
+      : base
   }
   if (describe.state === "waiting") {
     return s.final

@@ -180,6 +180,8 @@ class Job:
     listed_prices: tuple = ()     # harness_generate only: ((provider, input, output, listed_on), ...) in USD per million
     app_spend_cap: float | int | None = None   # `extract_graph_harness` only: the USD cap of one Update graph run (SPEC-089 Amendment 1)
     answer_caps: tuple | None = None           # `answer` only: (USD per answer, USD per day) (SPEC-091)
+    mcp_enrich_again: bool = False             # `harness_generate` only: agents may start a description (SPEC-114)
+    mcp_spend_per_day: float | int | None = None   # `harness_generate` only: that switch's USD per day, null when it is off
 
 
 @dataclass(frozen=True)
@@ -630,7 +632,8 @@ def _shape_jobs(shape, section):
             continue
         before = len(shape.errors)
         _unknown_keys(shape, body, {"use", "same_as", "language", "request"}
-                      if name == "read_pages" else {"use", "same_as", "request", "listed_prices"}
+                      if name == "read_pages" else {"use", "same_as", "request", "listed_prices",
+                                                                    "mcp_enrich_again", "mcp_spend_per_day"}
                       if name == "harness_generate" else {"use", "same_as", "request", "app_spend_cap"}
                       if name == "extract_graph_harness" else {"use", "same_as", "request", "spend_cap_per_answer",
                                                                "spend_cap_per_day"}
@@ -641,6 +644,9 @@ def _shape_jobs(shape, section):
                     or not 0 < cap <= 1):
                 shape.err("field_type_invalid", *path, "app_spend_cap")   # the CLI's range (0, 1.00]; no new reason
                 cap = None
+        mcp = None
+        if name == "harness_generate":
+            mcp = _shape_mcp_enrich_again(shape, body, path)
         caps = None
         if name == ANSWER_JOB:
             caps = []
@@ -705,7 +711,35 @@ def _shape_jobs(shape, section):
                             "language": language if language in LANGUAGE_CODES else None, "bad": bad,
                             "listed_prices": prices or (),
                             "app_spend_cap": cap if name == "extract_graph_harness" else None,
-                            "answer_caps": caps if name == ANSWER_JOB and not bad else None}
+                            "answer_caps": caps if name == ANSWER_JOB and not bad else None,
+                            "mcp": mcp}
+
+
+MCP_DAY_DEFAULT, MCP_DAY_LOWEST, MCP_DAY_HIGHEST = 2.00, 0.50, 10   # SPEC-114: USD a day for agents' descriptions
+
+
+def _shape_mcp_enrich_again(shape, body, path):
+    """SPEC-114, S3: `mcp_enrich_again` (a boolean, default false) and `mcp_spend_per_day` (USD 0.50 to 10, default 2.00,
+    given only with the switch on) of `harness_generate`. Returns `(enabled, limit)`; a bad value is `field_type_invalid`
+    and counts as off."""
+    enabled = False
+    if "mcp_enrich_again" in body:
+        value = body["mcp_enrich_again"]
+        if not isinstance(value, bool):
+            shape.err("field_type_invalid", *path, "mcp_enrich_again")
+        else:
+            enabled = value
+    limit = None
+    if "mcp_spend_per_day" in body:
+        value = body["mcp_spend_per_day"]
+        if (not enabled or isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                or not MCP_DAY_LOWEST <= value <= MCP_DAY_HIGHEST):
+            shape.err("field_type_invalid", *path, "mcp_spend_per_day")
+        else:
+            limit = value
+    if enabled and limit is None:
+        limit = MCP_DAY_DEFAULT
+    return enabled, limit
 
 
 def _shape_rules(shape, section):
@@ -1019,6 +1053,9 @@ def _build_jobs(shape, errors):
     cap = (raw.get("extract_graph_harness") or {}).get("app_spend_cap")
     if cap is not None:   # the Update graph button's switch, carried in every state of the job (SPEC-089 Amendment 1)
         jobs["extract_graph_harness"] = replace(jobs["extract_graph_harness"], app_spend_cap=cap)
+    mcp = (raw.get("harness_generate") or {}).get("mcp")
+    if mcp is not None and mcp[0]:   # carried in every state of the job, as the cap above (SPEC-114)
+        jobs["harness_generate"] = replace(jobs["harness_generate"], mcp_enrich_again=True, mcp_spend_per_day=mcp[1])
     answer = raw.get(ANSWER_JOB)
     if answer is not None and answer["answer_caps"] is not None and jobs[ANSWER_JOB].state == "configured":
         jobs[ANSWER_JOB] = replace(jobs[ANSWER_JOB], answer_caps=answer["answer_caps"])   # SPEC-091: checked at the shape
@@ -1604,6 +1641,9 @@ def _job_row(eff, job, leaf_at=None):
            "reason": None, "material": _material_list(job.name), "rules": []}
     if job.name == "extract_graph_harness":
         row["app_spend_cap"] = job.app_spend_cap   # the number the file gives, whatever the job's state, else null
+    if job.name == "harness_generate":
+        row["mcp_enrich_again"] = job.mcp_enrich_again       # whatever the job's state (SPEC-114)
+        row["mcp_spend_per_day"] = job.mcp_spend_per_day if job.mcp_enrich_again else None
     if job.name == ANSWER_JOB:
         caps = job.answer_caps if job.state == "configured" and job.answer_caps else (None, None)
         row["cap_answer"], row["cap_day"] = caps   # USD per answer and per day (SPEC-091), null when the job is not configured

@@ -30,7 +30,11 @@ export const ProcessingAnswer = Schema.Struct({
   note: Schema.Boolean,
   noteSha256: Schema.optionalKey(Schema.String),
   // What the conversion did not read, by job and reason (SPEC-111 W2): no stricter than the server's output.
-  notRead: Schema.optionalKey(Schema.Array(Schema.Struct({ job: Schema.String, reason: Schema.String, units: Schema.Number })))
+  notRead: Schema.optionalKey(Schema.Array(Schema.Struct({ job: Schema.String, reason: Schema.String, units: Schema.Number }))),
+  // Present (true) only when the version's description failed or hit its spend cap and can be run again (SPEC-114).
+  enrichAgain: Schema.optionalKey(Schema.Boolean),
+  // With `enrichAgain` on a capped description of a recording (SPEC-114): the tooltip does not promise a plain base.
+  media: Schema.optionalKey(Schema.Boolean)
 })
 
 export type Processing = typeof ProcessingAnswer["Type"]
@@ -68,6 +72,7 @@ const reasonTable: Readonly<Record<string, string>> = {
   model_timeout: "it took too long",
   media_timeout: "it took too long",
   model_unreachable: "the model couldn't be reached",
+  model_budget: "the day's model budget or the description's time ran out",
   empty_source: "the file is empty",
   invalid_text_encoding: "the text's encoding couldn't be read",
   csv_encoding_unsupported: "the table's encoding couldn't be read",
@@ -158,6 +163,7 @@ const enrichmentFailed: ReadonlySet<string> = new Set([
   "model_answer_truncated",
   "model_timeout",
   "model_unreachable",
+  "model_budget",
   "local_document_note_invalid",
   "attempts_exhausted",
   "unexpected"
@@ -315,7 +321,9 @@ const describeState = (processing: Processing, pipeline?: Availability): Describ
     case "queued":
       return {
         label: "Queued",
-        title: why === "pipeline_intake" || why === "pipeline_queue"
+        title: why === "enrich_again_waiting"
+          ? enrichAgainWaitingCell
+          : why === "pipeline_intake" || why === "pipeline_queue"
           ? "In the pipeline's queue."
           : "Waiting to be handed to the pipeline.",
         tone: "progress"
@@ -341,6 +349,23 @@ const describeState = (processing: Processing, pipeline?: Availability): Describ
         tone: "warn"
       }
   }
+}
+
+/** The Note panel's sentence for a version asked to be enriched again that the service has not started on yet (SPEC-114). */
+export const enrichAgainWaiting = "Waiting to be enriched again. The note below is the current one until the description starts."
+
+/** The words of the Processing column's cell for the same state: short, as a cell needs. */
+export const enrichAgainWaitingCell = "Waiting to be enriched again."
+
+// The tooltip of the "Enrich again" button (SPEC-114, S4). A repeat can cost up to USD 0.50 and end the way it ended. For a capped
+// version the partial description is replaced by the plain base while the new one runs, and a repeat that fails leaves the plain base.
+export const enrichAgainTitle = (
+  processing: { readonly state: string; readonly why?: string | undefined; readonly media?: boolean | undefined }
+): string => {
+  const base = "Describe this file again from its stored base, with no new conversion. A repeat may cost up to USD 0.50 and may end the same way."
+  return processing.state === "ready" && processing.why === "described_capped" && processing.media !== true
+    ? `${base} The partial description is replaced by the plain base while the new one runs. A repeat that fails leaves the plain base.`
+    : base
 }
 
 export const cantTell: Described = {

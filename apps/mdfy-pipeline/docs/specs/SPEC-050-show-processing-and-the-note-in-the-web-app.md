@@ -295,3 +295,20 @@ Criteria to accept again after these changes, beyond the unit tests: AC-2 (the p
   is those sentences, and for `ready_base` the tooltip as before.
 - Every other label, tone and tooltip is unchanged.
 
+
+## Amendment of 2026-12-15: the Note panel gains a control ([SPEC-114](SPEC-114-enrich-again-from-the-stored-base.md))
+
+- The Note panel's head gains a button "Enrich again" beside the title, shown exactly when the version's processing carries
+  `enrichAgain: true`. A click sends the one request of SPEC-114 (S2); until the service opens the new epoch the
+  version is `queued` with why `enrich_again_waiting` and the panel says it waits, over the current note; then it
+  moves to the "Enriching" state. A refusal or no answer shows a status line under the head. The waiting state is
+  given only to a version whose "Enrich again" was accepted; the column shows it as "Queued". `processingOf` adds the `enrichAgain` flag and `processingWords.ts` the words
+  for `model_budget`.
+- The "Processing" column gains no column, label or tone; its one new tooltip is "Waiting to be enriched again." for the
+  waiting state above.
+- The table of states gains one line, read before line 15: `S.convert.state = done`, `S.final = false`, nothing running,
+  the version's epoch still the one at which this host accepted "Enrich again" (the view's `askedAgain: "describe"`) →
+  `queued` / `enrich_again_waiting` / not final / "Queued" / "Waiting to be enriched again." The Note panel keeps the
+  current note under the sentence "Waiting to be enriched again. The note below is the current one until the description
+  starts." The line ends when the epoch opens, on a result or a refusal other than a lost reply, when the pipeline child the request
+  went to is gone, or when the service drops the request; every other shape keeps its line.

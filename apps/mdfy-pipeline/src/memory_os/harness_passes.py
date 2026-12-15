@@ -1088,7 +1088,7 @@ def peak_rss_mib():
 
 
 def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keeper, spent, media, item_starts=None, note_format=1,
-        types=()):
+        types=(), fault_cap=False):
     """The passes of part 8. Returns the published note's Markdown (a `harness_enrich.Described`, which carries the describe reason)
     or raises `HarnessFailure`. `item_starts` are the Docling receipt item starts of the base (None for a text base): S15's units."""
     horizon = deadline - HORIZON_MARGIN
@@ -1254,6 +1254,12 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
             stop = "unchanged"
             break
         if capped:
+            stop = "description_cap"
+            break
+        if fault_cap:
+            # The test setting `MEMORY_OS_FAULT=cap:<sha256>:describe` (SPEC-114): the spend cap cuts the description after
+            # its first pass, so a live check reaches the capped path for the price of one pass.
+            trace(10, "FAULT_FIRED", step="describe", mode="cap")
             stop = "description_cap"
             break
     else:

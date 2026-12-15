@@ -11,14 +11,20 @@ import { Clock, ConfigProvider, Deferred, Effect, FileSystem, Fiber, Layer, type
 import { HttpRouter, HttpServer } from "effect/http"
 import { TestClock } from "effect/testing"
 import { createHash } from "node:crypto"
+import { mkdirSync } from "node:fs"
+import { join } from "node:path"
 import { vi } from "vitest"
 import { BlobStore } from "./BlobStore.ts"
+import { EnrichAgain, ledgerFile } from "./EnrichAgain.ts"
 import { McpRoutes } from "./Mcp.ts"
+import { decodePage } from "./ModelConfigCheck.ts"
+import { ModelsPageCheck, type ModelsPageState } from "./Pipeline.ts"
 import { idleGraph } from "./GraphInboxFake.ts"
 import {
   type Availability,
   InvalidRequest,
   NoteUnavailable,
+  ReprocessRefused,
   type NoteRead,
   PipelineView,
   type ServiceView,
@@ -38,12 +44,17 @@ type Fake = {
   views: Record<string, VersionView["handOff"] | Omit<VersionView, "contentId">>
   note: (contentId: string) => Effect.Effect<NoteRead, NoteUnavailable>
   states: ((versions: ReadonlyArray<{ readonly fileId: string; readonly contentId: string }>) => Effect.Effect<any, InvalidRequest>) | undefined
+  // The view's `reprocess`, which `enrich_again` reaches through EnrichAgain (SPEC-114); every call is recorded.
+  reprocess: (contentId: string, step: "full" | "describe") => ReturnType<PipelineView["Service"]["reprocess"]>
+  reprocessed: Array<[string, string]>
 }
 const fake = (): Fake => ({
   availability: { state: "ready" },
   views: {},
   note: () => Effect.succeed({ found: false }),
-  states: undefined
+  states: undefined,
+  reprocess: (contentId) => Effect.succeed({ contentId, step: "describe", baseline: 2, epoch: 5 }),
+  reprocessed: []
 })
 
 const given: VersionView["handOff"] = { kind: "given" }
@@ -80,7 +91,13 @@ type Line = Record<string, any>
 
 // One MCP client on a server with the fake pipeline, the route beside it on the same fake and clock, and the
 // McpPipeline log lines captured for the length of the test.
-const harness = Effect.fnUntraced(function*(pipeline: Fake) {
+// SPEC-114: the endpoint with `enrich_again`, over the agents' setting as the latest models check says it.
+type Enrich = { readonly page: ModelsPageState; readonly dataDir?: string }
+const enrichOn = (limit = 2): ModelsPageState =>
+  ({ kind: "read", check: decodePage({ jobs: [{ job: "harness_generate", mcp_enrich_again: true, mcp_spend_per_day: limit }] }), at: new Date(0) })
+const enrichOff: ModelsPageState = { kind: "read", check: decodePage({ jobs: [] }), at: new Date(0) }
+
+const harness = Effect.fnUntraced(function*(pipeline: Fake, enrich?: Enrich) {
   const fs = yield* FileSystem.FileSystem
   const history = yield* freshHistory
   const copy = yield* serverCopy(history, yield* fs.makeTempDirectoryScoped(), yield* Effect.scope)
@@ -99,8 +116,20 @@ const harness = Effect.fnUntraced(function*(pipeline: Fake) {
               : "handOff" in set ? { ...set, contentId: version.contentId } : { contentId: version.contentId, handOff: set }
           })
         })),
-    note: (contentId) => pipeline.note(contentId)
+    note: (contentId) => pipeline.note(contentId),
+    reprocess: (contentId, step) => {
+      pipeline.reprocessed.push([contentId, step])
+      return pipeline.reprocess(contentId, step)
+    }
   })
+  const dataDir = enrich?.dataDir ?? (yield* fs.makeTempDirectoryScoped())
+  const again = enrich === undefined ? [] : [
+    EnrichAgain.layer.pipe(Layer.provide([
+      Layer.succeedContext(copy.context), view,
+      Layer.succeed(ModelsPageCheck, ModelsPageCheck.of({ latest: Effect.succeed(enrich.page) })),
+      Layer.succeed(Clock.Clock, clock), ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: dataDir })), NodeServices.layer
+    ]))
+  ]
   const blobs = BlobStore.layer(yield* fs.makeTempDirectoryScoped()).pipe(Layer.provide(NodeServices.layer))
   const { handler } = yield* Effect.acquireRelease(
     Effect.sync(() =>
@@ -112,7 +141,8 @@ const harness = Effect.fnUntraced(function*(pipeline: Fake) {
           Layer.succeed(Clock.Clock, clock),
           idleGraph,
           HttpServer.layerServices,
-          NodeServices.layer
+          NodeServices.layer,
+          ...again
         ])),
         { disableLogger: true }
       )
@@ -137,6 +167,7 @@ const harness = Effect.fnUntraced(function*(pipeline: Fake) {
 
   // The log, whatever the function: only McpPipeline's lines are kept.
   const lines: Array<Line> = []
+  const enrichLines: Array<Line> = []
   yield* Effect.acquireRelease(
     Effect.sync(() =>
       vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
@@ -145,6 +176,7 @@ const harness = Effect.fnUntraced(function*(pipeline: Fake) {
           try {
             const record = JSON.parse(text)
             if (record.function === "McpPipeline") lines.push(record)
+            if (record.function === "EnrichAgain") enrichLines.push(record)
           } catch {
             // Not one of ours.
           }
@@ -262,7 +294,7 @@ const harness = Effect.fnUntraced(function*(pipeline: Fake) {
     Effect.flatMap((response) => Effect.promise(() => response.json() as Promise<any>)),
     Effect.map((answer) => answer.result.tools as Array<any>)
   )
-  return { copy, clock, lines, since, open, tools, rpc, call, processing, refused, readNote, invalid, column, notes, file }
+  return { copy, clock, lines, enrichLines, dataDir, since, open, tools, rpc, call, processing, refused, readNote, invalid, column, notes, file }
 })
 
 const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Scope>) =>
@@ -1157,5 +1189,167 @@ describe("the trash (SPEC-094)", () => {
       )
       // An unknown file ID still refuses the whole call.
       assert.include(yield* h.refused("processing", { fileIds: [b2.id, missing] }), "fileIds[1]")
+    })), 60_000)
+})
+
+
+// ---- SPEC-114: enrich_again and the flag of processing -----------------------------------------------------------------
+
+describe("enrich_again (SPEC-114, AC-8)", () => {
+  const failedService = (reason = "model_unreachable") =>
+    known({ convert: { state: "done" }, describe: { state: "failed", reason }, note: { sha256: "c".repeat(64), bytes: 9 }, final: true, state: "done", stage: "describe" })
+  const offered = (): Fake["views"][string] => withService(failedService())
+  const parsed = (result: { content: Array<{ text: string }> }) => JSON.parse(result.content[0]!.text)
+
+  it.live("is listed with its hints, its strict inputs and the words an agent needs, and only on an endpoint that has the service", () =>
+    live(Effect.gen(function*() {
+      const without = yield* harness(fake())
+      assert.isUndefined((yield* without.tools).find((tool) => tool.name === "enrich_again"))
+      const h = yield* harness(fake(), { page: enrichOn() })
+      const tool = (yield* h.tools).find((each) => each.name === "enrich_again")!
+      assert.deepStrictEqual(tool.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true })
+      assert.strictEqual(tool.inputSchema.type, "object")
+      assert.isFalse(tool.inputSchema.additionalProperties)
+      assert.sameMembers(tool.inputSchema.required, ["fileId", "contentId"])
+      assert.strictEqual(tool.inputSchema.properties.contentId.pattern, "^sha256:[0-9a-f]{64}$")
+      for (const words of [
+        "stored base", "up to USD 0.50", "daily limit for agents", "off unless the workspace's models file turns it on",
+        "enrichAgain: true", "read the outcome with processing"
+      ]) assert.include(tool.description, words)
+    })), 60_000)
+
+  it.live("is refused while the workspace's setting is off, touching neither the view nor the ledger, and is -32602 for an unknown field", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const h = yield* harness(pipeline, { page: enrichOff })
+      const created = yield* h.file(idOf("a"))
+      pipeline.views[idOf("a")] = offered()
+      const text = yield* h.refused("enrich_again", { fileId: created.id, contentId: idOf("a") })
+      assert.include(text, "mcp_enrich_again_off")
+      assert.match(text, /Operation [0-9a-f-]{36}\./)
+      assert.deepStrictEqual(pipeline.reprocessed, [])
+      assert.isFalse(yield* (yield* FileSystem.FileSystem).exists(join(h.dataDir, ledgerFile)))
+      yield* h.invalid("enrich_again", { fileId: created.id, contentId: idOf("a"), step: "full" })
+      yield* h.invalid("enrich_again", { fileId: created.id })
+      yield* h.invalid("enrich_again", { fileId: created.id, contentId: "sha256:short" })
+    })), 60_000)
+
+  it.live("is accepted for an offered version when the setting is on, with the epoch and whether it was acknowledged", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const h = yield* harness(pipeline, { page: enrichOn() })
+      const created = yield* h.file(idOf("a"))
+      pipeline.views[idOf("a")] = offered()
+      const result = yield* h.call("enrich_again", { fileId: created.id, contentId: idOf("a") })
+      assert.isFalse(result.isError)
+      assert.lengthOf(result.content, 1)
+      const answer = parsed(result as any)
+      assert.deepStrictEqual({ ...answer, operationId: undefined }, {
+        operationId: undefined, fileId: created.id, contentId: idOf("a"), epoch: 5, acknowledged: true
+      })
+      assert.match(answer.operationId, /^[0-9a-f-]{36}$/)
+      assert.deepStrictEqual(pipeline.reprocessed, [[idOf("a"), "describe"]])
+      const accepted = h.enrichLines.filter((line) => line.block === "ENRICH_AGAIN_ACCEPTED")
+      assert.deepStrictEqual(accepted.map((line) => [line.origin, line.operation_id, line.counted_usd, line.day_total_usd]), [["mcp", answer.operationId, 0.5, 0.5]])
+      // A late acknowledgement is an acceptance with no epoch.
+      pipeline.reprocess = () => Effect.fail(new ReprocessRefused({ reason: "not_acknowledged", retryable: true }))
+      const late = parsed((yield* h.call("enrich_again", { fileId: created.id, contentId: idOf("a") })) as any)
+      assert.deepStrictEqual([late.epoch, late.acknowledged], [null, false])
+    })), 60_000)
+
+  it.live("is refused with S2's reasons and the operation ID: an unknown file, an older version, a version at work, one that is not offered, the limit", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const h = yield* harness(pipeline, { page: enrichOn(0.5) })
+      const created = yield* h.file(idOf("a"))
+      const refusal = Effect.fnUntraced(function*(fileId: string, contentId: string) {
+        const text = yield* h.refused("enrich_again", { fileId, contentId })
+        assert.match(text, /Operation [0-9a-f-]{36}\./)
+        return text
+      })
+      assert.include(yield* refusal(missing, idOf("a")), "unknown_file")
+      assert.include(yield* refusal(created.id, idOf("b")), "not_current")
+      pipeline.views[idOf("a")] = withService(known({ final: false, describe: { state: "waiting" }, running: "describe", convert: { state: "done" }, note: { sha256: "c".repeat(64), bytes: 9 } }))
+      assert.include(yield* refusal(created.id, idOf("a")), "digest_busy")
+      pipeline.views[idOf("a")] = withService(known({ final: true, convert: { state: "done" }, describe: { state: "done", reason: "described" }, note: { sha256: "c".repeat(64), bytes: 9 } }))
+      const notAllowed = yield* refusal(created.id, idOf("a"))
+      assert.include(notAllowed, "not_allowed")
+      assert.include(notAllowed, "state: ready")
+      assert.deepStrictEqual(pipeline.reprocessed, [])
+      // The limit of USD 0.50 holds one accepted call; the second is refused and starts nothing.
+      pipeline.views[idOf("a")] = offered()
+      assert.isFalse((yield* h.call("enrich_again", { fileId: created.id, contentId: idOf("a") })).isError)
+      const limit = yield* refusal(created.id, idOf("a"))
+      assert.include(limit, "mcp_daily_limit")
+      assert.include(limit, "limitUsd: 0.5")
+      assert.lengthOf(pipeline.reprocessed, 1)
+    })), 60_000)
+
+  it.live("answers an error inside the server as internal_error with the operation ID, logging the file ID of the Lake's shape", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const h = yield* harness(pipeline, { page: enrichOn() })
+      const created = yield* h.file(idOf("a"))
+      pipeline.views[idOf("a")] = offered()
+      pipeline.reprocess = () => Effect.die(new Error("boom"))
+      const text = yield* h.refused("enrich_again", { fileId: created.id, contentId: idOf("a") })
+      assert.include(text, "internal_error")
+      const line = h.enrichLines.filter((each) => each.reason === "internal_error")
+      assert.lengthOf(line, 1)
+      assert.deepStrictEqual([line[0]!.file_id, line[0]!.importance, line[0]!.error_class], [created.id, 10, "Error"])
+    })), 60_000)
+
+  it.live("is refused ledger_unavailable, and starts nothing, when the ledger cannot be written", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const fs = yield* FileSystem.FileSystem
+      const dataDir = yield* fs.makeTempDirectoryScoped()
+      mkdirSync(join(dataDir, ledgerFile))
+      const h = yield* harness(pipeline, { page: enrichOn(), dataDir })
+      const created = yield* h.file(idOf("a"))
+      pipeline.views[idOf("a")] = offered()
+      const text = yield* h.refused("enrich_again", { fileId: created.id, contentId: idOf("a") })
+      assert.include(text, "ledger_unavailable")
+      assert.deepStrictEqual(pipeline.reprocessed, [])
+    })), 60_000)
+
+  it.live("is refused when no models check has been read, saying so without blaming the models file", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const h = yield* harness(pipeline, { page: { kind: "not_checked" } })
+      const created = yield* h.file(idOf("a"))
+      const text = yield* h.refused("enrich_again", { fileId: created.id, contentId: idOf("a") })
+      assert.include(text, "mcp_enrich_again_off")
+      assert.include(text, "can't be known")
+      assert.notInclude(text, "models file")
+    })), 60_000)
+
+  it.live("leaves `processing` with enrichAgain: true exactly on the failed and capped final versions", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const h = yield* harness(pipeline)
+      const rows: Array<[string, Fake["views"][string], boolean]> = [
+        ["a", withService(failedService("model_timeout")), true],
+        ["b", withService(known({ convert: { state: "done" }, describe: { state: "done", reason: "described_capped" }, note: { sha256: "c".repeat(64), bytes: 9 }, final: true })), true],
+        ["c", withService(known({ convert: { state: "done" }, describe: { state: "done", reason: "described" }, note: { sha256: "c".repeat(64), bytes: 9 }, final: true })), false],
+        ["d", withService(failedService("section_map_invalid")), false],
+        ["e", withService(known({ convert: { state: "done" }, describe: { state: "skipped", reason: "model_not_configured" }, note: { sha256: "c".repeat(64), bytes: 9 }, final: true })), false],
+        ["f", withService(known({ ...failedService(), final: false })), false]
+      ]
+      const files: Array<string> = []
+      for (const [letter, view] of rows) {
+        files.push((yield* h.file(idOf(letter))).id)
+        pipeline.views[idOf(letter)] = view
+      }
+      const answer = yield* h.processing({ fileIds: files })
+      assert.deepStrictEqual(
+        answer.versions.map((version: any) => version.enrichAgain),
+        rows.map(([, , expected]) => expected ? true : undefined)
+      )
+      // Present only when true: the other versions have no such field.
+      answer.versions.forEach((version: any, index: number) => assert.strictEqual("enrichAgain" in version, rows[index]![2]))
+      // The web app's route says the same.
+      const column = yield* h.column(files.map((id, index) => ({ fileId: id, contentId: idOf(rows[index]![0]) })))
+      assert.deepStrictEqual(column.versions.map((version: any) => version.enrichAgain), answer.versions.map((version: any) => version.enrichAgain))
     })), 60_000)
 })

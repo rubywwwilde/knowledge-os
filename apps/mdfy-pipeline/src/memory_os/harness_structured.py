@@ -31,6 +31,11 @@ def load_receipt(item, markdown, provenance):
     A receipt of status `ready`, or one that failed only in chunk projection, is accepted: the Harness reads
     only its items, spans and digests."""
     kind, digest, epoch = item["kind"], item["sha256"], item["epoch"]
+    if isinstance(provenance, dict) and "base_epoch" in provenance:
+        # A describe-only epoch (SPEC-114): the receipt and the assets are those of the conversion that wrote the base.
+        epoch = provenance["base_epoch"]
+        if type(epoch) is not int or not 0 <= epoch < item["epoch"]:
+            raise ValidationError("structured_handoff_unavailable")
     trial = comparison.listed(kind, digest) or docling_route.trial_for(kind)
     if trial is None or not isinstance(provenance, dict) or kind not in docling_route.SWITCHED:
         raise ValidationError("structured_handoff_unavailable")

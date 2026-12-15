@@ -91,6 +91,11 @@ language = "ru"            # "ru", "kk" or "en": the language used when a docume
 # Go's `deepseek-v4.1-flash` is an alias that follows the provider. The Harness jobs accept only `deepseek/deepseek-v4.1-flash`.
 [jobs.harness_generate]
 use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+# Optional: let agents start a description again over MCP (the tool `enrich_again`). Off unless this is true; a change takes
+# effect at the next start. `mcp_spend_per_day` is the day's limit in USD for what agents start in this workspace, from 0.50 to
+# 10 (default 2.00 when the switch is on), and is allowed only with the switch on. Each accepted call counts USD 0.50.
+# mcp_enrich_again = true
+# mcp_spend_per_day = 2.00
 
 [jobs.harness_generate.request]
 provider = { order = ["Wafer", "DeepInfra"], allow_fallbacks = true }

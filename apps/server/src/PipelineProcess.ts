@@ -72,6 +72,8 @@ const counters = new Set([
   "level", "first", "last", "records", "record", "final_round", "editorial", "source_review", "agreement_check", "attempt", "catalog_changed", "windows", "reviewed_bytes",
   "chapters_candidates", "overview_candidates", "outcomes_candidates", "reviewed_outcomes_candidates", "concept_support_candidates",
   "anchors", "unique_spans", "field_references", "index_lines", "markdown_bytes", "markdown_lines", "guide_heading_line",
+  // SPEC-114: the epoch of the conversion whose base a describe-only epoch reuses, and whether a capped description kept its base.
+  "base_epoch", "base_kept",
   "after_event", "baseline", "bytes", "bytes_read", "characters", "count", "due", "duration_ms", "epoch", "raw_bytes", "frontmatter_unclosed", "total",
   "event", "extracted_characters", "head", "layer_characters", "ms", "next_event", "not_final", "page",
   "core", "cores", "context_start_ms", "context_end_ms", "elapsed_ms", "end_ms", "end_us", "gap_ms", "pcm_buffer_bytes", "max_asr_input_bytes",

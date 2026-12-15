@@ -117,6 +117,19 @@ export interface CheckedRoutes {
   readonly media: "harness" | "none"
 }
 
+/**
+ * What the check's `harness_generate` row says of the agents' "Enrich again" tool (SPEC-114, S3): whether the workspace's models
+ * file turns it on, and the day's limit in USD for runs no person asked for (null when off). It is read from the row whatever the
+ * job's state, as `app_spend_cap` is, and is off when the row is absent or its fields do not fit.
+ */
+export interface McpEnrichAgainSetting {
+  readonly enabled: boolean
+  readonly limitUsd: number | null
+}
+
+/** The limit when the file turns the tool on and gives none (SPEC-114, S3). */
+export const defaultMcpSpendPerDay = 2
+
 export interface ModelsCheck {
   readonly origin: "file" | "env" | "built_in" | null
   readonly sha256: string | null
@@ -127,6 +140,8 @@ export interface ModelsCheck {
   readonly leaves: ReadonlyArray<CheckedRule>
   /** The `extract_graph_harness` row holds an `app_spend_cap` that is not null: the rule the graph button follows. Not in any answer. */
   readonly graphHarnessChosen: boolean
+  /** The agents' "Enrich again" setting from the `harness_generate` row (SPEC-114). Not in any answer of the Models page. */
+  readonly mcpEnrichAgain: McpEnrichAgainSetting
 }
 
 export interface ModelConfigCheck {
@@ -263,6 +278,16 @@ function decodeRule(raw: unknown): CheckedRule | undefined {
   }
 }
 
+const mcpSettingOf = (jobs: unknown): McpEnrichAgainSetting => {
+  const row = Array.isArray(jobs) ? jobs.find((job) => Predicate.isObject(job) && job["job"] === "harness_generate") : undefined
+  if (!Predicate.isObject(row) || row["mcp_enrich_again"] !== true) return { enabled: false, limitUsd: null }
+  const limit = row["mcp_spend_per_day"]
+  return {
+    enabled: true,
+    limitUsd: Predicate.isNumber(limit) && Number.isFinite(limit) && limit >= 0.5 && limit <= 10 ? limit : defaultMcpSpendPerDay
+  }
+}
+
 const defined = <T>(items: ReadonlyArray<T | undefined>): ReadonlyArray<T> => items.filter((item): item is T => item !== undefined)
 
 /** The whole check read for the page: `valid` has been checked by the caller; every field that does not fit is dropped. */
@@ -288,6 +313,7 @@ export function decodePage(parsed: unknown): ModelsCheck {
       : [],
     leaves: defined(decoded),
     graphHarnessChosen: Array.isArray(body["jobs"]) && body["jobs"].some((job) =>
-      Predicate.isObject(job) && job["job"] === "extract_graph_harness" && job["app_spend_cap"] !== undefined && job["app_spend_cap"] !== null)
+      Predicate.isObject(job) && job["job"] === "extract_graph_harness" && job["app_spend_cap"] !== undefined && job["app_spend_cap"] !== null),
+    mcpEnrichAgain: mcpSettingOf(body["jobs"])
   }
 }

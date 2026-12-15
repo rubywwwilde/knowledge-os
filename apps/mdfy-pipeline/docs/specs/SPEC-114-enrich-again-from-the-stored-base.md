@@ -301,7 +301,7 @@ documents the tool, the flag and the setting; `docs/models.example.toml` shows t
 - The Note panel (`notePanel.tsx`) shows a button "Enrich again" in its head, beside the title, whenever the version it
   shows has `enrichAgain: true`, whether the note is shown or not. The panel always shows the file's current version.
 - The button's tooltip says that a repeat may cost up to USD 0.50 and may end the same way. For a `ready` capped
-  version it also says:
+  version of every kind but a recording (whose capped note stays current, SPEC-011) it also says:
   - the partial description is replaced by the plain base while the new one runs;
   - a repeat that fails leaves the plain base.
 
@@ -310,13 +310,17 @@ content. The button cannot be pressed again while the request runs (at most 25 s
 version's next answer arrives. Then:
 - **Accepted** (`acknowledged` true or false): the processing store asks about that version at once, and then as for any
   version in progress. This uses a new method of the store in `processing.ts`. The answer is no longer final, so the
-  button goes, and the panel shows the state's sentence: "Enriching; this is the note before enrichment." with the base.
-  The new outcome and its words follow.
+  button goes. Until the service opens the new epoch (another description may be ahead of it in the one worker's
+  queue), the version is `queued` and the panel says it waits to be enriched again, over the note that is current
+  until then. Once the epoch opens, the panel shows the state's sentence: "Enriching; this is the note before
+  enrichment." with the base. The new outcome and its words follow. The status sentences sit under the panel's head.
 - **Refused:** a status line under the head shows the server's message. The button stays as the state says.
 - **No answer within 25 s, or a network failure:** a status line says that the server did not answer and that the
   processing state will show whether the enrichment started.
 
-The "Processing" column (`fileRows.tsx`, `processingColumn.tsx`) does not change.
+The "Processing" column's files (`fileRows.tsx`, `processingColumn.tsx`) do not change. It gains no column, label or
+tone; a version waiting for its accepted "Enrich again" reads "Queued" with the tooltip "Waiting to be enriched again."
+from `processingWords.ts`.
 
 ### Spend and repeated clicks
 
@@ -484,7 +488,9 @@ The "Processing" column (`fileRows.tsx`, `processingColumn.tsx`) does not change
   - The checker reads each workspace's `door.sqlite3` and the server's log itself, read-only.
 - **Steps:**
   1. Start with `MEMORY_OS_FAULT=raise:<A>:describe`. Place A (a DOCX) and C (a picture with no text). A ends
-     `ready_base` with an offered reason and no pass sent. C ends `skipped / no_eligible_text`.
+     `ready_base` with an offered reason and no pass sent. C ends final with an outcome the button does not offer (in
+     the live check of 2026-12-15 it ended `ready / described`: the Docling base of a blank picture holds the notice
+     that the picture was not read, which is eligible text; three passes, USD 0.0064).
   2. Restart with `MEMORY_OS_FAULT=raise:<D>:describe`. Place D (a TXT). D ends `ready_base`. A and C are final and are
      not described again.
   3. Restart with `MEMORY_OS_FAULT=cap:<B>:describe`. Place B (a TXT). B ends `ready / described_capped` after one
@@ -559,7 +565,7 @@ The "Processing" column (`fileRows.tsx`, `processingColumn.tsx`) does not change
   - a `full` again and every conversion;
   - media's describe-only epoch (SPEC-011);
   - how a description runs, what it may send, and its cap and ceiling;
-  - the "Processing" column and its words, except `model_budget`;
+  - the "Processing" column and its words, except `model_budget` and the tooltip of the waiting state (S4);
   - the shapes of existing routes and tools, except the new optional fields and the queue's `not_acknowledged`;
   - `ProcessingRoutes.ts` and `fileRows.tsx`, which this change does not touch.
 - **Has to keep working:**
@@ -595,6 +601,17 @@ pipeline item removes `base_note` with its row.
   fixed) are left to a later "enrich all again" decision. This button works one file at a time.
 - [non-blocking] The estimate of the live check's spend is not measured: no per-pass cost on small files is recorded.
   The pass condition (at most USD 0.10 summed) and the per-start ceiling bound it.
+- [non-blocking] The daily limit counts MCP calls only. The web route counts nothing, since a click is a person's
+  decision; a program on the same machine that can reach the app can send the route's request itself and is not
+  counted. A check of `Origin` or another header would not stop it. The owner's answer of 2026-12-15 (translated):
+  "Name the limit": clicks stay outside the limit, and this is a known limit, as in "Forget file", lifted once the app
+  has sign-in.
+- [non-blocking] The host remembers an accepted "Enrich again" by the service's own facts: it ends when the request
+  has a result or a refusal other than a lost reply, when the new epoch opens, when the service's row is final at the epoch of the ask
+  after the service answered (the service dropped it), or when the pipeline child the request went to is gone. A watch
+  that ends in a retryable way keeps it, since the service still holds the request. If the service never answers, the
+  version reads "Waiting to be enriched again" until one of these happens; further asks are refused `digest_busy`
+  meanwhile, so nothing more is spent.
 
 ## History
 
@@ -638,6 +655,11 @@ pipeline item removes `base_note` with its row.
   - R2-N2 (SPEC-112 still says schema 9) is a records action for the "Forget file" line, not a change here.
   - The schema order set afterwards by the product session and the "Forget file" line: 9 this specification, 10
     the file names table, 11 SPEC-112 (P1 "Schema 9", Coordination, the B1 line above).
+
+- 2026-12-15, after the build's reviews and live check: S4 names the recording exception of the tooltip and the
+  `queued` sentence while a request waits for the service's one worker (the live check saw the old capped note with no
+  sentence for about 2 minutes); AC-10 step 1 records what C actually ends as; open questions gain the limit of the
+  web route.
 
 ## Files to touch
 

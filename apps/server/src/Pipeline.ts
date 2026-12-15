@@ -147,6 +147,11 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
       if (graph !== undefined) {
         graphCheck = { row: graph.row, models: graph.models }
         modelsPage = { kind: "read", check: graph.page, at: graph.at }
+        // SPEC-114, S3: the agents' "Enrich again" setting of this check, told once per check read. EnrichAgain.ts reads it
+        // from `ModelsPageCheck`, so the latest check is its only source.
+        pipelineTrace("EnrichAgain", "ENRICH_AGAIN_MCP_SETTING", {
+          enabled: graph.page.mcpEnrichAgain.enabled, limit_usd: graph.page.mcpEnrichAgain.limitUsd ?? "-"
+        }, 9)
       }
     },
     checkFailed: (reason, at) => { modelsPage = { kind: "check_failed", reason, at } },

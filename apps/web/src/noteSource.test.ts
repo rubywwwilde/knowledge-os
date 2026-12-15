@@ -1,5 +1,5 @@
 import { assert, describe, it, vi } from "@effect/vitest"
-import { createNoteController, cutNote, fetchNote, noteLimit, noteRemark, noteRetry, noteShown, type NoteDeps, noteViewOf, wantsNote } from "./noteSource.ts"
+import { enrichAgainOffer, askEnrichAgain, createEnrichAgainButton, enrichAgainLimit, enrichAgainSilent, createNoteController, cutNote, fetchNote, noteLimit, noteRemark, noteRetry, noteShown, type NoteDeps, noteViewOf, wantsNote } from "./noteSource.ts"
 import { type Processing, processingStates, type Seen } from "./processingWords.ts"
 
 const contentId = `sha256:${"ab".repeat(32)}`
@@ -317,10 +317,8 @@ describe("what the panel shows", () => {
   it("shows the read error with no note shown, and the remark when a newer note can't be read", () => {
     const state = seenOf({ state: "ready", note: true, noteSha256: "d2" })
     const error = noteViewOf(state, undefined, "error")
-    assert.deepStrictEqual(error, {
-      status: "error",
-      message: "The note couldn't be read from the server. Asked again shortly."
-    })
+    assert.strictEqual(error.status, "error")
+    assert.strictEqual(error.status === "error" && error.message, "The note couldn't be read from the server. Asked again shortly.")
     const newer = noteViewOf(state, aNote, "error")
     assert.strictEqual(newer.status === "shown" && newer.remark, "The newer note couldn't be read yet; asked again shortly.")
     // The same digest as shown: nothing newer to be sorry about.
@@ -411,5 +409,128 @@ describe("the line under a shown note (SPEC-111 W4)", () => {
       line,
       "Enrichment is not set up on this server, so it isn't enriched. Part of the text of 1 picture or page reading could not be kept."
     )
+  })
+})
+
+
+describe("Enrich again (SPEC-114, AC-9)", () => {
+  const sent: Array<{ input: string; init: RequestInit }> = []
+  const recorded = (answer: () => Promise<Response>) => async (input: string, init: RequestInit) => {
+    sent.push({ input, init })
+    return answer()
+  }
+  const refusal = { reason: "digest_busy", message: "The file is being processed." }
+
+  it("sends one JSON POST with the file and the content, and takes 202 as accepted", async () => {
+    sent.length = 0
+    const outcome = await askEnrichAgain("file-1", contentId, recorded(async () => Response.json({ contentId, epoch: 4, acknowledged: true }, { status: 202 })))
+    assert.deepStrictEqual(outcome, { kind: "accepted" })
+    assert.strictEqual(sent.length, 1)
+    assert.strictEqual(sent[0]!.input, "/processing/enrich-again")
+    assert.strictEqual(sent[0]!.init.method, "POST")
+    assert.deepStrictEqual(JSON.parse(sent[0]!.init.body as string), { fileId: "file-1", contentId })
+  })
+
+  it("shows the server's words for a refusal, and a plain line when the answer has none", async () => {
+    assert.deepStrictEqual(await askEnrichAgain("f", contentId, reply(refusal, 409)), { kind: "refused", message: refusal.message })
+    const bare = await askEnrichAgain("f", contentId, async () => new Response("<html>", { status: 502 }))
+    assert.strictEqual(bare.kind, "refused")
+  })
+
+  it("is silent when the network fails or nothing answers within 25 s, and aborts the request", async () => {
+    assert.strictEqual(enrichAgainLimit, 25_000)
+    assert.deepStrictEqual(await askEnrichAgain("f", contentId, async () => { throw new Error("down") }), { kind: "silent" })
+    vi.useFakeTimers()
+    try {
+      let signal: AbortSignal | null | undefined
+      const pending = askEnrichAgain("f", contentId, (_input, init) => {
+        signal = init.signal
+        return new Promise<Response>(() => {})
+      })
+      await vi.advanceTimersByTimeAsync(24_999)
+      assert.isFalse(signal?.aborted)
+      await vi.advanceTimersByTimeAsync(2)
+      assert.deepStrictEqual(await pending, { kind: "silent" })
+      assert.isTrue(signal?.aborted)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("holds the button busy until the request and the recheck are done, and ignores a second click meanwhile", async () => {
+    const calls: Array<string> = []
+    let release: () => void = () => {}
+    const button = createEnrichAgainButton("f", contentId, {
+      fetch: recorded(async () => { calls.push("post"); return Response.json({ acknowledged: true }, { status: 202 }) }),
+      recheck: () => new Promise<void>((resolve) => { calls.push("recheck"); release = resolve })
+    }, () => {})
+    const first = button.click()
+    assert.isTrue(button.busy())
+    await button.click()
+    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.deepStrictEqual(calls, ["post", "recheck"])
+    assert.isTrue(button.busy())
+    release()
+    await first
+    assert.isFalse(button.busy())
+    assert.isUndefined(button.line())
+  })
+
+  it("shows the refusal or the silence as a line, asks for no recheck, and clears the line on the next click", async () => {
+    let recheck = 0
+    let answer: () => Promise<Response> = reply(refusal, 409)
+    const button = createEnrichAgainButton("f", contentId, { fetch: recorded(() => answer()), recheck: async () => { recheck++ } }, () => {})
+    await button.click()
+    assert.strictEqual(button.line(), refusal.message)
+    answer = async () => { throw new Error("down") }
+    const second = button.click()
+    assert.isUndefined(button.line())
+    await second
+    assert.strictEqual(button.line(), enrichAgainSilent)
+    assert.strictEqual(recheck, 0)
+    answer = reply({}, 202)
+    await button.click()
+    assert.isUndefined(button.line())
+    assert.strictEqual(recheck, 1)
+  })
+
+  it("carries the flag into the note's processing text only when the server set it", () => {
+    const flagged = noteViewOf(seenOf({ state: "ready_base", why: "model_timeout", note: true, noteSha256: "d1", enrichAgain: true } as any), aNote, undefined) as any
+    assert.strictEqual(flagged.processing.enrichAgain, true)
+    const plain = noteViewOf(seenOf({ state: "ready_base", why: "model_timeout", note: true, noteSha256: "d1" }), aNote, undefined) as any
+    assert.notProperty(plain.processing, "enrichAgain")
+  })
+
+  it("offers the button, with its tooltip, whenever the flag is on, and not otherwise (the panel reads only this)", () => {
+    const flagged = { state: "ready_base", why: "model_timeout", note: true, noteSha256: "d1", enrichAgain: true } as const
+    // Flag on, note shown.
+    const shown = enrichAgainOffer(noteViewOf(seenOf(flagged), aNote, undefined))
+    assert.include(shown?.title ?? "", "from its stored base")
+    // Flag off.
+    assert.isUndefined(enrichAgainOffer(noteViewOf(seenOf({ ...flagged, enrichAgain: undefined } as any), aNote, undefined)))
+    assert.isUndefined(enrichAgainOffer(noteViewOf(seenOf({ state: "ready", note: true, noteSha256: "d1" }), aNote, undefined)))
+    // The note could not be read and the flag is on: the button is still offered.
+    const unread = noteViewOf(seenOf(flagged), undefined, "error")
+    assert.strictEqual(unread.status, "error")
+    assert.isDefined(enrichAgainOffer(unread))
+    // No answer from the server at all: nothing to offer.
+    assert.isUndefined(enrichAgainOffer(noteViewOf(seenOf(undefined, true), undefined, undefined)))
+  })
+
+  it("keeps the partial-description sentences for a capped description that is not a recording", () => {
+    const capped = { state: "ready", why: "described_capped", note: true, noteSha256: "d1", enrichAgain: true } as const
+    assert.include(enrichAgainOffer(noteViewOf(seenOf(capped), aNote, undefined))!.title, "partial description is replaced")
+    const recording = enrichAgainOffer(noteViewOf(seenOf({ ...capped, media: true }), aNote, undefined))!.title
+    assert.notInclude(recording, "plain base")
+    assert.include(recording, "from its stored base")
+  })
+
+  it("keeps the note shown, with the waiting sentence in its processing text, while an enrichment asked again has not started", () => {
+    const waiting = noteViewOf(seenOf({ state: "queued", why: "enrich_again_waiting", final: false, note: true, noteSha256: "d1" }), aNote, undefined)
+    assert.strictEqual(waiting.status, "shown")
+    assert.strictEqual(waiting.processing?.title, "Waiting to be enriched again.")
+    // A queued version for any other reason still hides a note it did not make.
+    assert.notStrictEqual(noteViewOf(seenOf({ state: "queued", why: "pipeline_queue", final: false, note: true, noteSha256: "d1" }), aNote, undefined).status, "shown")
   })
 })

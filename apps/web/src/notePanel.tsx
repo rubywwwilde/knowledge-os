@@ -12,9 +12,10 @@ import { noteContents } from "./noteContents.ts"
 import { NoteContents, NoteNavigation } from "./noteContentsView.tsx"
 import { domRange, judge, moveToRows } from "./notePassage.ts"
 import type { PassageAddress } from "./paths.ts"
-import { ruleNameOf } from "./processing.ts"
+import { processingStore, ruleNameOf } from "./processing.ts"
+import { enrichAgainWaiting } from "./processingWords.ts"
 import { placeFor } from "./search.ts"
-import { cutNote, noteOf, noteRemark, noteShown, type NoteView } from "./noteSource.ts"
+import { createEnrichAgainButton, enrichAgainOffer, cutNote, noteOf, noteRemark, noteShown, type NoteView } from "./noteSource.ts"
 
 const sentence = (view: Extract<NoteView, { processing: unknown }>): string =>
   view.processing === undefined ? "" : view.processing.title
@@ -77,11 +78,45 @@ function NoteOf(props: {
     () => props.contentId,
     () => ruleNameOf(props.file.folderId, props.file.path)
   )
+  // "Enrich again" (SPEC-114, S4): the request and what it says, apart from Solid in `createEnrichAgainButton`. It is fixed for this
+  // panel, which is keyed by the content ID of the version shown, and the file the panel shows does not change under it.
+  const [asked, setAsked] = createSignal(0)
+  const again = createEnrichAgainButton(props.file.id, props.contentId, {
+    recheck: () => processingStore().recheck({
+      fileId: props.file.id, contentId: props.contentId, name: ruleNameOf(props.file.folderId, props.file.path)
+    })
+  }, () => setAsked((n) => n + 1))
+  // The version's processing text, whatever the note's status: the button is shown whether the note is shown or not.
+  const offered = () => enrichAgainOffer(view())
+  // Under the head, where the button was: the server's refusal, the wait for the service to start, or that it is at work.
+  const statusLine = (): string | undefined => {
+    const own = again.line()
+    if (own !== undefined) return own
+    const processing = view().processing
+    if (processing?.state === "queued" && processing.why === "enrich_again_waiting") return enrichAgainWaiting
+    return asked() > 0 && processing?.state === "enriching" ? processing.title : undefined
+  }
   return (
     <section class="kos-file-content kos-note-panel" aria-labelledby="kos-note-title" ref={section}>
       <div class="kos-file-head">
         <h2 id="kos-note-title" class="kos-file-title">Note</h2>
+        <Show when={offered()}>
+          {(processing) => (
+            <button
+              type="button"
+              class="kos-control kos-note-enrich-again"
+              title={processing().title}
+              disabled={(asked(), again.busy())}
+              onClick={() => void again.click()}
+            >
+              Enrich again
+            </button>
+          )}
+        </Show>
       </div>
+      <Show when={(asked(), statusLine())}>
+        {(line) => <p role="status" class="kos-file-note kos-enrich-again-status">{line()}</p>}
+      </Show>
       <Switch>
         <Match when={view().status === "waiting"}>
           <p class="kos-file-note kos-file-none">Waiting for the pipeline's answer.</p>

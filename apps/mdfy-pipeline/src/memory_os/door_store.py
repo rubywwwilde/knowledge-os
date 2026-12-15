@@ -18,7 +18,7 @@ from .routes import PROMOTABLE
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 MAX_ATTEMPTS = 3
 DATABASE_NAME = "door.sqlite3"
 DUE = "(convert = 'waiting' OR describe = 'waiting')"
@@ -117,7 +117,7 @@ class DoorStore:
                     PRAGMA user_version = 3;
                     COMMIT;
                 """)
-            elif version not in {0, 3, 4, 5, 6, 7, SCHEMA_VERSION}:
+            elif version not in {0, 3, 4, 5, 6, 7, 8, SCHEMA_VERSION}:
                 raise ValueError("unsupported schema version")
             if version < 4:
                 self.db.executescript("""
@@ -158,6 +158,8 @@ class DoorStore:
                 self._migrate_to_7()
             if version < 8:
                 self._migrate_to_8()
+            if version < 9:
+                self._migrate_to_9()
             self.publisher_id = self.db.execute("SELECT publisher_id FROM publication_stream WHERE id = 1").fetchone()[0]
             self._status_indexes()
             if migrating:
@@ -228,6 +230,16 @@ class DoorStore:
                 PRIMARY KEY(content_id, note_content_id)
             ) WITHOUT ROWID""")
             self.db.execute("PRAGMA user_version = 8")
+
+    def _migrate_to_9(self) -> None:
+        """Schema 9 (SPEC-114): `base_note` keeps the base of a non-media note whose description was published
+        `described_capped`, so that the description can be run again from it. No row changes."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(items)")}
+            if "base_note" not in columns:
+                self.db.execute("ALTER TABLE items ADD COLUMN base_note TEXT")
+            self.db.execute("PRAGMA user_version = 9")
 
     def _status_indexes(self) -> None:
         with self.db:
@@ -401,47 +413,77 @@ class DoorStore:
                stage_at = ?, note = NULL, note_sha256 = NULL, note_bytes = NULL, publication_seq = NULL,
                convert_pages = NULL, convert_model = NULL, convert_jobs_not_run = NULL,
                describe = NULL, describe_reason = NULL, describe_at = NULL, describe_model = NULL,
-               provenance = NULL, legacy_description = 0
+               provenance = NULL, legacy_description = 0, base_note = NULL
                WHERE item_id = ?""",
             (epoch, at, item_id),
         )
         self.db.execute("DELETE FROM speech_checkpoints WHERE item_id=?", (item_id,))
         return epoch
 
-    def reopen_for_description(self, item_id: str) -> dict | None:
-        """Open a describe-only epoch that keeps the stored transcript, in one transaction.
+    @staticmethod
+    def base_available(item: sqlite3.Row) -> bool:
+        """Whether the item has a stored base that a describe-only epoch can reuse (SPEC-011, SPEC-114).
 
-        The current note stays; provenance moves to the new epoch with the same hashes; the
-        description is left waiting; the feed shows a restart marked `step: describe` and a
-        convert unit of its own that ends done with route `reused`. Nothing is decoded,
-        recognized or hashed. Returns the new epoch, the unit and the reused base digest, or
-        None when the item no longer has a stored base to reuse.
+        The conversion ended `done` and the provenance names the base's digest. A media item reuses its current note. For
+        any other kind the base is the current note, when its digest is the provenance's, or the kept `base_note`."""
+        try:
+            provenance = json.loads(item["provenance"]) if item["provenance"] else {}
+            digest = provenance.get("note_sha256")
+            if item["convert"] != "done" or not item["note"] or not digest:
+                return False
+            if item["kind"] == "media" or item["note_sha256"] == digest:
+                return True
+            return item["base_note"] is not None and json.loads(item["base_note"]).get("sha256") == digest
+        except (ValueError, TypeError, AttributeError):
+            return False
+
+    @staticmethod
+    def keeps_base(item: sqlite3.Row, outcome: str, reason: str | None) -> bool:
+        """Whether publishing this description keeps the base beside it: a non-media description published capped."""
+        return item["kind"] not in ("media", "unknown") and outcome == "done" and reason == "described_capped"
+
+    def reopen_for_description(self, item_id: str) -> dict | None:
+        """Open a describe-only epoch that keeps the stored base, in one transaction.
+
+        Media: the current note stays; provenance moves to the new epoch with the same hashes. Any other kind (SPEC-114):
+        the base becomes the current note (from `base_note` when one is kept, which is then cleared), and provenance moves
+        with `base_epoch`, the epoch of the conversion that wrote the base. In both, the description is left waiting; the
+        feed shows a restart marked `step: describe` and a convert unit of its own that ends done with route `reused`.
+        Nothing is decoded, recognized, converted or hashed. Returns the new epoch, the unit, the reused base digest and
+        the note current before, or None when the item no longer has a stored base to reuse.
         """
         started = monotonic()
         with self.db:
             item = self.item(item_id)
-            if item is None:
+            if item is None or item["kind"] == "unknown" or not self.base_available(item):
                 return None
-            provenance = json.loads(item["provenance"]) if item["provenance"] else {}
-            if (item["kind"] != "media" or item["convert"] != "done" or not item["note"]
-                    or not provenance.get("note_sha256")):
-                return None
+            provenance = json.loads(item["provenance"])
+            media = item["kind"] == "media"
+            before = json.loads(item["note"])
+            base_text = item["base_note"] if item["base_note"] is not None and not media else None
+            note = json.loads(base_text) if base_text is not None else before
+            base_epoch = None
+            if not media:
+                base_epoch = provenance.get("base_epoch", provenance.get("epoch"))
+                if type(base_epoch) is not int:
+                    return None
             at = timestamp()
-            note = json.loads(item["note"])
             epoch = self._event(item_id, "restarted", at, step="describe")
             unit = str(uuid7())
+            moved = {**provenance, "epoch": epoch, **({} if media else {"base_epoch": base_epoch})}
             self.db.execute(
                 """UPDATE items SET epoch = ?, stage_at = ?, describe = 'waiting', describe_reason = NULL,
-                   describe_at = ?, describe_model = NULL, provenance = ?, legacy_description = 0
+                   describe_at = ?, describe_model = NULL, provenance = ?, legacy_description = 0, base_note = NULL,
+                   note = COALESCE(?, note), note_sha256 = ?, note_bytes = ?
                    WHERE item_id = ?""",
-                (epoch, at, at, json.dumps({**provenance, "epoch": epoch}, ensure_ascii=False), item_id),
+                (epoch, at, at, json.dumps(moved, ensure_ascii=False), base_text, *self._note_size(note), item_id),
             )
             self.db.execute("DELETE FROM speech_checkpoints WHERE item_id=?", (item_id,))
             self._event(item_id, "step_started", at, epoch=epoch, unit=unit, step="convert")
             self._finished_events({"item_id": item_id, "epoch": epoch}, unit, "convert", "converted", "done",
                                   None, "reused", note, int((monotonic() - started) * 1000), at)
         return {"epoch": epoch, "unit": unit, "base_sha256": provenance["note_sha256"],
-                "note_sha256": note["sha256"]}
+                "note_sha256": before["sha256"], "base_epoch": base_epoch}
 
     def describe_only(self, item: sqlite3.Row) -> bool:
         """Whether the item's current epoch was opened by a describe-only request."""
@@ -546,16 +588,19 @@ class DoorStore:
                            model: str | None, note: dict | None, duration: int, *,
                            fragment_metadata: FragmentMetadata | None = None, fence_unit: bool = False) -> int:
         at = timestamp()
+        keep = bool(note) and self.keeps_base(item, outcome, reason)
         with self.db:
             if item["kind"] == "media" or fence_unit:
                 self.db.execute("BEGIN IMMEDIATE")
                 self.require_unit(item, unit, "describe")
+            # SPEC-114: a non-media description published capped keeps the base it replaces (the note as it stood).
             changed = self.db.execute(
                 """UPDATE items SET describe = ?, describe_reason = ?, describe_at = ?,
-                   describe_model = ?, note = COALESCE(?, note), note_sha256 = COALESCE(?, note_sha256),
+                   describe_model = ?, base_note = CASE WHEN ? THEN note ELSE base_note END,
+                   note = COALESCE(?, note), note_sha256 = COALESCE(?, note_sha256),
                    note_bytes = COALESCE(?, note_bytes)
                    WHERE item_id = ? AND epoch = ? AND describe = 'waiting'""",
-                (outcome, reason, at, model, json.dumps(note, ensure_ascii=False) if note else None,
+                (outcome, reason, at, model, keep, json.dumps(note, ensure_ascii=False) if note else None,
                  *self._note_size(note), item["item_id"], item["epoch"]),
             )
             if changed.rowcount != 1:

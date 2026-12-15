@@ -795,7 +795,7 @@ def _announce(plan, raw, eligible, header, keys, trace, reader):
 
 
 def run(body, spans, header, keys, trace, deadline, cancelled, source_current, *, diagnostics=None,
-        reader="-", item_starts=None):
+        reader="-", item_starts=None, fault_cap=False):
     """Return only a candidate that passed the host's checks over this epoch's exact source (SPEC-099: the passes route).
 
     `reader` names what read the base (`docling`, `text` or `whisper`), for the log (amendment 10, part 6). A variable
@@ -830,4 +830,5 @@ def run(body, spans, header, keys, trace, deadline, cancelled, source_current, *
         types, why = mention_types(os.environ.get(TYPES_VARIABLE))
         trace(8, "HARNESS_MENTION_TYPES", types=len(types), reason=why)
     return harness_passes.run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keeper, 0.,
-                              reader == "whisper", item_starts=item_starts, note_format=note_format, types=types)
+                              reader == "whisper", item_starts=item_starts, note_format=note_format, types=types,
+                              fault_cap=fault_cap)

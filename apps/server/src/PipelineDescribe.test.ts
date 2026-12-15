@@ -17,7 +17,7 @@ const operation = "00000000-0000-7000-8000-000000000005"
 const token = "a".repeat(32)
 
 type Case = {
-  digest: string; kept: string; model?: string | undefined; next?: string
+  digest: string; kept: string; kind?: string; model?: string | undefined; next?: string
   outcome: "described" | "failed" | "skipped"; reason?: string
 }
 
@@ -28,7 +28,7 @@ const stageOf = (value: Case) => ({
 })
 
 const result = (value: Case, epoch: number, final: boolean, source?: string) => ({
-  sha256: value.digest, item_id: item, kind: "media", epoch, final,
+  sha256: value.digest, item_id: item, kind: value.kind ?? "media", epoch, final,
   state: value.outcome === "failed" ? "failed" : "done", stage: "describe",
   reason: value.outcome === "described" ? "described" : value.reason!,
   stages: {convert: {state: "done"}, describe: stageOf(value)},
@@ -301,4 +301,103 @@ it("accepts the note of the controlled editorial pass as it stands", () => {
   const read = verifyNote(noteOf(markdown), "973c62cad4dc0467d1f98184e203979d4a6e37e47d2b18c799c66ce9d33cd4d3", "media",
     {state: "done", reason: "described", model: "speech-fixture"})
   expect(read.markdown).toBe(markdown)
+})
+
+
+// SPEC-114 AC-7: a describe-only epoch of a kind that is not media. Its convert unit is `reused` with the base as its note, and the
+// description ends described, capped or failed. The base of a kind that is not media is a plain note, never an enriched one.
+describe("a describe-only epoch of a kind that is not media (SPEC-114)", () => {
+  const textDigest = "c".repeat(64)
+  const baseOf = (kind: string, digest: string) =>
+    kind === "text"
+      ? `---\nkind: text\nmedia_type: text/plain\nsha256: ${digest}\nsize_bytes: 12\nconverter: utf8\n---\n\nInvented text\n`
+      : `---\nkind: ${kind}\nsha256: ${digest}\n---\n\nInvented words\n`
+  const enrichedOf = (kind: string, digest: string) =>
+    `---\nenrich_format_version: 1\nkind: ${kind}\nsha256: ${digest}\n---\n\nInvented words, described\n`
+
+  // The run of `run`, with the trace kept so that the host's own line can be read.
+  const traced = async (value: Case) => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+    vi.stubGlobal("fetch", fetch)
+    const trace = vi.fn()
+    const client = makePipelineClient({origin: "http://127.0.0.1:12345", token, trace})
+    const ctx: PipelineClientContext = {
+      digest: value.digest, operationId: operation, markBaseline: vi.fn(), deadline: Date.now() + 3_000,
+      signal: new AbortController().signal
+    }
+    const events = feedOf(value, "describe")
+    const final = result(value, 6, true)
+    fetch.mockResolvedValueOnce(response(previous(value, 0)))
+    fetch.mockResolvedValueOnce(response({...previous(value, 0), final: false, again: {from: 0, outcome: "queued", step: "describe"}}))
+    fetch.mockResolvedValueOnce(response(final))
+    fetch.mockResolvedValueOnce(page(events, events.length))
+    fetch.mockResolvedValueOnce(response(final))
+    const out = await client.again(ctx).then((observe) => observe())
+    return {out, trace}
+  }
+
+  it.each([
+    ["text", "described", "described"],
+    ["docx", "described", "described"],
+    ["text", "described", "described_capped"],
+    ["docx", "described", "described_capped"]
+  ] as const)("verifies the new note of a %s item that ends %s (%s)", async (kind, _outcome, reason) => {
+    const digest = kind === "text" ? textDigest : "d".repeat(64)
+    const next = enrichedOf(kind, digest)
+    const value: Case = {digest, kind, kept: baseOf(kind, digest), model: "fictional-model", outcome: "described", next}
+    const stage = result(value, 6, true)
+    expect(stage.stages.describe.reason).toBe("described")
+    // The capped reason on the stage and on the feed's `described` event is the one the service gives.
+    const fetch = vi.fn<typeof globalThis.fetch>()
+    vi.stubGlobal("fetch", fetch)
+    const trace = vi.fn()
+    const client = makePipelineClient({origin: "http://127.0.0.1:12345", token, trace})
+    const ctx: PipelineClientContext = {
+      digest, operationId: operation, markBaseline: vi.fn(), deadline: Date.now() + 3_000, signal: new AbortController().signal
+    }
+    const events = feedOf(value, "describe").map((entry) => "reason" in entry && entry.reason === "described" ? {...entry, reason} : entry)
+    const final = {...stage, reason, stages: {...stage.stages, describe: {...stage.stages.describe, reason}}}
+    fetch.mockResolvedValueOnce(response(previous(value, 0)))
+    fetch.mockResolvedValueOnce(response({...previous(value, 0), final: false, again: {from: 0, outcome: "queued", step: "describe"}}))
+    fetch.mockResolvedValueOnce(response(final))
+    fetch.mockResolvedValueOnce(page(events, events.length))
+    fetch.mockResolvedValueOnce(response(final))
+    const out = await client.again(ctx).then((observe) => observe())
+    expect(out).toMatchObject({ok: true, epoch: 6, markdown: next, baseline: 0, describe: {state: "done", reason, model: "fictional-model"}})
+    expect(trace.mock.calls.map((call) => call[1])).toContain("RESULT_VERIFIED")
+  })
+
+  it.each(["text", "docx"] as const)("keeps the base of a %s item whose description failed, and verifies it", async (kind) => {
+    const digest = kind === "text" ? textDigest : "d".repeat(64)
+    const base = baseOf(kind, digest)
+    const {out, trace} = await traced({digest, kind, kept: base, outcome: "failed", reason: "model_unreachable"})
+    expect(out).toMatchObject({ok: true, epoch: 6, markdown: base, describe: {state: "failed", reason: "model_unreachable"}})
+    expect((out as {describe: {model?: string}}).describe.model).toBeUndefined()
+    expect(trace.mock.calls.map((call) => call[1])).toContain("RESULT_VERIFIED")
+  })
+
+  it("refuses a failed description of a text item that names a model", async () => {
+    const {out} = await traced({digest: textDigest, kind: "text", kept: baseOf("text", textDigest), model: "fictional-model", outcome: "failed", reason: "model_unreachable"})
+    expect(out).toMatchObject({ok: false, reason: "invalid_response"})
+  })
+
+  it("refuses an epoch whose note_written is not the note the item ends with", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+    vi.stubGlobal("fetch", fetch)
+    const client = makePipelineClient({origin: "http://127.0.0.1:12345", token, trace: vi.fn()})
+    const ctx: PipelineClientContext = {
+      digest: textDigest, operationId: operation, markBaseline: vi.fn(), deadline: Date.now() + 3_000, signal: new AbortController().signal
+    }
+    const base = baseOf("text", textDigest)
+    const value: Case = {digest: textDigest, kind: "text", kept: base, outcome: "failed", reason: "model_unreachable"}
+    // The feed says another note was written for the convert unit than the one the item holds.
+    const events = feedOf({...value, kept: baseOf("text", textDigest) + "more"}, "describe")
+    const final = result(value, 6, true)
+    fetch.mockResolvedValueOnce(response(previous(value, 0)))
+    fetch.mockResolvedValueOnce(response({...previous(value, 0), final: false, again: {from: 0, outcome: "queued", step: "describe"}}))
+    fetch.mockResolvedValueOnce(response(final))
+    fetch.mockResolvedValueOnce(page(events, events.length))
+    fetch.mockResolvedValueOnce(response(final))
+    expect(await client.again(ctx).then((observe) => observe())).toMatchObject({ok: false, reason: "event_result_mismatch"})
+  })
 })

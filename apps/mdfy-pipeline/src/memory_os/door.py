@@ -68,8 +68,9 @@ class Fault:
 
 
 def parse_fault(environment=None) -> Fault | None:
-    """Read `MEMORY_OS_FAULT` (`raise:<sha256>:<step>` or `exit:<sha256>:<step>`) once at startup.
+    """Read `MEMORY_OS_FAULT` (`raise:<sha256>:<step>`, `exit:<sha256>:<step>` or `cap:<sha256>:describe`) once at startup.
 
+    `cap` ends the description after its first pass as if the spend cap had cut it (SPEC-114); it has no `convert` step.
     Any other value raises ValueError; an unset or empty variable arms nothing.
     """
     value = (os.environ if environment is None else environment).get("MEMORY_OS_FAULT")
@@ -77,7 +78,8 @@ def parse_fault(environment=None) -> Fault | None:
         return None
     mode, _, rest = value.partition(":")
     digest, _, step = rest.partition(":")
-    if mode not in ("raise", "exit") or not DIGEST.fullmatch(digest) or step not in ("convert", "describe"):
+    if (mode not in ("raise", "exit", "cap") or not DIGEST.fullmatch(digest) or step not in ("convert", "describe")
+            or (mode == "cap" and step != "describe")):
         raise ValueError("invalid_fault_config")
     return Fault(digest, step, mode)
 
@@ -514,24 +516,38 @@ class Door:
     def _check_describe_only(self, item: Row, pending_restart: bool, operation: str) -> None:
         """Refuse a describe-only request before any epoch opens; the caller holds the condition.
 
-        Order: not media, epoch not final, no base, then whatever the description's authorization
-        says for this digest now. A pending restart is joined instead (a non-media item is still refused).
+        Order (SPEC-114, P1): the kind is `unknown` (checked first, even with a restart pending), then a pending restart
+        is joined; otherwise epoch not final, no stored base, then whatever the description's route and authorization
+        say for this digest now. Nothing is sent and no `preflight` runs.
         """
         refusal = None
-        if item["kind"] != "media":
+        if item["kind"] == "unknown":
             refusal = (422, "step_not_supported")
         elif not pending_restart:
-            provenance = json.loads(item["provenance"]) if item["provenance"] else {}
             if not self._final(item):
                 refusal = (409, "epoch_not_final")
-            elif item["convert"] != "done" or not provenance.get("note_sha256"):
+            elif not self.store.base_available(item):
                 refusal = (409, "base_unavailable")
             else:
-                refusal = self._media_describe_refusal(item["sha256"])
+                refusal = self._describe_refusal(item)
         if refusal is not None:
             _trace(9, "again", "REFUSED", operation, item_id=item["item_id"], sha256=item["sha256"],
                    step="describe", reason=refusal[1])
             raise DoorError(*refusal)
+
+    def _describe_refusal(self, item: Row):
+        """Why a description of this item may not run now: the route is not the Harness's, or its authorization is refused."""
+        if item["kind"] == "media":
+            return self._media_describe_refusal(item["sha256"])
+        if model_config.describe_routes(getattr(self.roles, "effective", None), os.environ)["text"] != "harness":
+            return (409, "model_not_configured")
+        from . import harness_enrich
+        try:
+            harness_enrich.authorize(self.roles, os.environ.get("MEMORY_OS_DSH_PROFILE"), item["sha256"], "text")
+        except harness_enrich.HarnessFailure as error:
+            return (409, error.reason if error.reason in ("egress_not_allowed", "model_not_configured")
+                    else "egress_not_allowed")
+        return None
 
     def _media_describe_refusal(self, digest):
         """Why a media description may not run now (SPEC-099, B5): the route is not the Harness's, or its authorization is
@@ -1014,7 +1030,7 @@ class Door:
             _trace(8, "take", "DEQUEUED", entry.operation, queued=len(self.queue),
                    kind="submit" if isinstance(entry, Submission) else "again")
             if isinstance(entry, Restart):
-                reused = None
+                reused = held = None
                 if entry.step == "describe":
                     reused = self.store.reopen_for_description(entry.item_id)
                     if reused is None:
@@ -1029,6 +1045,7 @@ class Door:
                         return
                     entry.event = reused["epoch"]
                 else:
+                    held = self.store.item(entry.item_id)["base_note"]
                     entry.event = self.store.restart(entry.item_id)
                 restarted = self.store.item(entry.item_id)
                 self.last_refusals.pop(restarted["sha256"], None)
@@ -1036,10 +1053,17 @@ class Door:
                 del self.restarts[entry.item_id]
                 _trace(8, "take", "RESTART_COMMITTED", entry.operation, item_id=entry.item_id,
                        baseline=entry.baseline, epoch=entry.event)
+                if reused is None and held is not None:
+                    # SPEC-114: a conversion drops the base a capped description kept.
+                    _trace(8, "take", "BASE_DROPPED", entry.operation, item_id=entry.item_id,
+                           sha256=restarted["sha256"], epoch=entry.event,
+                           base_note_sha256=json.loads(held).get("sha256"))
                 if reused is not None:
-                    _trace(9, "take", "SPEECH_BASE_REUSED", entry.operation, item_id=entry.item_id,
+                    facts = {} if reused["base_epoch"] is None else {"base_epoch": reused["base_epoch"]}
+                    _trace(9, "take", "SPEECH_BASE_REUSED" if reused["base_epoch"] is None else "BASE_REUSED",
+                           entry.operation, item_id=entry.item_id,
                            sha256=restarted["sha256"], epoch=entry.event, unit=reused["unit"],
-                           from_epoch=entry.baseline, note_sha256=reused["note_sha256"],
+                           from_epoch=entry.baseline, **facts, note_sha256=reused["note_sha256"],
                            base_note_sha256=reused["base_sha256"])
                 self._idle()
                 return
@@ -1128,8 +1152,8 @@ class Door:
     def _inject(self, item: Row, step: str) -> None:
         """The test setting `MEMORY_OS_FAULT`: fail this unit, or end the process, after the start is durable."""
         fault = self.fault
-        if fault is None or (fault.sha256, fault.step) != (item["sha256"], step):
-            return
+        if fault is None or fault.mode == "cap" or (fault.sha256, fault.step) != (item["sha256"], step):
+            return   # `cap` fires inside the description's passes, after the first pass (SPEC-114)
         _trace(10, step, "FAULT_FIRED", self.service_operation, sha256=fault.sha256, step=step, mode=fault.mode)
         if fault.mode == "exit":
             os._exit(70)
@@ -1186,8 +1210,9 @@ class Door:
                 trace(10, "PUBLICATION_REFUSED", reason="model_budget")
                 result = door_steps.StepResult(
                     "failed", "model_budget",
-                    model=None if item["kind"] in ({"text", "docx", "image", "media", "pptx", "html", "epub"} | SHEET_KINDS)
-                    else result.model,
+                    # The base the failure leaves names no model (SPEC-114, P1); a recording kept as current gets its note's model
+                    # back where the result is committed below.
+                    model=None,
                 )
             needs_identity = step == "describe" and item["kind"] in ({"pptx"} | SHEET_KINDS)
             if not media and result.outcome == "done" and (needs_identity or result.source_identity is not None):
@@ -1232,8 +1257,9 @@ class Door:
                         item, unit, result.outcome, result.reason, model, result.note, duration,
                         fragment_metadata=getattr(result, "fragment_metadata", None),
                     )
+            kept = {} if step == "convert" else {"base_kept": int(self.store.keeps_base(item, result.outcome, result.reason))}
             trace(8, "RESULT_COMMITTED", step=step, event=seq, outcome=result.outcome, ms=duration,
-                  note_sha256=result.note["sha256"] if result.note else "-", reason=result.reason or "-")
+                  note_sha256=result.note["sha256"] if result.note else "-", reason=result.reason or "-", **kept)
             self._idle()
 
     def _execute(self, item: Row, step: str, unit: str, trace, started: float, deadline: float, media: bool):
@@ -1253,5 +1279,6 @@ class Door:
                                       confirm_attempt=confirm_attempt, cancelled=self.stopping.is_set)
         if step == "convert":
             return door_steps.convert(item, self.roles, trace, conversion_unit=unit)
+        capped = self.fault is not None and self.fault.mode == "cap" and self.fault.sha256 == item["sha256"]
         return door_steps.describe(item, self.roles, trace, started + door_steps.DESCRIBE_SECONDS,
-                                   self.stopping.is_set, self.instance)
+                                   self.stopping.is_set, self.instance, **({"fault_cap": True} if capped else {}))

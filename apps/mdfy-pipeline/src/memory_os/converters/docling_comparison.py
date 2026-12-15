@@ -728,11 +728,18 @@ def prepare_csv(trial, path, digest, epoch, unit, trace, *, deadline=None):
     return markdown, identity, provenance
 
 
+def bound_epoch(provenance):
+    """The epoch a stored base's receipt is bound to: the epoch of the conversion that wrote it. A describe-only epoch
+    (SPEC-114) moves the provenance's `epoch` to itself and records that one as `base_epoch`; a conversion's own provenance
+    has none, and its `epoch` is the conversion's."""
+    return provenance.get("base_epoch", provenance.get("epoch"))
+
+
 def read_csv_receipt(directory, digest, epoch, unit, markdown, provenance):
     """Open the evidence only when the caller's committed conversion unit and actual note match it."""
     receipt = directory / f"{digest}.{epoch}.json"
     try:
-        if not isinstance(provenance, dict) or provenance.get("epoch") != epoch or provenance.get("unit") != unit:
+        if not isinstance(provenance, dict) or bound_epoch(provenance) != epoch or provenance.get("unit") != unit:
             raise ValueError
         with receipt.open("rb") as stream:
             data = stream.read(REPLY_LIMIT + 1)
@@ -850,7 +857,7 @@ def prepare_web(trial, path, kind, digest, epoch, unit, roles, trace, *, deadlin
 def read_web_receipt(directory, digest, epoch, unit, markdown, provenance):
     """Bind evidence to the committed note and unit even when two attempts used the same epoch."""
     try:
-        if not isinstance(provenance, dict) or (provenance.get("epoch"), provenance.get("unit")) != (epoch, unit):
+        if not isinstance(provenance, dict) or (bound_epoch(provenance), provenance.get("unit")) != (epoch, unit):
             raise ValueError
         with (directory / f"{digest}.{epoch}.json").open("rb") as stream:
             data = stream.read(REPLY_LIMIT + 1)
@@ -1154,7 +1161,7 @@ def read_office_receipt(directory, digest, epoch, unit, markdown, provenance):
             or report["kind"] not in docling_office_trial.KINDS
             or (digest, epoch, unit)
             != (report["source_sha256"], report["epoch"], report["unit"])
-            or (epoch, unit) != (provenance["epoch"], provenance["unit"])
+            or (epoch, unit) != (bound_epoch(provenance), provenance["unit"])
             or (header["sha256"], header["converter"], header["kind"])
             != (digest, READER, report["kind"])
             or report["note_sha256"] != provenance["note_sha256"]

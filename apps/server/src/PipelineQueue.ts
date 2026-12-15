@@ -165,6 +165,17 @@ interface Job {
   readonly deferred: Array<Extract<Request, { readonly kind: "watch" }>>
 }
 
+/** A describe-only restart asked for through `reprocess`: the job that carries it, and what the service has said of it. */
+interface DescribeAsk {
+  /** While this job is held the ask is the host's to re-send to any child; once it has ended, the child it last went to decides. */
+  readonly job: Job
+  acknowledged: boolean
+  /** The epoch the version had when asked: the acknowledgement's baseline, or until it comes the first epoch a read saw. */
+  epoch: number | undefined
+  /** The count of answers (see `answers`) at the acknowledgement: only a read that started after it may call the row dropped. */
+  answeredAt: number
+}
+
 /** How long `reprocess` waits for the service to acknowledge a restart before it answers a retryable refusal. */
 export const REPROCESS_ACK_MS = 20_000
 const beforeSubmit = channel("knowledge-os.pipeline.before-submit")
@@ -253,6 +264,10 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   let overflowed = false
   // For the view of the pipeline (SPEC-030): read-only to it, and nothing the queue does depends on them.
   const admissionCount = new Map<string, number>()
+  // Digests with an admitted describe-only restart whose request has not ended (SPEC-114); the token tells a newer ask from an older one.
+  const askedDescribe = new Map<string, DescribeAsk>()
+  // Counts the service's answers to describe-only asks, so a status read can say whether it began before or after one.
+  let answerCount = 0
   const drops = new Map<string, DropReason>()
   const submissionIds = new Map<string, { readonly id: string; readonly generation: number }>()
   const submissionKey = (digest: string, hint: string | undefined) => `${digest}:${hint ?? ""}`
@@ -803,7 +818,39 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     async reprocess(contentId: string, step: "full" | "describe"): Promise<Acknowledgement> {
       let acknowledge!: (answer: Acknowledgement) => void
       const acknowledged = new Promise<Acknowledgement>((resolve) => { acknowledge = resolve })
-      const outcome = admit(contentId, { kind: "again", step, acknowledge }, "explicit")
+      const request: Request = { kind: "again", step, acknowledge }
+      const outcome = admit(contentId, request, "explicit")
+      // SPEC-114: a describe-only restart this call put into the queue is an ask the view can show as waiting. It is kept by the
+      // service's own facts (see `askedAgain`), not by the host's watch: a watch that ends in a retryable way (a passed limit,
+      // a transport fault) leaves it, since the service still holds the request. A call the queue refused as busy owns no ask.
+      const askedDigest = contentHash(contentId)
+      const job = askedDigest === undefined ? undefined : jobs.get(askedDigest)
+      if (step === "describe" && outcome !== undefined && askedDigest !== undefined && job?.entries[0]?.request === request) {
+        const ask: DescribeAsk = { job, acknowledged: false, epoch: undefined, answeredAt: 0 }
+        askedDescribe.set(askedDigest, ask)
+        const end = () => { if (askedDescribe.get(askedDigest) === ask) askedDescribe.delete(askedDigest) }
+        // Over with a result, or refused for good. A retryable end is only the host losing sight of a request the service holds:
+        // it counts as answered, so the first read that sees the row final at the same epoch ends the ask.
+        void outcome.then((result) => {
+          if (result.ok || result.retryable !== true) return end()
+          // A read that started before this point may still see the row as it was: only a later read may end the ask.
+          if (!ask.acknowledged) ask.answeredAt = ++answerCount
+          ask.acknowledged = true
+        }, end)
+        void acknowledged.then((answer) => {
+          // A refusal ends the ask, except a lost reply: the service may hold a request whose answer did not arrive.
+          if (!answer.ok) {
+            if (answer.reason !== "transport_failed" && answer.reason !== "request_timeout") end()
+            return
+          }
+          // An acknowledgement that carries the new epoch opens it: the version is no longer only asked for. One without an
+          // epoch means the service queued the request behind other work: the baseline is the epoch asked about.
+          if (typeof answer.epoch === "number") return end()
+          ask.acknowledged = true
+          ask.epoch = answer.baseline
+          ask.answeredAt = ++answerCount
+        })
+      }
       // A request the queue refuses at once, or that fails before the service answers, ends here as a refusal.
       const ended = outcome?.then((result): Acknowledgement => result.ok
         ? { ok: true, baseline: result.baseline ?? 0, epoch: result.epoch }
@@ -812,7 +859,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       // admitted and is delivered when the worker can take it, as every admitted `again` is.
       let cancel: (() => void) | undefined
       const late = new Promise<Acknowledgement>((resolve) => {
-        cancel = timer(() => resolve({ ok: false, reason: "pipeline_unavailable", retryable: true }), REPROCESS_ACK_MS)
+        cancel = timer(() => resolve({ ok: false, reason: "not_acknowledged", retryable: true }), REPROCESS_ACK_MS)
       })
       try {
         return await Promise.race([acknowledged, ...(ended === undefined ? [] : [ended]), late])
@@ -864,6 +911,29 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         case "submitting": return { where: "submitting" }
         default: return { where: "given" }
       }
+    },
+    /** The number of answers the service has given to describe-only asks; a status read takes it before it starts. */
+    answers: (): number => answerCount,
+    /** Whether a describe-only restart of the digest was admitted by `reprocess` and its request has not ended (SPEC-114). */
+    askedAgain(
+      digest: string,
+      seen?: { readonly epoch: number; readonly final: boolean; readonly running: boolean; readonly started?: number }
+    ): boolean {
+      const ask = askedDescribe.get(digest)
+      if (ask === undefined) return false
+      // A held job is re-sent to whichever child comes; an ended one was last given to a child that may have gone.
+      if (jobs.get(digest) !== ask.job || ask.job.state === "ended") {
+        if (ask.job.generation !== generation) { askedDescribe.delete(digest); return false }
+      }
+      if (seen === undefined) return true
+      ask.epoch ??= seen.epoch
+      // The epoch opened (the row moved past the one asked about), or the service dropped the request it acknowledged (a row
+      // final at the epoch asked about, read after the acknowledgement): the ask is over.
+      if (seen.epoch > ask.epoch || ask.acknowledged && seen.final && (seen.started ?? Infinity) >= ask.answeredAt) {
+        askedDescribe.delete(digest)
+        return false
+      }
+      return seen.epoch === ask.epoch && !seen.running
     },
     /** How many times the digest has been admitted by this process, in either lane. */
     admissions: (digest: string) => admissionCount.get(digest) ?? 0,

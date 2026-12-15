@@ -211,3 +211,14 @@ Out of scope: channel-aware recognition and speaker attribution; where a user op
   - "Every `again` reply carries `again.step`" is said in three places (refusals, joining, what a caller sees). They agree, and one would do at the next change.
 - [non-blocking] **For SPEC-010 and T-011.** The long reading converted only on the graphics processor of an unloaded machine. This is a defect against SPEC-010's own 120-minute limit; it is recorded in the state document and as a request to the owner.
 - [non-blocking] **Reading after the T-013 host build · Give the base-with-no-model path a check.** The body now says an ordinary media epoch that ends `model_budget` after the model answered returns the base with no stage model, and that the host accepts it. This was a live mismatch before, and no criterion exercises it. AC-6's controlled replay could add that case, with the host's acceptance, at the next change. The specification is 213 lines; the "Outcome" bullet now also records history (the withdrawn line), which can go when the text is next shortened.
+
+## Amendment of 2026-12-15: a describe-only request is for every kind but `unknown` ([SPEC-114](SPEC-114-enrich-again-from-the-stored-base.md))
+
+- The "Refused before an epoch opens" list no longer starts with "422 `step_not_supported` for an item that is not `media`". A describe-only
+  request is accepted for every kind except `unknown`; the kind is checked first, even when a restart is pending, and the
+  order after it is unchanged: `epoch_not_final`, `base_unavailable`, then the description's route and authorization.
+- For a kind that is not media the base is the current note or the kept `base_note` (schema 9), the provenance moves with
+  `base_epoch`, and the log says `BASE_REUSED` in place of `SPEECH_BASE_REUSED`. Media keep this specification's epoch
+  and its `SPEECH_BASE_REUSED` as written; the sentence "refused 422 even when a restart is pending, as built" holds for
+  `unknown` only.
+- AC lines that name `step_not_supported` for "an item that is not media" read "an item of kind `unknown`".

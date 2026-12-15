@@ -5,7 +5,7 @@
 import { Option, Schema } from "effect"
 import { type Accessor, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { pageClock, processingStore, useSeen } from "./processing.ts"
-import { type Described, type Processing, type ProcessingState, type Seen, shownOf } from "./processingWords.ts"
+import { type Described, enrichAgainTitle, type Processing, type ProcessingState, type Seen, shownOf } from "./processingWords.ts"
 import { api } from "./workspace.ts"
 
 // What the state says, in the words of the column, for the panel to put in a sentence.
@@ -14,6 +14,10 @@ export interface ProcessingText extends Described {
   readonly why: string | undefined
   // The state says a note exists.
   readonly note: boolean
+  // The description failed or hit its spend cap and can be run again from the stored base (SPEC-114): the panel shows its button.
+  readonly enrichAgain?: true
+  // A recording's capped description (SPEC-114): it is kept, so the button's words do not promise a plain base.
+  readonly media?: true
 }
 
 export type NoteView =
@@ -27,7 +31,7 @@ export type NoteView =
     readonly remark?: string
   }
   | { readonly status: "none"; readonly processing: ProcessingText }
-  | { readonly status: "error"; readonly message: string }
+  | { readonly status: "error"; readonly message: string; readonly processing?: ProcessingText }
 
 export type NoteSource = (fileId: () => string, contentId: () => string, name: () => string) => Accessor<NoteView>
 
@@ -144,8 +148,8 @@ export const wantsNote = (
 }
 
 // Which of the states keep a note that is already shown on the page.
-const keepsNote = (state: string): boolean =>
-  state === "enriching" || state === "ready" || state === "ready_base" || state === "not_watched" ||
+const keepsNote = (state: string, why?: string): boolean =>
+  (state === "queued" && why === "enrich_again_waiting") || state === "enriching" || state === "ready" || state === "ready_base" || state === "not_watched" ||
   state === "unavailable"
 
 export interface NoteDeps extends NoteTimers {
@@ -285,8 +289,12 @@ export const noteViewOf = (
   const processing = current.processing
   const text: ProcessingText | undefined = processing === undefined || shown === undefined
     ? undefined
-    : { ...shown, state: processing.state, why: processing.why, note: processing.note }
-  if (mine !== undefined && (processing === undefined || keepsNote(processing.state))) {
+    : {
+      ...shown, state: processing.state, why: processing.why, note: processing.note,
+      ...(processing.enrichAgain === true ? { enrichAgain: true as const } : {}),
+      ...(processing.enrichAgain === true && processing.media === true ? { media: true as const } : {})
+    }
+  if (mine !== undefined && (processing === undefined || keepsNote(processing.state, processing.why))) {
     const newer = failure !== undefined && processing?.note === true && processing.noteSha256 !== mine.sha256
     return {
       status: "shown",
@@ -308,7 +316,7 @@ export const noteViewOf = (
   if (text === undefined) return { status: "waiting", processing: undefined }
   // The last note of a version that isn't watched is an extra: its failure keeps the state's sentence.
   if (failure === "error" && processing.note) {
-    return { status: "error", message: notRead }
+    return { status: "error", message: notRead, processing: text }
   }
   if (processing.note) {
     return failure === "absent" ? { status: "none", processing: text } : { status: "waiting", processing: text }
@@ -328,4 +336,118 @@ export const noteRemark = (view: Extract<NoteView, { status: "shown" }>): string
   if (processing.state === "not_watched") return "This file isn't in a watched folder now; this is its last note."
   if (processing.state === "unavailable") return processing.title
   return undefined
+}
+
+// ---- "Enrich again" (SPEC-114, S4) -------------------------------------------------------------------------------------------------
+
+/** How long the panel waits for the server's answer to the request: above the host's own 20 s. */
+export const enrichAgainLimit = 25_000
+
+export type EnrichAgainOutcome =
+  | { readonly kind: "accepted" }
+  // The server refused, with a message in words for the person.
+  | { readonly kind: "refused"; readonly message: string }
+  // No answer within the limit, or the network failed: whether it started is for the processing state to show.
+  | { readonly kind: "silent" }
+
+const RefusalAnswer = Schema.Struct({ message: Schema.String })
+const decodeRefusal = Schema.decodeUnknownOption(RefusalAnswer)
+
+export const enrichAgainSilent =
+  "The server did not answer. The processing state will show whether the enrichment started."
+const refusedWithoutWords = "The server refused the request."
+
+/**
+ * One `POST /processing/enrich-again` of the workspace for the version's file and content, once. `202` is accepted, whether the
+ * service acknowledged yet or not; any other answer is the server's refusal with its message; no answer in `limit`, or a failed
+ * network, is silent.
+ */
+export const askEnrichAgain = async (
+  fileId: string,
+  contentId: string,
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(api(input), init),
+  limit: number = enrichAgainLimit,
+  timers: NoteTimers = globalTimers
+): Promise<EnrichAgainOutcome> => {
+  const controller = new AbortController()
+  let timer: unknown
+  const timedOut = new Promise<EnrichAgainOutcome>((resolve) => {
+    timer = timers.setTimeout(() => {
+      controller.abort()
+      resolve({ kind: "silent" })
+    }, limit)
+  })
+  const answered = (async (): Promise<EnrichAgainOutcome> => {
+    try {
+      const response = await fetcher("/processing/enrich-again", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ fileId, contentId }),
+        signal: controller.signal
+      })
+      if (response.status === 202) return { kind: "accepted" }
+      const refusal = await response.json().then((body: unknown) => decodeRefusal(body), () => Option.none())
+      return { kind: "refused", message: Option.isSome(refusal) ? refusal.value.message : refusedWithoutWords }
+    } catch {
+      return { kind: "silent" }
+    }
+  })()
+  try {
+    return await Promise.race([answered, timedOut])
+  } finally {
+    timers.clearTimeout(timer)
+  }
+}
+
+/**
+ * Whether the Note panel shows its "Enrich again" button for `view`, and the words of its tooltip: when the server's flag is on for
+ * the version, whether the note is shown or not (SPEC-114, S4). The panel reads only this, so the rule is tested without a DOM.
+ */
+export const enrichAgainOffer = (view: NoteView): { readonly title: string } | undefined => {
+  const processing = view.processing
+  return processing?.enrichAgain === true ? { title: enrichAgainTitle(processing) } : undefined
+}
+
+export interface EnrichAgainDeps {
+  readonly fetch?: (input: string, init: RequestInit) => Promise<Response>
+  readonly timers?: NoteTimers
+  readonly limit?: number
+  /** Asks the processing store about the version at once; settles when the version's next answer has arrived. */
+  readonly recheck: () => Promise<void>
+}
+
+export interface EnrichAgainButton {
+  /** The request runs, or the version's next answer after it is still awaited: the button does nothing. */
+  readonly busy: () => boolean
+  /** A line under the panel's head: the server's refusal, or that it did not answer; undefined when there is none. */
+  readonly line: () => string | undefined
+  readonly click: () => Promise<void>
+}
+
+/**
+ * The button's behaviour apart from Solid, so it runs on fake timers. One click sends one request; no second one is sent until the
+ * answer has come and, once accepted, until the version's next answer has arrived.
+ */
+export const createEnrichAgainButton = (fileId: string, contentId: string, deps: EnrichAgainDeps, onChange: () => void): EnrichAgainButton => {
+  let busy = false
+  let line: string | undefined
+  return {
+    busy: () => busy,
+    line: () => line,
+    click: async () => {
+      if (busy) return
+      busy = true
+      line = undefined
+      onChange()
+      try {
+        const outcome = await askEnrichAgain(fileId, contentId, deps.fetch, deps.limit, deps.timers)
+        if (outcome.kind === "refused") line = outcome.message
+        else if (outcome.kind === "silent") line = enrichAgainSilent
+        else await deps.recheck()
+      } finally {
+        busy = false
+        onChange()
+      }
+    }
+  }
 }

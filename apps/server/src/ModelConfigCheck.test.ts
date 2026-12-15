@@ -144,3 +144,49 @@ describe("the page's reading of the check (SPEC-092)", () => {
   })
 })
 
+
+describe("the agents' Enrich-again setting in the check (SPEC-114, S3 and AC-11)", () => {
+  const setting = (jobs: ReadonlyArray<Record<string, unknown>>) => decodeModelConfigCheck(answer({ jobs }))!.page.mcpEnrichAgain
+
+  it("is off, with no limit, when the row has neither key, when it says false, and when the check has no such row", () => {
+    expect(setting([{ job: "harness_generate", state: "configured", mcp_enrich_again: false, mcp_spend_per_day: null }])).toEqual({ enabled: false, limitUsd: null })
+    expect(setting([{ job: "harness_generate", state: "configured" }])).toEqual({ enabled: false, limitUsd: null })
+    expect(setting([{ job: "extract_graph", state: "configured" }])).toEqual({ enabled: false, limitUsd: null })
+    expect(setting([])).toEqual({ enabled: false, limitUsd: null })
+    expect(decodeModelConfigCheck(answer({ jobs: "not a list" }))!.page.mcpEnrichAgain).toEqual({ enabled: false, limitUsd: null })
+  })
+
+  it("is on with the day's limit the row gives, or 2.00 when it gives none", () => {
+    expect(setting([{ job: "harness_generate", mcp_enrich_again: true, mcp_spend_per_day: 2 }])).toEqual({ enabled: true, limitUsd: 2 })
+    expect(setting([{ job: "harness_generate", mcp_enrich_again: true, mcp_spend_per_day: 1.5 }])).toEqual({ enabled: true, limitUsd: 1.5 })
+    expect(setting([{ job: "harness_generate", mcp_enrich_again: true }])).toEqual({ enabled: true, limitUsd: 2 })
+  })
+
+  it("is read whatever state the job is in, as app_spend_cap is", () => {
+    for (const state of ["off", "not_configured", "configured"]) {
+      expect(setting([{ job: "harness_generate", state, reason: state === "configured" ? null : "off", mcp_enrich_again: true, mcp_spend_per_day: 0.5 }]), state)
+        .toEqual({ enabled: true, limitUsd: 0.5 })
+    }
+  })
+
+  it("takes only a boolean true for on, and a limit outside 0.50 to 10 or not a number as the default", () => {
+    for (const value of ["true", 1, null, "yes"]) {
+      expect(setting([{ job: "harness_generate", mcp_enrich_again: value, mcp_spend_per_day: 1 }]), String(value)).toEqual({ enabled: false, limitUsd: null })
+    }
+    for (const limit of [0.4, 11, "1", null, true]) {
+      expect(setting([{ job: "harness_generate", mcp_enrich_again: true, mcp_spend_per_day: limit }]), String(limit)).toEqual({ enabled: true, limitUsd: 2 })
+    }
+  })
+
+  it("does not leak into the Models page rows", () => {
+    const check = decodeModelConfigCheck(answer({
+      jobs: [
+        { job: "harness_generate", mcp_enrich_again: true, mcp_spend_per_day: 1 },
+        { job: "extract_graph_harness", state: "configured", app_spend_cap: 0.5 }
+      ]
+    }))!
+    expect(check.page.mcpEnrichAgain).toEqual({ enabled: true, limitUsd: 1 })
+    // The Models page's rows carry neither key.
+    expect(JSON.stringify(check.page.jobs)).not.toContain("mcp_")
+  })
+})
