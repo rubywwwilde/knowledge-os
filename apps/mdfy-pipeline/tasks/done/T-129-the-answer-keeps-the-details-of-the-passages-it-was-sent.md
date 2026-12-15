@@ -19,13 +19,12 @@ refusing answers it gave before, and a rejected answer's log line says what shap
 
 ## Acceptance criteria
 
-Set by SPEC-106's Amendment 6 (prompt `a7`): measured 2026-12-15 and not adopted as written. They are superseded by
-Amendments 7 and 8. Amendment 7 kept them in the task as not passed; at T-129's close the Orchestrator ticks each with how
-it was closed, since Amendment 8's closing condition, which the product session set, does not include them:
-- [x] AC-21 · closed as superseded by AC-25 (built for `a7`)
-- [x] AC-22 · closed as not passed and superseded by AC-27 (the targets, controls and form lines failed)
-- [x] AC-23 · passed on both trees; it carries over, since `a8` changes neither the meaning check nor its request
-- [x] AC-24 · closed as superseded by AC-29 and AC-33 (`a7` is not adopted)
+Set by SPEC-106's Amendment 6 (prompt `a7`): measured 2026-12-15 and not adopted as written. Closed as the product
+session ruled at T-129's close (see the work log):
+- [x] AC-21 · closed as superseded by [Amendment 7](../../docs/specs/SPEC-106-the-answer-speaks-the-questions-language-a-picture-reads-as-text-and-the-graph-is-asked-for.md#amendment-7-2026-12-15--prompt-a8-takes-back-1-to-5-statements-and-a-rejected-answer-logs-the-shape-of-its-reply) and [Amendment 8](../../docs/specs/SPEC-106-the-answer-speaks-the-questions-language-a-picture-reads-as-text-and-the-graph-is-asked-for.md#amendment-8-2026-12-15--with-no-links-sent-a-statements-facts-is-ignored-and-the-statement-is-kept) (built for `a7`)
+- [x] AC-22 · closed as superseded by [Amendment 7](../../docs/specs/SPEC-106-the-answer-speaks-the-questions-language-a-picture-reads-as-text-and-the-graph-is-asked-for.md#amendment-7-2026-12-15--prompt-a8-takes-back-1-to-5-statements-and-a-rejected-answer-logs-the-shape-of-its-reply) and [Amendment 8](../../docs/specs/SPEC-106-the-answer-speaks-the-questions-language-a-picture-reads-as-text-and-the-graph-is-asked-for.md#amendment-8-2026-12-15--with-no-links-sent-a-statements-facts-is-ignored-and-the-statement-is-kept) (not passed: the targets, controls and form lines failed)
+- [x] AC-23 · passed (see Evidence)
+- [x] AC-24 · closed as superseded by [Amendment 7](../../docs/specs/SPEC-106-the-answer-speaks-the-questions-language-a-picture-reads-as-text-and-the-graph-is-asked-for.md#amendment-7-2026-12-15--prompt-a8-takes-back-1-to-5-statements-and-a-rejected-answer-logs-the-shape-of-its-reply) and [Amendment 8](../../docs/specs/SPEC-106-the-answer-speaks-the-questions-language-a-picture-reads-as-text-and-the-graph-is-asked-for.md#amendment-8-2026-12-15--with-no-links-sent-a-statements-facts-is-ignored-and-the-statement-is-kept) (`a7` is not adopted)
 
 Set by SPEC-106's Amendment 7 (prompt `a8` and the reply's shape in the log).
 
@@ -63,6 +62,10 @@ the direct `check()` test named under AC-30). Specification:
 SPEC-106 Amendments 6, 7 and 8, each `ready` after an Opus Verifier reading (6 and 7 in two readings, 8 in one). The
 measurements and checks are the planning session's and the Verifiers' records, outside the repository.
 
+- AC-23: the probe of the meaning check `c2` on 12 pairs, run twice on each tree: on `a0102a2` 10 of 10 faithful pairs
+  `supported` both times, on the `a7` tree 10 of 10 and 9 of 10, and both drifted pairs `contradicted` in every run, so no
+  faithful pair fails in both runs on either tree. USD 0.0060. It carries over, since `a8` changes neither the meaning check
+  nor its request.
 - AC-25: the `a8` count line is byte-equal to `a6`'s (`a0102a2`); the six named assertions moved; `test_prompt_a7.py` became
   `test_prompt_a8.py`. Both reviewers compared the line by script.
 - AC-26: `test_answer_reply_shape.py` (24 cases at the `a8` build): the six fields on an answered, a rejected, a retried, an
@@ -251,14 +254,19 @@ shape tests, because that file's `make` fixture builds the graph.
   empty answer and keeps X1 clean. C2's refusal is fixed in the check (Amendment 8), not in the prompt.
 - T-129 closes on Amendment 8's condition: C2 has no refusal (AC-32), X1's three `a8` asks are clean (AC-27), and X2 and M25
   pass on content (see "Known spread").
-- Deviations: Amendment 6's criteria are ticked as superseded, not passed, by the Orchestrator at close: no recorded
-  decision ticks them, and Amendment 7 had kept them as not passed. AC-27 is accepted on
+- Deviations: Amendment 6's criteria AC-21, AC-22 and AC-24 are closed as superseded, not passed (the product session's
+  ruling, next entry). AC-27 is accepted on
   Amendment 8's closing condition, not on its own C2, X2 and M25 lines. AC-32's page ask could not take the graph-off path,
   since the page sends no graph setting and the router used the graph; the three asks over the answer route cover the fix,
   and they ran through the Verifier's own script with the runner's flow, not the frozen runner.
   AC-30's links-sent case is met by the direct `check()` test, not by a stub graph answer.
   AC-29 is covered by AC-33's run. The criteria are ticked by the Orchestrator on the reviewers' runs, the planning
   session's measurements and an independent Verifier's checks.
+
+### 2026-12-15 · Product session · ruling on Amendment 6's criteria
+
+- AC-23 passed, and is ticked as passed with its evidence. AC-21, AC-22 and AC-24 are closed as superseded by Amendments 7
+  and 8. The product session's call at T-129's acceptance, recorded without a review round.
 
 ## Later findings
 
