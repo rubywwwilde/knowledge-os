@@ -1,7 +1,7 @@
 ---
 id: T-117
 title: Recordings reach the graph only by consent, publications take effect, and a Harness pass without progress stops
-status: active
+status: done
 roadmap: R-07
 spec: SPEC-104
 created: 2026-12-14
@@ -50,7 +50,7 @@ is logged by tool and hash. Built and accepted by
 - [x] AC-29 The Harness route's sampling is settable within its bounds, and at the defaults nothing sent changes
 - [x] AC-30 With thinking on, thinking blocks pass both ways; with thinking off they are refused as today
 - [x] AC-31 The fingerprint stays at the defaults and changes with any other setting; the log carries the settings
-- [ ] AC-32 Live: the three variants measured, and a winner named only by the rule fixed in advance
+- [x] AC-32 Live: the three variants measured, and a winner named only by the rule fixed in advance — moved to [T-140](../active/T-140-the-sampling-experiment-of-the-graphs-harness-route.md) by the product session's decision (2026-12-15)
 - [x] AC-33 SIGINT ends a Harness pass as cleanly as SIGTERM, and the process then ends by SIGINT
 - [x] AC-34 The same write seen three times in a pass stops it as a repeat, consecutive or not
 - [x] AC-35 The idle bound is 60 for a note of at most 2,000 characters and today's above it
@@ -117,6 +117,8 @@ is logged by tool and hash. Built and accepted by
   `HARNESS_NOT_PUBLISHED reason=source_unreadable`, which names the source and not the timeout. The app has no route or MCP tool to ask
   Enrich again for one file. Run alone on a second stand of the same tree, Enrich took 3 passes and published. Passed to the
   orchestrating session for the pipeline line on 2026-12-15.
+- **AC-32, moved (2026-12-15).** The product session moved the sampling experiment into T-140, with its own USD 1.50, to run at
+  once on (b)'s tree; T-117's commit does not wait for it. Only the C7 probe of 2026-12-14 ran under T-117.
 
 ## Work log
 
@@ -153,3 +155,17 @@ is logged by tool and hash. Built and accepted by
   T-131 and T-132 opened. Docs review by Opus and Sonnet: three errors of fact fixed (a ref's type is also changed by the retype
   ledger; the 16384 exit is SPEC-104's out-of-scope defect, not AC-11; AC-19's closing was not recorded). Open: AC-32, the sampling
   experiment, waits for the product session's choice of day. Task spend about USD 1.65 of 3, by the planning session's running total.
+- 2026-12-15, Orchestrator: committed as `4339e86` on this line's branch, rebased onto `01d6b88`, not pushed; graph suite on the
+  rebased tree 2,171 passed, 3 skipped, and the server's `GraphRun.test.ts` 84 passed. The product session then moved AC-32 into
+  T-140, its own task with its own USD 1.50, to run on (b)'s tree; every other criterion is accepted, so T-117 is closed. Stopping
+  point: nothing of T-117 is open; T-131, T-132 and T-140 carry its follow-ups.
+  Deviations: in the product, none; where the build or a live check showed the spec wrong, the Architect amended SPEC-104 first and
+  the Verifier read the amendment before the code: D-4 (AC-18) → A6; AC-19's P4 failure → B9, B10; F-4 and F-5 → C9; F-6 → B11,
+  B12; F-7 → C10, C11; the stricter rule's losses → the middle rule. Option (a) was built
+  on its own tree for the measurement and not committed, as B6 and DEC-091 set. AC-32 runs under T-140, not here. B8's inbox entry
+  is the next task's, by the spec.
+- 2026-12-15, Orchestrator: by the orchestrating session's word, rebased onto `main` `53f0604` as `878a4e3` without waiting for
+  T-140; SPEC-104 and `apps/graph` are unchanged from `4339e86`, which is not on `main`. OWNER.md and STATE.md conflicted and kept
+  the other lines' lines. On the rebased tree the graph suite gave 2,171 passed, 3 skipped; `pnpm check` passed; the server's
+  vitest 985 of 985, the web's 337 of 337. The web's Playwright run was not done: no server or web file changed. Stopping point:
+  `main` moved to this records commit, not pushed.

@@ -1892,6 +1892,9 @@ Kept as history: option (a) was not chosen (DEC-091), so this criterion is not p
   - spend at most USD 1.50 in all, each variant within its own cap.
 - **Trace:** per pass `HARNESS_PASS_STARTED` with the settings, `HARNESS_MODEL_OUTCOME finish=… thinking_blocks=…`,
   `HARNESS_PASS_ENDED`.
+- **Result (2026-12-15):** moved to [T-140](../../tasks/active/T-140-the-sampling-experiment-of-the-graphs-harness-route.md) by the
+  product session's decision, to run there by C7.8, on the same day as AC-20 instead of a day of its own (T-140 records the day's spend). The scorer's figures are dated by a hash
+  committed to before the first paid request, their text entering the evidence later; T-140's result shows that order.
 
 ### AC-33 · SIGINT ends a Harness pass as cleanly as SIGTERM, and the process then ends by SIGINT
 
