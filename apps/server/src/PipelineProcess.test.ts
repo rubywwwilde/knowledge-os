@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
-  defaultBackoff, defaultLaunch, disabledPipelineProcess, exitReading, pipelineChild, pipelineStderr, startPipelineProcess, syncReason, type Backoff, type Launch, type ReadyPipeline
+  defaultBackoff, defaultLaunch, disabledPipelineProcess, exitReading, maxRelayedLine, pipelineChild, pipelineStderr, startPipelineProcess, syncReason, type Backoff, type Launch, type ReadyPipeline
 } from "./PipelineProcess.ts"
 
 // Every start now spawns four processes (sync, check, migrate, service); a loaded machine needs more than the default 5 s for three starts.
@@ -576,6 +576,99 @@ describe("the migration step between the sync and the service (SPEC-031)", () =>
     await run.child.close()
     expect(blocks("MIGRATE_STARTED")).toHaveLength(0)
     expect(existsSync(join(directory, "data", "mdfy-pipeline", "migrated"))).toBe(false)
+  })
+})
+
+// T-121: a line of a child's stderr longer than the limit was emptied from the buffer and vanished whole, uncounted.
+describe("relayed lines that are too long", () => {
+  const token = "a".repeat(64)
+  const stamp = "2026-11-20 00:00:00,000"
+  const operation = "b".repeat(32)
+  // Invented words a field might carry; none may reach the log.
+  const words = "Dauren-Alzhanov-wrote-this-"
+  const long = (head: string, total: number) => {
+    const line = `${stamp} [IMP:8][convert][ENRICH_DONE] ${head} note_words=`
+    return line + words.repeat(Math.ceil((total - line.length) / words.length)).slice(0, total - line.length)
+  }
+
+  const relay = (everyMs = 60_000) => {
+    const records: Array<{ fn: string; block: string; fields: Record<string, unknown> }> = []
+    const clock = { now: 1_000_000 }
+    const timers: Array<{ run: () => void; ms: number }> = []
+    const write = pipelineStderr(token, (fn, block, fields) => { records.push({ fn, block, fields }) }, new Set(), {
+      operationId: "host-operation", everyMs, now: () => clock.now, later: (run, ms) => timers.push({ run, ms })
+    })
+    const blocks = (block: string) => records.filter((record) => record.block === block).map((record) => record.fields)
+    return { write, records, blocks, clock, timers }
+  }
+
+  it("reports a line over the limit with its length, function, block and operation, and no field's text", () => {
+    const { write, records, blocks } = relay()
+    const line = long(`operation=${operation} files=3`, 5_000)
+    expect(line.length).toBe(5_000)
+    write(Buffer.from(line + "\n"))
+    expect(blocks("RELAY_LINE_TOO_LONG")).toEqual([{
+      operation_id: "host-operation", long_lines: 1, length: 5_000, limit: maxRelayedLine,
+      long_function: "convert", long_block: "ENRICH_DONE", long_operation: operation
+    }])
+    expect(JSON.stringify(records)).not.toContain("Dauren")
+    // The next line is read as usual.
+    write(Buffer.from(`${stamp} [IMP:8][convert][ENRICH_DONE] operation=${operation} files=3\n`))
+    expect(blocks("ENRICH_DONE")).toEqual([expect.objectContaining({ operation })])
+  })
+
+  it("counts one line that arrives in many chunks once, with its whole length", () => {
+    const { write, blocks } = relay()
+    const line = long(`operation_id=${operation}`, 12_345)
+    for (let at = 0; at < line.length; at += 1_000) write(Buffer.from(line.slice(at, at + 1_000)))
+    expect(blocks("RELAY_LINE_TOO_LONG")).toEqual([])
+    write(Buffer.from("\n"))
+    expect(blocks("RELAY_LINE_TOO_LONG")).toEqual([expect.objectContaining({ long_lines: 1, length: 12_345, long_operation: operation })])
+  })
+
+  it("decodes a line of exactly the limit, and reports one of a character more", () => {
+    const { write, blocks } = relay(0)
+    const head = `${stamp} [IMP:8][convert][ENRICH_DONE] operation=${operation} files=`
+    write(Buffer.from(head + "1".repeat(maxRelayedLine - head.length) + "\n"))
+    expect(blocks("RELAY_LINE_TOO_LONG")).toEqual([])
+    expect(blocks("RELAY_DROPPED")).toHaveLength(1)
+    write(Buffer.from(head + "1".repeat(maxRelayedLine + 1 - head.length) + "\n"))
+    expect(blocks("RELAY_LINE_TOO_LONG")).toEqual([expect.objectContaining({ length: maxRelayedLine + 1, long_operation: operation })])
+    expect(blocks("RELAY_DROPPED")).toHaveLength(1)
+  })
+
+  it("reads no operation that the limit cuts, that the token marks, or of another form", () => {
+    const { write, blocks } = relay(0)
+    const head = `${stamp} [IMP:8][convert][ENRICH_DONE] `
+    // The limit falls inside a longer value and leaves exactly 32 hex characters, the form of an operation.
+    const cut = "c".repeat(40)
+    write(Buffer.from(head + "x".repeat(maxRelayedLine - head.length - " operation=".length - 32) + ` operation=${cut}\n`))
+    write(Buffer.from(long(`operation=${operation} secret=${token}`, 5_000) + "\n"))
+    write(Buffer.from(long("operation=not-an-operation", 5_000) + "\n"))
+    const reports = blocks("RELAY_LINE_TOO_LONG")
+    expect(reports).toHaveLength(3)
+    for (const report of reports) {
+      expect(report).toMatchObject({ long_block: "ENRICH_DONE" })
+      expect(report).not.toHaveProperty("long_operation")
+    }
+  })
+
+  it("ignores a long line that is not in the trace format, as a short one is", () => {
+    const { write, records } = relay()
+    write(Buffer.from("warning: " + words.repeat(400) + "\n"))
+    expect(records).toEqual([])
+  })
+
+  it("holds later long lines to one report a minute, with the count, the longest length and the last line's block", () => {
+    const { write, blocks, clock, timers } = relay()
+    write(Buffer.from(long(`operation=${operation}`, 5_000) + "\n"))
+    clock.now += 10_000
+    write(Buffer.from(long(`operation=${operation}`, 9_000) + "\n"))
+    write(Buffer.from(long(`operation=${operation}`, 6_000).replace("ENRICH_DONE", "ENRICH_SECOND") + "\n"))
+    expect(blocks("RELAY_LINE_TOO_LONG")).toHaveLength(1)
+    expect(timers).toHaveLength(1)
+    timers[0]!.run()
+    expect(blocks("RELAY_LINE_TOO_LONG")[1]).toMatchObject({ long_lines: 2, length: 9_000, long_block: "ENRICH_SECOND" })
   })
 })
 

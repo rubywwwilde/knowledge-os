@@ -53,6 +53,8 @@ export const traceFor = (workspace: string | undefined): typeof pipelineTrace =>
 // fields, and reconstruct the event instead of writing subprocess output verbatim.
 const reservedKeys = new Set(["timestamp", "importance", "function", "block", "source", "child_timestamp"])
 const childEvent = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}) \[IMP:(\d{1,2})\]\[([a-z_]{1,32})\]\[([A-Z_]{1,32}|DOCLING_COMPARISON_TEXT_NORMALIZED)\] (.+?) *$/
+// The start of a trace line, up to its first field: what can be read of a line too long to relay.
+const childEnvelope = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} \[IMP:\d{1,2}\]\[([a-z_]{1,32})\]\[([A-Z_]{1,32}|DOCLING_COMPARISON_TEXT_NORMALIZED)\] /
 const operation = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/
 const identifiers = new Set(["operation", "operation_id", "worker_operation", "queued_operation", "reader_operation", "item_id", "unit", "submission_id", "conversion_unit"])
 const digests = new Set(["config_sha256", "request_sha256", "sha256", "verified", "note_sha256", "base_note_sha256", "body_sha256", "unmarked_body_sha256", "model_sha256", "metadata_sha256", "markdown_sha256", "pixel_sha256", "transport_sha256",
@@ -297,7 +299,8 @@ function pipelineFields(configuredModels: ReadonlySet<string>): FieldClassifier 
 
 /**
  * A line in the trace format is relayed whole or dropped whole. A line that is not in the format at
- * all (uv's own output, a Python warning) gives undefined and is ignored, not counted.
+ * all (uv's own output, a Python warning) gives undefined and is ignored, not counted. A line longer than
+ * `maxRelayedLine` never reaches here: it is reported as RELAY_LINE_TOO_LONG (`readOverlong`).
  */
 function decodePipelineTrace(line: string, token: string, classify: FieldClassifier): Decoded | undefined {
   const match = childEvent.exec(line)
@@ -322,6 +325,31 @@ function decodePipelineTrace(line: string, token: string, classify: FieldClassif
   return { event: { fn, block, fields, importance: Number(importance) } }
 }
 
+/**
+ * What is read of a line longer than `maxRelayedLine`: its function and block, and its operation when a whole
+ * `operation=` or `operation_id=` field of the right form stands before the cut. No other field and no text: the cut
+ * may fall inside any value. A line that is not in the trace format is ignored at any length, as a short one is.
+ */
+function readOverlong(head: string, token: string): { readonly fn: string; readonly block: string; readonly operation?: string } | undefined {
+  const match = childEnvelope.exec(head)
+  if (match === null) return undefined
+  const [envelope, fn, block] = match
+  if (fn === undefined || block === undefined) return undefined
+  if (head.includes(token)) return { fn, block }
+  const details = head.slice(envelope.length)
+  // The last field is cut by the limit, or is followed by text that was not kept: it is not read.
+  for (const fact of details.slice(0, Math.max(0, details.lastIndexOf(" "))).split(" ")) {
+    const [key, value, extra] = fact.split("=")
+    if ((key === "operation" || key === "operation_id") && value !== undefined && extra === undefined && operation.test(value)) {
+      return { fn, block, operation: value }
+    }
+  }
+  return { fn, block }
+}
+
+/** The longest line of a child's stderr that is decoded; a longer one is reported as RELAY_LINE_TOO_LONG. */
+export const maxRelayedLine = 4096
+
 /** When dropped lines are reported: the first at once, later ones at most once in `everyMs`. */
 export interface RelayOptions {
   readonly operationId?: string
@@ -338,48 +366,81 @@ export function pipelineStderr(token: string, write: typeof pipelineTrace = pipe
   const everyMs = relay.everyMs ?? 60_000
   const now = relay.now ?? (() => Date.now())
   const later = relay.later ?? ((run: () => void, ms: number) => { setTimeout(run, ms).unref() })
+  const host = relay.operationId === undefined ? {} : { operation_id: relay.operationId }
   let partial = ""
-  let overlong = false
-  let held = 0
-  let lastBlock = ""
-  let lastReport: number | undefined
-  let scheduled = false
+  let length = 0
+
+  // A count of lines reported as one record: the first at once, the rest at most once in `everyMs`.
+  const counted = (flush: () => void) => {
+    let held = 0
+    let lastReport: number | undefined
+    let scheduled = false
+    const report = () => {
+      if (held === 0) return
+      flush()
+      held = 0
+      lastReport = now()
+    }
+    return {
+      held: () => held,
+      add: () => {
+        held += 1
+        if (lastReport === undefined || now() - lastReport >= everyMs) return report()
+        if (!scheduled) {
+          scheduled = true
+          later(() => {
+            scheduled = false
+            report()
+          }, Math.max(0, everyMs - (now() - lastReport)))
+        }
+      }
+    }
+  }
 
   // The count of lines dropped since the last report, and the block of the last one: no key and no value.
-  const report = () => {
-    if (held === 0) return
-    write("PipelineProcess", "RELAY_DROPPED", {
-      ...(relay.operationId === undefined ? {} : { operation_id: relay.operationId }),
-      // `block` would give way to the record's own block name (RELAY_DROPPED), so the dropped block keeps its own key.
-      dropped_lines: held, dropped_block: lastBlock
-    }, 9)
-    held = 0
-    lastReport = now()
-  }
+  let lastBlock = ""
+  const drops = counted(() => write("PipelineProcess", "RELAY_DROPPED", {
+    ...host,
+    // `block` would give way to the record's own block name (RELAY_DROPPED), so the dropped block keeps its own key.
+    dropped_lines: drops.held(), dropped_block: lastBlock
+  }, 9))
   const dropOne = (block: string) => {
-    held += 1
     lastBlock = block
-    if (lastReport === undefined || now() - lastReport >= everyMs) return report()
-    if (!scheduled) {
-      scheduled = true
-      later(() => {
-        scheduled = false
-        report()
-      }, Math.max(0, everyMs - (now() - lastReport)))
-    }
+    drops.add()
+  }
+
+  // The count of lines too long to decode since the last report, the length of the longest, and what was read of the
+  // last one (`readOverlong`): never a field's text.
+  let longest = 0
+  let lastLong: ReturnType<typeof readOverlong>
+  const longs = counted(() => {
+    write("PipelineProcess", "RELAY_LINE_TOO_LONG", {
+      ...host,
+      long_lines: longs.held(), length: longest, limit: maxRelayedLine,
+      long_function: lastLong!.fn, long_block: lastLong!.block,
+      ...(lastLong!.operation === undefined ? {} : { long_operation: lastLong!.operation })
+    }, 9)
+    longest = 0
+  })
+  const tooLong = (head: string, total: number) => {
+    const read = readOverlong(head, token)
+    if (read === undefined) return
+    lastLong = read
+    longest = Math.max(longest, total)
+    longs.add()
   }
 
   return (chunk: Buffer) => {
     // Invalid Unicode is discarded by the event decoder's ASCII envelope and field checks.
     const lines = chunk.toString("utf8").split("\n")
     for (const [index, part] of lines.entries()) {
-      if (partial.length + part.length > 4096) {
-        overlong = true
-        partial = ""
-      }
-      if (!overlong) partial += part
+      // A line longer than the limit keeps only its head, and its whole length is counted.
+      length += part.length
+      if (partial.length < maxRelayedLine) partial += part.slice(0, maxRelayedLine - partial.length)
       if (index === lines.length - 1) break
-      if (!overlong) {
+      if (length > maxRelayedLine) {
+        tooLong(partial, length)
+      } else {
         const decoded = decodePipelineTrace(partial, token, classify)
         if (decoded !== undefined && "event" in decoded) {
           write(decoded.event.fn, decoded.event.block, decoded.event.fields, decoded.event.importance)
@@ -388,7 +449,7 @@ export function pipelineStderr(token: string, write: typeof pipelineTrace = pipe
         }
       }
       partial = ""
-      overlong = false
+      length = 0
     }
   }
 }
