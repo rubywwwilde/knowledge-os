@@ -136,6 +136,53 @@ Docling converts PDF, DOCX, PPTX, XLSX, CSV and TSV, HTML, EPUB and pictures by 
 
 Then `MEMORY_OS_DOCLING_PYTHON` is `/Users/USER/.local/share/knowledge-os/docling/venv/bin/python`, and its tokenizer comes with BGE-M3, next.
 
+### The Granite runtime
+
+Optional. Granite Docling V2 (a 500M vision model that runs on the Mac's GPU through MLX) reads a scanned PDF page, or a photographed page given as a picture, in place of the OCR text, with the table cells and the position of each item; the note says which text a local model read and lists the words it is unsure of, with the OCR's word beside it. A page the page model read, a page in Kazakh (also a page that mixes Kazakh and Russian) and every other kind of page keep the OCR text. Without this runtime nothing changes: every page keeps the OCR text. A Granite failure never fails a conversion. Nothing leaves the Mac: the model is local and the worker runs with the network denied.
+
+It needs Apple Silicon and macOS 14 or later, and the Docling runtime above (Granite replaces text that Docling's OCR read). It takes about 1.1 GB for the weights and about 1.0 GB for the installed environment (`du -sh` of the environment on the machine it was accepted on). It runs in a second Python environment of its own, apart from the pipeline's lock and from the Docling runtime, which stays as it is.
+
+1. The environment, from the hashed lock ([`apps/mdfy-pipeline/granite-runtime/requirements.txt`](../apps/mdfy-pipeline/granite-runtime/requirements.txt)): `mlx`, `mlx-vlm`, `transformers`, `docling-core` and `pillow` at the versions it was accepted with, and no `docling` and no `torch`. Every package is checked against its hash:
+
+   ```sh
+   cd ~/Applications/knowledge-os
+   "$(brew --prefix python@3.12)/bin/python3.12" -m venv "$D/granite/venv"
+   "$D/granite/venv/bin/pip" install --require-hashes --no-deps -r apps/mdfy-pipeline/granite-runtime/requirements.txt
+   "$D/granite/venv/bin/pip" check
+   ```
+
+2. The weights, downloaded once while the Mac is online, by the Docling runtime's `hf` command at the pinned revision, into a folder of the install's own files (not the Hugging Face cache):
+
+   ```sh
+   "$D/docling/venv/bin/hf" download ibm-granite/granite-docling-v2-500m-mlx --revision b0962ae8a2958cd3a77047935711409c9c8ebddd --local-dir "$D/granite/weights"
+   ```
+
+3. Check the eight files the model is loaded from against the digests it was accepted with. The worker hashes them again at every run and reads nothing when one is missing or differs; the other files of the download (the card, `mtp/`, the download's cache) are never loaded:
+
+   ```sh
+   (cd "$D/granite/weights" && shasum -a 256 chat_template.jinja config.json generation_config.json model.safetensors \
+     model.safetensors.index.json processor_config.json tokenizer.json tokenizer_config.json)
+   ```
+
+   | File | SHA-256 |
+   |---|---|
+   | `chat_template.jinja` | `a4b0bf4348b014acca131da664d05b61e39d5dc8af980f1913846a57ccc6d289` |
+   | `config.json` | `7d28f137c5bdff9d2677b9f42115d2bd666afed9b8a33f934ba682722acadc59` |
+   | `generation_config.json` | `a9841f04a9bdc454da2b014adabe9af0e2a8fa7b6a2672db28b61748628badc0` |
+   | `model.safetensors` | `26ec996ed1a8790482751d935280d6c5e9cb19644032558a9abd213059d2e62f` |
+   | `model.safetensors.index.json` | `1550d337a24e8ccad019227d2dfd3d7ca44a340ffe9805d7f4232e0798389638` |
+   | `processor_config.json` | `cf36736a8c0cdc9cb2e357f293747d8d777e7b96b01c952e5eb569834ef259cd` |
+   | `tokenizer.json` | `15021f1dcf6a15acdd41da0894165be39af26e75ca96b0bcd9db9a444fa62461` |
+   | `tokenizer_config.json` | `a8a0bf02f3fdfde227f0365b65c9a6cd32f69fb69eec0903504267e1d943cca5` |
+
+4. Check that Metal is available in the sandbox the worker runs in; the line must print `True`:
+
+   ```sh
+   /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' "$D/granite/venv/bin/python" -I -c "import mlx.core as mx; print(mx.metal.is_available())"
+   ```
+
+Then `MEMORY_OS_GRANITE_PYTHON` is `/Users/USER/.local/share/knowledge-os/granite/venv/bin/python` and `MEMORY_OS_GRANITE_WEIGHTS` is `/Users/USER/.local/share/knowledge-os/granite/weights`. At every start the log has `GRANITE_RUNTIME_CHECKED outcome=available reason=-`, or the reason Granite is off: `not_configured` (a variable unset), `docling_unavailable`, `interpreter_missing`, `weights_missing`, `sandbox_missing`, `interpreter_broken` or `metal_unavailable`. Unsetting both variables is the switch back.
+
 ### BGE-M3
 
 The multilingual model BAAI/bge-m3 serves two stages: its `tokenizer.json` is the tokenizer that Docling cuts notes into fragments with (every install), and its whole folder is search's local embedder (only an install without a cloud `embed` job, such as a `customer` one). With a cloud `embed` job, download `tokenizer.json` alone: give `hf` that one file name instead of the list. The Docling route checks the tokenizer's digest, so the revision is fixed. The `hf` command comes with the Docling runtime above.
@@ -323,6 +370,8 @@ Write the LaunchAgent as in [deployment.md](deployment.md), "The LaunchAgent", w
 | `MEMORY_OS_LOCAL_DOCUMENT_PANDOC` | the path `command -v pandoc` printed | HTML and EPUB |
 | `MEMORY_OS_DOCLING_PYTHON` | `/Users/USER/.local/share/knowledge-os/docling/venv/bin/python` | Docling |
 | `MEMORY_OS_DOCLING_TOKENIZER` | `/Users/USER/.local/share/knowledge-os/models/bge-m3/tokenizer.json` | Docling |
+| `MEMORY_OS_GRANITE_PYTHON` | `/Users/USER/.local/share/knowledge-os/granite/venv/bin/python`; both Granite variables or neither | Granite, optional |
+| `MEMORY_OS_GRANITE_WEIGHTS` | `/Users/USER/.local/share/knowledge-os/granite/weights`, the folder of "The Granite runtime" | Granite, optional |
 | `MEMORY_OS_DSH_PROFILE` | the models file's layer: `owner` or `synthetic` | descriptions |
 | `MEMORY_OS_DSH_PILOT_CAP_USD` | the human's ceiling, such as `2.00` (a UTC day under `owner`, one start of the pipeline under `synthetic`) | descriptions |
 | `MEMORY_OS_HARNESS_NOTE_FORMAT` | `2`: notes with mentions, sections and navigation for the graph; left out, the earlier format 1 | descriptions |

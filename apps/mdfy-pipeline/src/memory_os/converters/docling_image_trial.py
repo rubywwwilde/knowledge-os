@@ -332,6 +332,19 @@ def unit_items(unit, frame, reply):
     return items, proposals
 
 
+def picture_locator(ordinal, normalized, displayed, pixel_sha):
+    """SPEC-115: a box on Granite's 512 grid to the item's location, in the frame's own pixels (`pixel_box`)."""
+    width, height = normalized
+
+    def locate(box):
+        left, top, right, bottom = box
+        bbox = {"l": left * width / 512, "t": top * height / 512, "r": right * width / 512,
+                "b": bottom * height / 512, "coord_origin": "TOPLEFT"}
+        return {"picture": ordinal, "page": 1, "bbox": bbox, **pixel_box(bbox, normalized, displayed),
+                "origin": "granite", "pixel_sha256": pixel_sha}
+    return locate
+
+
 def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, deadline=None):
     """Produce the base note and a receipt bound to the store's current conversion unit.
 
@@ -341,7 +354,7 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
     from .. import visual_input as visual
     from ..notes import MAX_MARKDOWN_BYTES, render_note
     from ..reader import MAX_SOURCE_BYTES, check_source_identity
-    from . import docling_comparison as common
+    from . import docling_comparison as common, granite_route
     from .docling_input import read_verified_input
 
     if trial.mode != MODE or not isinstance(unit, str) or not unit or not callable(confirm_attempt):
@@ -373,6 +386,7 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
     sections, proposals, pixels, versions = {}, [], {}, {}
     worker_ms = 0
     missing_proposals = False
+    missing_ordinals = set()
     workers_read = 0
     for original in info.units:
         ordinal = original.ordinal
@@ -397,35 +411,89 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
         blocks, groups = unit_items(original, frame, reply)
         if reply and reply["items"] and not groups:
             missing_proposals = True
+            missing_ordinals.add(ordinal)
         sections[ordinal] = blocks
         proposals.extend(groups)
     trace(8, "DOCLING_COMPARISON_EXTRACTED", items=workers_read, duration_ms=worker_ms)
     confirm()
     name = f"{digest}.{epoch}"
-    def render():
+    def render(sections):
         return common.render([row for rows in sections.values() for row in rows], name + ".assets")[:2]
 
-    local_body, _ = render()
+    local_body, _ = render(sections)
     reserved = "mdfy-v3-0-" in local_body or bool(common.TEXT_MARKER.search(local_body))
     readings, ledger = ({}, []) if reserved else read_units(frames, key, roles, session, confirm, trace)
     refusals = {(entry["picture"], entry["mode"]): entry["outcome"] for entry in ledger}
-    for ordinal, blocks in sections.items():
-        location = {"picture": ordinal, "origin": "generated"}
-        for mode in ("scan", "describe"):
-            reading = readings.get((ordinal, mode))
-            if reading is None or not reading.text.strip():
+    # SPEC-115: Granite reads the pictures in which the OCR found text, after the page model, before the last render.
+    granite, local = None, {}
+    if not reserved and trial.default and granite_route.active() is not None:
+        displayed = {u.ordinal: (u.width, u.height) for u in info.units}
+        candidates, admitted = [], 0
+        for ordinal, frame in frames.items():
+            if pixels.get(str(ordinal), {}).get("ocr_cells", 0) < 1:
                 continue
-            title = "Visual transcription" if mode == "scan" else "Visual description"
-            blocks.append({"id": f"picture-{ordinal}/{mode}-label", "kind": "paragraph",
-                           "text": f"{title} (picture {ordinal})", "location": location, "supplement": True})
-            blocks.append({"id": f"picture-{ordinal}/{mode}", "kind": "paragraph", "text": reading.text,
-                           "location": {"picture": ordinal, "origin": "page_model", "mode": mode,
-                                        "pixel_sha256": frames[ordinal].pixel_sha}, "supplement": True})
-        if len(blocks) == 1:
-            reason = unread.get(ordinal) or refusals.get((ordinal, "scan"), "no_ocr")
-            blocks.append({"id": f"picture-{ordinal}/unread", "kind": "paragraph", "supplement": True,
-                           "location": location, "text": f"Picture {ordinal} not read: {reason}."})
-    body, records = render()
+            admitted += 1
+            png = verified_frame(frame, key, ordinal)
+            candidates.append(granite_route.Candidate(
+                key=f"i{ordinal}", unit="picture", ordinal=ordinal, png=png.data, size=(png.width, png.height),
+                ocr_items=[row for row in sections[ordinal] if row["location"].get("origin") == "ocr"],
+                prefix=f"picture-{ordinal}/granite/",
+                locate=picture_locator(ordinal, (png.width, png.height), displayed[ordinal], frame.pixel_sha),
+                note_location={"picture": ordinal}, subject=f"picture {ordinal}"))
+        granite = granite_route.read("image", digest, candidates, admitted, deadline, trace)
+        local = granite.read() if granite is not None else {}
+    base = {ordinal: list(blocks) for ordinal, blocks in sections.items()}
+
+    def compose(local):
+        composed = {}
+        for ordinal, blocks in base.items():
+            blocks = list(blocks)
+            reading = local.get(ordinal)
+            if reading is not None:
+                places = [i for i, row in enumerate(blocks) if row["location"].get("origin") == "ocr"]
+                at = places[0] if places else len(blocks)
+                blocks = ([row for row in blocks[:at]] + reading.items
+                          + [row for row in blocks[at:] if row["location"].get("origin") != "ocr"])
+            location = {"picture": ordinal, "origin": "generated"}
+            for mode in ("scan", "describe"):
+                reading = readings.get((ordinal, mode))
+                if reading is None or not reading.text.strip():
+                    continue
+                title = "Visual transcription" if mode == "scan" else "Visual description"
+                blocks.append({"id": f"picture-{ordinal}/{mode}-label", "kind": "paragraph",
+                               "text": f"{title} (picture {ordinal})", "location": location, "supplement": True})
+                blocks.append({"id": f"picture-{ordinal}/{mode}", "kind": "paragraph", "text": reading.text,
+                               "location": {"picture": ordinal, "origin": "page_model", "mode": mode,
+                                            "pixel_sha256": frames[ordinal].pixel_sha}, "supplement": True})
+            if len(blocks) == 1:
+                reason = unread.get(ordinal) or refusals.get((ordinal, "scan"), "no_ocr")
+                blocks.append({"id": f"picture-{ordinal}/unread", "kind": "paragraph", "supplement": True,
+                               "location": location, "text": f"Picture {ordinal} not read: {reason}."})
+            composed[ordinal] = blocks
+        return composed
+
+    try:
+        raw_proposals = list(proposals)
+        if local:
+            gone = {row["id"]: list(local[o].ids) for o, blocks in base.items() if o in local
+                    for row in blocks if row["location"].get("origin") == "ocr"}
+            page_of = {row["id"]: o for o, blocks in base.items() for row in blocks}
+            page_of.update({ref: o for o, reading in local.items() for ref in reading.ids})
+            proposals = granite_route.rewrite_proposals(proposals, gone, local, page_of)
+            missing_proposals = bool(missing_ordinals - set(local))
+        sections = compose(local)
+        try:
+            body, records = render(sections)
+        except common.ComparisonError:
+            if not local:
+                raise
+            granite.fail("granite_reply_invalid")
+            local, proposals, missing_proposals = {}, raw_proposals, bool(missing_ordinals)
+            sections = compose(local)
+            body, records = render(sections)
+    finally:
+        if granite is not None:
+            granite.finish(trace)
     reason = None
     try:
         if reserved or "mdfy-v3-0-" in body or common.TEXT_MARKER.search(body):
@@ -450,7 +518,9 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
               "chunks": chunks, "status": "failed" if reason else "ready", "reason": reason,
               "image": {"pixels": pixels, "unread": unread, "frames_ignored": info.frames_ignored,
                         "visual": ledger}, "versions": versions, "metrics": {"worker_egress": common.EGRESS,
-                        "worker_ms": worker_ms, "worker_starts": len(frames), "docling_proposals": proposals}}
+                        "worker_ms": worker_ms, "worker_starts": len(frames), "docling_proposals": raw_proposals}}
+    if granite is not None and (granite.pages or granite.kept_ocr or granite.worked):
+        report["image"]["granite"] = granite.receipt("pictures")
     encoded = json.dumps(report, ensure_ascii=False, allow_nan=False).encode()
     if len(encoded) > common.REPLY_LIMIT:
         raise common.ComparisonError("scope", "comparison_image_receipt_limit")

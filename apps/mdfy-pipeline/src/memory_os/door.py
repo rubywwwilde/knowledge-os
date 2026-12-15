@@ -16,7 +16,7 @@ from time import monotonic
 from uuid import UUID, uuid7
 
 from . import door_steps
-from .converters import docling_route
+from .converters import docling_route, granite_route
 from .door_source import (TAKE_MEDIA_SECONDS, MediaHashLane, SourceRefusal, check_document_source,
                           check_media_source, hash_source)
 from .routes import HINTS, SHEET_KINDS
@@ -35,6 +35,10 @@ SUBMISSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{
 Barrier = Callable[[Event], None]
 Cancellation = Callable[[], bool]
 logger = logging.getLogger(__name__)
+
+
+# The facts every line of a unit carries (`Door._run_step`): a route's own trace call must not name them again.
+UNIT_IDENTIFIERS = ("item_id", "sha256", "epoch", "unit")
 
 
 class DoorError(Exception):
@@ -70,6 +74,9 @@ class Fault:
 def parse_fault(environment=None) -> Fault | None:
     """Read `MEMORY_OS_FAULT` (`raise:<sha256>:<step>`, `exit:<sha256>:<step>` or `cap:<sha256>:describe`) once at startup.
 
+    `raise:<sha256>:granite` (SPEC-115) is read by the Granite route, not by a unit's start: it makes the Granite call of
+    that digest end as if Metal were gone, before any worker starts.
+
     `cap` ends the description after its first pass as if the spend cap had cut it (SPEC-114); it has no `convert` step.
     Any other value raises ValueError; an unset or empty variable arms nothing.
     """
@@ -78,8 +85,8 @@ def parse_fault(environment=None) -> Fault | None:
         return None
     mode, _, rest = value.partition(":")
     digest, _, step = rest.partition(":")
-    if (mode not in ("raise", "exit", "cap") or not DIGEST.fullmatch(digest) or step not in ("convert", "describe")
-            or (mode == "cap" and step != "describe")):
+    if (mode not in ("raise", "exit", "cap") or not DIGEST.fullmatch(digest) or step not in ("convert", "describe", "granite")
+            or (mode == "cap" and step != "describe") or (step == "granite" and mode != "raise")):
         raise ValueError("invalid_fault_config")
     return Fault(digest, step, mode)
 
@@ -176,6 +183,7 @@ class Door:
         self.worker_finished = False
         self.whisper_configured = False
         self.docling_folder: Path | None = None
+        self.granite_state = None   # the state this door installed at start (SPEC-115); reset only if still current
 
     def start(self) -> None:
         self.store = DoorStore(self.instance, self.service_operation)
@@ -201,7 +209,8 @@ class Door:
         if self.fault is not None:
             _trace(10, "start", "FAULT_ARMED", self.service_operation, sha256=self.fault.sha256,
                    step=self.fault.step, mode=self.fault.mode)
-        self._start_docling()
+        docling_available = self._start_docling()
+        self._start_granite(docling_available)
         self._start_diagnostics_sweep()
         self._start_leftovers_sweep()
         self.worker.start()
@@ -242,7 +251,7 @@ class Door:
         except Exception:  # noqa: BLE001 - a diagnostics setting never stops the service
             pass
 
-    def _start_docling(self) -> None:
+    def _start_docling(self) -> bool:
         """SPEC-090: the receipts folder (mode 700) is handed to the Docling route, and the runtime is checked.
 
         The files are checked, then the interpreter is probed once (`interpreter_broken`); no conversion process starts."""
@@ -259,6 +268,26 @@ class Door:
         docling_route.probe_interpreter()   # one bounded import check of the interpreter, never per file
         outcome, reason = docling_route.runtime()
         _trace(9, "start", "DOCLING_RUNTIME_CHECKED", self.service_operation, outcome=outcome, reason=reason)
+        return outcome == "available"
+
+    def _start_granite(self, docling_available: bool) -> None:
+        """SPEC-115: check the Granite runtime once, after Docling's; the route reads the state it installs.
+
+        Logs `GRANITE_RUNTIME_CHECKED`. Never raises: a Granite problem leaves the route off."""
+        fault = self.fault
+        digests = (fault.sha256,) if fault is not None and fault.step == "granite" else ()
+
+        def trace(importance, block, **facts):
+            _trace(importance, "start", block, self.service_operation, **facts)
+
+        try:
+            self.granite_state = granite_route.start_check(
+                trace, docling_available=docling_available, fault_digests=digests)
+        except Exception:  # noqa: BLE001 - a start check that raised leaves Granite off, never the service
+            granite_route.reset()
+            self.granite_state = None
+            _trace(9, "start", "GRANITE_RUNTIME_CHECKED", self.service_operation, outcome="unavailable",
+                   reason="check_failed")
 
     def request_stop(self) -> None:
         """Stop because the service was asked to (SIGINT or SIGTERM).
@@ -291,6 +320,8 @@ class Door:
         self.worker.join(timeout=0.2)
         if self.docling_folder is not None and docling_route.directory() == self.docling_folder:
             docling_route.configure(None)
+        if self.granite_state is not None and granite_route.current() is self.granite_state:
+            granite_route.reset()   # only the state this door installed, as Docling's reset is guarded
         if self.whisper_configured:
             from .speech import recognizer
             recognizer.configure(None)
@@ -1183,8 +1214,7 @@ class Door:
         self._barrier(self.hooks.post_start)
         if self.stopping.is_set():
             return
-        identifiers = {"item_id": item["item_id"], "sha256": item["sha256"],
-                       "epoch": item["epoch"], "unit": unit}
+        identifiers = dict(zip(UNIT_IDENTIFIERS, (item["item_id"], item["sha256"], item["epoch"], unit)))
 
         def trace(importance, block, /, **facts):
             _trace(importance, step, block, operation, **identifiers, **facts)

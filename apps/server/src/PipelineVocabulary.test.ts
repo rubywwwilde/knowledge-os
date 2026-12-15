@@ -77,6 +77,26 @@ describe("the module's vocabulary of trace keys", () => {
     expect(relay(`operation_id=${operation} note_format=2 unlisted_format_key=1`).dropped).toHaveLength(1)
   })
 
+  it("relays one line of each block of the Granite reading (SPEC-115 part 7)", () => {
+    const lines = [
+      "outcome=available reason=-",
+      "outcome=unavailable reason=interpreter_missing",
+      "kind=pdf pages=3 kept_ocr=1 budget_ms=220000",
+      "page=2 outcome=read items=7 tokens=357 uncertain=1 disagreed=1 dropped=0 unaligned=2 scaled=0 class=- duration_ms=3800",
+      "picture=1 outcome=invalid items=0 tokens=0 uncertain=0 disagreed=0 dropped=0 unaligned=0 scaled=1 class=worker_ValueError duration_ms=12",
+      "outcome=done count=3 granite_reason=- class=- duration_ms=9000 peak_mib=1900",
+      "outcome=failed count=0 granite_reason=granite_worker_failed class=load_failed duration_ms=90 peak_mib=0",
+      "pages=0 items=3 unread=0 local=1",
+      "sha256=" + "0123456789abcdef".repeat(4) + " step=granite mode=raise"
+    ]
+    for (const facts of lines) {
+      const { relayed, dropped } = relay(`operation_id=${operation} ${facts}`)
+      expect(dropped, facts).toEqual([])
+      expect(relayed, facts).toHaveLength(1)
+    }
+    expect(relay(`operation_id=${operation} class=has.dot`).dropped).toHaveLength(1)
+  })
+
   it("drops a line whole for a value outside its key's form, and counts it", () => {
     for (const [key, form] of Object.entries(vocabulary.keys)) {
       if (key === "operation_id" || key === "operation" || form === "model") continue

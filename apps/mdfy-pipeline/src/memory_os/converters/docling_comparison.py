@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 from time import monotonic
 
-from . import csv_table, docling_delimited_trial, docling_route, docling_image_trial, docling_media_trial, docling_office_trial, docling_text_trial, docling_web_trial
+from . import csv_table, docling_delimited_trial, docling_route, docling_image_trial, docling_media_trial, docling_office_trial, docling_text_trial, docling_web_trial, granite_route
 from .docling_input import read_verified_input
 from .local_document import LocalDocumentError, html_fallback_resources
 from .text import convert_text
@@ -1011,12 +1011,39 @@ def prepare_office(
         note_unread_crops(trial, kind, unread)
         for reason, count in admission.pruned.items():
             note_not_run(reason, count)
-        items, replaced, scan_facts = office.keep_one_reading(items, kind, admission)
-        if scan_facts:
-            trace(8, "DOCLING_SCAN_OCR_DROPPED", **scan_facts)
-        body, records, assets = office.render_office(
-            items, kind, admission, readings, directory
+        # SPEC-115: Granite reads the full-page scans the page model did not read. Never on a trial-listed digest.
+        granite = (
+            granite_route.pdf_scans(items, admission, digest, deadline, trace)
+            if kind == "pdf" and trial.default
+            else None
         )
+        scan_facts = {}
+        try:
+            local = granite.read() if granite is not None else None
+            before = items
+            items, replaced, scan_facts = office.keep_one_reading(before, kind, admission, local)
+            try:
+                body, records, assets = office.render_office(
+                    items, kind, admission, readings, directory
+                )
+            except ComparisonError:
+                if not local:
+                    raise
+                # A defect the validation missed: render again without any Granite item, and go on (part 3 step 7).
+                granite.fail("granite_reply_invalid")
+                local = {}
+                items, replaced, scan_facts = office.keep_one_reading(before, kind, admission, local)
+                body, records, assets = office.render_office(
+                    items, kind, admission, readings, directory
+                )
+            if granite is not None:
+                granite.finish(trace)
+        finally:
+            # FINISHED, then DROPPED once, from the last reading kept (a redo replaces the facts); render logs nothing.
+            if granite is not None:
+                granite.finish(trace)
+            if scan_facts:
+                trace(8, "DOCLING_SCAN_OCR_DROPPED", **scan_facts)
     except (
         office.Held,
         docx.DocxRefusal,
@@ -1059,9 +1086,12 @@ def prepare_office(
         ) from None
     trace(8, "DOCLING_COMPARISON_EXTRACTED", items=len(items), duration_ms=duration)
     proposals = [[aliases.get(ref, ref) for ref in chunk] for chunk in reply["chunks"]]
-    if replaced:
-        # A proposal that named a left-out OCR item names its page's scan instead, once (SPEC-090 amendment 2).
-        proposals = [list(dict.fromkeys(replaced.get(ref, ref) for ref in chunk)) for chunk in proposals]
+    if replaced or local:
+        # A proposal that named a left-out OCR item names its page's scan instead, once (SPEC-090 amendment 2); on a
+        # page a local model read it names the page's Granite items (SPEC-115 part 3 step 8).
+        page_of = {item["id"]: item["location"].get("page") for item in before}
+        page_of.update({ref: page for page, reading in (local or {}).items() for ref in reading.ids})
+        proposals = granite_route.rewrite_proposals(proposals, replaced, local or {}, page_of)
     chunks = None
     reason = None
     try:
@@ -1117,6 +1147,8 @@ def prepare_office(
             "pruned": admission.pruned,
         },
     }
+    if granite is not None and (granite.pages or granite.kept_ocr or granite.worked):
+        report["office"]["granite"] = granite.receipt("pages")
     encoded = json.dumps(report, ensure_ascii=False, allow_nan=False).encode()
     if len(encoded) > REPLY_LIMIT:
         raise ComparisonError("scope", "comparison_office_receipt_limit")

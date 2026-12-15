@@ -1,0 +1,8 @@
+Заметки Даурена о переходе на Knowledge OS
+Сервер Mac Studio принимает файлы PDF, DOCX и XLSX.
+Поиск работает через API на порту 8100, ответ в формате JSON.
+Модель Qwen3 строит embeddings, а reranker уточняет выдачу.
+Письмо отправить на адрес dauren@example.com до среды.
+Версия сборки v0.4.2, ветка main, тест прошёл в CI.
+Даурен проверит экспорт в Markdown и Obsidian vault.
+Отчёт Q3 приложить к задаче MAR-217 в Linear.

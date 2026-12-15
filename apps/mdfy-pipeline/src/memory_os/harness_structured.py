@@ -76,13 +76,16 @@ def _duplicate_readings(report):
     picture the page job transcribed, on an image, and the other items of a scanned page, or the text inside a picture,
     on a PDF that has a reading for it. A picture item itself is never one. Nothing is masked on a guess."""
     items = report["items"]
-    masked = set()
+    # SPEC-115: the label and the list of uncertain words that mark a local model's reading are not description
+    # source on any kind: the list holds the OCR's alternatives, some of them look-alike noise.
+    masked = {item["id"] for item in items if (item.get("location") or {}).get("granite_note")}
     if report.get("kind") == "image":
         scanned = {(item.get("location") or {}).get("picture") for item in items
                    if (item.get("location") or {}).get("origin") == "page_model" and (item.get("location") or {}).get("mode") == "scan"}
         for item in items:
             place = item.get("location") or {}
-            if "docling_ref" in place and place.get("picture") in scanned:
+            # The items a local model read stand beside the OCR's as a reading to mask when the page job scan-read it.
+            if ("docling_ref" in place or place.get("origin") == "granite") and place.get("picture") in scanned:
                 masked.add(item["id"])
         return masked
     if report.get("kind") != "pdf":

@@ -1,0 +1,1005 @@
+{
+ "ru-plain": {
+  "all-ocr-current": {
+   "cer_pct": 0.0,
+   "words_found": "91/91",
+   "word_recall_pct": 100.0,
+   "word_precision_pct": 100.0,
+   "lookalike_words": 0,
+   "seconds": 0.87,
+   "missed": [],
+   "extra": []
+  },
+  "all-granite500-auto": {
+   "cer_pct": 0.0,
+   "words_found": "91/91",
+   "word_recall_pct": 100.0,
+   "word_precision_pct": 100.0,
+   "lookalike_words": 0,
+   "seconds": 1.68,
+   "missed": [],
+   "extra": []
+  },
+  "all-granite500-fine": {
+   "cer_pct": 0.0,
+   "words_found": "91/91",
+   "word_recall_pct": 100.0,
+   "word_precision_pct": 100.0,
+   "lookalike_words": 0,
+   "seconds": 1.66,
+   "missed": [],
+   "extra": []
+  },
+  "granite2b-coarse": {
+   "cer_pct": 0.0,
+   "words_found": "91/91",
+   "word_recall_pct": 100.0,
+   "word_precision_pct": 100.0,
+   "lookalike_words": 0,
+   "seconds": 3.26,
+   "missed": [],
+   "extra": []
+  }
+ },
+ "ru-table": {
+  "all-ocr-current": {
+   "cer_pct": 1.7,
+   "words_found": "54/66",
+   "word_recall_pct": 81.8,
+   "word_precision_pct": 90.0,
+   "lookalike_words": 0,
+   "seconds": 1.03,
+   "missed": [
+    "000",
+    "000",
+    "1",
+    "150",
+    "180",
+    "2",
+    "2",
+    "200",
+    "218",
+    "4",
+    "500",
+    "640"
+   ],
+   "extra": [
+    "1200",
+    "150000",
+    "180000",
+    "2500",
+    "2640",
+    "4218"
+   ],
+   "table_cells_exact": "22/28",
+   "table_shape": "7x4"
+  },
+  "all-granite500-auto": {
+   "cer_pct": 0.0,
+   "words_found": "66/66",
+   "word_recall_pct": 100.0,
+   "word_precision_pct": 100.0,
+   "lookalike_words": 0,
+   "seconds": 1.06,
+   "missed": [],
+   "extra": [],
+   "table_cells_exact": "28/28",
+   "table_shape": "7x4"
+  },
+  "all-granite500-fine": {
+   "cer_pct": 0.0,
+   "words_found": "66/66",
+   "word_recall_pct": 100.0,
+   "word_precision_pct": 100.0,
+   "lookalike_words": 0,
+   "seconds": 0.98,
+   "missed": [],
+   "extra": [],
+   "table_cells_exact": "28/28",
+   "table_shape": "7x4"
+  },
+  "granite2b-coarse": {
+   "cer_pct": 0.0,
+   "words_found": "66/66",
+   "word_recall_pct": 100.0,
+   "word_precision_pct": 100.0,
+   "lookalike_words": 0,
+   "seconds": 2.27,
+   "missed": [],
+   "extra": [],
+   "table_cells_exact": "28/28",
+   "table_shape": "7x4"
+  }
+ },
+ "ru-poor": {
+  "all-ocr-current": {
+   "cer_pct": 0.0,
+   "words_found": "91/91",
+   "word_recall_pct": 100.0,
+   "word_precision_pct": 100.0,
+   "lookalike_words": 0,
+   "seconds": 0.73,
+   "missed": [],
+   "extra": []
+  },
+  "all-granite500-auto": {
+   "cer_pct": 0.0,
+   "words_found": "91/91",
+   "word_recall_pct": 100.0,
+   "word_precision_pct": 100.0,
+   "lookalike_words": 0,
+   "seconds": 1.62,
+   "missed": [],
+   "extra": []
+  },
+  "all-granite500-fine": {
+   "cer_pct": 0.0,
+   "words_found": "91/91",
+   "word_recall_pct": 100.0,
+   "word_precision_pct": 100.0,
+   "lookalike_words": 0,
+   "seconds": 1.54,
+   "missed": [],
+   "extra": []
+  },
+  "granite2b-coarse": {
+   "cer_pct": 0.0,
+   "words_found": "91/91",
+   "word_recall_pct": 100.0,
+   "word_precision_pct": 100.0,
+   "lookalike_words": 0,
+   "seconds": 3.2,
+   "missed": [],
+   "extra": []
+  }
+ },
+ "ru-verypoor": {
+  "all-ocr-current": {
+   "cer_pct": 2.2,
+   "words_found": "84/91",
+   "word_recall_pct": 92.3,
+   "word_precision_pct": 92.3,
+   "lookalike_words": 0,
+   "seconds": 0.68,
+   "missed": [
+    "даурен",
+    "отвечает",
+    "отчёта",
+    "отчётности",
+    "превышать",
+    "сапарова",
+    "составил"
+   ],
+   "extra": [
+    "деурен",
+    "отвенает",
+    "отчета",
+    "отчетности",
+    "превышвть",
+    "саларова",
+    "срставип"
+   ]
+  },
+  "all-granite500-auto": {
+   "cer_pct": 1.2,
+   "words_found": "86/91",
+   "word_recall_pct": 94.5,
+   "word_precision_pct": 94.5,
+   "lookalike_words": 0,
+   "seconds": 1.61,
+   "missed": [
+    "не",
+    "отчёта",
+    "отчётности",
+    "подготовки",
+    "решили"
+   ],
+   "extra": [
+    "на",
+    "отчета",
+    "отчетности",
+    "подготовиц",
+    "решими"
+   ]
+  },
+  "all-granite500-fine": {
+   "cer_pct": 1.2,
+   "words_found": "86/91",
+   "word_recall_pct": 94.5,
+   "word_precision_pct": 94.5,
+   "lookalike_words": 0,
+   "seconds": 1.52,
+   "missed": [
+    "не",
+    "отчёта",
+    "отчётности",
+    "подготовки",
+    "решили"
+   ],
+   "extra": [
+    "на",
+    "отчета",
+    "отчетности",
+    "подготовиц",
+    "решими"
+   ]
+  },
+  "granite2b-coarse": {
+   "cer_pct": 2.2,
+   "words_found": "79/91",
+   "word_recall_pct": 86.8,
+   "word_precision_pct": 86.8,
+   "lookalike_words": 0,
+   "seconds": 3.17,
+   "missed": [
+    "айгерим",
+    "айгерим",
+    "айгерим",
+    "даурен",
+    "отчёта",
+    "отчётности",
+    "перенести",
+    "подрядчиком",
+    "сапарова",
+    "сапарова",
+    "тенге",
+    "черновик"
+   ],
+   "extra": [
+    "айгерем",
+    "айгерем",
+    "айгерем",
+    "двурен",
+    "отчета",
+    "отчетности",
+    "перености",
+    "подрядником",
+    "саларова",
+    "саларова",
+    "танге",
+    "чернобик"
+   ]
+  }
+ },
+ "mix": {
+  "all-ocr-current": {
+   "cer_pct": 5.9,
+   "words_found": "55/67",
+   "word_recall_pct": 82.1,
+   "word_precision_pct": 82.1,
+   "lookalike_words": 6,
+   "seconds": 0.65,
+   "missed": [
+    "api",
+    "ci",
+    "dauren@example.com",
+    "embeddings",
+    "json",
+    "knowledge",
+    "mac",
+    "main",
+    "mar-217",
+    "reranker",
+    "studio",
+    "а"
+   ],
+   "extra": [
+    "a",
+    "daurеn@ехатрlе.com",
+    "embеddings",
+    "rerankеr",
+    "studiо",
+    "аpі",
+    "кпоwlеdgе",
+    "мac",
+    "мar-217",
+    "сi",
+    "таіn",
+    "јson"
+   ]
+  },
+  "all-granite500-auto": {
+   "cer_pct": 0.5,
+   "words_found": "65/67",
+   "word_recall_pct": 97.0,
+   "word_precision_pct": 97.0,
+   "lookalike_words": 1,
+   "seconds": 1.03,
+   "missed": [
+    "ci",
+    "а"
+   ],
+   "extra": [
+    "a",
+    "cl"
+   ]
+  },
+  "all-granite500-fine": {
+   "cer_pct": 0.2,
+   "words_found": "66/67",
+   "word_recall_pct": 98.5,
+   "word_precision_pct": 98.5,
+   "lookalike_words": 1,
+   "seconds": 0.95,
+   "missed": [
+    "а"
+   ],
+   "extra": [
+    "a"
+   ]
+  },
+  "granite2b-coarse": {
+   "cer_pct": 0.2,
+   "words_found": "66/67",
+   "word_recall_pct": 98.5,
+   "word_precision_pct": 98.5,
+   "lookalike_words": 1,
+   "seconds": 2.25,
+   "missed": [
+    "а"
+   ],
+   "extra": [
+    "a"
+   ]
+  }
+ },
+ "kk": {
+  "all-ocr-current": {
+   "cer_pct": 0.3,
+   "words_found": "40/41",
+   "word_recall_pct": 97.6,
+   "word_precision_pct": 97.6,
+   "lookalike_words": 0,
+   "seconds": 0.58,
+   "missed": [
+    "оқу"
+   ],
+   "extra": [
+    "оку"
+   ],
+   "kk_words_kept": "27/28",
+   "kk_letters_kept": "41/42"
+  },
+  "all-granite500-auto": {
+   "cer_pct": 0.3,
+   "words_found": "40/41",
+   "word_recall_pct": 97.6,
+   "word_precision_pct": 97.6,
+   "lookalike_words": 0,
+   "seconds": 1.3,
+   "missed": [
+    "әлжановтың"
+   ],
+   "extra": [
+    "элжановтың"
+   ],
+   "kk_words_kept": "27/28",
+   "kk_letters_kept": "41/42"
+  },
+  "all-granite500-fine": {
+   "cer_pct": 0.6,
+   "words_found": "39/41",
+   "word_recall_pct": 95.1,
+   "word_precision_pct": 95.1,
+   "lookalike_words": 0,
+   "seconds": 1.19,
+   "missed": [
+    "жоспары",
+    "әлжановтың"
+   ],
+   "extra": [
+    "жооспары",
+    "элжановтың"
+   ],
+   "kk_words_kept": "27/28",
+   "kk_letters_kept": "41/42"
+  },
+  "granite2b-coarse": {
+   "cer_pct": 0.6,
+   "words_found": "39/41",
+   "word_recall_pct": 95.1,
+   "word_precision_pct": 95.1,
+   "lookalike_words": 0,
+   "seconds": 2.63,
+   "missed": [
+    "қойма",
+    "әлжановтың"
+   ],
+   "extra": [
+    "койма",
+    "элжановтың"
+   ],
+   "kk_words_kept": "26/28",
+   "kk_letters_kept": "40/42"
+  }
+ },
+ "dense": {
+  "all-ocr-current": {
+   "cer_pct": 1.9,
+   "words_found": "165/172",
+   "word_recall_pct": 95.9,
+   "word_precision_pct": 95.9,
+   "lookalike_words": 3,
+   "seconds": 0.99,
+   "missed": [
+    "api",
+    "dauren@example.com",
+    "embeddings",
+    "mac",
+    "а",
+    "оқу",
+    "сағат"
+   ],
+   "extra": [
+    "a",
+    "dаигеn@ехатрlе.сот",
+    "арі",
+    "еmbеddings",
+    "мaс",
+    "оку",
+    "сагат"
+   ],
+   "kk_words_kept": "24/26",
+   "kk_letters_kept": "37/39"
+  },
+  "all-granite500-auto": {
+   "cer_pct": 2.1,
+   "words_found": "155/172",
+   "word_recall_pct": 90.1,
+   "word_precision_pct": 90.1,
+   "lookalike_words": 1,
+   "seconds": 2.81,
+   "missed": [
+    "а",
+    "бекітіледі",
+    "бөліміне",
+    "дүйсенбі",
+    "жаңа",
+    "жиналғаннан",
+    "жіберу",
+    "жұма",
+    "кейін",
+    "күні",
+    "поставке",
+    "сағат",
+    "қажет",
+    "қызметкерлерге",
+    "құжаттар",
+    "құрылғылар",
+    "өтеді"
+   ],
+   "extra": [
+    "a",
+    "бекітледі",
+    "белміне",
+    "дуйсенбі",
+    "етеді",
+    "жаана",
+    "жеберу",
+    "жиналганнан",
+    "жүмка",
+    "кажет",
+    "кейн",
+    "подрядке",
+    "сагат",
+    "қурылгылар",
+    "қызметкерлерте",
+    "қүні",
+    "құктатар"
+   ],
+   "kk_words_kept": "11/26",
+   "kk_letters_kept": "27/39"
+  },
+  "all-granite500-fine": {
+   "cer_pct": 1.5,
+   "words_found": "158/172",
+   "word_recall_pct": 91.9,
+   "word_precision_pct": 91.9,
+   "lookalike_words": 1,
+   "seconds": 2.66,
+   "missed": [
+    "а",
+    "бөліміне",
+    "дүйсенбі",
+    "жаңа",
+    "жиналғаннан",
+    "жұма",
+    "оқу",
+    "сағат",
+    "қажет",
+    "қызметкерлерге",
+    "құжаттар",
+    "құрылғылар",
+    "ұйымдастырылады",
+    "өтеді"
+   ],
+   "extra": [
+    "a",
+    "беліміне",
+    "дуйсенбі",
+    "етеді",
+    "жана",
+    "жиналганнан",
+    "жүма",
+    "кажет",
+    "оку",
+    "сагат",
+    "қурылгылар",
+    "қызметкерлерте",
+    "құктапар",
+    "үйымдастырылады"
+   ],
+   "kk_words_kept": "13/26",
+   "kk_letters_kept": "28/39"
+  },
+  "granite2b-coarse": {
+   "cer_pct": 1.7,
+   "words_found": "156/172",
+   "word_recall_pct": 90.7,
+   "word_precision_pct": 90.7,
+   "lookalike_words": 1,
+   "seconds": 5.54,
+   "missed": [
+    "mac",
+    "а",
+    "барлық",
+    "бекітіледі",
+    "бөліміне",
+    "дүйсенбі",
+    "жиналғаннан",
+    "курсы",
+    "мердігермен",
+    "оқу",
+    "сағат",
+    "қажет",
+    "қаржы",
+    "қойма",
+    "құрылғылар",
+    "өтеді"
+   ],
+   "extra": [
+    "a",
+    "барлык",
+    "бекітледі",
+    "беліміне",
+    "втеді",
+    "дуісенбі",
+    "жиналганнан",
+    "кажет",
+    "каржы",
+    "койма",
+    "куры",
+    "мас",
+    "мердігермы",
+    "оку",
+    "сагат",
+    "қурылгылар"
+   ],
+   "kk_words_kept": "13/26",
+   "kk_letters_kept": "27/39"
+  }
+ },
+ "kk-small": {
+  "all-ocr-current": {
+   "cer_pct": 1.4,
+   "words_found": "76/86",
+   "word_recall_pct": 88.4,
+   "word_precision_pct": 88.4,
+   "lookalike_words": 0,
+   "seconds": 1.09,
+   "missed": [
+    "бәрі",
+    "дүйсенбі",
+    "жоқ",
+    "нұсқасы",
+    "оқу",
+    "пайызға",
+    "сәрсенбі",
+    "құрылғылар",
+    "ұйымның",
+    "әлжановқа"
+   ],
+   "extra": [
+    "бэрі",
+    "дуйсенбі",
+    "жок",
+    "йымның",
+    "кұрылғылар",
+    "нұскасы",
+    "оку",
+    "пайызга",
+    "сэрсенбі",
+    "әлжановка"
+   ],
+   "kk_words_kept": "53/63",
+   "kk_letters_kept": "92/102"
+  },
+  "all-granite500-auto": {
+   "cer_pct": 8.9,
+   "words_found": "42/86",
+   "word_recall_pct": 48.8,
+   "word_precision_pct": 48.8,
+   "lookalike_words": 0,
+   "seconds": 2.34,
+   "missed": [
+    "айына",
+    "апталық",
+    "барлық",
+    "барлық",
+    "бекітілді",
+    "бәрі",
+    "бөліміне",
+    "дейін",
+    "дүйсенбі",
+    "есебі",
+    "есебі",
+    "есептілігі",
+    "жаңа",
+    "жаңа",
+    "жылдық",
+    "жіберілді",
+    "жұма",
+    "келісімшарттың",
+    "кестесі",
+    "кеңес",
+    "күні",
+    "көлік",
+    "нұсқасы",
+    "олардың",
+    "пайызға",
+    "салыстырғанда",
+    "сейсенбіде",
+    "соңына",
+    "сұрақтар",
+    "сәрсенбі",
+    "табылған",
+    "талқыланды",
+    "тауарлар",
+    "түзетілген",
+    "қаржы",
+    "қаңтар",
+    "қоймадағы",
+    "қызметкерлердің",
+    "құрылғылар",
+    "ұйымның",
+    "әлжановтың",
+    "әлжановқа",
+    "өткізу",
+    "өтті"
+   ],
+   "extra": [
+    "апталык",
+    "барлык",
+    "барлык",
+    "бекітліді",
+    "белімне",
+    "бұр",
+    "дейні",
+    "дуйсенбі",
+    "есептілгі",
+    "естөкзу",
+    "жана",
+    "жаңу",
+    "жума",
+    "жылдык",
+    "жіберліді",
+    "келі",
+    "келісімшарттығо",
+    "кенең",
+    "кестесің",
+    "курылғылар",
+    "нұскасы",
+    "оларды",
+    "пайызга",
+    "салыстырганда",
+    "сейсейбіде",
+    "соңна",
+    "сурактар",
+    "сөсренбі",
+    "табылган",
+    "талқылаңды",
+    "тауарлай",
+    "тузетілген",
+    "ына",
+    "элжановка",
+    "элжановтын",
+    "ўйымнын",
+    "қантар",
+    "қары",
+    "қоймадаг",
+    "қызметкерлердін",
+    "қүні",
+    "өсебі",
+    "өсебі",
+    "өтгі"
+   ],
+   "kk_words_kept": "21/63",
+   "kk_letters_kept": "74/102"
+  },
+  "all-granite500-fine": {
+   "cer_pct": 6.9,
+   "words_found": "50/86",
+   "word_recall_pct": 58.1,
+   "word_precision_pct": 58.1,
+   "lookalike_words": 0,
+   "seconds": 2.16,
+   "missed": [
+    "айына",
+    "бекітілді",
+    "бәрі",
+    "бөліміне",
+    "дейін",
+    "есептілігі",
+    "жаңа",
+    "желтоқсанның",
+    "жұма",
+    "кездесу",
+    "кеңес",
+    "көлік",
+    "нұсқасы",
+    "пайызға",
+    "салыстырғанда",
+    "сұрақтар",
+    "сәрсенбі",
+    "табылған",
+    "талқыланды",
+    "түзетілген",
+    "хабарласуға",
+    "шымкенттегі",
+    "қайта",
+    "қаржы",
+    "қаңтар",
+    "қоймадағы",
+    "қызметкерлердің",
+    "құрылғылар",
+    "ұйымдастырылды",
+    "ұйымның",
+    "әлжановтың",
+    "әлжановқа",
+    "өткен",
+    "өткізу",
+    "өтті",
+    "өтті"
+   ],
+   "extra": [
+    "айна",
+    "айта",
+    "барі",
+    "бекітліді",
+    "беліміне",
+    "дейній",
+    "есептілгі",
+    "еткен",
+    "еткізу",
+    "етті",
+    "жана",
+    "желтоксанның",
+    "жума",
+    "кездеус",
+    "келік",
+    "кенеш",
+    "күрылғылар",
+    "нұскасы",
+    "пайызга",
+    "салыстырганда",
+    "сарсенбі",
+    "сурактар",
+    "табылган",
+    "талқылаңды",
+    "тузетілген",
+    "төйт",
+    "хабарласуга",
+    "шымкентгеті",
+    "элжановка",
+    "элжановтын",
+    "ғыймнын",
+    "қантар",
+    "қары",
+    "қоймадагы",
+    "қызметкерлердін",
+    "үйымдастырылды"
+   ],
+   "kk_words_kept": "29/63",
+   "kk_letters_kept": "71/102"
+  },
+  "granite2b-coarse": {
+   "cer_pct": 4.0,
+   "words_found": "63/86",
+   "word_recall_pct": 73.3,
+   "word_precision_pct": 73.3,
+   "lookalike_words": 0,
+   "seconds": 4.63,
+   "missed": [
+    "айына",
+    "апталық",
+    "барлық",
+    "барлық",
+    "бөліміне",
+    "есептілігі",
+    "жетіспеушілік",
+    "келісімшарттың",
+    "кеңес",
+    "курсы",
+    "салық",
+    "сұрақтар",
+    "сәрсенбі",
+    "табылған",
+    "тексеруден",
+    "хабарласуға",
+    "қызметкерлердің",
+    "құрылғылар",
+    "ұйымдастырылды",
+    "ұйымның",
+    "әлжановтың",
+    "әлжановқа",
+    "өткізу"
+   ],
+   "extra": [
+    "айна",
+    "апталык",
+    "барлык",
+    "барлык",
+    "беліміне",
+    "есептілгі",
+    "еткізу",
+    "жетіслеушілік",
+    "келісімшарттыж",
+    "кеңе",
+    "курыс",
+    "салык",
+    "сарсенбі",
+    "сурақтар",
+    "табылган",
+    "текстеруден",
+    "хабарласуга",
+    "элжановка",
+    "элжановтын",
+    "қурылгылар",
+    "қызметкерлердін",
+    "қымнын",
+    "үйымдастырылды"
+   ],
+   "kk_words_kept": "43/63",
+   "kk_letters_kept": "81/102"
+  }
+ },
+ "ru-kk-mix": {
+  "all-ocr-current": {
+   "cer_pct": 0.2,
+   "words_found": "55/56",
+   "word_recall_pct": 98.2,
+   "word_precision_pct": 98.2,
+   "lookalike_words": 0,
+   "seconds": 0.74,
+   "missed": [
+    "оқу"
+   ],
+   "extra": [
+    "оку"
+   ],
+   "kk_words_kept": "15/16",
+   "kk_letters_kept": "25/26"
+  },
+  "all-granite500-auto": {
+   "cer_pct": 1.5,
+   "words_found": "49/56",
+   "word_recall_pct": 87.5,
+   "word_precision_pct": 87.5,
+   "lookalike_words": 0,
+   "seconds": 1.37,
+   "missed": [
+    "бәрі",
+    "жаңа",
+    "жаңа",
+    "оқу",
+    "құрылғылар",
+    "өтті",
+    "өтті"
+   ],
+   "extra": [
+    "бөрі",
+    "етті",
+    "жаґа",
+    "жаґа",
+    "оку",
+    "ютті",
+    "қрылғылар"
+   ],
+   "kk_words_kept": "9/16",
+   "kk_letters_kept": "20/26"
+  },
+  "all-granite500-fine": {
+   "cer_pct": 2.1,
+   "words_found": "46/56",
+   "word_recall_pct": 82.1,
+   "word_precision_pct": 82.1,
+   "lookalike_words": 0,
+   "seconds": 1.25,
+   "missed": [
+    "бәрі",
+    "жаңа",
+    "жаңа",
+    "келісімшарттың",
+    "олардың",
+    "оқу",
+    "тексеруден",
+    "құрылғылар",
+    "өтті",
+    "өтті"
+   ],
+   "extra": [
+    "бері",
+    "етті",
+    "етті",
+    "жана",
+    "жана",
+    "келісімшарттын",
+    "оку",
+    "олардын",
+    "тексероуден",
+    "қурылғылар"
+   ],
+   "kk_words_kept": "7/16",
+   "kk_letters_kept": "17/26"
+  },
+  "granite2b-coarse": {
+   "cer_pct": 0.8,
+   "words_found": "52/56",
+   "word_recall_pct": 92.9,
+   "word_precision_pct": 92.9,
+   "lookalike_words": 0,
+   "seconds": 3.56,
+   "missed": [
+    "тексеруден",
+    "құрылғылар",
+    "өтті",
+    "өтті"
+   ],
+   "extra": [
+    "етті",
+    "етті",
+    "текстеруден",
+    "қурылғылар"
+   ],
+   "kk_words_kept": "13/16",
+   "kk_letters_kept": "23/26"
+  }
+ },
+ "_runs": {
+  "all-ocr-current": {
+   "variant": "current",
+   "rec": "cyrillic_PP-OCRv5_rec_mobile.onnx",
+   "cls": false,
+   "init_seconds": 0.78,
+   "peak_rss_mib": 2202
+  },
+  "all-granite500-auto": {
+   "reader": "granite-docling-v2-500m-mlx",
+   "route": "auto",
+   "load_seconds": 1.01,
+   "mlx_peak_mib": 1751,
+   "peak_rss_mib": 1850
+  },
+  "all-granite500-fine": {
+   "reader": "granite-docling-v2-500m-mlx",
+   "route": "fine",
+   "load_seconds": 1.02,
+   "mlx_peak_mib": 1828,
+   "peak_rss_mib": 1851
+  },
+  "granite2b-coarse": {
+   "reader": "granite-docling-v2-500m-mlx",
+   "route": "coarse",
+   "load_seconds": 1.16,
+   "mlx_peak_mib": 3444,
+   "peak_rss_mib": 3475
+  }
+ },
+ "blank": {
+  "granite2b-coarse": {
+   "output_chars": 0,
+   "output": "",
+   "seconds": 1.26
+  }
+ }
+}

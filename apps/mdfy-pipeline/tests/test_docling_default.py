@@ -818,6 +818,103 @@ def test_the_door_makes_the_receipts_folder_checks_the_runtime_and_reports_the_s
     assert "[DOCLING_SETTING_INVALID]" in text and "variable=MEMORY_OS_DOCLING_TIMEOUT_SECONDS" in text
 
 
+def test_the_door_checks_granite_once_after_docling_and_a_closed_door_leaves_the_route_off(tmp_path, monkeypatch, caplog):
+    from memory_os.converters import granite_route
+
+    instance = tmp_path / "instance"
+    instance.mkdir()
+    monkeypatch.delenv("MEMORY_OS_GRANITE_PYTHON", raising=False)
+    monkeypatch.delenv("MEMORY_OS_GRANITE_WEIGHTS", raising=False)
+    caplog.set_level("INFO")
+    with running(instance):
+        assert granite_route.active() is None
+    lines = [m for m in caplog.messages if "[GRANITE_RUNTIME_CHECKED]" in m]
+    assert len(lines) == 1 and "outcome=unavailable reason=not_configured" in lines[0]
+    docling = next(i for i, m in enumerate(caplog.messages) if "[DOCLING_RUNTIME_CHECKED]" in m)
+    assert caplog.messages.index(lines[0]) > docling
+    assert granite_route.active() is None
+
+
+def test_granite_set_beside_a_docling_that_is_not_available_says_so_at_start(tmp_path, monkeypatch, caplog):
+    instance = tmp_path / "instance"
+    instance.mkdir()
+    monkeypatch.setenv("MEMORY_OS_GRANITE_PYTHON", str(tmp_path / "python"))
+    monkeypatch.setenv("MEMORY_OS_GRANITE_WEIGHTS", str(tmp_path / "weights"))
+    caplog.set_level("INFO")
+    with running(instance):
+        pass
+    assert any("[GRANITE_RUNTIME_CHECKED]" in m and "outcome=unavailable reason=docling_unavailable" in m
+               for m in caplog.messages)
+
+
+def test_the_granite_fault_is_read_for_raise_only_and_reaches_the_route_as_a_digest(tmp_path, monkeypatch):
+    from memory_os.converters import granite_route
+    from memory_os.door import Fault, parse_fault
+
+    digest = "b" * 64
+    assert parse_fault({"MEMORY_OS_FAULT": f"raise:{digest}:granite"}) == Fault(digest, "granite", "raise")
+    for value in (f"exit:{digest}:granite", f"cap:{digest}:granite", f"raise:{digest}:other"):
+        with pytest.raises(ValueError, match="invalid_fault_config"):
+            parse_fault({"MEMORY_OS_FAULT": value})
+    seen = {}
+    real = granite_route.start_check
+    monkeypatch.setattr(granite_route, "start_check",
+                        lambda trace, **kw: seen.update(kw) or real(trace, **kw))
+    instance = tmp_path / "instance"
+    instance.mkdir()
+    from memory_os.door import Door
+
+    door = Door(instance, None, fault=parse_fault({"MEMORY_OS_FAULT": f"raise:{digest}:granite"}))
+    door.start()
+    door.close()
+    assert tuple(seen["fault_digests"]) == (digest,)
+
+
+def test_a_start_check_that_raises_leaves_granite_off_and_says_check_failed(tmp_path, monkeypatch, caplog):
+    from memory_os.converters import granite_route
+
+    def broken(trace, **kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(granite_route, "start_check", broken)
+    instance = tmp_path / "instance"
+    instance.mkdir()
+    caplog.set_level("INFO")
+    with running(instance):
+        assert granite_route.active() is None
+    assert any("[GRANITE_RUNTIME_CHECKED]" in m and "outcome=unavailable reason=check_failed" in m
+               for m in caplog.messages)
+
+
+def test_a_closing_door_leaves_the_state_of_another_door_alone(tmp_path):
+    from memory_os.converters import granite_route
+
+    instance = tmp_path / "instance"
+    instance.mkdir()
+    other = granite_route.State("/p", "/w", "available", "-")
+    with running(instance):
+        granite_route.install(other)   # another door's state replaced this door's
+    assert granite_route.current() is other
+    granite_route.reset()
+
+
+def test_the_start_sweeps_the_granite_work_folders_a_killed_service_left_and_nothing_else(tmp_path, caplog):
+    from memory_os.converters import granite_route
+
+    instance = tmp_path / "instance"
+    instance.mkdir()
+    (instance / "docling").mkdir(mode=0o700)
+    stale = instance / "docling" / "granite-abc123"
+    stale.mkdir()
+    (stale / "left").write_bytes(b"x")
+    keep = instance / "docling" / "receipt-1"
+    keep.mkdir()
+    caplog.set_level("INFO")
+    with running(instance):
+        assert not stale.exists() and keep.is_dir()
+    assert any("[GRANITE_RUNTIME_CHECKED]" in m and " swept=1" in m for m in caplog.messages)
+
+
 def door_runtime(tmp_path, monkeypatch, script):
     instance = tmp_path / "instance"
     instance.mkdir()

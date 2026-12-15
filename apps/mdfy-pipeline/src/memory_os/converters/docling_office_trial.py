@@ -1427,11 +1427,16 @@ def read_office_slots(admission, kind, roles, digest, verify, event, default=Fal
     return readings, unread, ledger
 
 
-def keep_one_reading(items, kind, admission):
+def keep_one_reading(items, kind, admission, granite=None):
     """SPEC-090 amendment 2 (DEC-086): on a PDF, a full-page scan whose picture the page model read stands for its
     page, and the page's other items, all made by OCR, leave the body. Returns the kept items, each left-out id mapped
     to the id of its page's scan (a chunk proposal names the scan instead), and the counts of the log line, or None
-    when the file has no full-page scan."""
+    when the file has no full-page scan.
+
+    SPEC-115: `granite` is `{page: PageReading}` of the scans a local model read (an empty dict when the route is on
+    and read none; None when it is off). Such a page loses its OCR items the same way, and its label, items and list
+    of uncertain words follow its scan; each left-out id is then mapped to the list of the page's Granite item ids,
+    and the counts gain `local`. A page the page model read is never taken from Granite."""
     if kind != "pdf":
         return items, {}, None
     outcomes = {slot["picture"]: slot.get("outcome") for slot in admission.pictures}
@@ -1447,14 +1452,20 @@ def keep_one_reading(items, kind, admission):
         for page, item in scans.items()
         if outcomes.get(item["location"].get("picture")) == "read"
     }
+    local = {page: reading for page, reading in (granite or {}).items() if page in scans and page not in read}
     kept, replaced = [], {}
     for item in items:
         page = item["location"].get("page")
-        if item["kind"] != "picture" and page in read:
-            replaced[item["id"]] = read[page]
+        if item["kind"] != "picture" and (page in read or page in local):
+            replaced[item["id"]] = read[page] if page in read else list(local[page].ids)
         else:
             kept.append(item)
-    return kept, replaced, {"pages": len(read), "items": len(replaced), "unread": len(scans) - len(read)}
+            if item["kind"] == "picture" and item["id"].startswith("full-page-scan:") and page in local:
+                kept.extend(local[page].items)
+    facts = {"pages": len(read), "items": len(replaced), "unread": len(scans) - len(read) - len(local)}
+    if granite is not None:
+        facts["local"] = len(local)
+    return kept, replaced, facts
 
 
 def render_office(items, kind, admission, readings, directory):

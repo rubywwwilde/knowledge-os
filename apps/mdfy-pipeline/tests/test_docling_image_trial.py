@@ -8,9 +8,11 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+
 from PIL import Image
 
 from memory_os import visual_input
+from memory_os.door import UNIT_IDENTIFIERS
 from memory_os.converters import docling_comparison as common, docling_image_trial as trial
 from memory_os.model_roles import ModelRoles, Role
 from memory_os.notes import split_note
@@ -265,3 +267,220 @@ def test_remote_visual_role_requires_the_approved_flash_and_exact_fallbacks():
                     replace(valid, request={"provider": options | {"only": ["wafer", "other"]}})):
         with pytest.raises(common.ComparisonError, match="recipient_invalid"):
             trial.check_recipient(invalid)
+
+
+# ---- SPEC-115: a local model reads a picture in which the OCR found text ----
+
+import stat
+import time
+
+from memory_os.converters import granite_child, granite_route as granite
+
+
+@pytest.fixture(autouse=True)
+def granite_off():
+    granite.reset()
+    yield
+    granite.reset()
+
+
+def unit_trace(lines):
+    """The door's unit trace in shape: `door.UNIT_IDENTIFIERS` go with every line, so a fact of the same name is a
+    duplicate keyword (TypeError). The lines are kept without them."""
+    def record(importance, block, **facts):
+        lines.append((block, {k: v for k, v in facts.items() if k not in UNIT_IDENTIFIERS}))
+
+    def trace(importance, block, /, **facts):
+        record(importance, block, **dict.fromkeys(UNIT_IDENTIFIERS, "x"), **facts)
+
+    return trace
+
+
+def run_default(tmp_path, data, roles=None, *, deadline=None, events=None):
+    """The default route (SPEC-090): the trial-only guards do not apply."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    source = tmp_path / "blob"
+    source.write_bytes(data)
+    digest = trial.sha(data)
+    cfg = common.Trial(tmp_path, tmp_path / "python", tmp_path / "tokenizer", trial.MODE, default=True)
+    lines = events if events is not None else []
+    note, _, proof = trial.prepare(cfg, str(source), digest, 2, "unitA", roles or ModelRoles(),
+                                   unit_trace(lines),
+                                   confirm_attempt=lambda: None, deadline=deadline)
+    return note, trial.read_receipt(tmp_path, digest, 2, "unitA", note, proof), proof
+
+
+def lines_of(events, block):
+    return [facts for name, facts in events if name == block]
+
+
+def ocr_worker(monkeypatch, *, cells=1, region=False):
+    def worker(cfg, kind, png, **kwargs):
+        reply = worker_reply(png, "Independent local OCR")
+        reply["metrics"]["ocr_cells"] = cells
+        if cells == 0:
+            reply.update(items=[], chunks=[])
+        if region:
+            reply["items"].append({"id": "#/pictures/0", "kind": "region", "label": "picture",
+                                   "location": {"page": 1, "bbox": {"l": 20, "r": 40, "t": 5, "b": 15,
+                                                                    "coord_origin": "TOPLEFT"}}})
+        return reply
+    monkeypatch.setattr(common, "read_worker", worker)
+
+
+def granite_on(monkeypatch, texts=("Granite reading", "second line"), failure=None):
+    granite.install(granite.State("/granite/python", "/granite/weights", "available", "-"))
+    calls = []
+
+    def call_worker(state, pages, budget):
+        calls.append(budget)
+        if failure is not None:
+            raise failure
+        return {"manifest_sha256": granite_child.MANIFEST_SHA256, "versions": {}, "peak_mib": 1,
+                "pages": [{"key": key, "sha256": digest, "outcome": "read", "tokens": 7, "scaled": 1, "duration_ms": 3,
+                           "items": [{"n": n, "kind": "paragraph", "text": text, "box": [16, 16 + 20 * n, 256, 30 + 20 * n]}
+                                     for n, text in enumerate(texts, 1)], "words": [], "aligned": 0, "unaligned": 0}
+                          for key, digest, _ in pages]}
+
+    monkeypatch.setattr(granite, "call_worker", call_worker)
+    return calls
+
+
+def test_granite_reads_a_picture_and_its_items_take_the_place_of_the_ocrs(tmp_path, monkeypatch):
+    ocr_worker(monkeypatch, region=True)
+    granite_on(monkeypatch)
+    events = []
+    data = source_image(size=(80, 40))
+    note, report, _ = run_default(tmp_path, data, events=events)
+    header, body = split_note(note)
+    assert "Granite reading" in body and "second line" in body and "Independent local OCR" not in body
+    assert "Figure in picture 1" in body and "local model" in body and body.index("local model") < body.index("Granite reading")
+    ids = [item["id"] for item in report["items"]]
+    assert ids[0] == "picture-1/heading" and "picture-1/#/pictures/0" in ids
+    assert "picture-1/#/texts/0" not in ids and "picture-1/granite/1" in ids and "picture-1/granite/label" in ids
+    mine = [item for item in report["items"] if item["id"] in ("picture-1/granite/1", "picture-1/granite/2")]
+    assert [item["location"]["origin"] for item in mine] == ["granite", "granite"]
+    place = mine[0]["location"]
+    assert place["picture"] == 1 and place["page"] == 1 and len(place["pixel_sha256"]) == 64
+    assert place["normalized_box"][0] >= 0 and place["displayed_box"] and place["bbox"]["coord_origin"] == "TOPLEFT"
+    assert place["bbox"]["r"] <= 80 and place["bbox"]["b"] <= 40
+    assert report["reason"] is None and report["status"] == "ready" and report["chunks"]
+    assert report["image"]["granite"]["pictures"]["1"]["outcome"] == "read"
+    assert report["metrics"]["docling_proposals"] == [["picture-1/#/texts/0"]]
+    assert lines_of(events, "GRANITE_READ_STARTED") == [{"kind": "image", "pages": 1, "kept_ocr": 0,
+                                                         "budget_ms": lines_of(events, "GRANITE_READ_STARTED")[0]["budget_ms"]}]
+    [line] = lines_of(events, "GRANITE_PAGE_READ")
+    assert line["picture"] == 1 and line["outcome"] == "read" and line["scaled"] == 1 and line["items"] == 2
+    assert lines_of(events, "GRANITE_READ_FINISHED")[0]["outcome"] == "done"
+    assert "Granite reading" not in repr(events)
+
+
+def test_a_picture_the_ocr_found_nothing_in_is_not_sent_and_writes_no_granite_line(tmp_path, monkeypatch):
+    ocr_worker(monkeypatch, cells=0)
+    calls = granite_on(monkeypatch)
+    events = []
+    note, report, _ = run_default(tmp_path, source_image(), events=events)
+    assert calls == [] and not any(name.startswith("GRANITE") for name, _ in events)
+    assert "Picture 1 not read" in note and "granite" not in report["image"]
+
+
+def test_the_page_models_readings_stay_beside_granites(tmp_path, monkeypatch):
+    ocr_worker(monkeypatch)
+    granite_on(monkeypatch)
+    replies = []
+
+    def ask(self, system, user, schema, timeout, **kwargs):
+        replies.append(user)
+        if len(replies) == 1:
+            return {"text": "Page model scan text", "claims": [], "credits": []}
+        return {"kind": "scene", "summary": "", "prose": "Two blue rectangles.", "nodes": [], "edges": [],
+                "callouts": [], "chart": {"unit": "", "categories": [], "series": []}}
+
+    monkeypatch.setattr(Role, "ask", ask)
+    note, report, _ = run_default(tmp_path, source_image(), recorded_roles())
+    assert "Page model scan text" in note and "Granite reading" in note and "Independent local OCR" not in note
+    assert "Granite reading" not in json.dumps(replies)
+
+
+@pytest.mark.parametrize("failure", [granite.GraniteFailure("granite_worker_timeout"),
+                                     granite.GraniteFailure("granite_metal_unavailable")])
+def test_a_granite_failure_leaves_the_pictures_note_as_it_is_without_granite(tmp_path, monkeypatch, failure):
+    ocr_worker(monkeypatch)
+    reference, _, _ = run_default(tmp_path / "reference", source_image())
+    granite_on(monkeypatch, failure=failure)
+    events = []
+    note, report, _ = run_default(tmp_path / "failed", source_image(), events=events)
+    assert note == reference and report["status"] == "ready"
+    [finished] = lines_of(events, "GRANITE_READ_FINISHED")
+    assert finished["granite_reason"] == failure.reason and finished["count"] == 0
+    assert report["image"]["granite"]["reason"] == failure.reason
+
+
+def test_a_picture_with_an_attempt_deadline_34_seconds_away_starts_no_worker(tmp_path, monkeypatch):
+    ocr_worker(monkeypatch)
+    calls = granite_on(monkeypatch)
+    events = []
+    note, report, _ = run_default(tmp_path, source_image(), deadline=time.monotonic() + 34, events=events)
+    assert calls == [] and "Independent local OCR" in note and report["status"] == "ready"
+    [finished] = lines_of(events, "GRANITE_READ_FINISHED")
+    assert finished == {"outcome": "timeout", "count": 0, "granite_reason": "granite_no_time",
+                        "class": "-", "duration_ms": finished["duration_ms"], "peak_mib": 0}
+    assert granite.active() is not None
+
+
+def test_a_worker_that_never_returns_is_killed_before_the_attempt_deadline_and_the_attempt_still_ends_done(
+        tmp_path, monkeypatch):
+    ocr_worker(monkeypatch)
+    sleeper = tmp_path / "sleeper"
+    sleeper.write_text("#!/bin/sh\nsleep 60\n")
+    sleeper.chmod(sleeper.stat().st_mode | stat.S_IXUSR)
+    granite.install(granite.State(str(sleeper), str(tmp_path), "available", "-"))
+    monkeypatch.setattr(granite, "GRANITE_DEADLINE_MARGIN", 3)
+    monkeypatch.setattr(granite, "GRANITE_PAGE_MIN", 1)
+    monkeypatch.setattr(granite, "GRANITE_KILL_GRACE", 1)
+    events = []
+    started = time.monotonic()
+    note, report, _ = run_default(tmp_path / "run", source_image(), deadline=started + 8, events=events)
+    elapsed = time.monotonic() - started
+    assert 4 < elapsed < 8 and "Independent local OCR" in note and report["status"] == "ready"
+    assert lines_of(events, "GRANITE_READ_FINISHED")[0]["granite_reason"] == "granite_worker_timeout"
+    assert granite.active() is not None   # a timeout turns nothing off
+
+
+def test_a_render_that_raises_with_granite_items_is_redone_without_them(tmp_path, monkeypatch):
+    ocr_worker(monkeypatch)
+    reference, _, _ = run_default(tmp_path / "reference", source_image())
+    granite_on(monkeypatch)
+    real = common.render
+
+    def render(items, name, **kwargs):
+        if any(item["id"].startswith("picture-1/granite/") for item in items):
+            raise common.ComparisonError("render", "comparison_item_invalid")
+        return real(items, name, **kwargs)
+
+    monkeypatch.setattr(common, "render", render)
+    events = []
+    note, report, _ = run_default(tmp_path / "redone", source_image(), events=events)
+    assert note == reference
+    [finished] = lines_of(events, "GRANITE_READ_FINISHED")
+    assert finished["outcome"] == "failed" and finished["granite_reason"] == "granite_reply_invalid" and finished["count"] == 0
+
+
+def test_a_render_that_fails_for_good_still_writes_the_granite_finish_line(tmp_path, monkeypatch):
+    ocr_worker(monkeypatch)
+    calls = granite_on(monkeypatch)
+    real = common.render
+
+    def render(items, name, **kwargs):
+        if calls:   # after the Granite read, whatever the items are
+            raise common.ComparisonError("render", "comparison_item_invalid")
+        return real(items, name, **kwargs)
+
+    monkeypatch.setattr(common, "render", render)
+    events = []
+    try:
+        run_default(tmp_path, source_image(), events=events)
+    except common.ComparisonError:
+        pass
+    [finished] = lines_of(events, "GRANITE_READ_FINISHED")
+    assert finished["granite_reason"] == "granite_reply_invalid"

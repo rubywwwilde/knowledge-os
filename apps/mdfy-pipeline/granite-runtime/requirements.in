@@ -1,0 +1,7 @@
+# The Granite runtime of SPEC-115: Granite Docling V2 500M (MLX) reads scanned pages in a sandboxed worker.
+# Top-level pins only; requirements.txt is generated from this file.
+mlx==0.32.5
+mlx-vlm==0.8.4
+transformers==5.24.1
+docling-core==2.110.0
+pillow==12.3.0

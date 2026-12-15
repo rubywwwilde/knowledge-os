@@ -1,0 +1,3988 @@
+{
+ "constants": {
+  "GRANITE_THRESHOLD": 0.8,
+  "threshold_noise_pct_by_probability_alone": {
+   "0.6": 0.5,
+   "0.7": 1.74,
+   "0.8": 2.34
+  },
+  "threshold_noise_pct_routed_pages_only": {
+   "0.6": 0.21,
+   "0.7": 1.06,
+   "0.8": 1.63
+  },
+  "GRANITE_ROUTE": "fine",
+  "KK_MIN_WORDS": 3,
+  "KK_MIN_SHARE": 0.02
+ },
+ "route": {
+  "recall_all_fine": [
+   2074,
+   2168
+  ],
+  "recall_all_auto": [
+   2053,
+   2168
+  ],
+  "auto_minus_fine_all_points": -0.97,
+  "recall_ru_fine": [
+   1867,
+   1884
+  ],
+  "recall_ru_auto": [
+   1856,
+   1884
+  ],
+  "auto_minus_fine_ru_points": -0.58,
+  "substitutions_fine": 5,
+  "substitutions_auto": 12,
+  "rule_by_all_text_says_auto": false,
+  "rule_by_russian_text_says_auto": false,
+  "auto_chose_fine_route_on": {
+   "ru-plain": false,
+   "ru-table": false,
+   "ru-poor": false,
+   "ru-verypoor": false,
+   "mix": false,
+   "kk": false,
+   "dense": false,
+   "blank": false,
+   "kk-small": false,
+   "ru-kk-mix": false,
+   "photo": false,
+   "photo-pdf": false,
+   "stamp": false,
+   "serif": false,
+   "mono": false,
+   "narrow": false,
+   "multi-p3": false,
+   "multi-p4": false,
+   "multi-p5": false,
+   "multi-p6": false,
+   "ru-kk-lines": false,
+   "ru-kk-names": false,
+   "kk-ru-mixed": false,
+   "no-text": false
+  }
+ },
+ "bars": {
+  "B1": {
+   "pass": true,
+   "granite_ru_recall": [
+    1867,
+    1884,
+    99.1
+   ],
+   "ocr_ru_recall": [
+    1823,
+    1884,
+    96.76
+   ],
+   "min_page": "stamp",
+   "min_page_pct": 94.25,
+   "per_page_granite": {
+    "ru-plain": 100.0,
+    "ru-table": 100.0,
+    "ru-poor": 100.0,
+    "ru-verypoor": 94.51,
+    "mix": 98.51,
+    "dense": 99.26,
+    "ru-kk-mix": 100.0,
+    "photo": 100.0,
+    "photo-pdf": 100.0,
+    "stamp": 94.25,
+    "serif": 99.34,
+    "mono": 98.68,
+    "narrow": 100.0,
+    "multi-p3": 100.0,
+    "multi-p4": 100.0,
+    "multi-p5": 100.0,
+    "ru-kk-lines": 99.68,
+    "ru-kk-names": 99.04
+   },
+   "per_page_ocr": {
+    "ru-plain": 100.0,
+    "ru-table": 81.82,
+    "ru-poor": 100.0,
+    "ru-verypoor": 92.31,
+    "mix": 82.09,
+    "dense": 96.3,
+    "ru-kk-mix": 100.0,
+    "photo": 100.0,
+    "photo-pdf": 100.0,
+    "stamp": 82.76,
+    "serif": 99.34,
+    "mono": 99.34,
+    "narrow": 99.34,
+    "multi-p3": 100.0,
+    "multi-p4": 86.79,
+    "multi-p5": 100.0,
+    "ru-kk-lines": 100.0,
+    "ru-kk-names": 100.0
+   }
+  },
+  "B2": {
+   "pass": true,
+   "granite_cells": [
+    56,
+    56,
+    100.0
+   ],
+   "ocr_cells": [
+    47,
+    56,
+    83.93
+   ],
+   "per_page": {
+    "ru-table": {
+     "granite": [
+      28,
+      28
+     ],
+     "ocr": [
+      22,
+      28
+     ]
+    },
+    "multi-p4": {
+     "granite": [
+      28,
+      28
+     ],
+     "ocr": [
+      25,
+      28
+     ]
+    }
+   }
+  },
+  "B3": {
+   "pass": true,
+   "granite": 2,
+   "ocr": 9,
+   "granite_pages": {
+    "mix": 1,
+    "dense": 1
+   },
+   "ocr_pages": {
+    "mix": 6,
+    "dense": 3
+   }
+  },
+  "B4": {
+   "pass": false,
+   "routed_pages_only": [],
+   "granite_substitutions": [
+    {
+     "page": "dense",
+     "granite_word": "құктапар",
+     "reference_word": "құжаттар",
+     "distance": 4,
+     "min_token_probability": 0.3679,
+     "in_uncertain_list": true,
+     "flagged_by_probability": true,
+     "flagged_by_ocr": true
+    },
+    {
+     "page": "kk-small",
+     "granite_word": "төйт",
+     "reference_word": "өтті",
+     "distance": 3,
+     "min_token_probability": 0.5698,
+     "in_uncertain_list": true,
+     "flagged_by_probability": true,
+     "flagged_by_ocr": true
+    },
+    {
+     "page": "kk-small",
+     "granite_word": "Ғыймнын",
+     "reference_word": "Ұйымның",
+     "distance": 4,
+     "min_token_probability": 0.6456,
+     "in_uncertain_list": true,
+     "flagged_by_probability": true,
+     "flagged_by_ocr": true
+    },
+    {
+     "page": "ru-kk-lines",
+     "granite_word": "қужтатар",
+     "reference_word": "құжаттар",
+     "distance": 3,
+     "min_token_probability": 0.6873,
+     "in_uncertain_list": true,
+     "flagged_by_probability": true,
+     "flagged_by_ocr": true
+    },
+    {
+     "page": "kk-ru-mixed",
+     "granite_word": "қужтартды",
+     "reference_word": "құжаттарды",
+     "distance": 4,
+     "min_token_probability": 0.5353,
+     "in_uncertain_list": true,
+     "flagged_by_probability": true,
+     "flagged_by_ocr": true
+    }
+   ],
+   "ocr_substitutions": [
+    {
+     "page": "stamp",
+     "ocr_word": "ФОНД",
+     "reference_word": "ноябрь",
+     "distance": 5
+    },
+    {
+     "page": "stamp",
+     "ocr_word": "СЕВЁР",
+     "reference_word": "внесена",
+     "distance": 5
+    },
+    {
+     "page": "stamp",
+     "ocr_word": "ДОКУМЕНТОВ",
+     "reference_word": "задолженности",
+     "distance": 9
+    }
+   ],
+   "fine_count": 5,
+   "auto_count": 12
+  },
+  "B5": {
+   "pass": false,
+   "granite_kk_words": [
+    76,
+    133,
+    57.14
+   ],
+   "ocr_kk_words": [
+    119,
+    133,
+    89.47
+   ],
+   "granite_kk_letters": [
+    157,
+    209,
+    75.12
+   ],
+   "ocr_kk_letters": [
+    195,
+    209,
+    93.3
+   ],
+   "granite_kk_letters_without_i": [
+    70,
+    120,
+    58.33
+   ],
+   "ocr_kk_letters_without_i": [
+    106,
+    120,
+    88.33
+   ],
+   "per_page": {
+    "kk": {
+     "granite_words": [
+      27,
+      28
+     ],
+     "ocr_words": [
+      27,
+      28
+     ],
+     "granite_letters": [
+      41,
+      42
+     ],
+     "ocr_letters": [
+      41,
+      42
+     ],
+     "fine_words": [
+      27,
+      28
+     ],
+     "auto_words": [
+      27,
+      28
+     ]
+    },
+    "kk-small": {
+     "granite_words": [
+      29,
+      63
+     ],
+     "ocr_words": [
+      53,
+      63
+     ],
+     "granite_letters": [
+      71,
+      102
+     ],
+     "ocr_letters": [
+      92,
+      102
+     ],
+     "fine_words": [
+      29,
+      63
+     ],
+     "auto_words": [
+      21,
+      63
+     ]
+    },
+    "dense": {
+     "granite_words": [
+      13,
+      26
+     ],
+     "ocr_words": [
+      24,
+      26
+     ],
+     "granite_letters": [
+      28,
+      39
+     ],
+     "ocr_letters": [
+      37,
+      39
+     ],
+     "fine_words": [
+      13,
+      26
+     ],
+     "auto_words": [
+      11,
+      26
+     ]
+    },
+    "ru-kk-mix": {
+     "granite_words": [
+      7,
+      16
+     ],
+     "ocr_words": [
+      15,
+      16
+     ],
+     "granite_letters": [
+      17,
+      26
+     ],
+     "ocr_letters": [
+      25,
+      26
+     ],
+     "fine_words": [
+      7,
+      16
+     ],
+     "auto_words": [
+      9,
+      16
+     ]
+    }
+   }
+  },
+  "B6": {
+   "pass": true,
+   "whole_set": {
+    "words": 2183,
+    "wrong": 86,
+    "caught_p": 53,
+    "caught_x": 74,
+    "caught": 80,
+    "noise_p": 51,
+    "noise_x": 20,
+    "noise": 71,
+    "catch_pct": 93.0,
+    "noise_pct": 3.25
+   },
+   "routed_pages_only": {
+    "words": 1410,
+    "wrong": 7,
+    "caught_p": 4,
+    "caught_x": 6,
+    "caught": 6,
+    "noise_p": 23,
+    "noise_x": 13,
+    "noise": 36,
+    "catch_pct": 85.7,
+    "noise_pct": 2.55
+   },
+   "routed_pages": [
+    "ru-plain",
+    "ru-table",
+    "ru-poor",
+    "ru-verypoor",
+    "mix",
+    "photo",
+    "photo-pdf",
+    "stamp",
+    "serif",
+    "mono",
+    "narrow",
+    "multi-p3",
+    "multi-p4",
+    "multi-p5",
+    "ru-kk-names"
+   ],
+   "threshold_used": 0.8,
+   "fine_whole_set_at_threshold": {
+    "words": 2183,
+    "wrong": 86,
+    "caught_p": 53,
+    "caught_x": 74,
+    "caught": 80,
+    "noise_p": 51,
+    "noise_x": 20,
+    "noise": 71,
+    "catch_pct": 93.0,
+    "noise_pct": 3.25
+   },
+   "auto_whole_set_at_threshold": {
+    "words": 2183,
+    "wrong": 107,
+    "caught_p": 63,
+    "caught_x": 78,
+    "caught": 91,
+    "noise_p": 55,
+    "noise_x": 20,
+    "noise": 75,
+    "catch_pct": 85.0,
+    "noise_pct": 3.44
+   },
+   "pass_routed_only": true,
+   "per_page": {
+    "ru-plain": {
+     "words": 91,
+     "wrong": [],
+     "uncertain": 0,
+     "lowp": 0,
+     "dis": 0
+    },
+    "ru-table": {
+     "words": 66,
+     "wrong": [],
+     "uncertain": 0,
+     "lowp": 0,
+     "dis": 0
+    },
+    "ru-poor": {
+     "words": 91,
+     "wrong": [],
+     "uncertain": 0,
+     "lowp": 0,
+     "dis": 0
+    },
+    "ru-verypoor": {
+     "words": 91,
+     "wrong": [
+      [
+       "подготовиц",
+       0.335,
+       true,
+       true
+      ],
+      [
+       "Решими",
+       0.57,
+       true,
+       true
+      ]
+     ],
+     "uncertain": 12,
+     "lowp": 6,
+     "dis": 8
+    },
+    "mix": {
+     "words": 72,
+     "wrong": [
+      [
+       "a",
+       1.0,
+       false,
+       false
+      ]
+     ],
+     "uncertain": 4,
+     "lowp": 1,
+     "dis": 3
+    },
+    "kk": {
+     "words": 41,
+     "wrong": [
+      [
+       "Элжановтың",
+       0.687,
+       true,
+       true
+      ],
+      [
+       "жооспары",
+       0.732,
+       true,
+       true
+      ]
+     ],
+     "uncertain": 8,
+     "lowp": 7,
+     "dis": 3
+    },
+    "dense": {
+     "words": 174,
+     "wrong": [
+      [
+       "Дуйсенбі",
+       0.829,
+       false,
+       true
+      ],
+      [
+       "етеді",
+       0.779,
+       true,
+       true
+      ],
+      [
+       "сагат",
+       1.0,
+       false,
+       false
+      ],
+      [
+       "беліміне",
+       0.646,
+       true,
+       true
+      ],
+      [
+       "кажет",
+       1.0,
+       false,
+       true
+      ],
+      [
+       "Жана",
+       0.607,
+       true,
+       true
+      ],
+      [
+       "қурылгылар",
+       0.882,
+       false,
+       true
+      ],
+      [
+       "жүма",
+       0.503,
+       true,
+       true
+      ],
+      [
+       "құктапар",
+       0.368,
+       true,
+       true
+      ],
+      [
+       "жиналганнан",
+       1.0,
+       false,
+       true
+      ],
+      [
+       "қызметкерлерте",
+       1.0,
+       false,
+       true
+      ],
+      [
+       "оку",
+       0.503,
+       true,
+       false
+      ],
+      [
+       "үйымдастырылады",
+       0.392,
+       true,
+       true
+      ],
+      [
+       "a",
+       0.939,
+       false,
+       false
+      ]
+     ],
+     "uncertain": 16,
+     "lowp": 8,
+     "dis": 14
+    },
+    "kk-small": {
+     "words": 86,
+     "wrong": [
+      [
+       "Элжановтын",
+       0.607,
+       true,
+       true
+      ],
+      [
+       "қоймадагы",
+       0.687,
+       true,
+       true
+      ],
+      [
+       "айта",
+       0.687,
+       true,
+       true
+      ],
+      [
+       "табылган",
+       0.882,
+       false,
+       true
+      ],
+      [
+       "кездеус",
+       0.535,
+       true,
+       true
+      ],
+      [
+       "төйт",
+       0.57,
+       true,
+       true
+      ],
+      [
+       "талқылаңды",
+       0.687,
+       true,
+       true
+      ],
+      [
+       "Сарсенбі",
+       0.646,
+       true,
+       true
+      ],
+      [
+       "қары",
+       1.0,
+       false,
+       true
+      ],
+      [
+       "беліміне",
+       1.0,
+       false,
+       true
+      ],
+      [
+       "тузетілген",
+       1.0,
+       false,
+       true
+      ],
+      [
+       "нұскасы",
+       0.732,
+       true,
+       false
+      ],
+      [
+       "Шымкентгеті",
+       0.829,
+       false,
+       true
+      ],
+      [
+       "үйымдастырылды",
+       0.687,
+       true,
+       true
+      ],
+      [
+       "Жума",
+       1.0,
+       false,
+       true
+      ],
+      [
+       "жана",
+       1.0,
+       false,
+       true
+      ],
+      [
+       "күрылғылар",
+       0.503,
+       true,
+       true
+      ],
+      [
+       "барі",
+       1.0,
+       false,
+       true
+      ],
+      [
+       "етті",
+       0.57,
+       true,
+       true
+      ],
+      [
+       "есептілгі",
+       0.779,
+       true,
+       true
+      ],
+      [
+       "кенеш",
+       0.646,
+       true,
+       true
+      ],
+      [
+       "еткізу",
+       0.939,
+       false,
+       true
+      ],
+      [
+       "Келік",
+       1.0,
+       false,
+       true
+      ],
+      [
+       "еткен",
+       0.535,
+       true,
+       true
+      ],
+      [
+       "салыстырганда",
+       0.882,
+       false,
+       true
+      ],
+      [
+       "пайызга",
+       1.0,
+       false,
+       false
+      ],
+      [
+       "Ғыймнын",
+       0.646,
+       true,
+       true
+      ],
+      [
+       "желтоксанның",
+       0.732,
+       true,
+       true
+      ],
+      [
+       "дейній",
+       0.939,
+       false,
+       true
+      ],
+      [
+       "Қызметкерлердін",
+       0.503,
+       true,
+       true
+      ],
+      [
+       "қантар",
+       1.0,
+       false,
+       true
+      ],
+      [
+       "айна",
+       0.779,
+       true,
+       true
+      ],
+      [
+       "бекітліді",
+       0.779,
+       true,
+       true
+      ],
+      [
+       "сурактар",
+       0.687,
+       true,
+       true
+      ],
+      [
+       "Элжановка",
+       0.939,
+       false,
+       true
+      ],
+      [
+       "хабарласуга",
+       0.779,
+       true,
+       true
+      ]
+     ],
+     "uncertain": 50,
+     "lowp": 33,
+     "dis": 37
+    },
+    "ru-kk-mix": {
+     "words": 56,
+     "wrong": [
+      [
+       "етті",
+       0.472,
+       true,
+       true
+      ],
+      [
+       "жана",
+       0.607,
+       true,
+       true
+      ],
+      [
+       "келісімшарттын",
+       0.687,
+       true,
+       true
+      ],
+      [
+       "оку",
+       0.829,
+       false,
+       false
+      ],
+      [
+       "Жана",
+       1.0,
+       false,
+       true
+      ],
+      [
+       "қурылғылар",
+       0.535,
+       true,
+       true
+      ],
+      [
+       "олардын",
+       0.535,
+       true,
+       false
+      ],
+      [
+       "бері",
+       0.57,
+       true,
+       false
+      ],
+      [
+       "тексероуден",
+       0.829,
+       false,
+       false
+      ],
+      [
+       "етті",
+       0.57,
+       true,
+       false
+      ]
+     ],
+     "uncertain": 11,
+     "lowp": 10,
+     "dis": 5
+    },
+    "photo": {
+     "words": 96,
+     "wrong": [],
+     "uncertain": 0,
+     "lowp": 0,
+     "dis": 0
+    },
+    "photo-pdf": {
+     "words": 96,
+     "wrong": [],
+     "uncertain": 1,
+     "lowp": 1,
+     "dis": 0
+    },
+    "stamp": {
+     "words": 83,
+     "wrong": [],
+     "uncertain": 3,
+     "lowp": 2,
+     "dis": 1
+    },
+    "serif": {
+     "words": 153,
+     "wrong": [
+      [
+       "коию",
+       0.57,
+       true,
+       true
+      ]
+     ],
+     "uncertain": 4,
+     "lowp": 3,
+     "dis": 2
+    },
+    "mono": {
+     "words": 153,
+     "wrong": [
+      [
+       "Айтерим",
+       1.0,
+       false,
+       true
+      ],
+      [
+       "семьледсят",
+       0.646,
+       true,
+       true
+      ]
+     ],
+     "uncertain": 6,
+     "lowp": 4,
+     "dis": 3
+    },
+    "narrow": {
+     "words": 153,
+     "wrong": [],
+     "uncertain": 5,
+     "lowp": 4,
+     "dis": 1
+    },
+    "multi-p3": {
+     "words": 51,
+     "wrong": [],
+     "uncertain": 1,
+     "lowp": 1,
+     "dis": 0
+    },
+    "multi-p4": {
+     "words": 54,
+     "wrong": [],
+     "uncertain": 0,
+     "lowp": 0,
+     "dis": 0
+    },
+    "multi-p5": {
+     "words": 56,
+     "wrong": [],
+     "uncertain": 3,
+     "lowp": 3,
+     "dis": 0
+    },
+    "ru-kk-lines": {
+     "words": 325,
+     "wrong": [
+      [
+       "Жана",
+       1.0,
+       false,
+       true
+      ],
+      [
+       "қрылығылар",
+       0.503,
+       true,
+       true
+      ],
+      [
+       "куні",
+       0.535,
+       true,
+       true
+      ],
+      [
+       "қужтатар",
+       0.687,
+       true,
+       true
+      ],
+      [
+       "поптора",
+       0.882,
+       false,
+       true
+      ],
+      [
+       "беллімі",
+       0.882,
+       false,
+       true
+      ],
+      [
+       "серсенбіде",
+       0.732,
+       true,
+       true
+      ]
+     ],
+     "uncertain": 13,
+     "lowp": 10,
+     "dis": 7
+    },
+    "ru-kk-names": {
+     "words": 104,
+     "wrong": [
+      [
+       "Элжанов",
+       1.0,
+       false,
+       true
+      ]
+     ],
+     "uncertain": 3,
+     "lowp": 2,
+     "dis": 1
+    },
+    "kk-ru-mixed": {
+     "words": 91,
+     "wrong": [
+      [
+       "Тёлем",
+       0.732,
+       true,
+       true
+      ],
+      [
+       "белек",
+       0.687,
+       true,
+       true
+      ],
+      [
+       "қоюга",
+       0.607,
+       true,
+       true
+      ],
+      [
+       "булінген",
+       0.687,
+       true,
+       false
+      ],
+      [
+       "жиллдық",
+       0.607,
+       true,
+       true
+      ],
+      [
+       "қантардың",
+       0.646,
+       true,
+       true
+      ],
+      [
+       "қужтартды",
+       0.535,
+       true,
+       true
+      ],
+      [
+       "Өлжановқа",
+       0.503,
+       true,
+       true
+      ],
+      [
+       "жіберініздер",
+       0.803,
+       false,
+       true
+      ],
+      [
+       "жөне",
+       0.939,
+       false,
+       true
+      ]
+     ],
+     "uncertain": 11,
+     "lowp": 9,
+     "dis": 9
+    }
+   }
+  },
+  "B7": {
+   "pass": true,
+   "granite_vs_ocr_recall_pct": {
+    "photo": [
+     100.0,
+     100.0
+    ],
+    "photo-pdf": [
+     100.0,
+     100.0
+    ]
+   }
+  },
+  "B8": {
+   "pass": true,
+   "fine": {
+    "blank": {
+     "outcome": "invalid",
+     "tokens": 129,
+     "words_added": 0,
+     "markdown_words": 0,
+     "ok": true
+    },
+    "no-text": {
+     "outcome": "empty",
+     "tokens": 35,
+     "words_added": 0,
+     "markdown_words": 4,
+     "ok": true
+    }
+   },
+   "auto": {
+    "blank": {
+     "outcome": "empty",
+     "tokens": 32,
+     "words_added": 0,
+     "markdown_words": 0,
+     "ok": true
+    },
+    "no-text": {
+     "outcome": "empty",
+     "tokens": 18,
+     "words_added": 0,
+     "markdown_words": 0,
+     "ok": true
+    }
+   },
+   "extra_multi_p6_noisy_blank_scan": {
+    "fine": {
+     "outcome": "read",
+     "words": [
+      "الدخل",
+      "2021",
+      "2022"
+     ],
+     "tokens": 21
+    },
+    "auto": {
+     "outcome": "empty",
+     "words": [],
+     "tokens": 11
+    }
+   }
+  },
+  "B9": {
+   "pass": false,
+   "by_run": {
+    "1": {
+     "median_ok": true,
+     "max_ok": true,
+     "load_ok": true,
+     "footprint_ok": false,
+     "tokens_ok": true
+    },
+    "2": {
+     "median_ok": true,
+     "max_ok": true,
+     "load_ok": true,
+     "footprint_ok": false,
+     "tokens_ok": true
+    }
+   },
+   "route": "fine"
+  },
+  "B10": {
+   "pass": true,
+   "false_kazakh": [],
+   "missed": [],
+   "rows": {
+    "blank": {
+     "kazakh_words": 0,
+     "cyrillic_words": 0,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "dense": {
+     "kazakh_words": 16,
+     "cyrillic_words": 159,
+     "share_pct": 10.06,
+     "classed_kazakh": true,
+     "expected": true
+    },
+    "kk": {
+     "kazakh_words": 19,
+     "cyrillic_words": 41,
+     "share_pct": 46.34,
+     "classed_kazakh": true,
+     "expected": true
+    },
+    "kk-ru-mixed": {
+     "kazakh_words": 27,
+     "cyrillic_words": 77,
+     "share_pct": 35.06,
+     "classed_kazakh": true,
+     "expected": true
+    },
+    "kk-small": {
+     "kazakh_words": 43,
+     "cyrillic_words": 86,
+     "share_pct": 50.0,
+     "classed_kazakh": true,
+     "expected": true
+    },
+    "mix": {
+     "kazakh_words": 0,
+     "cyrillic_words": 55,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "mono": {
+     "kazakh_words": 0,
+     "cyrillic_words": 147,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "multi-p1": {
+     "kazakh_words": 0,
+     "cyrillic_words": 55,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "multi-p2": {
+     "kazakh_words": 0,
+     "cyrillic_words": 34,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "multi-p3": {
+     "kazakh_words": 0,
+     "cyrillic_words": 49,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "multi-p4": {
+     "kazakh_words": 0,
+     "cyrillic_words": 29,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "multi-p5": {
+     "kazakh_words": 0,
+     "cyrillic_words": 54,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "multi-p6": {
+     "kazakh_words": 0,
+     "cyrillic_words": 0,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "narrow": {
+     "kazakh_words": 0,
+     "cyrillic_words": 148,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "no-text": {
+     "kazakh_words": 0,
+     "cyrillic_words": 0,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "photo": {
+     "kazakh_words": 0,
+     "cyrillic_words": 94,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "photo-pdf": {
+     "kazakh_words": 0,
+     "cyrillic_words": 94,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "ru-kk-lines": {
+     "kazakh_words": 9,
+     "cyrillic_words": 325,
+     "share_pct": 2.77,
+     "classed_kazakh": true,
+     "expected": true
+    },
+    "ru-kk-mix": {
+     "kazakh_words": 12,
+     "cyrillic_words": 56,
+     "share_pct": 21.43,
+     "classed_kazakh": true,
+     "expected": true
+    },
+    "ru-kk-names": {
+     "kazakh_words": 2,
+     "cyrillic_words": 102,
+     "share_pct": 1.96,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "ru-plain": {
+     "kazakh_words": 0,
+     "cyrillic_words": 83,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "ru-poor": {
+     "kazakh_words": 0,
+     "cyrillic_words": 83,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "ru-table": {
+     "kazakh_words": 0,
+     "cyrillic_words": 30,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "ru-verypoor": {
+     "kazakh_words": 0,
+     "cyrillic_words": 83,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "serif": {
+     "kazakh_words": 0,
+     "cyrillic_words": 147,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    },
+    "stamp": {
+     "kazakh_words": 0,
+     "cyrillic_words": 74,
+     "share_pct": 0.0,
+     "classed_kazakh": false,
+     "expected": false
+    }
+   },
+   "grid": [
+    {
+     "min_words": 1,
+     "min_share": 0.0,
+     "false_kazakh": [
+      "ru-kk-names"
+     ],
+     "missed": []
+    },
+    {
+     "min_words": 1,
+     "min_share": 0.005,
+     "false_kazakh": [
+      "ru-kk-names"
+     ],
+     "missed": []
+    },
+    {
+     "min_words": 1,
+     "min_share": 0.01,
+     "false_kazakh": [
+      "ru-kk-names"
+     ],
+     "missed": []
+    },
+    {
+     "min_words": 1,
+     "min_share": 0.015,
+     "false_kazakh": [
+      "ru-kk-names"
+     ],
+     "missed": []
+    },
+    {
+     "min_words": 1,
+     "min_share": 0.02,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 1,
+     "min_share": 0.025,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 1,
+     "min_share": 0.03,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 1,
+     "min_share": 0.04,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 1,
+     "min_share": 0.05,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 1,
+     "min_share": 0.07,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 1,
+     "min_share": 0.1,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 2,
+     "min_share": 0.0,
+     "false_kazakh": [
+      "ru-kk-names"
+     ],
+     "missed": []
+    },
+    {
+     "min_words": 2,
+     "min_share": 0.005,
+     "false_kazakh": [
+      "ru-kk-names"
+     ],
+     "missed": []
+    },
+    {
+     "min_words": 2,
+     "min_share": 0.01,
+     "false_kazakh": [
+      "ru-kk-names"
+     ],
+     "missed": []
+    },
+    {
+     "min_words": 2,
+     "min_share": 0.015,
+     "false_kazakh": [
+      "ru-kk-names"
+     ],
+     "missed": []
+    },
+    {
+     "min_words": 2,
+     "min_share": 0.02,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 2,
+     "min_share": 0.025,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 2,
+     "min_share": 0.03,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 2,
+     "min_share": 0.04,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 2,
+     "min_share": 0.05,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 2,
+     "min_share": 0.07,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 2,
+     "min_share": 0.1,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 3,
+     "min_share": 0.0,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 3,
+     "min_share": 0.005,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 3,
+     "min_share": 0.01,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 3,
+     "min_share": 0.015,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 3,
+     "min_share": 0.02,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 3,
+     "min_share": 0.025,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 3,
+     "min_share": 0.03,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 3,
+     "min_share": 0.04,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 3,
+     "min_share": 0.05,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 3,
+     "min_share": 0.07,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 3,
+     "min_share": 0.1,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 4,
+     "min_share": 0.0,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 4,
+     "min_share": 0.005,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 4,
+     "min_share": 0.01,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 4,
+     "min_share": 0.015,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 4,
+     "min_share": 0.02,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 4,
+     "min_share": 0.025,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 4,
+     "min_share": 0.03,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 4,
+     "min_share": 0.04,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 4,
+     "min_share": 0.05,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 4,
+     "min_share": 0.07,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 4,
+     "min_share": 0.1,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 5,
+     "min_share": 0.0,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 5,
+     "min_share": 0.005,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 5,
+     "min_share": 0.01,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 5,
+     "min_share": 0.015,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 5,
+     "min_share": 0.02,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 5,
+     "min_share": 0.025,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 5,
+     "min_share": 0.03,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 5,
+     "min_share": 0.04,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 5,
+     "min_share": 0.05,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 5,
+     "min_share": 0.07,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 5,
+     "min_share": 0.1,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 6,
+     "min_share": 0.0,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 6,
+     "min_share": 0.005,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 6,
+     "min_share": 0.01,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 6,
+     "min_share": 0.015,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 6,
+     "min_share": 0.02,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 6,
+     "min_share": 0.025,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 6,
+     "min_share": 0.03,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 6,
+     "min_share": 0.04,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 6,
+     "min_share": 0.05,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 6,
+     "min_share": 0.07,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 6,
+     "min_share": 0.1,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 8,
+     "min_share": 0.0,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 8,
+     "min_share": 0.005,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 8,
+     "min_share": 0.01,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 8,
+     "min_share": 0.015,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 8,
+     "min_share": 0.02,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 8,
+     "min_share": 0.025,
+     "false_kazakh": [],
+     "missed": []
+    },
+    {
+     "min_words": 8,
+     "min_share": 0.03,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 8,
+     "min_share": 0.04,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 8,
+     "min_share": 0.05,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 8,
+     "min_share": 0.07,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    },
+    {
+     "min_words": 8,
+     "min_share": 0.1,
+     "false_kazakh": [],
+     "missed": [
+      "ru-kk-lines"
+     ]
+    }
+   ]
+  }
+ },
+ "timing": {
+  "fine-1": {
+   "load_s": 1.17,
+   "median_s_all": 2.3,
+   "max_s_all": 7.301,
+   "max_page": "ru-kk-lines",
+   "median_s_text_pages": 2.37,
+   "min_s_text": 1.339,
+   "max_tokens": 1175,
+   "max_tokens_page": "ru-kk-lines",
+   "mlx_peak_mib": 2463,
+   "peak_footprint_gb": 4.96,
+   "max_rss_gb": 2.14,
+   "wall_s": 66.75,
+   "mlx_peak_by_page_mib": {
+    "ru-plain": 1828,
+    "ru-table": 1828,
+    "ru-poor": 1828,
+    "ru-verypoor": 1828,
+    "mix": 1828,
+    "kk": 1828,
+    "dense": 1828,
+    "blank": 1828,
+    "kk-small": 1828,
+    "ru-kk-mix": 1828,
+    "photo": 2463,
+    "photo-pdf": 1828,
+    "stamp": 1828,
+    "serif": 1828,
+    "mono": 1828,
+    "narrow": 1828,
+    "multi-p3": 1828,
+    "multi-p4": 1828,
+    "multi-p5": 1828,
+    "multi-p6": 1828,
+    "ru-kk-lines": 1828,
+    "ru-kk-names": 1828,
+    "kk-ru-mixed": 1828,
+    "no-text": 1909
+   },
+   "pixels": {
+    "ru-plain": [
+     1191,
+     1685
+    ],
+    "ru-table": [
+     1191,
+     1685
+    ],
+    "ru-poor": [
+     1191,
+     1684
+    ],
+    "ru-verypoor": [
+     1191,
+     1684
+    ],
+    "mix": [
+     1191,
+     1685
+    ],
+    "kk": [
+     1191,
+     1685
+    ],
+    "dense": [
+     1191,
+     1685
+    ],
+    "blank": [
+     1191,
+     1685
+    ],
+    "kk-small": [
+     1191,
+     1685
+    ],
+    "ru-kk-mix": [
+     1191,
+     1685
+    ],
+    "photo": [
+     1654,
+     2339
+    ],
+    "photo-pdf": [
+     1191,
+     1685
+    ],
+    "stamp": [
+     1191,
+     1685
+    ],
+    "serif": [
+     1191,
+     1685
+    ],
+    "mono": [
+     1191,
+     1685
+    ],
+    "narrow": [
+     1191,
+     1685
+    ],
+    "multi-p3": [
+     1190,
+     1684
+    ],
+    "multi-p4": [
+     1190,
+     1684
+    ],
+    "multi-p5": [
+     1190,
+     1684
+    ],
+    "multi-p6": [
+     1190,
+     1684
+    ],
+    "ru-kk-lines": [
+     1191,
+     1685
+    ],
+    "ru-kk-names": [
+     1191,
+     1685
+    ],
+    "kk-ru-mixed": [
+     1191,
+     1685
+    ],
+    "no-text": [
+     1200,
+     1600
+    ]
+   },
+   "total_page_seconds": 59.2,
+   "pages": 24,
+   "per_page": {
+    "ru-plain": 2.314,
+    "ru-table": 1.444,
+    "ru-poor": 2.454,
+    "ru-verypoor": 2.373,
+    "mix": 1.339,
+    "kk": 1.861,
+    "dense": 4.457,
+    "blank": 1.114,
+    "kk-small": 3.386,
+    "ru-kk-mix": 1.847,
+    "photo": 3.628,
+    "photo-pdf": 2.557,
+    "stamp": 2.13,
+    "serif": 3.004,
+    "mono": 3.394,
+    "narrow": 3.133,
+    "multi-p3": 1.498,
+    "multi-p4": 1.431,
+    "multi-p5": 1.463,
+    "multi-p6": 0.548,
+    "ru-kk-lines": 7.301,
+    "ru-kk-names": 2.28,
+    "kk-ru-mixed": 3.298,
+    "no-text": 0.916
+   }
+  },
+  "fine-2": {
+   "load_s": 1.08,
+   "median_s_all": 2.2,
+   "max_s_all": 6.456,
+   "max_page": "ru-kk-lines",
+   "median_s_text_pages": 2.22,
+   "min_s_text": 1.172,
+   "max_tokens": 1175,
+   "max_tokens_page": "ru-kk-lines",
+   "mlx_peak_mib": 2463,
+   "peak_footprint_gb": 4.96,
+   "max_rss_gb": 2.14,
+   "wall_s": 65.34,
+   "mlx_peak_by_page_mib": {
+    "ru-plain": 1828,
+    "ru-table": 1828,
+    "ru-poor": 1828,
+    "ru-verypoor": 1828,
+    "mix": 1828,
+    "kk": 1828,
+    "dense": 1828,
+    "blank": 1828,
+    "kk-small": 1828,
+    "ru-kk-mix": 1828,
+    "photo": 2463,
+    "photo-pdf": 1828,
+    "stamp": 1828,
+    "serif": 1828,
+    "mono": 1828,
+    "narrow": 1828,
+    "multi-p3": 1828,
+    "multi-p4": 1828,
+    "multi-p5": 1828,
+    "multi-p6": 1828,
+    "ru-kk-lines": 1828,
+    "ru-kk-names": 1828,
+    "kk-ru-mixed": 1828,
+    "no-text": 1909
+   },
+   "pixels": {
+    "ru-plain": [
+     1191,
+     1685
+    ],
+    "ru-table": [
+     1191,
+     1685
+    ],
+    "ru-poor": [
+     1191,
+     1684
+    ],
+    "ru-verypoor": [
+     1191,
+     1684
+    ],
+    "mix": [
+     1191,
+     1685
+    ],
+    "kk": [
+     1191,
+     1685
+    ],
+    "dense": [
+     1191,
+     1685
+    ],
+    "blank": [
+     1191,
+     1685
+    ],
+    "kk-small": [
+     1191,
+     1685
+    ],
+    "ru-kk-mix": [
+     1191,
+     1685
+    ],
+    "photo": [
+     1654,
+     2339
+    ],
+    "photo-pdf": [
+     1191,
+     1685
+    ],
+    "stamp": [
+     1191,
+     1685
+    ],
+    "serif": [
+     1191,
+     1685
+    ],
+    "mono": [
+     1191,
+     1685
+    ],
+    "narrow": [
+     1191,
+     1685
+    ],
+    "multi-p3": [
+     1190,
+     1684
+    ],
+    "multi-p4": [
+     1190,
+     1684
+    ],
+    "multi-p5": [
+     1190,
+     1684
+    ],
+    "multi-p6": [
+     1190,
+     1684
+    ],
+    "ru-kk-lines": [
+     1191,
+     1685
+    ],
+    "ru-kk-names": [
+     1191,
+     1685
+    ],
+    "kk-ru-mixed": [
+     1191,
+     1685
+    ],
+    "no-text": [
+     1200,
+     1600
+    ]
+   },
+   "total_page_seconds": 58.9,
+   "pages": 24,
+   "per_page": {
+    "ru-plain": 2.223,
+    "ru-table": 1.948,
+    "ru-poor": 2.525,
+    "ru-verypoor": 2.981,
+    "mix": 1.629,
+    "kk": 2.174,
+    "dense": 6.065,
+    "blank": 0.756,
+    "kk-small": 2.691,
+    "ru-kk-mix": 1.834,
+    "photo": 3.777,
+    "photo-pdf": 2.501,
+    "stamp": 1.966,
+    "serif": 2.848,
+    "mono": 3.914,
+    "narrow": 2.216,
+    "multi-p3": 1.358,
+    "multi-p4": 1.172,
+    "multi-p5": 1.571,
+    "multi-p6": 0.992,
+    "ru-kk-lines": 6.456,
+    "ru-kk-names": 1.967,
+    "kk-ru-mixed": 2.241,
+    "no-text": 1.047
+   }
+  },
+  "auto-1": {
+   "load_s": 1.07,
+   "median_s_all": 2.56,
+   "max_s_all": 8.811,
+   "max_page": "ru-kk-lines",
+   "median_s_text_pages": 2.64,
+   "min_s_text": 1.403,
+   "max_tokens": 1174,
+   "max_tokens_page": "ru-kk-lines",
+   "mlx_peak_mib": 2462,
+   "peak_footprint_gb": 4.86,
+   "max_rss_gb": 2.22,
+   "wall_s": 75.53,
+   "mlx_peak_by_page_mib": {
+    "ru-plain": 1751,
+    "ru-table": 1751,
+    "ru-poor": 1751,
+    "ru-verypoor": 1751,
+    "mix": 1751,
+    "kk": 1751,
+    "dense": 1751,
+    "blank": 1751,
+    "kk-small": 1751,
+    "ru-kk-mix": 1751,
+    "photo": 2462,
+    "photo-pdf": 1751,
+    "stamp": 1751,
+    "serif": 1751,
+    "mono": 1751,
+    "narrow": 1751,
+    "multi-p3": 1751,
+    "multi-p4": 1751,
+    "multi-p5": 1751,
+    "multi-p6": 1751,
+    "ru-kk-lines": 1751,
+    "ru-kk-names": 1751,
+    "kk-ru-mixed": 1751,
+    "no-text": 1895
+   },
+   "pixels": {
+    "ru-plain": [
+     1191,
+     1685
+    ],
+    "ru-table": [
+     1191,
+     1685
+    ],
+    "ru-poor": [
+     1191,
+     1684
+    ],
+    "ru-verypoor": [
+     1191,
+     1684
+    ],
+    "mix": [
+     1191,
+     1685
+    ],
+    "kk": [
+     1191,
+     1685
+    ],
+    "dense": [
+     1191,
+     1685
+    ],
+    "blank": [
+     1191,
+     1685
+    ],
+    "kk-small": [
+     1191,
+     1685
+    ],
+    "ru-kk-mix": [
+     1191,
+     1685
+    ],
+    "photo": [
+     1654,
+     2339
+    ],
+    "photo-pdf": [
+     1191,
+     1685
+    ],
+    "stamp": [
+     1191,
+     1685
+    ],
+    "serif": [
+     1191,
+     1685
+    ],
+    "mono": [
+     1191,
+     1685
+    ],
+    "narrow": [
+     1191,
+     1685
+    ],
+    "multi-p3": [
+     1190,
+     1684
+    ],
+    "multi-p4": [
+     1190,
+     1684
+    ],
+    "multi-p5": [
+     1190,
+     1684
+    ],
+    "multi-p6": [
+     1190,
+     1684
+    ],
+    "ru-kk-lines": [
+     1191,
+     1685
+    ],
+    "ru-kk-names": [
+     1191,
+     1685
+    ],
+    "kk-ru-mixed": [
+     1191,
+     1685
+    ],
+    "no-text": [
+     1200,
+     1600
+    ]
+   },
+   "total_page_seconds": 68.0,
+   "pages": 24,
+   "per_page": {
+    "ru-plain": 1.863,
+    "ru-table": 1.403,
+    "ru-poor": 2.637,
+    "ru-verypoor": 2.485,
+    "mix": 1.866,
+    "kk": 2.164,
+    "dense": 4.853,
+    "blank": 0.677,
+    "kk-small": 4.191,
+    "ru-kk-mix": 2.404,
+    "photo": 3.963,
+    "photo-pdf": 2.949,
+    "stamp": 2.64,
+    "serif": 3.532,
+    "mono": 3.751,
+    "narrow": 3.634,
+    "multi-p3": 2.014,
+    "multi-p4": 1.977,
+    "multi-p5": 2.341,
+    "multi-p6": 0.676,
+    "ru-kk-lines": 8.811,
+    "ru-kk-names": 2.706,
+    "kk-ru-mixed": 3.317,
+    "no-text": 1.126
+   }
+  },
+  "auto-2": {
+   "load_s": 1.01,
+   "median_s_all": 2.0,
+   "max_s_all": 8.264,
+   "max_page": "ru-kk-lines",
+   "median_s_text_pages": 2.22,
+   "min_s_text": 1.101,
+   "max_tokens": 1174,
+   "max_tokens_page": "ru-kk-lines",
+   "mlx_peak_mib": 2462,
+   "peak_footprint_gb": 4.86,
+   "max_rss_gb": 2.22,
+   "wall_s": 63.23,
+   "mlx_peak_by_page_mib": {
+    "ru-plain": 1751,
+    "ru-table": 1751,
+    "ru-poor": 1751,
+    "ru-verypoor": 1751,
+    "mix": 1751,
+    "kk": 1751,
+    "dense": 1751,
+    "blank": 1751,
+    "kk-small": 1751,
+    "ru-kk-mix": 1751,
+    "photo": 2462,
+    "photo-pdf": 1751,
+    "stamp": 1751,
+    "serif": 1751,
+    "mono": 1751,
+    "narrow": 1751,
+    "multi-p3": 1751,
+    "multi-p4": 1751,
+    "multi-p5": 1751,
+    "multi-p6": 1751,
+    "ru-kk-lines": 1751,
+    "ru-kk-names": 1751,
+    "kk-ru-mixed": 1751,
+    "no-text": 1895
+   },
+   "pixels": {
+    "ru-plain": [
+     1191,
+     1685
+    ],
+    "ru-table": [
+     1191,
+     1685
+    ],
+    "ru-poor": [
+     1191,
+     1684
+    ],
+    "ru-verypoor": [
+     1191,
+     1684
+    ],
+    "mix": [
+     1191,
+     1685
+    ],
+    "kk": [
+     1191,
+     1685
+    ],
+    "dense": [
+     1191,
+     1685
+    ],
+    "blank": [
+     1191,
+     1685
+    ],
+    "kk-small": [
+     1191,
+     1685
+    ],
+    "ru-kk-mix": [
+     1191,
+     1685
+    ],
+    "photo": [
+     1654,
+     2339
+    ],
+    "photo-pdf": [
+     1191,
+     1685
+    ],
+    "stamp": [
+     1191,
+     1685
+    ],
+    "serif": [
+     1191,
+     1685
+    ],
+    "mono": [
+     1191,
+     1685
+    ],
+    "narrow": [
+     1191,
+     1685
+    ],
+    "multi-p3": [
+     1190,
+     1684
+    ],
+    "multi-p4": [
+     1190,
+     1684
+    ],
+    "multi-p5": [
+     1190,
+     1684
+    ],
+    "multi-p6": [
+     1190,
+     1684
+    ],
+    "ru-kk-lines": [
+     1191,
+     1685
+    ],
+    "ru-kk-names": [
+     1191,
+     1685
+    ],
+    "kk-ru-mixed": [
+     1191,
+     1685
+    ],
+    "no-text": [
+     1200,
+     1600
+    ]
+   },
+   "total_page_seconds": 57.0,
+   "pages": 24,
+   "per_page": {
+    "ru-plain": 1.593,
+    "ru-table": 1.101,
+    "ru-poor": 1.752,
+    "ru-verypoor": 2.224,
+    "mix": 1.332,
+    "kk": 1.557,
+    "dense": 4.248,
+    "blank": 0.677,
+    "kk-small": 2.456,
+    "ru-kk-mix": 1.834,
+    "photo": 3.436,
+    "photo-pdf": 2.515,
+    "stamp": 3.32,
+    "serif": 2.16,
+    "mono": 3.912,
+    "narrow": 2.382,
+    "multi-p3": 1.754,
+    "multi-p4": 1.448,
+    "multi-p5": 1.558,
+    "multi-p6": 0.646,
+    "ru-kk-lines": 8.264,
+    "ru-kk-names": 2.47,
+    "kk-ru-mixed": 3.43,
+    "no-text": 0.916
+   }
+  },
+  "ocr-current-1": {
+   "init_s": 0.82,
+   "median_s": 0.8,
+   "max_s": 1.48,
+   "min_s": 0.48,
+   "peak_footprint_gb": 3.18,
+   "wall_s": 26.61
+  },
+  "ocr-current-2": {
+   "init_s": 0.81,
+   "median_s": 0.76,
+   "max_s": 1.3,
+   "min_s": 0.5,
+   "peak_footprint_gb": 3.22,
+   "wall_s": 25.76
+  }
+ },
+ "scores": {
+  "ocr-current": {
+   "ru-plain": {
+    "cer_pct": 0.0,
+    "recall": [
+     91,
+     91
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     91,
+     91
+    ],
+    "seconds": null
+   },
+   "ru-table": {
+    "cer_pct": 1.7,
+    "recall": [
+     54,
+     66
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     54,
+     66
+    ],
+    "cells": [
+     22,
+     28
+    ],
+    "seconds": null
+   },
+   "ru-poor": {
+    "cer_pct": 0.0,
+    "recall": [
+     91,
+     91
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     91,
+     91
+    ],
+    "seconds": null
+   },
+   "ru-verypoor": {
+    "cer_pct": 2.2,
+    "recall": [
+     84,
+     91
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     84,
+     91
+    ],
+    "seconds": null
+   },
+   "mix": {
+    "cer_pct": 5.9,
+    "recall": [
+     55,
+     67
+    ],
+    "lookalike": 6,
+    "ru_recall": [
+     55,
+     67
+    ],
+    "seconds": null
+   },
+   "kk": {
+    "cer_pct": 0.3,
+    "recall": [
+     40,
+     41
+    ],
+    "lookalike": 0,
+    "kk_words": [
+     27,
+     28
+    ],
+    "kk_letters": [
+     41,
+     42
+    ],
+    "kk_letters_no_i": [
+     23,
+     24
+    ],
+    "seconds": null
+   },
+   "dense": {
+    "cer_pct": 1.9,
+    "recall": [
+     165,
+     172
+    ],
+    "lookalike": 3,
+    "ru_recall": [
+     130,
+     135
+    ],
+    "kk_words": [
+     24,
+     26
+    ],
+    "kk_letters": [
+     37,
+     39
+    ],
+    "kk_letters_no_i": [
+     19,
+     21
+    ],
+    "seconds": null
+   },
+   "kk-small": {
+    "cer_pct": 1.4,
+    "recall": [
+     76,
+     86
+    ],
+    "lookalike": 0,
+    "kk_words": [
+     53,
+     63
+    ],
+    "kk_letters": [
+     92,
+     102
+    ],
+    "kk_letters_no_i": [
+     50,
+     60
+    ],
+    "seconds": null
+   },
+   "ru-kk-mix": {
+    "cer_pct": 0.2,
+    "recall": [
+     55,
+     56
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     36,
+     36
+    ],
+    "kk_words": [
+     15,
+     16
+    ],
+    "kk_letters": [
+     25,
+     26
+    ],
+    "kk_letters_no_i": [
+     14,
+     15
+    ],
+    "seconds": null
+   },
+   "photo": {
+    "cer_pct": 0.0,
+    "recall": [
+     96,
+     96
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     96,
+     96
+    ],
+    "seconds": null
+   },
+   "photo-pdf": {
+    "cer_pct": 0.0,
+    "recall": [
+     96,
+     96
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     96,
+     96
+    ],
+    "seconds": null
+   },
+   "stamp": {
+    "cer_pct": 16.1,
+    "recall": [
+     72,
+     87
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     72,
+     87
+    ],
+    "seconds": null
+   },
+   "serif": {
+    "cer_pct": 0.8,
+    "recall": [
+     150,
+     151
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     150,
+     151
+    ],
+    "seconds": null
+   },
+   "mono": {
+    "cer_pct": 0.7,
+    "recall": [
+     150,
+     151
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     150,
+     151
+    ],
+    "seconds": null
+   },
+   "narrow": {
+    "cer_pct": 1.1,
+    "recall": [
+     150,
+     151
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     150,
+     151
+    ],
+    "seconds": null
+   },
+   "multi-p3": {
+    "cer_pct": 0.0,
+    "recall": [
+     51,
+     51
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     51,
+     51
+    ],
+    "seconds": null
+   },
+   "multi-p4": {
+    "cer_pct": 1.4,
+    "recall": [
+     46,
+     53
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     46,
+     53
+    ],
+    "cells": [
+     25,
+     28
+    ],
+    "seconds": null
+   },
+   "multi-p5": {
+    "cer_pct": 0.0,
+    "recall": [
+     56,
+     56
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     56,
+     56
+    ],
+    "seconds": null
+   },
+   "ru-kk-lines": {
+    "cer_pct": 0.0,
+    "recall": [
+     324,
+     324
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     311,
+     311
+    ],
+    "seconds": null
+   },
+   "ru-kk-names": {
+    "cer_pct": 0.0,
+    "recall": [
+     104,
+     104
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     104,
+     104
+    ],
+    "seconds": null
+   },
+   "kk-ru-mixed": {
+    "cer_pct": 0.3,
+    "recall": [
+     86,
+     87
+    ],
+    "lookalike": 0,
+    "seconds": null
+   }
+  },
+  "granite-fine": {
+   "ru-plain": {
+    "cer_pct": 0.0,
+    "recall": [
+     91,
+     91
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     91,
+     91
+    ],
+    "seconds": null
+   },
+   "ru-table": {
+    "cer_pct": 0.0,
+    "recall": [
+     66,
+     66
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     66,
+     66
+    ],
+    "cells": [
+     28,
+     28
+    ],
+    "seconds": null
+   },
+   "ru-poor": {
+    "cer_pct": 0.0,
+    "recall": [
+     91,
+     91
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     91,
+     91
+    ],
+    "seconds": null
+   },
+   "ru-verypoor": {
+    "cer_pct": 1.2,
+    "recall": [
+     86,
+     91
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     86,
+     91
+    ],
+    "seconds": null
+   },
+   "mix": {
+    "cer_pct": 0.2,
+    "recall": [
+     66,
+     67
+    ],
+    "lookalike": 1,
+    "ru_recall": [
+     66,
+     67
+    ],
+    "seconds": null
+   },
+   "kk": {
+    "cer_pct": 0.6,
+    "recall": [
+     39,
+     41
+    ],
+    "lookalike": 0,
+    "kk_words": [
+     27,
+     28
+    ],
+    "kk_letters": [
+     41,
+     42
+    ],
+    "kk_letters_no_i": [
+     23,
+     24
+    ],
+    "seconds": null
+   },
+   "dense": {
+    "cer_pct": 1.5,
+    "recall": [
+     158,
+     172
+    ],
+    "lookalike": 1,
+    "ru_recall": [
+     134,
+     135
+    ],
+    "kk_words": [
+     13,
+     26
+    ],
+    "kk_letters": [
+     28,
+     39
+    ],
+    "kk_letters_no_i": [
+     10,
+     21
+    ],
+    "seconds": null
+   },
+   "kk-small": {
+    "cer_pct": 6.9,
+    "recall": [
+     50,
+     86
+    ],
+    "lookalike": 0,
+    "kk_words": [
+     29,
+     63
+    ],
+    "kk_letters": [
+     71,
+     102
+    ],
+    "kk_letters_no_i": [
+     31,
+     60
+    ],
+    "seconds": null
+   },
+   "ru-kk-mix": {
+    "cer_pct": 2.1,
+    "recall": [
+     46,
+     56
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     36,
+     36
+    ],
+    "kk_words": [
+     7,
+     16
+    ],
+    "kk_letters": [
+     17,
+     26
+    ],
+    "kk_letters_no_i": [
+     6,
+     15
+    ],
+    "seconds": null
+   },
+   "photo": {
+    "cer_pct": 0.0,
+    "recall": [
+     96,
+     96
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     96,
+     96
+    ],
+    "seconds": null
+   },
+   "photo-pdf": {
+    "cer_pct": 0.0,
+    "recall": [
+     96,
+     96
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     96,
+     96
+    ],
+    "seconds": null
+   },
+   "stamp": {
+    "cer_pct": 5.6,
+    "recall": [
+     82,
+     87
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     82,
+     87
+    ],
+    "seconds": null
+   },
+   "serif": {
+    "cer_pct": 0.1,
+    "recall": [
+     150,
+     151
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     150,
+     151
+    ],
+    "seconds": null
+   },
+   "mono": {
+    "cer_pct": 0.4,
+    "recall": [
+     149,
+     151
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     149,
+     151
+    ],
+    "seconds": null
+   },
+   "narrow": {
+    "cer_pct": 0.0,
+    "recall": [
+     151,
+     151
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     151,
+     151
+    ],
+    "seconds": null
+   },
+   "multi-p3": {
+    "cer_pct": 0.0,
+    "recall": [
+     51,
+     51
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     51,
+     51
+    ],
+    "seconds": null
+   },
+   "multi-p4": {
+    "cer_pct": 0.0,
+    "recall": [
+     53,
+     53
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     53,
+     53
+    ],
+    "cells": [
+     28,
+     28
+    ],
+    "seconds": null
+   },
+   "multi-p5": {
+    "cer_pct": 0.0,
+    "recall": [
+     56,
+     56
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     56,
+     56
+    ],
+    "seconds": null
+   },
+   "ru-kk-lines": {
+    "cer_pct": 0.5,
+    "recall": [
+     317,
+     324
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     310,
+     311
+    ],
+    "seconds": null
+   },
+   "ru-kk-names": {
+    "cer_pct": 0.1,
+    "recall": [
+     103,
+     104
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     103,
+     104
+    ],
+    "seconds": null
+   },
+   "kk-ru-mixed": {
+    "cer_pct": 2.2,
+    "recall": [
+     77,
+     87
+    ],
+    "lookalike": 0,
+    "seconds": null
+   }
+  },
+  "granite-auto": {
+   "ru-plain": {
+    "cer_pct": 0.0,
+    "recall": [
+     91,
+     91
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     91,
+     91
+    ],
+    "seconds": null
+   },
+   "ru-table": {
+    "cer_pct": 0.0,
+    "recall": [
+     66,
+     66
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     66,
+     66
+    ],
+    "cells": [
+     28,
+     28
+    ],
+    "seconds": null
+   },
+   "ru-poor": {
+    "cer_pct": 0.0,
+    "recall": [
+     91,
+     91
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     91,
+     91
+    ],
+    "seconds": null
+   },
+   "ru-verypoor": {
+    "cer_pct": 1.2,
+    "recall": [
+     86,
+     91
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     86,
+     91
+    ],
+    "seconds": null
+   },
+   "mix": {
+    "cer_pct": 0.5,
+    "recall": [
+     65,
+     67
+    ],
+    "lookalike": 1,
+    "ru_recall": [
+     65,
+     67
+    ],
+    "seconds": null
+   },
+   "kk": {
+    "cer_pct": 0.3,
+    "recall": [
+     40,
+     41
+    ],
+    "lookalike": 0,
+    "kk_words": [
+     27,
+     28
+    ],
+    "kk_letters": [
+     41,
+     42
+    ],
+    "kk_letters_no_i": [
+     23,
+     24
+    ],
+    "seconds": null
+   },
+   "dense": {
+    "cer_pct": 2.1,
+    "recall": [
+     155,
+     172
+    ],
+    "lookalike": 1,
+    "ru_recall": [
+     133,
+     135
+    ],
+    "kk_words": [
+     11,
+     26
+    ],
+    "kk_letters": [
+     27,
+     39
+    ],
+    "kk_letters_no_i": [
+     13,
+     21
+    ],
+    "seconds": null
+   },
+   "kk-small": {
+    "cer_pct": 8.9,
+    "recall": [
+     42,
+     86
+    ],
+    "lookalike": 0,
+    "kk_words": [
+     21,
+     63
+    ],
+    "kk_letters": [
+     74,
+     102
+    ],
+    "kk_letters_no_i": [
+     36,
+     60
+    ],
+    "seconds": null
+   },
+   "ru-kk-mix": {
+    "cer_pct": 1.5,
+    "recall": [
+     49,
+     56
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     36,
+     36
+    ],
+    "kk_words": [
+     9,
+     16
+    ],
+    "kk_letters": [
+     20,
+     26
+    ],
+    "kk_letters_no_i": [
+     9,
+     15
+    ],
+    "seconds": null
+   },
+   "photo": {
+    "cer_pct": 0.0,
+    "recall": [
+     96,
+     96
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     96,
+     96
+    ],
+    "seconds": null
+   },
+   "photo-pdf": {
+    "cer_pct": 0.0,
+    "recall": [
+     96,
+     96
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     96,
+     96
+    ],
+    "seconds": null
+   },
+   "stamp": {
+    "cer_pct": 5.6,
+    "recall": [
+     82,
+     87
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     82,
+     87
+    ],
+    "seconds": null
+   },
+   "serif": {
+    "cer_pct": 0.8,
+    "recall": [
+     146,
+     151
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     146,
+     151
+    ],
+    "seconds": null
+   },
+   "mono": {
+    "cer_pct": 0.5,
+    "recall": [
+     149,
+     151
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     149,
+     151
+    ],
+    "seconds": null
+   },
+   "narrow": {
+    "cer_pct": 0.1,
+    "recall": [
+     150,
+     151
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     150,
+     151
+    ],
+    "seconds": null
+   },
+   "multi-p3": {
+    "cer_pct": 0.0,
+    "recall": [
+     51,
+     51
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     51,
+     51
+    ],
+    "seconds": null
+   },
+   "multi-p4": {
+    "cer_pct": 0.0,
+    "recall": [
+     53,
+     53
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     53,
+     53
+    ],
+    "cells": [
+     28,
+     28
+    ],
+    "seconds": null
+   },
+   "multi-p5": {
+    "cer_pct": 0.2,
+    "recall": [
+     55,
+     56
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     55,
+     56
+    ],
+    "seconds": null
+   },
+   "ru-kk-lines": {
+    "cer_pct": 0.9,
+    "recall": [
+     312,
+     324
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     307,
+     311
+    ],
+    "seconds": null
+   },
+   "ru-kk-names": {
+    "cer_pct": 0.1,
+    "recall": [
+     103,
+     104
+    ],
+    "lookalike": 0,
+    "ru_recall": [
+     103,
+     104
+    ],
+    "seconds": null
+   },
+   "kk-ru-mixed": {
+    "cer_pct": 2.6,
+    "recall": [
+     75,
+     87
+    ],
+    "lookalike": 0,
+    "seconds": null
+   }
+  }
+ },
+ "outcomes": {
+  "fine": {
+   "ru-plain": {
+    "outcome": "read",
+    "tokens": 396,
+    "fine": true
+   },
+   "ru-table": {
+    "outcome": "read",
+    "tokens": 227,
+    "fine": true
+   },
+   "ru-poor": {
+    "outcome": "read",
+    "tokens": 396,
+    "fine": true
+   },
+   "ru-verypoor": {
+    "outcome": "read",
+    "tokens": 395,
+    "fine": true
+   },
+   "mix": {
+    "outcome": "read",
+    "tokens": 218,
+    "fine": true
+   },
+   "kk": {
+    "outcome": "read",
+    "tokens": 300,
+    "fine": true
+   },
+   "dense": {
+    "outcome": "read",
+    "tokens": 792,
+    "fine": true
+   },
+   "blank": {
+    "outcome": "invalid",
+    "tokens": 129,
+    "fine": true
+   },
+   "kk-small": {
+    "outcome": "read",
+    "tokens": 595,
+    "fine": true
+   },
+   "ru-kk-mix": {
+    "outcome": "read",
+    "tokens": 325,
+    "fine": true
+   },
+   "photo": {
+    "outcome": "read",
+    "tokens": 373,
+    "fine": true
+   },
+   "photo-pdf": {
+    "outcome": "read",
+    "tokens": 373,
+    "fine": true
+   },
+   "stamp": {
+    "outcome": "read",
+    "tokens": 345,
+    "fine": true
+   },
+   "serif": {
+    "outcome": "read",
+    "tokens": 517,
+    "fine": true
+   },
+   "mono": {
+    "outcome": "read",
+    "tokens": 517,
+    "fine": true
+   },
+   "narrow": {
+    "outcome": "read",
+    "tokens": 516,
+    "fine": true
+   },
+   "multi-p3": {
+    "outcome": "read",
+    "tokens": 225,
+    "fine": true
+   },
+   "multi-p4": {
+    "outcome": "read",
+    "tokens": 188,
+    "fine": true
+   },
+   "multi-p5": {
+    "outcome": "read",
+    "tokens": 231,
+    "fine": true
+   },
+   "multi-p6": {
+    "outcome": "read",
+    "tokens": 21,
+    "fine": true
+   },
+   "ru-kk-lines": {
+    "outcome": "read",
+    "tokens": 1175,
+    "fine": true
+   },
+   "ru-kk-names": {
+    "outcome": "read",
+    "tokens": 378,
+    "fine": true
+   },
+   "kk-ru-mixed": {
+    "outcome": "read",
+    "tokens": 488,
+    "fine": true
+   },
+   "no-text": {
+    "outcome": "empty",
+    "tokens": 35,
+    "fine": true
+   }
+  },
+  "auto": {
+   "ru-plain": {
+    "outcome": "read",
+    "tokens": 396,
+    "fine": false
+   },
+   "ru-table": {
+    "outcome": "read",
+    "tokens": 227,
+    "fine": false
+   },
+   "ru-poor": {
+    "outcome": "read",
+    "tokens": 396,
+    "fine": false
+   },
+   "ru-verypoor": {
+    "outcome": "read",
+    "tokens": 395,
+    "fine": false
+   },
+   "mix": {
+    "outcome": "read",
+    "tokens": 218,
+    "fine": false
+   },
+   "kk": {
+    "outcome": "read",
+    "tokens": 299,
+    "fine": false
+   },
+   "dense": {
+    "outcome": "read",
+    "tokens": 795,
+    "fine": false
+   },
+   "blank": {
+    "outcome": "empty",
+    "tokens": 32,
+    "fine": false
+   },
+   "kk-small": {
+    "outcome": "read",
+    "tokens": 609,
+    "fine": false
+   },
+   "ru-kk-mix": {
+    "outcome": "read",
+    "tokens": 331,
+    "fine": false
+   },
+   "photo": {
+    "outcome": "read",
+    "tokens": 375,
+    "fine": false
+   },
+   "photo-pdf": {
+    "outcome": "read",
+    "tokens": 375,
+    "fine": false
+   },
+   "stamp": {
+    "outcome": "read",
+    "tokens": 345,
+    "fine": false
+   },
+   "serif": {
+    "outcome": "read",
+    "tokens": 514,
+    "fine": false
+   },
+   "mono": {
+    "outcome": "read",
+    "tokens": 517,
+    "fine": false
+   },
+   "narrow": {
+    "outcome": "read",
+    "tokens": 516,
+    "fine": false
+   },
+   "multi-p3": {
+    "outcome": "read",
+    "tokens": 225,
+    "fine": false
+   },
+   "multi-p4": {
+    "outcome": "read",
+    "tokens": 188,
+    "fine": false
+   },
+   "multi-p5": {
+    "outcome": "read",
+    "tokens": 230,
+    "fine": false
+   },
+   "multi-p6": {
+    "outcome": "empty",
+    "tokens": 11,
+    "fine": false
+   },
+   "ru-kk-lines": {
+    "outcome": "read",
+    "tokens": 1174,
+    "fine": false
+   },
+   "ru-kk-names": {
+    "outcome": "read",
+    "tokens": 378,
+    "fine": false
+   },
+   "kk-ru-mixed": {
+    "outcome": "read",
+    "tokens": 485,
+    "fine": false
+   },
+   "no-text": {
+    "outcome": "empty",
+    "tokens": 18,
+    "fine": false
+   }
+  }
+ },
+ "substitution_lists": {
+  "fine": [
+   [
+    "dense",
+    "құктапар",
+    "құжаттар",
+    4,
+    0.3679
+   ],
+   [
+    "kk-small",
+    "төйт",
+    "өтті",
+    3,
+    0.5698
+   ],
+   [
+    "kk-small",
+    "Ғыймнын",
+    "Ұйымның",
+    4,
+    0.6456
+   ],
+   [
+    "ru-kk-lines",
+    "қужтатар",
+    "құжаттар",
+    3,
+    0.6873
+   ],
+   [
+    "kk-ru-mixed",
+    "қужтартды",
+    "құжаттарды",
+    4,
+    0.5353
+   ]
+  ],
+  "auto": [
+   [
+    "dense",
+    "подрядке",
+    "поставке",
+    4,
+    0.5028
+   ],
+   [
+    "dense",
+    "құктатар",
+    "құжаттар",
+    3,
+    0.5353
+   ],
+   [
+    "kk-small",
+    "Сөсренбі",
+    "Сәрсенбі",
+    3,
+    0.5698
+   ],
+   [
+    "kk-small",
+    "естөкзу",
+    "өткізу",
+    4,
+    0.5028
+   ],
+   [
+    "serif",
+    "коилюю",
+    "копию",
+    3,
+    0.5353
+   ],
+   [
+    "mono",
+    "семьледеят",
+    "семьдесят",
+    3,
+    0.6065
+   ],
+   [
+    "ru-kk-lines",
+    "қужтатар",
+    "құжаттар",
+    3,
+    0.5353
+   ],
+   [
+    "ru-kk-lines",
+    "белмілі",
+    "бөлімі",
+    3,
+    0.6456
+   ],
+   [
+    "ru-kk-lines",
+    "перечислено",
+    "перечислю",
+    3,
+    0.5353
+   ],
+   [
+    "ru-kk-lines",
+    "юстриом",
+    "юристом",
+    4,
+    0.4724
+   ],
+   [
+    "kk-ru-mixed",
+    "қюгоа",
+    "қоюға",
+    3,
+    0.3916
+   ],
+   [
+    "kk-ru-mixed",
+    "қужтартды",
+    "құжаттарды",
+    4,
+    0.7316
+   ]
+  ]
+ },
+ "versions": {
+  "granite": {
+   "mlx": "0.32.5",
+   "mlx-vlm": "0.8.4",
+   "transformers": "5.24.1",
+   "docling-core": "2.110.0",
+   "pillow": "12.3.0"
+  },
+  "ocr": {
+   "docling": "2.99.0",
+   "docling-core": "2.82.0",
+   "docling-ibm-models": "3.15.0",
+   "transformers": "5.8.1",
+   "rapidocr": "3.10.0",
+   "onnxruntime": "1.31.1"
+  }
+ }
+}

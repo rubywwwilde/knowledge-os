@@ -158,13 +158,17 @@ const counters = new Set([
   // The description's spend cap (SPEC-095 amendment of 2026-12-09): whether a permanent budget refusal ended the pass.
   "budget_permanent", "map_refused",
   // The guard on a large body, the process's peak memory and the language remark (SPEC-095 part I): counts only.
-  "parse_skipped", "peak_rss_mib", "language_remark"
+  "parse_skipped", "peak_rss_mib", "language_remark",
+  // The Granite reading of scans and pictures (SPEC-115): counts only, never a word of a page.
+  "kept_ocr", "budget_ms", "tokens", "disagreed", "scaled", "peak_mib", "local", "unaligned", "swept"
 ])
 const codes = new Set(["harness_phase", "changed", "address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient", "hint", "map",
   // The guard's reason and the two languages of the check (SPEC-095 part I): codes only.
   "parse_skip", "source_language", "description_language",
   // Where the summary's found quotes are (SPEC-113): text, name or none.
   "summary_from",
+  // The Granite reading (SPEC-115): the reason a call ended with, and the worker's failure class: codes only.
+  "class",
   // The format switch's reason (SPEC-097 part 1): a code.
   "format_reason",
   // The codes of the five formats (SPEC-022).
@@ -204,6 +208,7 @@ const keyForms: Readonly<Record<string, RegExp>> = {
   harness_reason: /^[a-z0-9_.-]{1,72}$/,
   // The Docling default route (SPEC-090): the code Docling's own attempt ended with, which can be longer than a `code`.
   docling_reason: /^[a-z0-9_.-]{1,72}$/,
+  granite_reason: /^[a-z0-9_.-]{1,72}$/,
   first_reason: /^[a-z0-9_.-]{1,72}$/,
   second_reason: /^[a-z0-9_.-]{1,72}$/,
   third_reason: /^[a-z0-9_.-]{1,72}$/,

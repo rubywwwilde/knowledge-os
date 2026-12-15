@@ -15,6 +15,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from memory_os.door import UNIT_IDENTIFIERS
+
 from memory_os import visual_input
 from memory_os.converters import docling_comparison as cmp
 from memory_os.converters import docling_office_trial as office
@@ -200,3 +202,238 @@ def test_a_pdf_of_native_pages_around_a_read_scan_keeps_valid_chunks(tmp_path, m
     assert receipt["status"] == "ready" and receipt["chunks"]
     ids = {item["id"] for item in receipt["items"]}
     assert all(ref in ids for proposal in receipt["metrics"]["projected_proposals"] for ref in proposal)
+
+
+# ---- SPEC-115: a local model reads the scans the page model did not read ----
+
+import functools
+import os
+
+from memory_os.converters import granite_child, granite_route as granite
+
+GRANITE_PYTHON = os.environ.get("MEMORY_OS_GRANITE_PYTHON", "")
+GRANITE_WEIGHTS = os.environ.get("MEMORY_OS_GRANITE_WEIGHTS", "")
+needs_granite = pytest.mark.skipif(
+    not (GRANITE_PYTHON and GRANITE_WEIGHTS and Path(GRANITE_PYTHON).is_file() and Path(GRANITE_WEIGHTS).is_dir()),
+    reason="the Granite runtime (MEMORY_OS_GRANITE_PYTHON, MEMORY_OS_GRANITE_WEIGHTS) is not configured")
+
+@functools.cache
+def the_scan():
+    """One invented scan for the test: drawn again, a PDF would carry another date and so another digest."""
+    return russian_scan()
+
+
+READ = ["Протокол собрания читателей", "Дата: 14 марта 2026 года.", "Председатель: Даурен Альжанов."]
+
+
+class FakeReading:
+    def __init__(self, page, ids, items):
+        self.ordinal, self.ids, self.items, self.outcome = page, ids, items, "read"
+
+
+def granite_items(page, *texts):
+    items = [{"id": f"granite:{page}:{n}", "kind": "paragraph", "text": text,
+              "location": {"page": page, "origin": "granite"}} for n, text in enumerate(texts, 1)]
+    return FakeReading(page, [item["id"] for item in items], items)
+
+
+@pytest.fixture(autouse=True)
+def faithful_unit_trace(monkeypatch):
+    """The conversions of this file trace as the door's unit does: the identifiers of `door.UNIT_IDENTIFIERS` go with
+    every line, so a fact of the same name is a duplicate keyword (TypeError). Lines are kept without them."""
+    class Faithful(a10.Events):
+        def __call__(self, importance, block, /, **facts):
+            self._record(importance, block, **dict.fromkeys(UNIT_IDENTIFIERS, "x"), **facts)
+
+        def _record(self, importance, block, **facts):
+            super().__call__(importance, block, **{k: v for k, v in facts.items() if k not in UNIT_IDENTIFIERS})
+
+    monkeypatch.setattr(a10, "Events", Faithful)
+
+
+@pytest.fixture(autouse=True)
+def granite_off():
+    granite.reset()
+    yield
+    granite.reset()
+
+
+def test_a_page_granite_read_loses_its_ocr_items_and_the_scan_is_followed_by_the_granite_items():
+    items = items_of_two_pages()
+    reading = granite_items(1, "alpha", "beta")
+    kept, replaced, facts = office.keep_one_reading(items, "pdf", admission(None), {1: reading})
+    assert [item["id"] for item in kept] == ["full-page-scan:1", "granite:1:1", "granite:1:2", "#/texts/1"]
+    assert replaced == {"#/texts/0": ["granite:1:1", "granite:1:2"], "#/tables/0": ["granite:1:1", "granite:1:2"]}
+    assert facts == {"pages": 0, "local": 1, "items": 2, "unread": 0}
+
+
+def test_the_log_line_has_local_only_when_the_route_is_on_and_a_page_the_page_model_read_is_never_taken():
+    assert "local" not in office.keep_one_reading(items_of_two_pages(), "pdf", admission(None))[2]
+    kept, replaced, facts = office.keep_one_reading(items_of_two_pages(), "pdf", admission(None), {})
+    assert facts == {"pages": 0, "local": 0, "items": 0, "unread": 1} and replaced == {}
+    kept, replaced, facts = office.keep_one_reading(items_of_two_pages(), "pdf", admission("read"),
+                                                    {1: granite_items(1, "alpha")})
+    assert replaced == {"#/texts/0": "full-page-scan:1", "#/tables/0": "full-page-scan:1"}
+    assert facts == {"pages": 1, "local": 0, "items": 2, "unread": 0}
+    assert "granite:1:1" not in [item["id"] for item in kept]
+
+
+def on_granite(monkeypatch, replies):
+    """Granite on, with a worker that answers each page with the next of `replies` (a list of blocks, or an error)."""
+    granite.install(granite.State("/granite/python", "/granite/weights", "available", "-"))
+    calls = []
+
+    def call_worker(state, pages, budget):
+        calls.append([key for key, _, _ in pages])
+        reply = replies if isinstance(replies, Exception) else replies
+        if isinstance(reply, Exception):
+            raise reply
+        return {"manifest_sha256": granite_child.MANIFEST_SHA256, "versions": {}, "peak_mib": 1,
+                "pages": [{"key": key, "sha256": digest, "outcome": "read", "tokens": 5, "scaled": 0, "duration_ms": 5,
+                           "items": [{"n": n, "kind": "paragraph", "text": text, "box": [10, 10 + 10 * n, 200, 18 + 10 * n]}
+                                     for n, text in enumerate(reply, 1)], "words": [], "aligned": 0, "unaligned": 0}
+                          for key, digest, _ in pages]}
+
+    monkeypatch.setattr(granite, "call_worker", call_worker)
+    return calls
+
+
+@a10.needs_worker
+@needs_font
+def test_granite_reads_the_scan_and_the_body_the_receipt_and_the_chunks_follow(tmp_path, monkeypatch):
+    calls = on_granite(monkeypatch, READ)
+    markdown, receipt, events = a10.convert(tmp_path, "pdf", the_scan(), monkeypatch=monkeypatch, roles=ModelRoles())
+    assert calls == [["p1"]]
+    ids = [item["id"] for item in receipt["items"]]
+    assert ids[0] == "full-page-scan:1" and ids[1] == "granite:1:label" and ids[2:] == [f"granite:1:{n}" for n in (1, 2, 3)]
+    assert all(item["location"].get("origin") != "ocr" and not item["id"].startswith("#/") for item in receipt["items"])
+    assert "Даурен Альжанов" in markdown and "local model" in markdown and "Granite" in markdown
+    granite_item = receipt["items"][2]
+    assert granite_item["location"]["origin"] == "granite" and granite_item["location"]["page_width"] > 500
+    assert receipt["status"] == "ready" and receipt["chunks"]
+    assert receipt["metrics"]["projected_proposals"] == [["granite:1:1", "granite:1:2", "granite:1:3"]]
+    assert all(ref.startswith("#/") for chunk in receipt["metrics"]["docling_proposals"] for ref in chunk)
+    assert receipt["office"]["granite"]["pages"]["1"]["outcome"] == "read"
+    assert receipt["markdown_sha256"] == cmp.docling_office_trial.sha(split_note(markdown)[1].encode())
+    assert [line for line, _ in events.lines if line.startswith(("GRANITE", "DOCLING_SCAN"))] == [
+        "GRANITE_READ_STARTED", "GRANITE_PAGE_READ", "GRANITE_READ_FINISHED", "DOCLING_SCAN_OCR_DROPPED"]
+    [dropped] = events.of("DOCLING_SCAN_OCR_DROPPED")
+    assert dropped["pages"] == 0 and dropped["local"] == 1 and dropped["items"] > 0 and dropped["unread"] == 0
+    [started] = events.of("GRANITE_READ_STARTED")
+    assert started["kind"] == "pdf" and started["pages"] == 1 and started["kept_ocr"] == 0
+    assert "Альжанов" not in repr(events.lines)
+
+
+@a10.needs_worker
+@needs_font
+def test_a_scan_the_page_model_read_is_not_sent_to_granite(tmp_path, monkeypatch, stub_page_job):
+    calls = on_granite(monkeypatch, READ)
+    markdown, receipt, events = a10.convert(tmp_path, "pdf", the_scan(), monkeypatch=monkeypatch)
+    assert calls == [] and stub_page_job == [1]
+    assert [item["id"] for item in receipt["items"]] == ["full-page-scan:1"]
+    assert [name for name, _ in events.lines if name.startswith("GRANITE")] == []
+    [dropped] = events.of("DOCLING_SCAN_OCR_DROPPED")
+    assert dropped["pages"] == 1 and dropped["local"] == 0 and dropped["unread"] == 0
+
+
+@a10.needs_worker
+@needs_font
+@pytest.mark.parametrize("error", [granite.GraniteFailure("granite_worker_timeout"),
+                                   granite.GraniteFailure("granite_reply_invalid"),
+                                   granite.GraniteFailure("granite_metal_unavailable")])
+def test_a_granite_failure_leaves_the_note_byte_equal_to_the_one_without_granite(tmp_path, monkeypatch, error):
+    reference, _, _ = a10.convert(tmp_path / "reference", "pdf", the_scan(), monkeypatch=monkeypatch, roles=ModelRoles())
+    on_granite(monkeypatch, error)
+    markdown, receipt, events = a10.convert(tmp_path / "failed", "pdf", the_scan(), monkeypatch=monkeypatch,
+                                            roles=ModelRoles())
+    assert markdown == reference and not any(i["id"].startswith("granite:") for i in receipt["items"])
+    [finished] = events.of("GRANITE_READ_FINISHED")
+    assert finished["granite_reason"] == error.reason and finished["count"] == 0
+    [dropped] = events.of("DOCLING_SCAN_OCR_DROPPED")
+    assert dropped["local"] == 0 and dropped["unread"] == 1
+    assert receipt["office"]["granite"]["reason"] == error.reason
+    assert receipt["status"] == "ready"
+
+
+@a10.needs_worker
+@needs_font
+def test_a_render_that_still_raises_is_redone_without_granite_items(tmp_path, monkeypatch):
+    reference, _, _ = a10.convert(tmp_path / "reference", "pdf", the_scan(), monkeypatch=monkeypatch, roles=ModelRoles())
+    on_granite(monkeypatch, READ)
+    real = office.render_office
+    seen = []
+
+    def render_office(items, kind, admission, readings, directory):
+        seen.append(any(item["id"].startswith("granite:") for item in items))
+        if seen[-1]:
+            raise cmp.ComparisonError("render", "comparison_item_invalid")
+        return real(items, kind, admission, readings, directory)
+
+    monkeypatch.setattr(office, "render_office", render_office)
+    markdown, receipt, events = a10.convert(tmp_path / "redone", "pdf", the_scan(), monkeypatch=monkeypatch,
+                                            roles=ModelRoles())
+    assert seen[-2:] == [True, False] and seen.count(True) == 1
+    assert markdown == reference
+    [finished] = events.of("GRANITE_READ_FINISHED")
+    assert finished["outcome"] == "failed" and finished["granite_reason"] == "granite_reply_invalid"
+    assert finished["count"] == 0 and events.of("DOCLING_SCAN_OCR_DROPPED")[0]["local"] == 0   # the redo's facts, written once
+    assert receipt["status"] == "ready"
+
+
+@a10.needs_worker
+@needs_font
+@needs_granite
+def test_the_real_model_reads_the_invented_scan_and_a_changed_weights_file_leaves_it_on_the_ocr(tmp_path, monkeypatch):
+    reference, _, _ = a10.convert(tmp_path / "reference", "pdf", the_scan(), monkeypatch=monkeypatch, roles=ModelRoles())
+    environ = {granite.PYTHON_SETTING: GRANITE_PYTHON, granite.WEIGHTS_SETTING: GRANITE_WEIGHTS}
+    granite.start_check(lambda *a, **k: None, environ=environ, docling_available=True)
+    markdown, receipt, events = a10.convert(tmp_path / "read", "pdf", the_scan(), monkeypatch=monkeypatch,
+                                            roles=ModelRoles())
+    page = receipt["office"]["granite"]["pages"]["1"]
+    assert page["outcome"] == "read" and page["items"] >= 8 and "Granite" in markdown
+    printed = words(" ".join(LINES))
+    assert len(printed & words(markdown)) >= 0.9 * len(printed)
+    [finished] = events.of("GRANITE_READ_FINISHED")
+    assert finished["outcome"] == "done" and finished["count"] == 1 and finished["peak_mib"] > 0
+    changed = tmp_path / "weights"
+    changed.mkdir()
+    for name in granite_child.WEIGHTS:
+        if name == "generation_config.json":
+            (changed / name).write_bytes((Path(GRANITE_WEIGHTS) / name).read_bytes() + b" ")
+        else:
+            (changed / name).symlink_to(Path(GRANITE_WEIGHTS) / name)
+    granite.start_check(lambda *a, **k: None, environ=environ | {granite.WEIGHTS_SETTING: str(changed)},
+                        docling_available=True)
+    markdown2, receipt2, events2 = a10.convert(tmp_path / "mismatch", "pdf", the_scan(), monkeypatch=monkeypatch,
+                                               roles=ModelRoles())
+    assert markdown2 == reference
+    [finished] = events2.of("GRANITE_READ_FINISHED")
+    assert finished["outcome"] == "unavailable" and finished["granite_reason"] == "granite_weights_mismatch"
+    assert granite.active() is None   # turned off until the service restarts
+
+
+@a10.needs_worker
+@needs_font
+def test_a_render_that_fails_for_good_still_writes_the_granite_finish_line_and_the_scan_line_as_before(tmp_path, monkeypatch):
+    calls = on_granite(monkeypatch, READ)
+    real = office.render_office
+
+    def render_office(items, kind, admission, readings, directory):
+        if calls:   # after the Granite read, whatever the items are
+            raise cmp.ComparisonError("render", "comparison_item_invalid")
+        return real(items, kind, admission, readings, directory)
+
+    made = []
+
+    class Recorded(a10.Events):
+        def __init__(self):
+            super().__init__()
+            made.append(self)
+
+    monkeypatch.setattr(office, "render_office", render_office)
+    monkeypatch.setattr(a10, "Events", Recorded)
+    with pytest.raises(cmp.ComparisonError):
+        a10.convert(tmp_path, "pdf", the_scan(), monkeypatch=monkeypatch, roles=ModelRoles())
+    [finished] = made[0].of("GRANITE_READ_FINISHED")
+    assert finished["granite_reason"] == "granite_reply_invalid" and finished["count"] == 0
+    assert len(made[0].of("DOCLING_SCAN_OCR_DROPPED")) == 1   # written before the render, as without Granite

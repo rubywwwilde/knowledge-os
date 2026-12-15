@@ -633,3 +633,18 @@ assignment may narrow it.
 - **Options:** (A) Keep the refusal on the Harness route. (B) The Harness route asks the egress question with material `transcripts` and runs when a rule allows it, as Harness Enrich does.
 - **Owner's answer:** 2026-12-14, in a structured question relayed by the orchestrating session: "B: yes, by the rule".
 - **Done after the answer:** Recorded in [DEC-090](docs/decisions/DEC-090-a-recording-the-harness-described-goes-to-the-graph-by-the-transcripts-rule.md) as an amendment of SPEC-089's choice; built in [T-117](tasks/done/T-117-recordings-by-consent-publications-take-effect-and-a-pass-without-progress-stops.md) (SPEC-104 part A).
+
+## Q-071 · decision · closed · A second pinned runtime for Granite Docling V2: its lock and its install
+
+- **Created:** 2026-12-15
+- **What is needed:** Leave to write and install a new hashed lock, `granite-runtime/requirements.txt`, for a second
+  pinned runtime in which Granite Docling V2 500M reads scanned pages (SPEC-115 part 1, T-146). Agents never change the
+  dependency set without it (Q-042).
+- **Options:** (a) approve the new lock: mlx-vlm 0.8.4, docling-core 2.110, pillow and transformers 5.14 or later, from
+  PyPI, installed into an environment of its own; (b) no second runtime, and scans keep the current OCR.
+- **Recommendation:** (a). The current Docling runtime (`docling-runtime/requirements.txt`) and the pipeline's
+  `uv.lock` are not touched.
+- **Owner's answer:** 2026-12-15, in a structured question in the product-level conversation, relayed here
+  (translated): "Yes, approve it".
+- **Done after the answer:** the build of T-146 writes `granite-runtime/requirements.in` and the hashed
+  `requirements.txt` and installs them as SPEC-115 part 1 says; nothing else in the dependency set changes.
