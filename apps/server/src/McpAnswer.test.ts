@@ -25,7 +25,7 @@ const passage = {
 const statement = { id: "s1", text: "A statement.", cites: [1], facts: [1], kinds: ["decision"], check: "supported", links: null }
 const fact = {
   n: 1, subject: object, relation: "assigned_to", object: { objectId: "o-2", name: "agree the schedule", type: "task" }, value: null,
-  valueKind: "object", validFrom: null, validTo: null, timeKind: "none", passage: 1, quote: "Dauren takes it.", assertion: "a-1",
+  valueKind: "object", validFrom: null, validTo: null, timeKind: "none", current: true, passage: 1, quote: "Dauren takes it.", assertion: "a-1",
   origin: "model", cited: true, author: null
 }
 const meaningCheck = {
@@ -78,6 +78,8 @@ describe("the answer's schemas", () => {
     for (const key of Object.keys(statement)) refuses(AnswerStatement, without(statement, key))
     for (const key of ["origin", "objects", "author"]) refuses(AnswerPassage, without(passage, key))
     for (const key of Object.keys(fact)) refuses(GraphFact, without(fact, key))
+    refuses(GraphFact, { ...fact, current: "yes" })
+    assert.isFalse(decode(GraphFact, { ...fact, current: false }).current)
     for (const key of Object.keys(meaningCheck)) refuses(MeaningCheck, without(meaningCheck, key))
     for (const key of Object.keys(graph)) refuses(AnswerGraph, without(graph, key))
     refuses(AnswerGraph, { ...graph, seeds: { named: 1, owner: false } })
@@ -92,6 +94,14 @@ describe("the answer's schemas", () => {
     refuses(AnswerStatement, { ...statement, links: [{ kind: "supports", to: "s2" }] })
     refuses(AnswerPassage, { ...passage, author: { kind: "robot", objectId: null, name: null } })
     refuses(AnswerPassage, { ...passage, author: "someone" })
+  })
+
+  it("carries the reasons job_held and answer_cut with their states, and names them in the reason's description (Amendment 4)", () => {
+    for (const [state, reason] of [["unavailable", "job_held"], ["failed", "job_held"], ["failed", "answer_cut"]]) {
+      assert.strictEqual(decode(AnswerBody, { ...body, state, reason }).reason, reason)
+    }
+    const description = JSON.stringify(Schema.toJsonSchemaDocument(AnswerBody))
+    for (const word of ["job_held", "answer_cut", "wrong_language", "no_statements"]) assert.include(description, word)
   })
 
   it("take the states and kinds of the specification and no others", () => {
@@ -221,14 +231,14 @@ describe("the answer function", () => {
       assert.deepStrictEqual(h.lines.map((line) => [line.block, line.reason]), [["MCP_ANSWER_FAILED", "unexpected"]])
     })), 60_000)
 
-  it.live("carries every new field with its empty value on the answers it builds itself, `graph.state` `off` or `not_read` by the input (SPEC-105 AC-9)", () =>
+  it.live("carries every new field with its empty value on the answers it builds itself, `graph.state` `off` unless the input is true (SPEC-106 AC-7)", () =>
     live(Effect.gen(function*() {
       const gone = yield* harness()
       const trashed = yield* gone.file(idOf("c"))
       yield* gone.copy.run(Objects.trash({ id: trashed.id }))
       const everyIdInTheTrash = { query: "x", filters: { fileIds: [trashed.id] } }
       for (const [input, state] of [
-        [everyIdInTheTrash, "not_read"], [{ ...everyIdInTheTrash, graph: true }, "not_read"], [{ ...everyIdInTheTrash, graph: false }, "off"]
+        [everyIdInTheTrash, "off"], [{ ...everyIdInTheTrash, graph: true }, "not_read"], [{ ...everyIdInTheTrash, graph: false }, "off"]
       ] as const) {
         const out = yield* gone.answerFor(op, input, "mcp")
         assert.deepInclude(out.answer, { state: "no_passages", ...emptyChecks(state), statements: [], passages: [], model: null })
@@ -236,7 +246,7 @@ describe("the answer function", () => {
       }
       assert.lengthOf(gone.asked, 0)
       assert.deepStrictEqual(gone.lines.map((line) => [line.state, line.graph, line.facts, line.removed_meaning]), [
-        ["no_passages", "not_read", 0, 0], ["no_passages", "not_read", 0, 0], ["no_passages", "off", 0, 0]
+        ["no_passages", "off", 0, 0], ["no_passages", "not_read", 0, 0], ["no_passages", "off", 0, 0]
       ])
     })), 60_000)
 
@@ -249,7 +259,7 @@ describe("the answer function", () => {
         const h = yield* harness({ answerStatus: Effect.succeed(status as any) })
         const trashed = yield* h.file(idOf("d"))
         yield* h.copy.run(Objects.trash({ id: trashed.id }))
-        for (const [graphInput, state] of [[undefined, "not_read"], [false, "off"]] as const) {
+        for (const [graphInput, state] of [[undefined, "off"], [true, "not_read"], [false, "off"]] as const) {
           const out = yield* h.answerFor(op, {
             query: "x", filters: { fileIds: [trashed.id] }, ...(graphInput === undefined ? {} : { graph: graphInput })
           }, "http")
@@ -264,7 +274,7 @@ describe("the answer function", () => {
       const down = yield* harness({
         answer: () => Effect.fail(new SearchUnavailable({ state: { state: "starting" } }))
       })
-      for (const [graphInput, state] of [[undefined, "not_read"], [true, "not_read"], [false, "off"]] as const) {
+      for (const [graphInput, state] of [[undefined, "off"], [true, "not_read"], [false, "off"]] as const) {
         const out = yield* down.answerFor(op, { query: "x", ...(graphInput === undefined ? {} : { graph: graphInput }) }, "mcp")
         assert.deepInclude(out.answer, { state: "search_not_ready", ...emptyChecks(state), statements: [], passages: [] })
         assert.deepStrictEqual(out.search, { state: "starting" })

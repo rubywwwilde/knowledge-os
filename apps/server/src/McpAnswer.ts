@@ -36,12 +36,16 @@ const writes = Context.make(Tool.Strict, true).pipe(
 
 // ---- Input -------------------------------------------------------------------------------------------------------
 
-/** `search`'s input and the switch of the graph (SPEC-105): true, the default, also uses the graph's links; false, the passages alone. */
+/**
+ * `search`'s input and the switch of the graph (SPEC-105, SPEC-106): true also uses the graph's links; false and absent use the
+ * passages alone, unless the instance has a router, which decides per question when `graph` is absent.
+ */
 export const AnswerParameters = Schema.Struct({
   ...SearchParameters.fields,
   graph: Schema.optionalKey(Schema.Boolean.annotate({
-    description: "true (the default): also use the graph's links between people, tasks, projects, organisations and meetings, " +
-      "each read from a passage the answer returns; false: the passages alone."
+    description: "true: also use the graph's links of the people, tasks, projects, organisations and meetings the question names, " +
+      "each read from a passage the answer returns; false: the passages alone; absent: the passages alone, unless this instance " +
+      "has a router, which decides per question."
   }))
 })
 export type AnswerInput = typeof AnswerParameters.Type
@@ -154,6 +158,9 @@ export const GraphFact = Schema.Struct({
   validFrom: Schema.NullOr(Schema.String),
   validTo: Schema.NullOr(Schema.String),
   timeKind: Schema.String,
+  current: Schema.Boolean.annotate({
+    description: "False when the link or value ended or was replaced: it is no longer the present state, and the answer says so."
+  }),
   passage: Count.annotate({ description: "The number of the passage that holds the fact's quote." }),
   quote: Schema.String,
   assertion: Schema.String.annotate({ description: "The assertion's key in the graph store." }),
@@ -168,7 +175,8 @@ export const GraphState = Schema.Literals([
 
 export const AnswerGraph = Schema.Struct({
   state: GraphState.annotate({
-    description: "used: at least one link was sent. off: the request said graph false. not_read: the answer stopped before the read. " +
+    description: "used: at least one link was sent. off: the graph was not used: the request, the router or the default said so. " +
+      "not_read: the request asked for the graph and the answer stopped before the read. " +
       "The others: the graph could not be used this time and the answer is written from the passages alone."
   }),
   seeds: Schema.Struct({ named: Count, owner: Schema.Boolean, passages: Count }),
@@ -178,11 +186,15 @@ export const AnswerGraph = Schema.Struct({
 
 export const AnswerBody = Schema.Struct({
   state: AnswerStates.annotate({
-    description: "answered: statements follow. not_found: the passages do not answer; missing says so. rejected: the model's statements " +
-      "failed the check against the passages, so none is shown. timed_out, unavailable, failed: the model gave no answer, the passages " +
+    description: "answered: statements follow. not_found: the passages do not answer; missing says so. rejected: no statement could be shown: " +
+      "see reason (all_statements_removed, wrong_language, no_statements). timed_out, unavailable, failed: the model gave no answer, the passages " +
       "are still here. no_passages and search_not_ready: there was nothing to write from."
   }),
-  reason: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.String.annotate({
+    description: "Why, when the state needs a word: for rejected, all_statements_removed, wrong_language or no_statements; for unavailable, " +
+      "job_held (the model failed on an answer a moment ago, so this one was not asked); for failed, answer_cut (the model's reply was " +
+      "cut short) or job_held; for refused, daily_cap_reached or the settings' own reason."
+  })),
   statements: Schema.Array(AnswerStatement).annotate({
     description: "Kept statements only, plain text. Each cites the numbers of the passages that support it."
   }),
@@ -230,8 +242,9 @@ const AnswerTool = Tool.make("answer", {
   description: "Write a short answer to a question from the best passages the search finds, in the question's language, every " +
     "statement citing numbered passages. Each passage has its place in its note (range.offset, with the note's content ID as " +
     "noteContentId), which read_note reads in full. Nothing beyond the passages is said: when they do not answer, state is " +
-    "not_found and missing says so. By default it also uses the graph's links (people, tasks, projects, organisations, meetings), " +
-    "each read from a passage the answer returns; graph: false uses the passages alone. Decisions, commitments, dates, sums, " +
+    "not_found and missing says so. By default it uses the passages alone; graph: true also uses the graph's links of the people, tasks, " +
+    "projects, organisations and meetings the question names, each read from a passage the answer returns, and a link that is no " +
+    "longer current says so; with graph absent an instance that has a router decides per question. Decisions, commitments, dates, sums, " +
     "assignees and who said what are checked against the cited passages by a second model call, and a statement that fails " +
     "is removed (removedMeaning counts them). A model writes the answer, so check the cited passages. The answer needs a model " +
     "configured on this instance: when there is none, the call is refused with answer_not_configured, and search still works. " +
@@ -261,7 +274,7 @@ const noPassages = (graph: boolean | undefined): AnswerBody => ({
   meaningCheck: {
     state: "not_run", version: "c1", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0
   },
-  graph: { state: graph === false ? "off" : "not_read", seeds: { named: 0, owner: false, passages: 0 }, objectsVisited: 0, facts: [] },
+  graph: { state: graph === true ? "not_read" : "off", seeds: { named: 0, owner: false, passages: 0 }, objectsVisited: 0, facts: [] },
   passages: [], passagesWithheld: 0, model: null
 })
 
@@ -294,7 +307,7 @@ const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
     versions: input.versions ?? "current", filters: reduced.filters, searchOperationId,
     ...(input.graph === undefined ? {} : { graph: input.graph })
   }
-  const graphState = input.graph === false ? "off" : "not_read"
+  const graphState = input.graph === true ? "not_read" : "off"
   const queryChars = [...trimQuery(input.query)].length
   if (reduced.allTrashed && search.answer !== undefined) {
     // Every ID given is in the trash: nothing can be written from, and the child is not asked. An instance that cannot answer

@@ -36,6 +36,23 @@ def is_check(body: dict) -> bool:
     return body.get("response_format", {}).get("json_schema", {}).get("name") == "check"
 
 
+def is_route(body: dict) -> bool:
+    """A router call (SPEC-106): a chat call whose system message opens with the router's prompt and that has no response format."""
+    messages = body.get("messages") or [{}]
+    return not body.get("response_format") and str(messages[0].get("content", "")).startswith("You route a question")
+
+
+def is_select(body: dict) -> bool:
+    """A selection call (SPEC-106): a rerank call whose documents are the lines of graph facts (they end `| current` or
+    `| no longer current` before their quote)."""
+    docs = body.get("documents") or []
+    return bool(docs) and all(re.search(r"\| (?:no longer current|current) — \"", str(doc)) for doc in docs)
+
+
+def default_route(body: dict) -> str:
+    return "search"
+
+
 def default_chat(body: dict) -> dict:
     """An answer citing the first passage: its first word, quoted."""
     return {"answerable": True, "statements": [{"text": "The notes hold something about it.", "cites": [1]}], "missing": ""}
@@ -57,6 +74,9 @@ class Stub:
         self.check_fn = default_check               # the content of a check call (its `response_format` is named `check`)
         self.check_cost: float | None = None        # the check's `usage.cost`; None: the same as `chat_cost`
         self.chat_usage: dict | None = None        # the whole `usage` object, in place of the tokens and `chat_cost`
+        self.route_fn = default_route               # the content of a router call: a string
+        self.finish_reason: str | None = None       # the `finish_reason` of every chat reply (absent when None)
+        self.route_usage: dict | None = None        # the whole `usage` of a router call (no `cost` key: no figure)
         self.active = 0
         self.max_active = 0
         self.lock = threading.Lock()
@@ -113,7 +133,8 @@ class Stub:
                     return
                 if self.path.endswith("/chat/completions"):
                     checking = is_check(body)
-                    content = stub.check_fn(body) if checking else stub.chat_fn(body)
+                    routing = is_route(body)
+                    content = stub.check_fn(body) if checking else stub.route_fn(body) if routing else stub.chat_fn(body)
                     if behaviour.get("wrong") == "text":
                         content = "this is not json"
                     elif not isinstance(content, str):
@@ -124,7 +145,12 @@ class Stub:
                         usage["cost"] = cost
                     if stub.chat_usage is not None:
                         usage = dict(stub.chat_usage)
-                    payload = {"choices": [{"message": {"role": "assistant", "content": content}}], "provider": stub.upstream,
+                    if routing and stub.route_usage is not None:
+                        usage = dict(stub.route_usage)
+                    choice = {"message": {"role": "assistant", "content": content}}
+                    if stub.finish_reason is not None:
+                        choice["finish_reason"] = stub.finish_reason
+                    payload = {"choices": [choice], "provider": stub.upstream,
                                "usage": usage}
                     data = json.dumps(payload).encode()
                     self.send_response(200)

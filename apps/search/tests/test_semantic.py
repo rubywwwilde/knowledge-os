@@ -233,10 +233,14 @@ def test_long_html_table_keeps_rows_parent_span_and_verified_subunit_pages():
     assert len(cut.units) > 1
     assert [(unit.unit_id, unit.note_start, unit.note_end) for unit in cut.units] == [
         (unit.unit_id, unit.note_start, unit.note_end) for unit in bare.units]
-    assert b"".join(unit.text.encode() for unit in cut.units) == source
+    # The note is a PDF (SPEC-106 Part 2): its table reads as plain cells, its byte ranges stay the raw source's.
+    assert b"".join(source[unit.source_start:unit.source_end] for unit in cut.units) == source
+    text = "\n".join(unit.text for unit in cut.units)
+    assert not any(mark in text for mark in ("<table", "<tr", "<td", "<th", "</t"))
+    assert text.count("évaluation") == 11 * 32 and all(f"\n{number} | " in text for number in range(2, 12))
     assert all(len(unit.text) <= LIMIT for unit in cut.units)
     for unit in cut.units[1:]:
-        assert unit.text.startswith("<tr>")
+        assert source[unit.source_start:unit.source_end].startswith(b"<tr>")
         assert unit.lead_in == "Row | Reading"
         assert unit.anchor == anchor(1)
     final = unit_answer(asdict(cut.units[-1]), 1, {"words"}, {"unit"}, 1)

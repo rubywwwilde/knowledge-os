@@ -34,7 +34,7 @@ export const stageTable: ReadonlyArray<{ readonly stage: StageCode; readonly job
   { stage: "enrich", jobs: ["harness_generate", "harness_review"], always: true },
   { stage: "graph", jobs: ["extract_graph", "extract_graph_harness"], always: false },
   { stage: "search", jobs: ["embed", "rerank"], always: true },
-  { stage: "answer", jobs: ["answer"], always: false }
+  { stage: "answer", jobs: ["answer", "route_question"], always: false }
 ]
 
 export interface ModelsJob extends CheckedJob {
@@ -69,6 +69,9 @@ function inUse(job: CheckedJob, check: ModelsCheck): boolean {
       return check.graphHarnessChosen
     case "extract_graph":
       return !check.graphHarnessChosen
+    case "route_question":
+      // The child builds the router only beside a configured answer job (SPEC-106): alone, nothing would run it.
+      return check.jobs.some((other) => other.job === "answer" && other.state === "configured")
     default:
       return true
   }

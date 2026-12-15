@@ -646,7 +646,7 @@ describe("the answer: the tool and POST /notes/answer", () => {
       const fact = {
         n: 1, subject: { objectId: "o-1", name: "Dauren Alzhanov", type: "person" }, relation: "assigned_to",
         object: { objectId: "o-2", name: "agree the schedule", type: "task" }, value: null, valueKind: "object",
-        validFrom: null, validTo: null, timeKind: "none", passage: 2, quote: "Dauren takes the schedule.", assertion: "a-1",
+        validFrom: null, validTo: null, timeKind: "none", current: true, passage: 2, quote: "Dauren takes the schedule.", assertion: "a-1",
         origin: "model", cited: true, author: null
       }
       const original = search.answer
@@ -702,11 +702,15 @@ describe("the answer: the tool and POST /notes/answer", () => {
       assert.strictEqual(answer.properties.graph.type, "boolean")
       assert.deepStrictEqual(answer.required, search.required)
       assert.isFalse(answer.additionalProperties)
-      assert.include(answer.properties.graph.description, "true (the default)")
+      // SPEC-106: the graph is off by default; the description says so and names the router.
+      assert.notInclude(answer.properties.graph.description, "the default)")
+      assert.include(answer.properties.graph.description, "absent: the passages alone")
+      assert.include(answer.properties.graph.description, "router")
+      assert.include(byName.get("answer").description, "uses the passages alone")
       assert.include(byName.get("answer").description, "second model call")
       // The output schema declares every new field and the reserved ones as nullable.
       const out = JSON.stringify(byName.get("answer").outputSchema)
-      for (const field of ["removedMeaning", "meaningCheck", "graph", "origin", "objects", "author", "facts", "kinds", "links", "valueKind"]) {
+      for (const field of ["removedMeaning", "meaningCheck", "graph", "origin", "objects", "author", "facts", "kinds", "links", "valueKind", "current"]) {
         assert.include(out, `"${field}"`, field)
       }
     })), 60_000)
@@ -735,7 +739,7 @@ describe("the answer: the tool and POST /notes/answer", () => {
       const read = h.lines.filter((line) => line.function === "McpAnswer" && line.block === "MCP_ANSWER_READ")
       assert.deepStrictEqual(read.map((line) => [line.in_trash, line.state]), [[1, "answered"], [1, "no_passages"], [1, "no_passages"]])
       // SPEC-105: the answer built here carries every new field with its empty value, and `graph.state` follows the request.
-      for (const [graph, state] of [[undefined, "not_read"], [true, "not_read"], [false, "off"]] as const) {
+      for (const [graph, state] of [[undefined, "off"], [true, "not_read"], [false, "off"]] as const) {
         const body = { query: "x", versions: "all", filters: { fileIds: [b1.id] }, ...(graph === undefined ? {} : { graph }) }
         for (const out of [(yield* h.answerTool(body)).result.structuredContent, (yield* h.route({ path: "/notes/answer", body })).json]) {
           assert.deepStrictEqual(

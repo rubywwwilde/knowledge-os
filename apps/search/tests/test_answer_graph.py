@@ -8,7 +8,7 @@ import re
 
 import pytest
 
-from graph_fixture import search_result
+from graph_fixture import read_all, search_result
 from graph_world import REQUEST, build, search_passages
 from kos_search import answer as answer_module
 from kos_search.answer import (Answerer, answer_validator, check, check_messages, check_validator, messages_for, passages_of,
@@ -121,8 +121,8 @@ def test_the_answer_schema_and_validator_carry_facts_and_kinds():
             validate(chat({"answerable": True, "statements": [bad], "missing": ""}))
 
 
-def test_the_prompt_is_a3_and_the_link_rules_stand_only_with_the_block():
-    assert answer_module.PROMPT_VERSION == "a3" and answer_module.CHECK_VERSION == "c1"
+def test_the_prompt_is_a6_and_the_link_rules_stand_only_with_the_block():
+    assert answer_module.PROMPT_VERSION == "a6" and answer_module.CHECK_VERSION == "c2"
     plain, linked = system_prompt(False), system_prompt(True)
     assert "decision" in plain and "Links from the graph" not in plain and "Links from the graph" in linked
     assert linked.replace(answer_module.PROMPT_LINKS + "\n", "") == plain
@@ -234,7 +234,7 @@ def test_the_checks_message_holds_the_checkable_statements_and_the_passages_they
 def test_links_reach_the_model_each_with_its_passage_and_no_text_leaves_the_log(make, capfd):
     rig = make(local=True)
     rig.stub.chat_fn = lambda body: reply(("The pilot week starts on Monday.", [1], []))
-    got = rig.ask()
+    got = rig.ask(graph=True)
     err = capfd.readouterr().err
     sent = chats(rig, "answer")[0]["body"]["messages"][1]["content"]
     assert "Links from the graph (each read from the passage it names):" in sent and "[G1] " in sent
@@ -248,7 +248,7 @@ def test_links_reach_the_model_each_with_its_passage_and_no_text_leaves_the_log(
     assert graph_facts and all(f["author"] is None for f in graph_facts) and got["answer"]["statements"][0]["facts"] == [1]
     assert graph_facts[0]["cited"] is True and all(p["author"] is None for p in got["answer"]["passages"])
     line = written(err)
-    assert line["graph"] == "used" and line["prompt_version"] == "a3" and int(line["facts_sent"]) == len(graph_facts)
+    assert line["graph"] == "used" and line["prompt_version"] == "a6" and int(line["facts_sent"]) == len(graph_facts)
     assert line["statements_with_facts"] == "1" and line["facts_cited"] == "1" and int(line["graph_passages"]) >= 1
     for word in ("Timur", "Bekov", "parser", "Dauren", "pilot", "Monday", "retro", "tasks", "1500"):
         assert word not in err, word
@@ -262,13 +262,14 @@ def test_with_graph_false_the_answer_is_written_from_the_same_search_without_lin
     default = rig.ask(op="00000000-0000-0000-0000-0000000000e2")
     explicit = rig.ask(op="00000000-0000-0000-0000-0000000000e3", graph=True)
     bodies = [r["body"]["messages"][1]["content"] for r in chats(rig, "answer")]
-    assert "Links from the graph" not in bodies[0] and "Links from the graph" in bodies[1] and "Links from the graph" in bodies[2]
+    assert "Links from the graph" not in bodies[0] and "Links from the graph" not in bodies[1] and "Links from the graph" in bodies[2]
     assert "[G1]" not in system_prompt(False) and "Links from the graph" not in chats(rig, "answer")[0]["body"]["messages"][0]["content"]
     assert off["answer"]["graph"] == {"state": "off", "seeds": {"named": 0, "owner": False, "passages": 0}, "objectsVisited": 0, "facts": []}
     assert all(p["objects"] == [] and p["origin"] == "search" for p in off["answer"]["passages"])
-    assert default["answer"]["graph"]["state"] == explicit["answer"]["graph"]["state"] == "used"
+    assert default["answer"]["graph"] == off["answer"]["graph"] and explicit["answer"]["graph"]["state"] == "used"
     err = capfd.readouterr().err
-    assert err.count("GRAPH_READ") == 2 and "graph=off" in err
+    assert err.count("GRAPH_READ") == 1 and err.count("graph=off") >= 2 and "graph_decided_by=not_configured" in err
+    assert "graph_decided_by=request" in err
     with pytest.raises(Malformed):
         rig.ask(graph=None)
     with pytest.raises(Malformed):
@@ -278,9 +279,10 @@ def test_with_graph_false_the_answer_is_written_from_the_same_search_without_lin
 def test_the_graph_is_not_read_when_the_answer_stops_before_its_call(make, capfd):
     rig = make(caps={"spend_cap_per_day": 0.0001})
     rig.answerer.ledger.reserve(1.0, 0.5)
-    refused = rig.ask()
+    refused = rig.ask(graph=True)
     assert refused["answer"]["state"] == "refused" and refused["answer"]["graph"]["state"] == "not_read"
-    assert refused["answer"]["meaningCheck"] == {"state": "not_run", "version": "c1", "checkable": 0, "supported": 0, "overstated": 0,
+    assert rig.ask()["answer"]["graph"]["state"] == "off"
+    assert refused["answer"]["meaningCheck"] == {"state": "not_run", "version": "c2", "checkable": 0, "supported": 0, "overstated": 0,
                                                   "contradicted": 0, "unsupported": 0, "unchecked": 0}
     assert refused["answer"]["statements"] == [] and refused["answer"]["removedMeaning"] == 0
     assert rig.ask(graph=False)["answer"]["graph"]["state"] == "off"
@@ -292,7 +294,7 @@ def test_a_graph_that_cannot_be_read_leaves_the_answer_to_the_notes(make, tmp_pa
     rig.result = fake_search([unit(1, "The pilot week starts on Monday.")])
     rig.index = None
     rig.stub.chat_fn = lambda body: reply(("The pilot week starts on Monday.", [], []))
-    got = rig.answerer.answer(BODY, OP, lambda request, op: rig.result, None)
+    got = rig.answerer.answer({**BODY, "graph": True}, OP, lambda request, op: rig.result, None)
     assert got["answer"]["state"] == "answered" and got["answer"]["graph"]["state"] == "not_configured"
 
 
@@ -401,7 +403,7 @@ def test_the_job_state_follows_the_checks_outcome_as_the_spec_says(tmp_path):
         job.observe(Outcome(kind), "check", "op")
         assert job.state == "ready" and job.reason is None
     job.observe(Outcome("timeout"), "check", "op")
-    assert job.query_timeouts == 1 and job.state == "ready"
+    assert job.faults_in_row == 1 and job.state == "ready"
     job.observe(Outcome("timeout"), "query", "op")
     job.observe(Outcome("timeout"), "check", "op")
     assert job.state == "unavailable" and job.reason == "timeout"
@@ -517,8 +519,8 @@ def test_a_name_read_only_from_a_recording_never_reaches_the_answer_or_the_check
     world, result = named_people(tmp_path, index)
     rig = make(local=True, world=world, result=result)
     rig.stub.chat_fn = lambda body: reply(("Approved.", [1], ["decision"]))
-    query = "Who prepares the onboarding checklist and the pilot report?"
-    got = rig.ask(query=query)
+    query = "Who prepares the onboarding checklist, the pilot report and the pilot budget sheet?"
+    got = rig.ask(query=query, graph=True)
     err = capfd.readouterr().err
     bodies = [json.dumps(call["body"], ensure_ascii=False) for call in rig.stub.of("/chat/completions")]
     assert len(bodies) == 2
@@ -554,7 +556,9 @@ def test_the_running_child_reports_the_graph_and_takes_the_graph_key_as_a_boolea
     status, got = instance.call("POST", "/v1/answer", {"query": "x", "graph": False})
     assert status == 200 and got["answer"]["state"] == "not_configured" and got["answer"]["graph"]["state"] == "off"
     status, got = instance.call("POST", "/v1/answer", {"query": "x"})
-    assert got["answer"]["graph"]["state"] == "not_read" and got["answer"]["meaningCheck"]["state"] == "not_run"
+    assert got["answer"]["graph"]["state"] == "off" and got["answer"]["meaningCheck"]["state"] == "not_run"
+    status, got = instance.call("POST", "/v1/answer", {"query": "x", "graph": True})
+    assert got["answer"]["graph"]["state"] == "not_read"
     instance.stop()
     err = instance.stderr()
     assert "GRAPH_CONFIGURED" in err and "graph=absent" in err and str(tmp_path) not in err
@@ -573,10 +577,11 @@ def test_a_described_recordings_fact_and_graph_passage_wait_for_the_consent_of_t
     passages, _ = passages_of(result, True)
     passages, _ = budget(passages, index)
     request = {"versions": "all", "filters": {}}
-    held = reader.read(OP, "Какая погода?", passages, index, request, False)
-    assert held.counters["seeds_passage"] == 2 and held.counters["facts_withheld"] == 1
+    query = "Aigerim Omarova Pilot Rollout"
+    held = read_all(reader, OP, query, passages, index, request, False)
+    assert held.counters["seeds_named"] == 2 and held.counters["facts_withheld"] == 1
     assert held.facts == [] and held.passages == [] and held.state == "none_found"
-    sent = reader.read(OP, "Какая погода?", passages, index, request, True)
+    sent = read_all(reader, OP, query, passages, index, request, True)
     assert sent.counters["facts_withheld"] == 0 and sent.state == "used" and len(sent.facts) == 1
 
 

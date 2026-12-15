@@ -217,6 +217,11 @@ const searchCounters = new Set([
   "graph_passages", "graph_passages_cited", "graph_passage_bytes", "graph_ms", "schema_version", "statements_with_facts",
   "removed_fact", "removed_meaning", "checkable", "supported", "overstated", "contradicted", "unsupported", "unchecked",
   "verdicts_ignored", "check_ms", "kinds_by_code", "checkable_by_code",
+  // SPEC-106: the selection of the facts (what was not selected, was sent in an earlier answer, was scored, scored below the
+  // threshold) and the time of the router's and of the selection's calls. None is a reserved key of the relay.
+  "facts_not_selected", "facts_earlier_sent", "facts_scored", "facts_below_score", "route_ms", "select_ms", "retry_ms", "reply_bytes", "out_tokens", "cached_tokens", "in_tokens",
+  // SPEC-106: the retry of an answer (how many times, 0 or 1).
+  "retried",
   // FILL_STOPPED: how many times one batch was refused before the filler stopped.
   "attempts", "publication_seq", "metadata_version", "reader_version"
 ])
@@ -232,9 +237,16 @@ const searchCodes = new Set([
   // The answer job (SPEC-091): its state, where its key stands (`readable`, `missing`, `none`) and the prompt's version.
   "answer", "answer_key", "prompt_version", "missing_outcome",
   // SPEC-105: the graph's state (`used`, `none_found`, `off`, `absent`, ...), the meaning check's state and its version.
-  "graph", "check_state", "check_version"
+  "graph", "check_state", "check_version",
+  // SPEC-106: the question's and the answer's script (a lower-case word, `-` for none), who decided the graph (`request`,
+  // `router`, `router_fallback_<reason>`, `not_configured`, `not_decided`, ...), what selected the facts and the router's state.
+  "question_script", "answer_script", "graph_decided_by", "facts_selected_by", "router",
+  // The retry: why it was skipped (a reason or `-`) and what came of it (the retried state or the failed call's kind).
+  "retry_skipped", "retry_result",
+  // Amendment 4: why a held job refused an answer (the job's own reason), and how an answer's reply ended.
+  "held_by", "finish_reason"
 ])
-const searchFlags = new Set(["replaced", "timed_out", "retryable", "search_reused", "transcripts", "owner_seed"])
+const searchFlags = new Set(["replaced", "timed_out", "retryable", "search_reused", "transcripts", "owner_seed", "other_script", "answerable_overruled"])
 // A model's name as a provider gives it: `qwen/qwen3-embedding-8b`, one slash at most, no path, no URL.
 // A variant after a colon (`qwen/qwen3-embedding-8b:nitro`) is part of the name.
 const modelName = /^(?:-|[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(?:\/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?)$/
@@ -256,7 +268,7 @@ export const searchFields: FieldClassifier = (key, value) => {
       /^(?:(?:sha256:)?[a-f0-9]{64}|-)$/.test(value)) return value
   if (searchCounters.has(key) && /^\d{1,15}$/.test(value)) return Number(value)
   // The tokens of a call that got no usage in its answer (a failure, a timeout, a hedge's loser) are `-`.
-  if ((key === "tokens" || key === "out_tokens") && value === "-") return value
+  if ((key === "tokens" || key === "out_tokens" || key === "reply_bytes" || key === "cached_tokens" || key === "in_tokens") && value === "-") return value
   if (key === "per_second" && /^\d{1,12}(?:\.\d{1,6})?$/.test(value)) return Number(value)
   // What the query's rerank call held (SPEC-068): the SHA-256 of the candidates' identifiers and of their scores, or `-`.
   if ((key === "rerank_digest" || key === "rerank_score_digest") && /^(?:[a-f0-9]{64}|-)$/.test(value)) return value
@@ -266,7 +278,7 @@ export const searchFields: FieldClassifier = (key, value) => {
   if ((key === "model" || key === "embed_model" || key === "rerank_model") && modelName.test(value)) return value
   if (key === "host" && hostName.test(value)) return value
   if (key === "upstream" && /^(?:[A-Za-z0-9_]{1,32}|-)$/.test(value)) return value
-  if ((key === "cost" || key === "day_cost" || key === "cap_answer" || key === "cap_day" || key === "allowance") && costForm.test(value)) return value
+  if ((key === "cost" || key === "route_cost" || key === "select_cost" || key === "day_cost" || key === "cap_answer" || key === "cap_day" || key === "allowance") && costForm.test(value)) return value
   // The HTTP status of a provider call, or what stands for none (`timeout`, `unreachable`, `abandoned`).
   if (key === "status" && /^(?:\d{3}|[a-z_]{1,32}|-)$/.test(value)) return value
   if (searchFlags.has(key) && /^(?:True|False|true|false)$/.test(value)) return value === "True" || value === "true"

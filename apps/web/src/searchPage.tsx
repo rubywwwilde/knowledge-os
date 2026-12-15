@@ -19,7 +19,7 @@ import {
   checkFailedWords,
   emptyQuestion,
   endsWithQuestion,
-  graphOffIn,
+  graphOnIn,
   linksOf,
   marksOf,
   noAnswerWords,
@@ -29,6 +29,7 @@ import {
   rememberWritten,
   removedByCitations,
   removedMeaningWords,
+  showsRemovedMeaning,
   removedWords,
   retryable,
   showsBlock,
@@ -71,8 +72,8 @@ export function SearchPage(): JSX.Element {
   const [empty, setEmpty] = createSignal(false)
   const [shown, setShown] = createSignal<Shown>({ kind: "idle" })
   const wants = createMemo(() => new URLSearchParams(location.search).get("answer") === "1")
-  // `graph=0` in the address asks for an answer from the passages alone, to compare in the browser.
-  const graphOff = createMemo(() => graphOffIn(location.search))
+  // `graph=1` in the address asks for the graph's links in the answer; without it the page sends no `graph` (`graph=0` is retired).
+  const graphOn = createMemo(() => graphOnIn(location.search))
   // Whether this server can write an answer: unknown until `GET /notes/answer` says.
   const [status, setStatus] = createSignal("unknown")
   const [written, setWritten] = createSignal<Written_>({ kind: "none" })
@@ -103,11 +104,11 @@ export function SearchPage(): JSX.Element {
     const now = shown()
     if (now.kind !== "answer" || now.answer.search.state !== "ready" || status() !== "configured") return
     if (!force && !(endsWithQuestion(now.query) || wants())) return
-    const key = `${now.query}\n${now.answer.operationId}\n${graphOff()}`
+    const key = `${now.query}\n${now.answer.operationId}\n${graphOn()}`
     if (!force && writtenFor === key) return
     writing?.abort()
     writtenFor = key
-    const kept = force ? undefined : recallWritten(now.query, graphOff())
+    const kept = force ? undefined : recallWritten(now.query, graphOn())
     if (kept !== undefined) {
       setWritten({ kind: "done", written: kept })
       return
@@ -115,19 +116,19 @@ export function SearchPage(): JSX.Element {
     const mine = new AbortController()
     writing = mine
     setWritten({ kind: "waiting" })
-    const off = graphOff()
-    const outcome = await askAnswer(now.query, now.answer.operationId, mine.signal, undefined, undefined, off)
+    const on = graphOn()
+    const outcome = await askAnswer(now.query, now.answer.operationId, mine.signal, undefined, undefined, on)
     if (mine.signal.aborted) return
     writing = undefined
     if (outcome.kind === "written") {
-      rememberWritten(now.query, outcome.written, off)
+      rememberWritten(now.query, outcome.written, on)
       setWritten({ kind: "done", written: outcome.written })
     } else setWritten({ kind: "problem", operationId: outcome.kind === "failed" ? outcome.operationId : undefined })
   }
   // The address's `answer` and `graph` switches. An answer the address no longer asks for (Back from the pressed address, or
-  // `graph=0` turned on or off for a question with no `?`) goes away with its request, so the button shows again; otherwise the
+  // `graph=1` turned on or off for a question with no `?`) goes away with its request, so the button shows again; otherwise the
   // answer is written, or recalled, for the address as it is. The question itself is followed by the effect below.
-  createEffect(on([status, wants, graphOff], () => {
+  createEffect(on([status, wants, graphOn], () => {
     const now = shown()
     // Only for the question the page shows: a new question is the query effect's, and `run` writes for it, so this effect (which
     // may run before that one) never asks for the question that is being left.
@@ -260,7 +261,7 @@ export function SearchPage(): JSX.Element {
                 <AnswerBlock
                   written={written()}
                   asked={endsWithQuestion(done().query) || wants()}
-                  onPress={() => navigate(`${searchPath(done().query)}&answer=1${graphOff() ? "&graph=0" : ""}`)}
+                  onPress={() => navigate(`${searchPath(done().query)}&answer=1${graphOn() ? "&graph=1" : ""}`)}
                   onRetry={() => void writeAnswer(true)}
                   onCite={setMarked}
                 />
@@ -369,7 +370,7 @@ function WrittenText(props: {
       <Show when={removedByCitations(props.written) > 0}>
         <p class="kos-hint">{removedWords(removedByCitations(props.written))}</p>
       </Show>
-      <Show when={props.written.answer.removedMeaning > 0}>
+      <Show when={showsRemovedMeaning(props.written)}>
         <p class="kos-hint">{removedMeaningWords(props.written.answer.removedMeaning)}</p>
       </Show>
       <Show when={checkFailed(props.written)}>

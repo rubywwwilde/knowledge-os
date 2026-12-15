@@ -71,7 +71,10 @@ def test_valid_descriptions_this_slice_does_not_run_are_job_not_run():
     assert parse_job(json.dumps(dict(CLOUD, locality="local", base_url="http://127.0.0.1:9100/v1")), "embeddings") == (
         "job_not_run", "http")
     rerank_http = dict(CLOUD, protocol="rerank", model="m", locality="local", base_url="http://127.0.0.1:9100/v1")
-    assert parse_job(json.dumps(rerank_http), "rerank") == ("job_not_run", "http")
+    assert parse_job(json.dumps(rerank_http), "rerank") == ("not_run", "transcripts_not_allowed")      # SPEC-106: the rule names `transcripts`
+    kind, local = parse_job(json.dumps(dict(rerank_http, transcripts=True)), "rerank")
+    assert kind == "configured" and local.locality == "local" and local.base_url == "http://127.0.0.1:9100/v1"
+    assert parse_job(json.dumps(dict(rerank_http, transcripts=True, base_url="https://example.com/v1")), "rerank")[0] == "malformed_job"
     assert parse_job(json.dumps(dict(CLOUD, protocol="embeddings")), "rerank")[0] == "malformed_job"      # protocol of the other job
 
 

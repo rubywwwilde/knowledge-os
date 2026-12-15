@@ -20,7 +20,7 @@ from kos_search.cut import Card, Cut, Unit
 from kos_search.textproc import fold, stems_of
 
 INDEX_VERSION = 2
-CUT_VERSION = 13
+CUT_VERSION = 14
 DB_NAME = "index.sqlite3"
 LOCK_NAME = "index.lock"
 KEEP_PUBLISHER = object()

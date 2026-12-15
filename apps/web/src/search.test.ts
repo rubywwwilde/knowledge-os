@@ -10,7 +10,12 @@ import {
   checkFailed,
   checkFailedWords,
   endsWithQuestion,
-  graphOffIn,
+  graphOnIn,
+  jobHeldWords,
+  noStatementShownWords,
+  noStatementsWords,
+  showsRemovedMeaning,
+  wrongLanguageWords,
   linksOf,
   marksOf,
   passageKey,
@@ -389,12 +394,12 @@ describe("the written answer", () => {
     assert.strictEqual(outcome.kind, "written")
     assert.strictEqual(seen[0].input, "/notes/answer")
     assert.strictEqual(seen[0].body.searchOperationId, "search-op")
-    // No `graph` unless the address turned the graph off: the server's default stands (SPEC-105).
+    // No `graph` unless the address asked for it: the server's default stands (SPEC-106).
     assert.notProperty(seen[0].body, "graph")
     await askAnswer("q?", "search-op", new AbortController().signal, fetcher, undefined, false)
     await askAnswer("q?", "search-op", new AbortController().signal, fetcher, undefined, true)
     assert.notProperty(seen[1].body, "graph")
-    assert.strictEqual(seen[2].body.graph, false)
+    assert.strictEqual(seen[2].body.graph, true)
     assert.deepStrictEqual(Object.keys(seen[2].body).sort(), ["graph", "limit", "query", "searchOperationId", "unitsPerNote"])
     assert.deepStrictEqual((await askAnswer("q?", "s", new AbortController().signal, reply(200, { nope: 1 }))), { kind: "failed", operationId: "op" })
     assert.deepStrictEqual((await askAnswer("q?", "s", new AbortController().signal, reply(502, { message: "x" }))), { kind: "failed", operationId: "op" })
@@ -412,12 +417,62 @@ describe("the written answer", () => {
   it("has words for each state and shows nothing where the table says nothing", () => {
     assert.strictEqual(stateWordsOf(written("not_found", { missing: "No dates." })), "No dates.")
     assert.include(stateWordsOf(written("not_found"))!, "do not answer")
-    assert.include(stateWordsOf(written("rejected"))!, "could not be checked")
+    assert.strictEqual(stateWordsOf(written("rejected"))!, "No statement of the answer could be shown.")
     assert.include(stateWordsOf(written("refused", { reason: "daily_cap_reached" }))!, "limit")
     assert.isTrue(retryable(written("timed_out")))
     assert.isFalse(retryable(written("answered")))
     for (const state of ["no_passages", "search_not_ready", "not_configured"]) assert.isFalse(showsBlock(written(state)))
     assert.isTrue(showsBlock(written("answered")))
+  })
+
+  it("says why an answer was rejected, and asks to try again only where a new answer may differ (SPEC-106 AC-3)", () => {
+    const wrong = written("rejected", { reason: "wrong_language" })
+    const none = written("rejected", { reason: "no_statements" })
+    assert.strictEqual(stateWordsOf(wrong), "The answer came back in another language than the question, so it is not shown.")
+    assert.strictEqual(stateWordsOf(wrong), wrongLanguageWords)
+    assert.strictEqual(stateWordsOf(none), "The model wrote no statement from the passages.")
+    assert.strictEqual(stateWordsOf(none), noStatementsWords)
+    for (const reason of ["all_statements_removed", undefined, "something_later"]) {
+      const other = written("rejected", reason === undefined ? {} : { reason })
+      assert.strictEqual(stateWordsOf(other), noStatementShownWords, String(reason))
+      assert.isFalse(retryable(other), String(reason))
+    }
+    assert.isTrue(retryable(wrong))
+    assert.isTrue(retryable(none))
+    // Neither is kept for Back and Forward; the answer with every statement removed is.
+    rememberWritten("lang?", wrong)
+    rememberWritten("none?", none)
+    rememberWritten("removed?", written("rejected", { reason: "all_statements_removed", removed: 2 }))
+    assert.isUndefined(recallWritten("lang?"))
+    assert.isUndefined(recallWritten("none?"))
+    assert.isDefined(recallWritten("removed?"))
+    // No page says the answer "could not be checked against the passages".
+    for (const each of [wrong, none, written("rejected")]) assert.notInclude(stateWordsOf(each)!, "could not be checked")
+  })
+
+  it("says a held job's refusal in its own words, and keeps the other failures as No answer this time (Amendment 4)", () => {
+    assert.strictEqual(jobHeldWords, "The model failed on an answer a moment ago, so this one was not asked. Try again shortly.")
+    for (const state of ["unavailable", "failed"]) {
+      const held = written(state, { reason: "job_held" })
+      assert.strictEqual(stateWordsOf(held), jobHeldWords, state)
+      assert.isTrue(retryable(held), state)
+      rememberWritten(`held-${state}?`, held)
+      assert.isUndefined(recallWritten(`held-${state}?`))
+    }
+    assert.strictEqual(stateWordsOf(written("failed", { reason: "answer_cut" })), "No answer this time")
+    assert.strictEqual(stateWordsOf(written("unavailable")), "No answer this time")
+    assert.strictEqual(stateWordsOf(written("timed_out")), "No answer this time")
+    assert.isTrue(retryable(written("failed", { reason: "answer_cut" })))
+  })
+
+  it("shows the meaning check's removal line only when the check ran (SPEC-106 AC-3)", () => {
+    const ran = written("rejected", { reason: "all_statements_removed", removed: 2, removedMeaning: 2, meaningCheck: { state: "done" } })
+    const failed = written("rejected", { reason: "all_statements_removed", removed: 2, removedMeaning: 2, meaningCheck: { state: "failed" } })
+    assert.isTrue(showsRemovedMeaning(ran))
+    assert.isFalse(checkFailed(ran))
+    assert.isFalse(showsRemovedMeaning(failed))
+    assert.isTrue(checkFailed(failed))
+    assert.isFalse(showsRemovedMeaning(written("answered", { removedMeaning: 0, meaningCheck: { state: "done" } })))
   })
 
   it("keeps an answer for Back but not a timeout", () => {
@@ -485,10 +540,10 @@ describe("the written answer", () => {
     assert.include(checkFailedWords, "left out")
   })
 
-  it("asks for the passages alone only when the address holds graph=0, and keeps the two answers apart", () => {
-    assert.isTrue(graphOffIn("?q=who%3F&graph=0"))
-    assert.isTrue(graphOffIn("?graph=0"))
-    for (const search of ["", "?q=x", "?graph=1", "?graph=", "?graph=00", "?graph=false", "?xgraph=0"]) assert.isFalse(graphOffIn(search), search)
+  it("asks for the graph only when the address holds graph=1, reads graph=0 as the default, and keeps the two answers apart (SPEC-106 AC-7)", () => {
+    assert.isTrue(graphOnIn("?q=who%3F&graph=1"))
+    assert.isTrue(graphOnIn("?graph=1"))
+    for (const search of ["", "?q=who%3F", "?graph=0", "?graph=", "?graph=11", "?graph=true", "?xgraph=1"]) assert.isFalse(graphOnIn(search), search)
     rememberWritten("who?", written("answered", { removed: 0 }), false)
     assert.isDefined(recallWritten("who?"))
     assert.isUndefined(recallWritten("who?", true))

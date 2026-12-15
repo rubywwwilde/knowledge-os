@@ -87,6 +87,8 @@ language = "ru"            # "ru", "kk" or "en": the language used when a docume
 # (see the commented block "Flash on another provider" below). Anything else ends every description `egress_not_allowed`
 # (`route_refused` in the log). The earlier jobs `enrich_text`, `summarize_speech` and `direct_summary`
 # are retired: a file may still name them, and they are skipped with the reason `job_retired`.
+# A dated OpenRouter id such as `deepseek/deepseek-v4.1-flash-1214` pins the weights, and an egress rule must name it exactly;
+# Go's `deepseek-v4.1-flash` is an alias that follows the provider. The Harness jobs accept only `deepseek/deepseek-v4.1-flash`.
 [jobs.harness_generate]
 use = ["openrouter:deepseek/deepseek-v4.1-flash"]
 
@@ -140,6 +142,49 @@ spend_cap_per_day = 1.00
 
 [jobs.answer.request]
 reasoning = { effort = "low" }
+
+# The question's router (SPEC-106): a small, fast chat model that reads only the question and answers `graph` or `search`,
+# deciding whether the answer also reads the graph. It sends the question and nothing else (config check reports it as
+# "route_question sends only the question"). It has no caps of its own: its calls are booked under the answer's per-answer
+# and per-day caps. A cloud model needs the same rule as the answer's below (material text, transcripts and queries,
+# `sources = "all"`, the router's model named, this layer), and a `customer` instance refuses a cloud model; a local model on
+# loopback needs no rule. Without this section the graph is used only when a request asks for it. A model that reasons needs
+# its reasoning turned off in `request` (the child allows 16 tokens of reply, or 1,024 when `request` sets reasoning itself).
+[jobs.route_question]
+use = ["openrouter:deepseek/deepseek-v4.1-flash"]
+
+[jobs.route_question.request]
+reasoning_effort = "none"
+
+# ---- open-weight models on this Mac for the router and the reranker (SPEC-106) ----------------------------------
+# A local server (for example llama.cpp or vLLM) on loopback, declared `local`, serves each. Nothing leaves this Mac for them.
+# The router needs no rule; its `request` turns reasoning off in the server's own way. A local reranker is run by search
+# only with a rule that names `transcripts` to it (speech passages go to it); without that rule the job stays not run with
+# `transcripts_not_allowed`. Use these blocks in place of the cloud `route_question` and `rerank` jobs above.
+#
+# [providers.local_router]
+# protocol = "chat-completions"
+# locality = "local"
+# base_url = "http://127.0.0.1:9011/v1"
+#
+# [jobs.route_question]
+# use = ["local_router:your-open-weight-chat-model"]
+# [jobs.route_question.request]
+# chat_template_kwargs = { enable_thinking = false }
+#
+# [providers.local_reranker]
+# protocol = "rerank"
+# locality = "local"
+# base_url = "http://127.0.0.1:9012/v1"
+#
+# [jobs.rerank]
+# use = ["local_reranker:your-open-weight-reranker"]
+#
+# [[egress]]
+# to = "local_reranker"
+# layers = ["synthetic"]
+# material = ["transcripts"]
+# sources = "all"
 
 # The graph module's extraction of objects and links from an enriched note (a chat job on the `text` material). The
 # pipeline neither runs it nor resolves its key: the graph module asks for the job and the key itself. The module takes

@@ -105,6 +105,38 @@ describe("GET /configuration/models", () => {
         ["read", "owner", 7, 1, false, 8])
     })))
 
+  it.effect("lists route_question in the answer stage beside answer, and shows no other stage for the stock jobs (SPEC-106)", () =>
+    withDir((dir) => Effect.gen(function*() {
+      writeFileSync(join(dir, "models.toml"), FILE)
+      const call = yield* served(() => read({
+        jobs: [
+          row({ job: "answer" }),
+          row({ job: "route_question", state: "not_configured", reason: "model_not_configured", provider: null, model: null })
+        ]
+      }), dir)
+      const { json } = yield* Effect.promise(() => call())
+      assert.deepStrictEqual(
+        json.stages.find((s: any) => s.stage === "answer").jobs.map((j: any) => [j.job, j.inUse]),
+        [["answer", true], ["route_question", false]]
+      )
+      assert.notInclude(json.stages.map((s: any) => s.stage), "other")
+    })))
+
+  it.effect("shows a configured route_question in use only beside a configured answer job (SPEC-106)", () =>
+    withDir((dir) => Effect.gen(function*() {
+      writeFileSync(join(dir, "models.toml"), FILE)
+      const router = row({ job: "route_question" })
+      for (const [answer, expected] of [
+        [row({ job: "answer" }), true],
+        [row({ job: "answer", state: "not_configured", reason: "model_not_configured" }), false]
+      ] as const) {
+        const call = yield* served(() => read({ jobs: [answer, router] }), dir)
+        const { json } = yield* Effect.promise(() => call())
+        const jobs = json.stages.find((s: any) => s.stage === "answer").jobs
+        assert.deepStrictEqual(jobs.map((j: any) => [j.job, j.inUse]), [["answer", expected], ["route_question", expected]])
+      }
+    })))
+
   it.effect("keeps the four fixed stages though nothing is configured", () =>
     withDir((dir) => Effect.gen(function*() {
       writeFileSync(join(dir, "models.toml"), FILE)

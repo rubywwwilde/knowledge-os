@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass, field
 
 from kos_search import log
-from kos_search.jobs import CloudJob, rerank_validator
+from kos_search.jobs import CloudJob, Outcome, rerank_validator
 
 RERANK_DEPTH = 20
 
@@ -18,6 +18,7 @@ class Reranked:
     ms: int = 0
     requests: int = 0
     costs: list[float] = field(default_factory=list)
+    outcome: Outcome | None = None
 
 
 class Reranker:
@@ -65,17 +66,22 @@ class Reranker:
             return self.start_state[0]
         return self.job.gate()
 
-    def rerank(self, query: str, documents: list[str], operation_id: str) -> Reranked:
+    def rerank(self, query: str, documents: list[str], operation_id: str, *, purpose: str = "query",
+               deadline: float | None = None) -> Reranked:
+        """One call. `purpose` `select` is the answer's selection of graph facts (SPEC-106): no hedge, its own deadline, and it
+        never changes the job's state except on a refused key."""
         job = self.job
         started = time.monotonic()
         payload = {"model": job.job.model, "query": query, "documents": documents, "top_n": len(documents),
                    "return_documents": False}
         if job.job.routing:
             payload["provider"] = job.job.routing
-        outcome = job.call(operation_id, "query", "/rerank", payload, rerank_validator(len(documents)), len(documents),
-                           hedge_after=job.timing.rerank_hedge, deadline=job.timing.rerank_deadline)
+        selecting = purpose == "select"
+        outcome = job.call(operation_id, purpose, "/rerank", payload, rerank_validator(len(documents)), len(documents),
+                           hedge_after=None if selecting else job.timing.rerank_hedge,
+                           deadline=deadline if deadline is not None else job.timing.rerank_deadline)
         result = Reranked(ms=int((time.monotonic() - started) * 1000), requests=outcome.requests,
-                          costs=[outcome.cost] if outcome.cost is not None else [])
+                          costs=[outcome.cost] if outcome.cost is not None else [], outcome=outcome)
         if outcome.ok:
             result.scores = outcome.data
         else:

@@ -495,3 +495,47 @@ assignment may narrow it.
 - **Done after the answer:** [SPEC-110](docs/specs/SPEC-110-a-picture-beside-a-local-html-page-is-named-and-counted.md)
   and [SPEC-111](docs/specs/SPEC-111-the-web-app-says-when-a-pictures-text-was-left-out-and-when-the-key-was-refused.md)
   written and read; built in T-125 and T-126.
+
+## Q-065 · decision · closed · The graph in the answer: its spend cap, its default and its breadth
+
+- **Created:** 2026-12-14
+- **What is needed:** Two words on line 2 (the answer from the notes and the graph, T-118). The first: the line's spend cap,
+  since the measurement needed more than the first cap. The second: what to do with the graph once the 40-question
+  measurement showed it does not raise the answer's quality (pass rate 0.525 without it, 0.500 with it). It helped questions
+  that go from object to object, and hurt questions about a value that changed over time.
+- **Options:** for the cap, (a) raise it to USD 6.60, or keep it. For the graph, keep it on for every answer as it is; turn it
+  off by default, narrow its block and measure again; or drop it.
+- **Owner's answer:** 2026-12-14, given in the product-level conversation and relayed here: "(a) Raise to USD 6.60", then
+  "Off by default, narrow, re-measure".
+- **Done after the answer:** The measurement ran within the cap (T-118). T-119 (SPEC-106, DEC-093) makes the graph used only
+  when asked and seeds it only from the objects the question names. It sends at most 12 facts with their dates, and measures
+  the kinds that moved again.
+
+## Q-066 · decision · closed · A model decides per question whether to use the graph
+
+- **Created:** 2026-12-14
+- **What is needed:** Whether to add a question router: per question, a model chooses search alone or search with the graph,
+  and the facts sent are chosen by relevance; and with which models.
+- **Options:** a router on an open-weight model with a swappable provider, local included; the OpenAI decision model; no
+  router (the graph only when asked).
+- **Owner's answer:** 2026-12-14, given in the product-level conversation and relayed here. Earlier that day: the decision
+  models must be open-weight, not the OpenAI Decisions API. Then, to the proposal to add the router (translated): "Yes, add
+  it and raise the cap to $8" (original: "Да, добавляй и поднимай потолок до $8").
+- **Done after the answer:** SPEC-106's amendment adds the job `route_question`: DeepSeek V4.1 Flash through Go by default,
+  any provider swappable, falling back to search alone on doubt. Facts are chosen by search's reranker, with code selection as
+  the fallback. The line's cap is USD 8 at list price in total. The measurement runs in line 2's planning session.
+
+## Q-069 · decision · closed · One more try when the answer comes back in another language
+
+- **Created:** 2026-12-14
+- **What is needed:** On the test stand, 3 of 10 answers to English questions over Russian notes came back wholly in
+  Russian, and the page hid them as "in another language" (T-119). The prompt is being fixed first. The question was
+  whether search should also try once more on its own when an answer still comes back in another script.
+- **Options:** (a) one automatic retry, only for such answers, inside the same per-answer spend and time cap: up to one
+  more model call, about USD 0.001–0.003 each; (b) no retry: the person sees the refusal and presses "Try again".
+- **Recommendation:** (a), at most once.
+- **Owner's answer:** 2026-12-14, in a structured question in the product-level conversation, relayed here
+  (translated): "Yes, at most once".
+- **Done after the answer:** SPEC-106 Amendment 2's retry is built in T-119. It runs only on `wrong_language`, inside
+  the answer's cap and time, and is logged as `retried` or `retry_skipped` with no text. If it fails too, the page
+  shows the refusal with "Try again".

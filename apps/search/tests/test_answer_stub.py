@@ -300,3 +300,18 @@ def test_wrong_content_on_embed_and_rerank_is_a_body_that_is_not_json(tmp_path):
             assert status == 200
             with pytest.raises(ValueError):
                 json.loads(payload)
+
+
+def test_a_router_call_and_a_selection_call_have_their_own_lists(tmp_path):
+    router = {"model": "m", "messages": [{"role": "system", "content": "You route a question to the graph or to the notes."},
+                                         {"role": "user", "content": "q"}], "max_tokens": 16}
+    select = {"model": "m", "query": "q", "documents": ['a — x | current — "quote"', 'b — y | no longer current — "quote"']}
+    script = {"route": [{"content": "graph", "cost": 0.5}], "select": [{"scores": [0.2, 0.9]}]}
+    with started(tmp_path, script) as stand:
+        status, _h, payload = stand.post("/chat/completions", router)
+        assert status == 200 and message_of(payload) == "graph" and json.loads(payload)["usage"]["cost"] == 0.5
+        status, _h, payload = stand.post("/rerank", select)
+        assert [row["relevance_score"] for row in sorted(json.loads(payload)["results"], key=lambda r: r["index"])] == [0.2, 0.9]
+        plain = stand.post("/rerank", {"model": "m", "query": "q", "documents": ["a", "b"]})[2]
+        assert json.loads(plain)["usage"]["cost"] == 4.8e-07
+        assert [r["kind"] for r in stand.requests()["requests"]] == ["route", "select", "rerank"]

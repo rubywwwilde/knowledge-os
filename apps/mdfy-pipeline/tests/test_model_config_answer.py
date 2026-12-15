@@ -209,7 +209,9 @@ def test_an_env_key_of_the_answer_provider_is_refused_as_the_search_childs_is(tm
 def test_the_answer_job_does_not_widen_other_jobs_or_move_the_other_rows(tmp_path, key):
     eff = load(tmp_path, text_of(key, ANSWER_JOB, ANSWER_RULE))
     rows = [row["job"] for row in report(eff)["jobs"]]
-    assert rows[:-1] == [name for name in model_config.JOBS if name != "answer"] and rows[-1] == "answer"
+    # the rows keep their order; `answer` then `route_question` (SPEC-106) come last
+    assert rows[:-2] == [name for name in model_config.JOBS if name not in ("answer", "route_question")]
+    assert rows[-2:] == ["answer", "route_question"]
     # the pipeline asks no key of the provider the answer job alone uses
     assert "openrouter" not in eff.used_providers(pipeline_only=True)
     environ = {"KOS_MODELS_CONFIG": write(tmp_path, text_of(key, ANSWER_JOB, ANSWER_RULE), name="m2.toml")}

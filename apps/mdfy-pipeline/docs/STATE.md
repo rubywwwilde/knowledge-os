@@ -69,6 +69,7 @@ Models and search: one `models.toml` per instance names each job's model, key re
 - [T-102](../tasks/active/T-102-enrich-on-flash-the-next-round.md): frozen by product decision 351; no work is done on it.
 - [T-116](../tasks/active/T-116-graph-objects-and-the-inbox-made-trustworthy.md): the graph keeps a Task only with its doer, asks about a spelling variant of a person, names no object by a hash, links a named file, and the inbox reads plainly (SPEC-103); built and accepted on invented data on its own branch, except the Harness task counts of
   AC-3 and AC-4 (model judgment), AC-11 live and AC-12 (waits for line 2's months graph).
+- [T-119](../tasks/active/T-119-the-answer-speaks-the-questions-language-a-picture-reads-as-text-and-the-graph-is-asked-for.md): the answer speaks the question's language, a picture's table reads as text, and the graph is used only when a request or a question router asks, narrowed to the named objects with facts chosen by the reranker (SPEC-106, ready, with Amendments 3 and 4; DEC-093); committed with its live checks passed (prompt `a6`, the half-answer, the router's own session, a bad reply failing only its answer); open: the judged measurement on `a6` (AC-14), within the line's spend cap. M1 is a known loss from the per-note cap of 3 units before the reranker, the next task of line 2.
 
 ## Next step
 

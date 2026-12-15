@@ -25,6 +25,8 @@ def start_state(kind: str, value) -> tuple[str, str | None]:
         return ("not_configured", value) if value == "model_not_configured" else ("failed", value)
     if kind == "failed":
         return "failed", value
+    if kind == "not_run":               # a local rerank job without the rule that names `transcripts` (SPEC-106)
+        return "not_configured", value
     return "failed", kind               # malformed_job, job_not_run
 
 
@@ -32,8 +34,9 @@ def configure_jobs(index, env, models=None) -> tuple:
     """Read the jobs from the models file, through `model_config.py`: (vector engine, reranker). Logs `JOBS_CONFIGURED` once,
     never a value of a secret, a path or a name. A module that cannot be loaded fails both jobs (`model_config_unloadable`)."""
     from kos_search.embed import VectorEngine, stay_offline
-    from kos_search.jobs import CloudJob, parse_job
+    from kos_search.jobs import CloudJob, Secret, parse_job
     from kos_search.models import UNLOADABLE, Models
+    from kos_search.answer import parse_route_job
     from kos_search.rerank import Reranker
 
     flags = stay_offline()
@@ -46,9 +49,18 @@ def configure_jobs(index, env, models=None) -> tuple:
         embed_kind, embed_job = rerank_kind, rerank_job = "failed", UNLOADABLE
     # Each cloud key is resolved once here: `JOBS_CONFIGURED` says its state and the job's first call uses that result; it is
     # read again only when the job is failed (the recovery), as SPEC-063 says.
-    keys = {name: models.resolve(answers[name]) for name, job in (("embed", embed_job if embed_kind == "configured" else None),
-                                                                 ("rerank", rerank_job if rerank_kind == "configured" else None))
-            if kind_cloud(job)}
+    def keyed(job) -> bool:             # a cloud job, or a local rerank job on loopback (its key is optional)
+        return kind_cloud(job) or (job is not None and not isinstance(job, str) and job.locality == "local" and job.protocol == "rerank")
+
+    def resolved(name: str, job):
+        secret, reason = models.resolve(answers[name])
+        if secret is None and reason == "key_not_referenced" and job.locality == "local":
+            return Secret(""), None      # a local provider may have no key: no header is sent
+        return secret, reason
+
+    keys = {name: resolved(name, job) for name, job in (("embed", embed_job if embed_kind == "configured" else None),
+                                                       ("rerank", rerank_job if rerank_kind == "configured" else None))
+            if keyed(job)}
     if embed_kind == "configured" and embed_job.locality == "cloud":
         vectors = VectorEngine(index, None, cloud=CloudJob("embed", embed_job, lambda: models.resolve(answers["embed"]),
                                                            first_key=keys["embed"]))
@@ -57,7 +69,7 @@ def configure_jobs(index, env, models=None) -> tuple:
     else:
         vectors = VectorEngine(index, None, start_state=start_state(embed_kind, embed_job))
     if rerank_kind == "configured":
-        reranker = Reranker(CloudJob("rerank", rerank_job, lambda: models.resolve(answers["rerank"]), first_key=keys["rerank"]))
+        reranker = Reranker(CloudJob("rerank", rerank_job, lambda: resolved("rerank", rerank_job), first_key=keys["rerank"]))
     else:
         reranker = Reranker(start_state=start_state(rerank_kind, rerank_job))
     embed = embed_job if embed_kind == "configured" else None
@@ -70,7 +82,17 @@ def configure_jobs(index, env, models=None) -> tuple:
             return value if value == "override_provider_mismatch" else "not_configured" if value == "model_not_configured" else "refused"
         if kind == "failed":
             return value
+        if kind == "not_run":
+            return "not_configured"
         return kind
+
+    def route_word() -> str:
+        """The router's state in the words of `word`: `configured`, `not_configured`, `refused` (any other refusal), `malformed_job`,
+        `model_config_unloadable`."""
+        if not models.loadable:
+            return UNLOADABLE
+        kind, value = parse_route_job(models.route_description())
+        return word(kind, value)
 
     def origin(job, answer) -> str:
         if job is None:
@@ -86,7 +108,7 @@ def configure_jobs(index, env, models=None) -> tuple:
 
     log.event(9, "jobs", "JOBS_CONFIGURED", operation_id=log.new_operation_id(),
               models_config="given" if models.given else "absent", embed=word(embed_kind, embed_job),
-              rerank=word(rerank_kind, rerank_job), embed_origin=origin(embed, answers["embed"]),
+              rerank=word(rerank_kind, rerank_job), router=route_word(), embed_origin=origin(embed, answers["embed"]),
               rerank_origin=origin(rerank, answers["rerank"]),
               embed_provider=embed.provider if embed else "-", embed_model=embed.model or "-" if embed else "-",
               embed_locality=embed.locality if embed else "-",
@@ -147,7 +169,8 @@ def serve(directory: Path, port: int) -> int:
 
     from kos_search.graph import GraphReader
 
-    answerer = Answerer.configure(Models(os.environ), index.directory, graph=GraphReader.from_environment(os.environ))
+    answerer = Answerer.configure(Models(os.environ), index.directory, graph=GraphReader.from_environment(os.environ),
+                                  reranker=reranker)
     service = Service(index, vectors, token, reranker, answerer)
     server = make_server(service, port)
     host_port = server.server_address[1]

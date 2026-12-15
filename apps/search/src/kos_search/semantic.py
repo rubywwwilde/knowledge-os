@@ -25,6 +25,7 @@ HTML_TABLE = re.compile(r"<table\b[^>]*>.*?</table\s*>", re.IGNORECASE | re.DOTA
 HTML_ROW = re.compile(r"<tr\b[^>]*>.*?</tr\s*>", re.IGNORECASE | re.DOTALL)
 HTML_HEAD = re.compile(r"<th\b[^>]*>(.*?)</th\s*>", re.IGNORECASE | re.DOTALL)
 HTML_TAG = re.compile(r"<[^>]+>")
+BR = re.compile(r"<br(?: ?/)?>")
 MARKDOWN = MarkdownIt("commonmark").enable("table")
 
 
@@ -34,6 +35,11 @@ class SourceContentMismatch(Exception):
 
 class MetadataRefusal(ValueError):
     """The note can be indexed, but the optional object cannot be used."""
+
+
+def cell_text(value: str) -> str:
+    """SPEC-106, Part 2: the plain text of one table cell's HTML: each `<br>` form one space, `html.unescape`, trimmed."""
+    return unescape(BR.sub(" ", value)).strip()
 
 
 def content_digest(value) -> str | None:
@@ -332,7 +338,7 @@ def _table_positions(text: str, offsets: list[int]):
                     cells = HTML_HEAD.findall(row.group())
                     if not cells:
                         break
-                    header_rows.append((row.end(), " | ".join(unescape(HTML_TAG.sub("", cell)) for cell in cells)))
+                    header_rows.append((row.end(), " | ".join(cell_text(HTML_TAG.sub("", BR.sub(" ", cell))) for cell in cells)))
                 header_end = header_rows[-1][0] if header_rows else match.start()
                 header = "\n".join(value for _, value in header_rows)
                 tables.append((match.start(), match.end(), header_end, header, [row.start() for row in rows]))

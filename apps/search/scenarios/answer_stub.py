@@ -6,19 +6,21 @@ Run from `apps/search` with `uv run --locked python -B scenarios/answer_stub.py 
 Test-only and invented-data only: it answers with what its script says and with invented vectors and scores, never forwards a
 request, binds `127.0.0.1` only and reads no file but its script. Standard library only, plus `tests/stub.py`, loaded by its
 path for the shapes and defaults it answers with (`default_vector`, `default_score`, `default_chat`, `default_check`,
-`is_check`), so the stand's stub and the tests' stub answer alike.
+`is_check`, `is_route`, `is_select`, `default_route`), so the stand's stub and the tests' stub answer alike.
 
 Once listening it prints one JSON line on stdout, `{"url": "http://127.0.0.1:PORT", "pid": N}`, and serves until SIGTERM or SIGINT
 (exit 0). It refuses to start with exit 2 and one stderr line `STUB_REFUSED reason=<reason>` (`port_invalid`, `port_in_use`,
 `script_unreadable`, `script_malformed`, `record_unwritable`: the `--record` file cannot be opened for appending). One stderr line
-per request, `STUB_REQUEST seq=N kind=<embed|rerank|answer|check> status=<status> step=<index>` (`step=-` when the kind's list is
+per request, `STUB_REQUEST seq=N kind=<embed|rerank|answer|check|route|select> status=<status> step=<index>` (`step=-` when the kind's list is
 absent or empty), and nothing of a body.
 
-The script is a JSON object with the optional lists `answer`, `check`, `embed` and `rerank`. A step has `status` (integer
+The script is a JSON object with the optional lists `answer`, `check`, `embed`, `rerank` and, since SPEC-106, `route` (the
+question router's calls; `content` is the one word it answers, a string) and `select` (the rerank calls that select graph facts;
+`scores` is the list of scores by document position, absent the defaults). A step has `status` (integer
 100-599, default 200; another than 200 answers `{"error":"x"}`), `retry_after` (integer 0-3600, the `Retry-After` header of a
 status other than 200), `delay` (seconds, 0-120, waited before answering), `wrong` (`"content"`: a 200 whose message content is
 not JSON; `"body"`: a 200 whose HTTP body is not JSON; for `embed` and `rerank`, which have no message, `"content"` is `"body"`),
-`content` (`answer` and `check` only: the model's JSON; absent, the defaults of `tests/stub.py`) and `cost` (a number >= 0, or
+`content` (`answer` and `check`: the model's JSON; `route`: a string; absent, the defaults of `tests/stub.py`) and `cost` (a number >= 0, or
 null for a usage without cost; absent: 0.0008 for an answer, 0.0004 for a check, 4.8e-07 for embed and rerank). Each list is
 consumed one step per request of its kind, in order; when one step is left it serves every later request of that kind. An absent
 or empty list serves the defaults (its records carry `step: null`). A request whose `Content-Length` is not a non-negative
@@ -48,9 +50,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-LISTS = ("answer", "check", "embed", "rerank")
-STEP_KEYS = frozenset({"status", "retry_after", "delay", "wrong", "content", "cost"})
-DEFAULT_COST = {"answer": 0.0008, "check": 0.0004, "embed": 4.8e-07, "rerank": 4.8e-07}
+LISTS = ("answer", "check", "embed", "rerank", "route", "select")
+STEP_KEYS = frozenset({"status", "retry_after", "delay", "wrong", "content", "cost", "scores"})
+DEFAULT_COST = {"answer": 0.0008, "check": 0.0004, "embed": 4.8e-07, "rerank": 4.8e-07, "route": 0.0001, "select": 4.8e-07}
 
 
 class Refused(Exception):
@@ -86,7 +88,10 @@ def validate_step(name: str, step) -> dict:
         raise Refused("script_malformed")
     if "wrong" in step and step["wrong"] not in ("content", "body"):
         raise Refused("script_malformed")
-    if "content" in step and (name not in ("answer", "check") or not isinstance(step["content"], dict)):
+    if "content" in step and (name not in ("answer", "check", "route")
+                              or not isinstance(step["content"], str if name == "route" else dict)):
+        raise Refused("script_malformed")
+    if "scores" in step and (name != "select" or not isinstance(step["scores"], list) or not all(is_number(x) for x in step["scores"])):
         raise Refused("script_malformed")
     if "cost" in step and step["cost"] is not None and (not is_number(step["cost"]) or step["cost"] < 0):
         raise Refused("script_malformed")
@@ -211,9 +216,9 @@ def make_handler(stand: Stand):
             if path.endswith("/embeddings"):
                 return "embed"
             if path.endswith("/rerank"):
-                return "rerank"
+                return "select" if defaults.is_select(parsed) else "rerank"
             if path.endswith("/chat/completions"):
-                return "check" if defaults.is_check(parsed) else "answer"
+                return "check" if defaults.is_check(parsed) else "route" if defaults.is_route(parsed) else "answer"
             return None
 
         def serve(self) -> None:
@@ -257,12 +262,12 @@ def make_handler(stand: Stand):
             self.reply(200, payload)
 
         def payload(self, kind: str, body: dict, step: dict, wrong: str | None, cost) -> dict:
-            if kind in ("answer", "check"):
+            if kind in ("answer", "check", "route"):
                 if wrong == "content":
                     content = "this is not json"
                 else:
-                    content = step["content"] if "content" in step else (defaults.default_chat(body) if kind == "answer"
-                                                                         else defaults.default_check(body))
+                    fallback = {"answer": defaults.default_chat, "check": defaults.default_check, "route": defaults.default_route}[kind]
+                    content = step["content"] if "content" in step else fallback(body)
                     content = content if isinstance(content, str) else json.dumps(content)
                 usage = {"prompt_tokens": 120, "completion_tokens": 40}
                 if cost is not None:
@@ -274,7 +279,9 @@ def make_handler(stand: Stand):
                 dims = body.get("dimensions") or defaults.DIMS
                 rows = [{"index": k, "embedding": defaults.default_vector(text, dims)} for k, text in enumerate(texts)]
                 return {"data": rows, "provider": "Stub_Up", "usage": {"prompt_tokens": 5 * len(texts), **usage_extra}}
-            rows = [{"index": k, "relevance_score": defaults.default_score(body["query"], doc)} for k, doc in enumerate(body["documents"])]
+            scores = step.get("scores")
+            rows = [{"index": k, "relevance_score": (scores[k] if scores and k < len(scores) else
+                                                     defaults.default_score(body["query"], doc))} for k, doc in enumerate(body["documents"])]
             rows.sort(key=lambda row: -row["relevance_score"])
             return {"results": rows, "provider": "Stub_Up", "usage": {"total_tokens": 9, **usage_extra}}
 

@@ -113,7 +113,7 @@ def log_note(monkeypatch, **extra):
 
 
 def test_the_cut_version_is_the_earlier_value_plus_one():
-    assert store.CUT_VERSION == 10 + 1 + 1 + 1     # S0 raised it to 11, S2 (SPEC-097) to 12, a described recording's clean text to 13
+    assert store.CUT_VERSION == 10 + 1 + 1 + 1 + 1     # S0 raised it to 11, S2 (SPEC-097) to 12, a described recording's clean text to 13, a converted note's tables and escapes (SPEC-106) to 14
 
 
 def test_the_context_holds_the_section_path_with_model_titles_and_leaves_out_a_replaced_title(monkeypatch):

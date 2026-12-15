@@ -183,3 +183,14 @@ def search_result(index, *content_ids: str, only: set[str] | None = None) -> dic
                       "docType": None, "topic": note["row"]["topic"], "score": 1.0, "units": units})
     return {"engines": {"words": "used", "exact": "used", "vectors": "used", "reranker": "used"},
             "index": {"notes": len(notes), "units": rank, "pendingVectors": 0}, "notes": notes}
+
+
+def read_all(reader, operation_id, query, passages, index, request, transcripts, select=None):
+    """The whole read of SPEC-106 in one call, as the tests of the block use it: `read`, the code's selection (or `select`, a
+    function of the candidates and the seeds) and `finish`; the outcome."""
+    from kos_search.graph import select_by_code
+
+    got = reader.read(operation_id, query, passages, index, request, transcripts)
+    if got.done:
+        return got.outcome
+    return reader.finish(got, (select or select_by_code)(got.candidates, got.seeds))

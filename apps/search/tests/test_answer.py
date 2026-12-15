@@ -13,7 +13,7 @@ import time
 import pytest
 
 from kos_search import answer as answer_module
-from kos_search.answer import (Answerer, SearchCache, answer_validator, check, dominant_script, fragments, is_speech, messages_for,
+from kos_search.answer import (Answerer, SearchCache, answer_validator, check, fragments, script_of, is_speech, messages_for,
                                parse_answer_job, passages_of)
 from kos_search.jobs import Outcome, Timing
 from kos_search.models import Models
@@ -120,11 +120,11 @@ def test_markup_forms_are_found():
 
 def test_fragments_and_scripts():
     assert fragments('a «b c» d “x1” e „z1“ f „y1” g "w1"') == ["b c", "x1", "z1", "y1", "w1"]
-    assert dominant_script("Hello мир world") == "LATIN"
-    assert dominant_script("привет") == "CYRILLIC"
-    assert dominant_script("123 !!") is None
-    assert dominant_script("中文字") == "CJK"
-    assert dominant_script("مرحبا") == "ARABIC"
+    assert script_of("Hello мир world") == "latin"
+    assert script_of("привет") == "cyrillic"
+    assert script_of("123 !!") is None
+    assert script_of("中文字") == "cjk"
+    assert script_of("مرحبا") == "arabic"
 
 
 def test_the_normalisation_reads_references_quotes_dashes_ellipsis_emphasis_and_space():
@@ -148,7 +148,8 @@ def test_the_validator_takes_the_schema_and_refuses_anything_else():
     assert validate(chat({"answerable": False, "statements": []}))["missing"] == ""
     assert validate(chat({"answerable": False, "statements": []}))["missing_parts"] == []              # an absent list is empty
     assert validate(chat({**ok, "missing_parts": ["when"]}))["missing_parts"] == ["when"]
-    for bad in ("nope", {"answerable": "yes", "statements": []}, {"answerable": True, "statements": []},
+    assert validate(chat({"answerable": True, "statements": []}))["statements"] == []      # the check says `no_statements`
+    for bad in ("nope", {"answerable": "yes", "statements": []},
                 {"answerable": True, "statements": [{"text": "x", "cites": ["1"]}]},
                 {"answerable": True, "statements": [{"text": "x", "cites": [True]}]},
                 {"answerable": False, "statements": [], "missing": 3}, {**ok, "missing_parts": "when"},
@@ -333,7 +334,7 @@ def test_a_cited_answer_is_written_from_the_passages_and_the_call_is_exactly_wha
     for event in ("ANSWER_JOB_CONFIGURED", "ANSWER_JOB_READY", "PROVIDER_CALL", "ANSWER_WRITTEN"):
         assert event in err, event
     written = next(line for line in err.splitlines() if "ANSWER_WRITTEN" in line)
-    for part in ("state=answered", "kept=1", "passages_sent=2", "search_reused=false", "prompt_version=a3", "cost=0.0008", "reason=-"):
+    for part in ("state=answered", "kept=1", "passages_sent=2", "search_reused=false", "prompt_version=a6", "cost=0.0008", "reason=-"):
         assert part in written, part
     assert "job=answer" in next(line for line in err.splitlines() if "PROVIDER_CALL" in line) and "out_tokens=40" in err
     for secret in ("swimming", "Wednesday", "pool opens", stub.key, "Lunch", "Camp week", "Schedule"):

@@ -31,8 +31,8 @@ def contents_cards(cut):
     return [card for card in cut.cards if card.type == "contents"]
 
 
-def test_the_cut_version_is_thirteen():
-    assert store.CUT_VERSION == 13   # 13: a described recording's units hold the spoken words, not the speech note's markup
+def test_the_cut_version_is_fourteen():
+    assert store.CUT_VERSION == 14   # 14: a converted note's table reads as plain cells and a described unit's escapes are decoded (SPEC-106); 13: a recording's units hold the spoken words
 
 
 @pytest.mark.parametrize("path", [GOLDEN, TEXT_GOLDEN], ids=["pptx", "text"])

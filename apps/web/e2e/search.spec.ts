@@ -355,7 +355,7 @@ const fakeAnswers = async (page: Page) => {
 const sentOf = (posts: unknown): Array<string> => (posts as { sent: Array<string> }).sent
 const settle = (page: Page) => page.waitForTimeout(600)
 
-test("one press of Write an answer sends one request, graph=0 sends one more, and Back to the address before shows the button with no request", async ({ open, page }) => {
+test("one press of Write an answer sends one request with no graph, graph=1 sends one more asking for it, and Back to the address before shows the button with no request", async ({ open, page }) => {
   const posts = await fakeAnswers(page)
   await open("/search?q=delivery")
   const button = page.getByRole("button", { name: "Write an answer" })
@@ -367,20 +367,22 @@ test("one press of Write an answer sends one request, graph=0 sends one more, an
   expect(posts).toHaveLength(1)
   expect(sentOf(posts)).toHaveLength(1)
 
-  // The graph turned off for the same pressed answer: one more request, asking for no graph.
+  expect(posts[0]!.graph).toBeUndefined()
+
+  // The graph asked for on the same pressed answer: one more request, asking for the graph (SPEC-106).
   await page.evaluate(() => {
-    history.pushState(null, "", `${location.pathname}${location.search}&graph=0`)
+    history.pushState(null, "", `${location.pathname}${location.search}&graph=1`)
     dispatchEvent(new PopStateEvent("popstate"))
   })
-  await expect(page).toHaveURL(/graph=0$/)
+  await expect(page).toHaveURL(/graph=1$/)
   await settle(page)
   await expect(page.getByText("The supplier delivers within thirty days.")).toBeVisible()
   expect(posts).toHaveLength(2)
   expect(sentOf(posts)).toHaveLength(2)
-  expect(posts[1]!.graph).toBe(false)
+  expect(posts[1]!.graph).toBe(true)
   expect(sentOf(posts)).toHaveLength(2)
 
-  // Back to the pressed address recalls the answer written with the graph; no request.
+  // Back to the pressed address recalls the answer written without the graph; no request.
   await page.goBack()
   await expect(page).toHaveURL(/answer=1$/)
   await settle(page)
@@ -402,6 +404,122 @@ test("one press of Write an answer sends one request, graph=0 sends one more, an
   await settle(page)
   expect(posts).toHaveLength(2)
   expect(sentOf(posts)).toHaveLength(2)
+})
+
+test("graph=0 in an address is retired: it sends no graph, as an address without it does (SPEC-106 AC-7)", async ({ open, page }) => {
+  const posts = await fakeAnswers(page)
+  await open("/search?q=delivery&answer=1&graph=0")
+  await expect(page.getByText("The supplier delivers within thirty days.")).toBeVisible()
+  await settle(page)
+  expect(sentOf(posts)).toHaveLength(1)
+  expect(posts[0]!.graph).toBeUndefined()
+  expect(JSON.parse(sentOf(posts)[0]!)).not.toHaveProperty("graph")
+})
+
+// A refused answer says why (SPEC-106 AC-3). `POST /notes/answer` is faked, answering with the body of the case; the other
+// paths as above.
+const rejectedBody = (over: Record<string, unknown>) => ({
+  ...writtenBody,
+  answer: { ...writtenBody.answer, state: "rejected", statements: [], ...over }
+})
+
+const fakeRejected = async (page: Page, body: unknown) => {
+  const queries: Array<string> = []
+  await page.route((url) => url.pathname === "/notes/answer", (route) => {
+    if (route.request().method() === "GET") return json(route, { state: "configured" })
+    queries.push((route.request().postDataJSON() as { query: string }).query)
+    return json(route, body)
+  })
+  await page.route((url) => url.pathname === "/notes/search", (route) => json(route, {
+    operationId: "6f1d2c9e-3b7a-4c55-9a21-0e8d4b6f7a13",
+    search: { state: "ready" },
+    index: { notes: 0, units: 0, pendingNotes: 0, pendingVectors: 0, complete: true },
+    engines: { words: "used", exact: "used", vectors: "used", reranker: "used" },
+    notes: []
+  }))
+  return queries
+}
+
+const wrongLanguage = "The answer came back in another language than the question, so it is not shown."
+const noStatements = "The model wrote no statement from the passages."
+const noneShown = "No statement of the answer could be shown."
+
+for (const [label, reason, words] of [
+  ["Russian statements to an English question", "wrong_language", wrongLanguage],
+  ["no statement with answerable true", "no_statements", noStatements]
+] as const) {
+  test(`a refused answer says why and asks again: ${label}`, async ({ open, page }) => {
+    const queries = await fakeRejected(page, rejectedBody({ reason }))
+    await open("/search?q=who%20is%20on%20the%20team%3F")
+    await expect(page.getByText(words)).toBeVisible()
+    await expect(page.getByText("could not be checked against the passages")).toHaveCount(0)
+    expect(queries).toHaveLength(1)
+    // One press, one request.
+    await page.getByRole("button", { name: "Try again" }).click()
+    await expect(page.getByText(words)).toBeVisible()
+    await settle(page)
+    expect(queries).toHaveLength(2)
+    // The answer is not kept: another question, then Back and Forward, ask once each.
+    const field = page.getByRole("searchbox", { name: "Search the notes" })
+    await field.fill("other question?")
+    await page.keyboard.press("Enter")
+    await expect(page).toHaveURL(/q=other/)
+    await settle(page)
+    const before = queries.length
+    await page.goBack()
+    await expect(page.getByText(words)).toBeVisible()
+    await settle(page)
+    expect(queries.length - before).toBe(1)
+    expect(queries.at(-1)).toBe("who is on the team?")
+    await page.goForward()
+    await expect(page.getByText(words)).toBeVisible()
+    await settle(page)
+    expect(queries.length - before).toBe(2)
+    expect(queries.at(-1)).toBe("other question?")
+  })
+}
+
+test("an answer refused because the model is held says so, with Try again, and never No answer this time (SPEC-106 AC-3)", async ({ open, page }) => {
+  const queries = await fakeRejected(page, {
+    ...writtenBody,
+    answer: { ...writtenBody.answer, state: "unavailable", reason: "job_held", statements: [] }
+  })
+  await open("/search?q=who%20is%20on%20the%20team%3F")
+  await expect(page.getByText("The model failed on an answer a moment ago, so this one was not asked. Try again shortly.")).toBeVisible()
+  await expect(page.getByText("No answer this time")).toHaveCount(0)
+  expect(queries).toHaveLength(1)
+  await page.getByRole("button", { name: "Try again" }).click()
+  await expect(page.getByText("The model failed on an answer a moment ago")).toBeVisible()
+  await settle(page)
+  expect(queries).toHaveLength(2)
+})
+
+test("an answer whose statements were all removed says so, then the lines that say why (SPEC-106 AC-3)", async ({ open, page }) => {
+  // The citation check removed them.
+  await fakeRejected(page, rejectedBody({ reason: "all_statements_removed", removed: 2, removedMeaning: 0, meaningCheck: { state: "not_needed" } }))
+  await open("/search?q=who%20is%20on%20the%20team%3F")
+  await expect(page.getByText(noneShown)).toBeVisible()
+  await expect(page.getByText("2 statements removed: not supported by the passages")).toBeVisible()
+  await expect(page.getByText("their sources say otherwise or less")).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0)
+  await expect(page.getByText("could not be checked against the passages")).toHaveCount(0)
+})
+
+test("the meaning check's removals are named when it ran, and only its failure when it could not (SPEC-106 AC-3)", async ({ open, page }) => {
+  await fakeRejected(page, rejectedBody({ reason: "all_statements_removed", removed: 2, removedMeaning: 2, meaningCheck: { state: "done" } }))
+  await open("/search?q=who%20decided%3F")
+  await expect(page.getByText(noneShown)).toBeVisible()
+  await expect(page.getByText("2 statements removed: their sources say otherwise or less")).toBeVisible()
+  await expect(page.getByText("could not be checked this time")).toHaveCount(0)
+})
+
+test("when the meaning check could not run, only that line shows beside the removals (SPEC-106 AC-3)", async ({ open, page }) => {
+  await fakeRejected(page, rejectedBody({ reason: "all_statements_removed", removed: 2, removedMeaning: 2, meaningCheck: { state: "failed" } }))
+  await open("/search?q=who%20decided%3F")
+  await expect(page.getByText(noneShown)).toBeVisible()
+  await expect(page.getByText("could not be checked this time and were left out")).toBeVisible()
+  await expect(page.getByText("their sources say otherwise or less")).toHaveCount(0)
+  await expect(page.getByText("could not be checked against the passages")).toHaveCount(0)
 })
 
 test("leaving a pressed answer for another question and coming back by Back or Forward asks for no answer of the other question", async ({ open, page }) => {

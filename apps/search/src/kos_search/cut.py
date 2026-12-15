@@ -16,9 +16,10 @@ from dataclasses import dataclass, field
 from datetime import date
 
 import yaml
+from html import unescape
 
 from kos_search import readers, semantic
-from kos_search.semantic import SourceContentMismatch
+from kos_search.semantic import BR, SourceContentMismatch, cell_text
 from kos_search.textproc import normalize_term
 
 LIMIT = 2000
@@ -39,6 +40,10 @@ TABLE_HEAD = re.compile(r"^\|\s*#\s*\|")
 TABLE_RULE = re.compile(r"^\|[\s:|-]+\|?\s*$")
 HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
 FENCE = re.compile(r"^(```|~~~)")
+FENCE_OPEN = re.compile(r"(`{3,}|~{3,})")
+TABLE_OPEN = re.compile(r"<table(?:[ \t][^<>]*)?>\Z")
+TR_OPEN = re.compile(r"<tr(?:[ \t][^<>]*)?>\Z")
+CELL_LINE = re.compile(r'<(th|td)((?: rowspan="[0-9]+")?(?: colspan="[0-9]+")?)>(.*)</\1>\Z', re.DOTALL)
 FACT_FIELDS = ("title", "force", "target", "value", "amount", "date", "author", "period", "party", "role")
 CARD_TYPES = {"b": "brief", "t": "contents", "k": "fact", "o": "outcome", "p": "contents"}   # `p`: a long text's part (SPEC-076)
 
@@ -139,14 +144,283 @@ def visible(text: str) -> str:
     return ANCHOR.sub("", MARKER.sub("", text)).strip()
 
 
-def clean(raw: bytes, decoding: str) -> str:
-    """The unit's text: the decoded slice with the pipeline's own markup removed (SPEC-063, "Text, coverage and identifiers")."""
+def decode_backslash(text: str) -> str:
+    """SPEC-063's `backslash` decoding: a backslash before an ASCII punctuation character is removed."""
+    return BACKSLASH.sub(r"\1", text)
+
+
+def clean(raw: bytes, decoding: str, kind: str | None = None, in_fence=False, head: str = "", tail: str = "",
+          cut_start: bool = False, cut_end: bool = False) -> str:
+    """The unit's text: the decoded slice with the pipeline's own markup removed (SPEC-063, "Text, coverage and identifiers").
+    A converted note's table runs (`kind` present, neither `text` nor `media`, outside fenced code) read as plain cells
+    (SPEC-106, Part 2); `in_fence` is the fence state at the slice's start, and the decoding applies to the lines outside table
+    runs only."""
     text = ANCHOR.sub("", MARKER.sub("", raw.decode("utf-8", errors="replace")))
-    if decoding == "backslash":
-        text = BACKSLASH.sub(r"\1", text)
-    elif decoding == "entities":
-        text = decode_entities(text)
-    return text.strip()
+    decode = decode_backslash if decoding == "backslash" else decode_entities if decoding == "entities" else None
+    return render_text(text, in_fence, tables=has_tables(kind), decode=decode, decode_fenced=True, head=head, tail=tail,
+                       cut_start=cut_start, cut_end=cut_end).strip()
+
+
+# -- fenced code and the table of a converted note (SPEC-106, Part 2) --------------------------------------------------
+
+
+def has_tables(kind: str | None) -> bool:
+    """The note kinds whose HTML tables are cut into plain cells: a header `kind` that is present and neither `text` nor `media`."""
+    return isinstance(kind, str) and bool(kind) and kind not in ("text", "media")
+
+
+def fence_step(state, line: str):
+    """The fence state after a line: None outside code; inside, (character, length) of the opening line, or True when the opening
+    is not known (it closes on any line of 3 or more backticks or tildes). A line opening with 3 or more backticks or tildes opens
+    a fence, closed by a line of at least as many of the same character and nothing else."""
+    if state:
+        shut = line.rstrip(" \t\r")
+        if state is True:
+            return None if len(shut) >= 3 and shut[0] in "`~" and set(shut) == {shut[0]} else state
+        return None if len(shut) >= state[1] and set(shut) == {state[0]} else state
+    found = FENCE_OPEN.match(line)
+    return (found[1][0], len(found[1])) if found else None
+
+
+class Fences:
+    """The fence state at any byte of a body, found by one scan from the body's start (never from a fragment's start)."""
+
+    def __init__(self, raw: bytes = b"", start: int = 0) -> None:
+        self.start = start
+        self.starts: list[int] = []
+        self.after: list = []
+        state = None
+        for line in scan(raw, start, len(raw)):
+            state = fence_step(state, line.t)
+            self.starts.append(line.s)
+            self.after.append(state)
+
+    def at(self, byte: int):
+        """The state in effect at a slice starting at `byte`: before its line when it starts the line, after the line when the
+        slice starts inside it."""
+        index = bisect_right(self.starts, byte) - 1
+        if index < 0:
+            return None
+        if self.starts[index] == byte:
+            return self.after[index - 1] if index else None
+        return self.after[index]
+
+
+def fences_of(raw: bytes, start: int, kind: str | None) -> Fences:
+    """The fence map of a body, built only for the kinds whose tables are cut (no other note's text depends on it)."""
+    return Fences(raw, start) if has_tables(kind) else NO_FENCES
+
+
+NO_FENCES = Fences()
+
+
+def _caption(lines: list[str], fenced: list[bool], i: int) -> tuple[int, list[str]] | None:
+    """A caption from line `i` (starting `<caption>`) to the first line ending `</caption>`, with no other `<`: its next line
+    and its text lines."""
+    if not lines[i].startswith("<caption>"):
+        return None
+    for j in range(i, len(lines)):
+        if fenced[j] or "\r" in lines[j]:
+            return None
+        if lines[j].endswith("</caption>"):
+            break
+    else:
+        return None
+    inner = lines[i:j + 1]
+    inner[0] = inner[0][len("<caption>"):]
+    if len(inner) == 1 and not lines[i].endswith("</caption>"):
+        return None
+    inner[-1] = inner[-1][:len(inner[-1]) - len("</caption>")]
+    return (j + 1, inner) if all("<" not in part for part in inner) else None
+
+
+def _form(lines: list[str], fenced: list[bool], i: int):
+    """The HTML table form of line `i` as (next line, kind, payload), or None."""
+    line = lines[i]
+    if fenced[i] or "\r" in line or not line.startswith("<"):
+        return None
+    if TABLE_OPEN.match(line) or line == "</table>":
+        return i + 1, "tag", None
+    if TR_OPEN.match(line) or line == "</tr>":
+        return i + 1, "row", None
+    found = CELL_LINE.match(line)
+    if found:
+        return (i + 1, "cell", found[3]) if "<" not in BR.sub("", found[3]) else None
+    caption = _caption(lines, fenced, i)
+    return (caption[0], "caption", caption[1]) if caption else None
+
+
+def _run_lines(forms: list) -> list[str] | None:
+    """The plain lines of one table run, or None when its cells and caption give no text."""
+    out: list[str] = []
+    cells: list[str] = []
+    seen = False
+
+    def flush() -> None:
+        nonlocal cells
+        if cells:
+            out.append(" | ".join(cells))
+        cells = []
+
+    for _, kind, payload in forms:
+        if kind == "cell":
+            cells.append(cell_text(payload))
+            seen = seen or bool(cells[-1])
+        elif kind == "row":
+            flush()
+        elif kind == "caption":
+            flush()
+            for part in payload:
+                text = cell_text(part)
+                if text:
+                    out.append(text)
+                    seen = True
+    flush()
+    return out if seen else None
+
+
+CELL_START = re.compile(r'<t[dh](?: rowspan="[0-9]+")?(?: colspan="[0-9]+")?>')
+TAG = re.compile(r"<[^<>]*>")
+
+
+def edge_text(raw: bytes, a: int, b: int, kind: str | None) -> tuple[str, str]:
+    """For a piece `raw[a:b]` of a converted note: the rest of its first line before `a` and of its last line after `b`, empty when
+    the piece starts and ends on line ends (only a line longer than a unit is split inside)."""
+    if not has_tables(kind):
+        return "", ""
+    head = raw[raw.rfind(b"\n", 0, a) + 1:a] if a > 0 and raw[a - 1:a] != b"\n" else b""
+    stop = raw.find(b"\n", b)
+    tail = raw[b:len(raw) if stop < 0 else stop] if b < len(raw) and raw[b:b + 1] != b"\n" else b""
+    return head.decode("utf-8", errors="replace"), tail.decode("utf-8", errors="replace")
+
+
+def _cell_piece(line: str, head: str, tail: str) -> str | None:
+    """A piece of a table cell that a unit's edge split (a cell longer than a unit): the piece's text without the cell's tags, cut
+    or whole, `<br>` a space, character references decoded. None when the line is not a cell's."""
+    whole = head + line + tail
+    if not CELL_START.match(whole):
+        return None
+    first, last = len(head), len(head) + len(line)
+    kept, at = [], first
+    for tag in TAG.finditer(whole):
+        a, b = max(tag.start(), first), min(tag.end(), last)
+        if a >= b:
+            continue
+        kept.append(whole[at:a])
+        if BR.fullmatch(tag[0]) and tag.start() >= first and tag.end() <= last:
+            kept.append(" ")
+        at = b
+    kept.append(whole[at:last])
+    return cell_text("".join(kept))
+
+
+def render_text(text: str, in_fence, *, tables: bool, decode=None, decode_fenced: bool = True, head: str = "",
+                tail: str = "", cut_start: bool = False, cut_end: bool = False) -> str:
+    """`text` with each table run (when `tables`) read as its plain cells and `decode` applied to every other line, fenced code
+    included only when `decode_fenced`. Lines are split on LF only; what is not a table run keeps its bytes. `head` and `tail`
+    are the rest of the text's first and last line outside it: a piece of a table cell split by a unit's edge loses the cell's
+    tags, whole or cut. `cut_start` and `cut_end` say the text was cut from its body at that end: a run of table tags with no cell
+    there belongs to a table that the cut split, and is dropped; at the body's own start or end it stays."""
+    if decode_fenced and not head and not tail and (not tables or "<" not in text):
+        return decode(text) if decode else text
+    lines = text.split("\n")
+    fenced: list[bool] = []
+    state = in_fence or None
+    for line in lines:
+        before = state
+        state = fence_step(state, line)
+        fenced.append(bool(before) or bool(state))
+    edge: dict[int, str] = {}
+    dropped = False
+    if tables and (head or tail):
+        for index in {0, len(lines) - 1}:
+            if not fenced[index]:
+                found = _cell_piece(lines[index], head if index == 0 else "", tail if index == len(lines) - 1 else "")
+                if found is not None:
+                    edge[index] = found
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        if i in edge:
+            out.append(edge[i])
+            i += 1
+            continue
+        form = _form(lines, fenced, i) if tables else None
+        if form is None:
+            line = lines[i]
+            out.append(decode(line) if decode and (decode_fenced or not fenced[i]) else line)
+            i += 1
+            continue
+        forms, j = [], i
+        while j < len(lines) and j not in edge and (form := _form(lines, fenced, j)) is not None:
+            forms.append(form)
+            j = form[0]
+        plain = _run_lines(forms)
+        at_edge = (cut_start and not any(line.strip() for line in lines[:i])) or (
+            cut_end and not any(line.strip() for line in lines[j:]))
+        if plain is None and (edge or at_edge) and all(kind in ("tag", "row") for _, kind, _ in forms) and not (
+                any(lines[k] == "</table>" for k in range(i, j)) and any(TABLE_OPEN.match(lines[k]) for k in range(i, j))):
+            dropped = True          # tags of a table that a unit's edge cut (no whole table, no cell): a piece of one has none left
+        elif plain is None:   # no text in it: left as it stands
+            for k in range(i, j):
+                out.append(decode(lines[k]) if decode and decode_fenced else lines[k])
+        else:
+            out.extend(plain)
+        i = j
+    result = "\n".join(out)
+    return result if result.strip() or not text.strip() or dropped else text      # no whole table's unit is emptied
+
+
+def cell_text_lines(text: str) -> str:
+    """The first step of a graph quote's unit form: the whole tag lines of a table dropped, each whole cell line (and each whole
+    caption line) replaced by its `cell_text`; every other line stays. Lines are split on LF only; no fence is consulted."""
+    lines = text.split("\n")
+    fenced = [False] * len(lines)
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        form = _form(lines, fenced, i)
+        if form is None:
+            out.append(lines[i])
+            i += 1
+        elif form[1] == "cell":
+            out.append(cell_text(form[2]))
+            i = form[0]
+        elif form[1] == "caption":
+            out.extend(cell_text(part) for part in form[2])
+            i = form[0]
+        else:
+            i = form[0]
+    return "\n".join(out)
+
+
+def unit_form(text: str) -> str:
+    """A graph quote (a raw substring of the source) as a described unit's text holds it (SPEC-106, "The join's needle"): whole
+    table tag lines dropped, whole cell and caption lines read by `cell_text` (a cell's backslash stays: Docling writes cell text
+    with `html.escape` only), every other line with its `<br>` a space, its backslash before ASCII punctuation removed and its
+    character references decoded."""
+    lines = text.split("\n")
+    fenced = [False] * len(lines)
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        form = _form(lines, fenced, i)
+        if form is None:
+            out.append(unescape(decode_backslash(BR.sub(" ", lines[i]))))
+            i += 1
+        else:
+            if form[1] == "cell":
+                out.append(cell_text(form[2]))
+            elif form[1] == "caption":
+                out.extend(cell_text(part) for part in form[2])
+            i = form[0]
+    return "\n".join(out)
+
+
+def table_text(text: str, in_fence=False) -> str:
+    """Each table run of `text` read as its plain cells (SPEC-106, Part 2); nothing else changes. `in_fence` is the fence state at
+    the start of `text`."""
+    return render_text(text, in_fence, tables=True)
 
 
 def decode_entities(text: str) -> str:
@@ -529,6 +803,8 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
     meta = _semantic_meta(header)
     authored = _source_header(source)
     speech = _speech_source(header, source)
+    tabular = has_tables(meta.kind) and not speech     # SPEC-106, Part 2: a converted note's tables and escapes
+    fences = fences_of(source, 0, meta.kind)
     noise = _speech_noise(source) if speech else []
     source_title = authored.get("title")
     rerank_title = meta.topic or (source_title if semantic.text_value(source_title) else None)
@@ -609,6 +885,13 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
                 text = _speech_text(source, start + consumed, start + consumed + width, noise)
                 if text:
                     out.append((consumed, width, text, lead_in))
+            elif tabular:
+                head, tail = edge_text(source, start + consumed, start + consumed + width, meta.kind)
+                cut_start, cut_end = consumed > 0, consumed + width < stop - start      # cut from its fragment by the splitting
+                text = render_text(fragment_text[first:last], fences.at(start + consumed), tables=True,
+                                   decode=decode_backslash, decode_fenced=False, head=head, tail=tail,
+                                   cut_start=cut_start, cut_end=cut_end)
+                out.append((consumed, width, text, lead_in))
             else:
                 out.append((consumed, width, fragment_text[first:last], lead_in))
             consumed += width
@@ -690,7 +973,11 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
             rerank_context = "\n".join(part for part in (rerank_context, date_context) if part)
         pieces = pieces_of.get(index, []) if kept[index] else []
         unit_ids = ids_for(anchor, len(pieces))
+        emitted: list[str] = []
         for unit_id, (consumed, width, piece, lead_in) in zip(unit_ids, pieces):
+            if tabular and not piece.strip() and source[start + consumed:start + consumed + width].strip():
+                continue    # only the tags of a table that an edge cut: no words to index or embed; the other units keep their IDs
+            emitted.append(unit_id)
             unit_start, unit_stop = start + consumed, start + consumed + width
             locations = semantic.clipped_locations(metadata["locations"], unit_start, unit_stop)
             result = {"sourceRange": semantic.projected_range(unit_start, unit_stop),
@@ -699,13 +986,13 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
                 result["rerankContext"] = rerank_context
             unit = Unit(unit_id, "fragment", note_start + consumed, note_start + consumed + width,
                         anchor=anchor, source_start=unit_start, source_end=unit_stop,
-                        context=context, text=piece, lead_in=lead_in, decoding="entities" if speech else "none",
+                        context=context, text=piece, lead_in=lead_in, decoding="entities" if speech else "backslash" if tabular else "none",
                         semantic=json.dumps(result, ensure_ascii=False, separators=(",", ":")))
             _compact_addresses(unit, locations)
             units.append(unit)
             fragment_units.setdefault(index, []).append((unit_start, unit))
-        if pieces:
-            first_units[index] = unit_ids[0]
+        if emitted:
+            first_units[index] = emitted[0]
         target = target_of[index]
         for kind, entry in (() if v2 else entries[anchor]):
             if kind == "topics" and semantic.text_value(entry.get("title")):
@@ -850,6 +1137,7 @@ def finish(units: list[Unit], cards: list[Card], meta: Meta) -> tuple[list[Unit]
 def cut_headings(raw: bytes, body_start: int, meta: Meta) -> tuple[list[Unit], list[Card]]:
     lines = scan(raw, body_start, len(raw))
     decoding = decoding_for(meta.kind)
+    fences = fences_of(raw, body_start, meta.kind)
     units: list[Unit] = []
     stack: list[tuple[int, str]] = []
     sections: list[tuple[int, int, list[str] | None]] = []   # first line, last line + 1, heading path (None: before the first heading)
@@ -865,7 +1153,7 @@ def cut_headings(raw: bytes, body_start: int, meta: Meta) -> tuple[list[Unit], l
             continue
         if index > start or path is not None:
             sections.append((start, index, path))
-        level, title = len(match[1]), clean(match[2].encode(), decoding)
+        level, title = len(match[1]), clean(match[2].encode(), decoding, meta.kind, False)
         while stack and stack[-1][0] >= level:
             stack.pop()
         stack.append((level, title))
@@ -884,8 +1172,8 @@ def cut_headings(raw: bytes, body_start: int, meta: Meta) -> tuple[list[Unit], l
         else:
             heading_no += 1
             base, family, context = f"h{heading_no}", "heading", joined(meta.topic, *path)
-        for unit_id, (a, b) in zip(ids_for(base, len(pieces)), pieces):
-            text = clean(raw[a:b], decoding)
+        for k, (unit_id, (a, b)) in enumerate(zip(ids_for(base, len(pieces)), pieces)):
+            text = clean(raw[a:b], decoding, meta.kind, fences.at(a), *edge_text(raw, a, b, meta.kind), k > 0, k < len(pieces) - 1)
             if text:
                 units.append(Unit(unit_id, family, a, b, decoding=decoding, context=context, text=text))
     return finish(units, [], meta)
@@ -930,7 +1218,8 @@ def row_number(text: str) -> int | None:
     return int(cell) if cell.isdigit() else None
 
 
-def office_units(raw: bytes, lines: list[Line], base: str, decoding: str, scope: Scope | None = None) -> list[Unit]:
+def office_units(raw: bytes, lines: list[Line], base: str, decoding: str, scope: Scope | None = None,
+                 kind: str | None = None, fences: Fences = NO_FENCES) -> list[Unit]:
     """The office rules over a run of lines: a table whose header begins with `#` is cut into row blocks; every other piece
     between tables, slides and sheets is cut into lead units."""
     units: list[Unit] = []
@@ -952,11 +1241,12 @@ def office_units(raw: bytes, lines: list[Line], base: str, decoding: str, scope:
         return unit
 
     def flush(first: int, stop: int) -> None:
-        for a, b in pack(lines[first:stop]):
+        flushed = pack(lines[first:stop])
+        for k, (a, b) in enumerate(flushed):
             key = prefix()
             counters[key] = counters.get(key, 0) + 1
             name = f"{key}.lead{counters[key]}" if key else f"lead{counters[key]}"
-            text = clean(raw[a:b], decoding)
+            text = clean(raw[a:b], decoding, kind, fences.at(a), *edge_text(raw, a, b, kind), k > 0, k < len(flushed) - 1)
             if text:
                 units.append(fill(Unit(name, "lead", a, b, text=text)))
 
@@ -972,7 +1262,7 @@ def office_units(raw: bytes, lines: list[Line], base: str, decoding: str, scope:
             j = i + 2
             while j < n and lines[j].t.startswith("|"):
                 j += 1
-            table_units(raw, lines, i, j, prefix(), decoding, fill, units, sizes)
+            table_units(raw, lines, i, j, prefix(), decoding, fill, units, sizes, kind, fences)
             run = i = j
             continue
         i += 1
@@ -980,7 +1270,7 @@ def office_units(raw: bytes, lines: list[Line], base: str, decoding: str, scope:
     return units
 
 
-def table_units(raw, lines, head, stop, key, decoding, fill, units, chars) -> None:
+def table_units(raw, lines, head, stop, key, decoding, fill, units, chars, kind=None, fences=NO_FENCES) -> None:
     """Row blocks of one table: lines[head] and lines[head + 1] are the header and its rule, lines[head + 2:stop] the rows."""
     columns = header_columns(lines[head].t)
     rows = list(range(head + 2, stop))
@@ -991,7 +1281,7 @@ def table_units(raw, lines, head, stop, key, decoding, fill, units, chars) -> No
     def make(a: int, b: int, first: int | None, last: int | None, lead_in: str) -> None:
         name = ".".join(part for part in (key, f"c{columns}" if columns else "",
                                            f"r{first}-{last}" if first is not None else "") if part)
-        text = clean(raw[a:b], decoding)
+        text = clean(raw[a:b], decoding, kind, fences.at(a), *edge_text(raw, a, b, kind))
         if text:
             unit = Unit(name, "rows", a, b, text=text, columns=columns, row_first=first, row_last=last, lead_in=lead_in)
             units.append(fill(unit))
@@ -1033,18 +1323,19 @@ def cut_office(raw: bytes, body_start: int, meta: Meta) -> tuple[list[Unit], lis
     """A base PPTX, XLSX or CSV note (no reader of the pipeline's: its layout is the converters')."""
     lines = scan(raw, body_start, len(raw))
     decoding = decoding_for(meta.kind)
+    fences = fences_of(raw, body_start, meta.kind)
     if meta.kind == "pptx":
-        units = slide_units(raw, lines, decoding)
+        units = slide_units(raw, lines, decoding, meta.kind, fences)
     elif meta.kind == "xlsx":
-        units = office_units(raw, lines, "", decoding)
+        units = office_units(raw, lines, "", decoding, kind=meta.kind, fences=fences)
     else:
-        units = office_units(raw, lines, "csv", decoding)
+        units = office_units(raw, lines, "csv", decoding, kind=meta.kind, fences=fences)
     for unit in units:
         unit.context = joined(meta.topic, unit.sheet_name)
     return finish(units, [], meta)
 
 
-def slide_units(raw: bytes, lines: list[Line], decoding: str) -> list[Unit]:
+def slide_units(raw: bytes, lines: list[Line], decoding: str, kind: str | None = None, fences: Fences = NO_FENCES) -> list[Unit]:
     units: list[Unit] = []
     marks = [(i, scope_of(line.t)) for i, line in enumerate(lines)]
     marks = [(i, found) for i, found in marks if found and found.kind == "slide"]
@@ -1062,7 +1353,7 @@ def slide_units(raw: bytes, lines: list[Line], decoding: str) -> list[Unit]:
             base = None
             lead_no += 1
         for k, (a, b) in enumerate(pieces):
-            text = clean(raw[a:b], decoding)
+            text = clean(raw[a:b], decoding, kind, fences.at(a), *edge_text(raw, a, b, kind), k > 0, k < len(pieces) - 1)
             if not text:
                 continue
             if found is None:
@@ -1100,6 +1391,7 @@ def cut_compact(raw: bytes, header: dict, body_start: int, meta: Meta) -> tuple[
     for index, line in enumerate(lines):
         by_text.setdefault(line.t, index)
     decoding = decoding_for(meta.kind)
+    fences = fences_of(raw, body_start, meta.kind)
     topics = [entry for entry in note["guide"] if entry["id"][0] == "t"]
     part_titles = {entry["id"]: entry["fields"]["title"] for entry in note["guide"] if entry["id"][0] == "p"}
     units: list[Unit] = []
@@ -1126,14 +1418,15 @@ def cut_compact(raw: bytes, header: dict, body_start: int, meta: Meta) -> tuple[
             scope = scope_of(part[0].t)
             has_table = any(table_head(part, i) for i in range(len(part)))
             if has_table or (scope and scope.kind == "sheet"):
-                pieces = office_units(raw, part, base, decoding)
+                pieces = office_units(raw, part, base, decoding, kind=meta.kind, fences=fences)
                 for unit in pieces:
                     unit.anchor = unit.anchor or fragment["anchor"]
                 found.extend(pieces)
                 continue
             name = f"{base}.slide{scope.number}" if scope else base
-            for unit_id, (a, b) in zip(ids_for(name, len(pack(part))), pack(part)):
-                text = clean(raw[a:b], decoding)
+            packed = pack(part)
+            for k, (unit_id, (a, b)) in enumerate(zip(ids_for(name, len(packed)), packed)):
+                text = clean(raw[a:b], decoding, meta.kind, fences.at(a), *edge_text(raw, a, b, meta.kind), k > 0, k < len(packed) - 1)
                 if not text:
                     continue
                 unit = Unit(unit_id, "slide" if scope else "fragment", a, b, anchor=(scope.anchor if scope else None) or fragment["anchor"],
@@ -1181,6 +1474,7 @@ def cut_pdf(raw: bytes, header: dict, body_start: int, meta: Meta) -> tuple[list
     prefix = re.match(rb"<!--mdfy:toc:(mdfy-smap-(?:0|[1-9][0-9]*)-)-->\n", marked)[1].decode()
     end_marker = f"<!--/mdfy:toc:{prefix}-->\n\n".encode()
     cursor = marked.index(end_marker) + len(end_marker)
+    fences = fences_of(raw, body_start, meta.kind)
     units: list[Unit] = []
     first_unit: dict[str, str] = {}
     for number, (identifier, entry) in enumerate(toc.items(), 1):
@@ -1192,8 +1486,8 @@ def cut_pdf(raw: bytes, header: dict, body_start: int, meta: Meta) -> tuple[list
         cursor = stop + len(closing)
         lines = scan(raw, a, b)
         pieces = pack(lines)
-        for unit_id, (pa, pb) in zip(ids_for(f"s{number}", len(pieces)), pieces):
-            text = clean(raw[pa:pb], "none")
+        for k, (unit_id, (pa, pb)) in enumerate(zip(ids_for(f"s{number}", len(pieces)), pieces)):
+            text = clean(raw[pa:pb], "none", meta.kind, fences.at(pa), *edge_text(raw, pa, pb, meta.kind), k > 0, k < len(pieces) - 1)
             if not text:
                 continue
             units.append(Unit(unit_id, "section", pa, pb, anchor=entry["anchor"].lstrip("#"),

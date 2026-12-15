@@ -19,7 +19,7 @@ def test_serve_says_ready_once_on_stdout_and_nothing_else(child):
     status, body = instance.call("GET", "/v1/status")
     assert status == 200 and body["contract"] == "kos-search/1" and body["vectors"] == {"state": "not_configured", "reason": "model_not_configured"} and body["reranker"] == {"state": "not_configured", "reason": "model_not_configured"}
     assert body["index"] == {"notes": 0, "units": 0, "cards": 0, "pending_vectors": 0}
-    assert (body["index_version"], body["cut_version"]) == (2, 13)
+    assert (body["index_version"], body["cut_version"]) == (2, 14)
     assert instance.stop() == 0
     assert instance.process.stdout.read() == ""
 
@@ -182,3 +182,24 @@ def test_the_golden_notes_go_through_the_wire(child):
     answer = instance.search("lead time seconds", limit=3)
     assert answer["notes"] and answer["notes"][0]["units"][0]["time"]["startMs"] >= 0
     instance.stop()
+
+
+def test_an_index_cut_at_13_is_emptied_by_14_and_nothing_else_changes(tmp_path):
+    """SPEC-106 AC-6: the table's plain cells and the described units' escapes come with `CUT_VERSION` 14: an index of 13 is emptied
+    and refilled by cutting and embedding only (the child never touches the graph or the pipeline)."""
+    from kos_search.cut import cut_note
+    from kos_search.store import CUT_VERSION, Index
+
+    raw = plain_note("docx", "# Part\n\nA quay lantern stands in the yard.")
+    opened = Index(tmp_path / "i").open()
+    assert opened.action == "created" and CUT_VERSION == 14
+    opened.replace_note(content_id("a"), note_id(raw), 1, len(raw), cut_note(raw))
+    assert opened.counts(False)["units"] >= 1
+    opened.set_meta("cut_version", "13")
+    opened.close()
+    again = Index(tmp_path / "i").open()
+    try:
+        assert (again.action, again.reason) == ("emptied", "cut_version")
+        assert again.counts(False)["units"] == 0 and again.counts(False)["notes"] == 0
+    finally:
+        again.close()

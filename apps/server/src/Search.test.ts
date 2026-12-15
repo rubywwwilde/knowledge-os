@@ -1245,6 +1245,124 @@ describe("the child's lines", () => {
     }
   })
 
+  // SPEC-106 (AC-15): every new field of the answer's, the graph's and the provider's lines passes the relay, and none of the
+  // new keys is one the relay reserves.
+  it("keeps every new field of SPEC-106 and drops a text where a code or a count stands (AC-15)", () => {
+    const { kept, dropped } = relay(
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "rejected",
+        " question_script=latin answer_script=cyrillic graph_decided_by=router_fallback_format route_ms=412 route_cost=0.0002"),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " question_script=- answer_script=- graph_decided_by=not_configured route_cost=-"),
+      `[answer][ANSWER_REFUSED] ${answerOp} reason=daily_cap_reached graph_decided_by=not_decided`,
+      `[graph][GRAPH_READ] ${answerOp} graph=used reason=- schema_version=7 facts_found=30 facts_sent=12 facts_not_selected=6 ` +
+        "facts_earlier_sent=2 facts_scored=30 facts_below_score=15 select_ms=210 select_cost=0.0001 facts_selected_by=code_timeout seeds_passage=0 depth=1",
+      `[graph][GRAPH_READ] ${answerOp} graph=none_found reason=none_selected schema_version=7 facts_selected_by=rerank select_cost=-`,
+      `[provider_call][PROVIDER_CALL] ${answerOp} job=route_question purpose=route ${answerModel.replace("locality=cloud ", "")} host=openrouter.ai ` +
+        "upstream=- status=200 attempt=1 documents=1 tokens=40 cost=0.0002 elapsed_ms=400 out_tokens=2 allowance=-",
+      `[provider_call][PROVIDER_CALL] ${answerOp} job=rerank purpose=select provider=openrouter model=qwen/qwen3-reranker-8b host=openrouter.ai ` +
+        "upstream=- status=timeout attempt=1 documents=30 tokens=- cost=- elapsed_ms=5000",
+      `[jobs][JOBS_CONFIGURED] ${answerOp} router=configured reason=-`
+    )
+    assert.deepStrictEqual(dropped, [])
+    assert.lengthOf(kept, 8)
+    assert.deepInclude(kept[0]!.fields, {
+      state: "rejected", question_script: "latin", answer_script: "cyrillic", graph_decided_by: "router_fallback_format", route_ms: 412,
+      route_cost: "0.0002", prompt_version: "a2"
+    })
+    assert.deepInclude(kept[1]!.fields, { question_script: "-", answer_script: "-", graph_decided_by: "not_configured", route_cost: "-" })
+    assert.deepInclude(kept[2]!.fields, { graph_decided_by: "not_decided" })
+    assert.deepInclude(kept[3]!.fields, {
+      facts_not_selected: 6, facts_earlier_sent: 2, facts_scored: 30, facts_below_score: 15, select_ms: 210, select_cost: "0.0001",
+      facts_selected_by: "code_timeout", seeds_passage: 0, depth: 1
+    })
+    assert.deepInclude(kept[4]!.fields, { reason: "none_selected", facts_selected_by: "rerank", select_cost: "-" })
+    assert.deepInclude(kept[5]!.fields, { job: "route_question", purpose: "route", status: "200" })
+    assert.deepInclude(kept[6]!.fields, { job: "rerank", purpose: "select", status: "timeout" })
+    assert.deepInclude(kept[7]!.fields, { router: "configured" })
+    // The retry's fields on the answer's lines and its provider call.
+    const retry = relay(
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " retried=1 retry_skipped=- retry_result=answered retry_ms=830"),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "rejected", " retried=0 retry_skipped=no_time retry_result=-"),
+      `[answer][ANSWER_REFUSED] ${answerOp} reason=daily_cap_reached retried=0 retry_skipped=daily_cap retry_result=-`,
+      `[provider_call][PROVIDER_CALL] ${answerOp} job=answer purpose=retry ${answerModel.replace("locality=cloud ", "")} host=openrouter.ai ` +
+        "upstream=- status=200 attempt=1 documents=2 tokens=120 cost=0.0008 elapsed_ms=900 out_tokens=150 allowance=-"
+    )
+    assert.deepStrictEqual(retry.dropped, [])
+    assert.lengthOf(retry.kept, 4)
+    assert.deepInclude(retry.kept[0]!.fields, { retried: 1, retry_skipped: "-", retry_result: "answered", retry_ms: 830 })
+    assert.deepInclude(retry.kept[1]!.fields, { retried: 0, retry_skipped: "no_time", retry_result: "-" })
+    assert.deepInclude(retry.kept[2]!.fields, { retried: 0, retry_skipped: "daily_cap" })
+    assert.deepInclude(retry.kept[3]!.fields, { purpose: "retry", job: "answer" })
+    // Amendment 3 and 4: the flags, the held job's reason and the reply's size and end.
+    const more = relay(
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " other_script=True answerable_overruled=False"),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "unavailable", " held_by=bad_answer").replace("reason=-", "reason=job_held"),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "failed").replace("reason=-", "reason=answer_cut"),
+      `[provider_call][PROVIDER_CALL] ${answerOp} job=answer purpose=query ${answerModel.replace("locality=cloud ", "")} host=openrouter.ai ` +
+        "upstream=- status=200 attempt=1 documents=2 tokens=120 cost=0.0008 elapsed_ms=900 out_tokens=1200 allowance=- finish_reason=length reply_bytes=4096"
+    )
+    assert.deepStrictEqual(more.dropped, [])
+    assert.lengthOf(more.kept, 4)
+    assert.deepInclude(more.kept[0]!.fields, { other_script: true, answerable_overruled: false })
+    assert.deepInclude(more.kept[1]!.fields, { reason: "job_held", held_by: "bad_answer", state: "unavailable" })
+    assert.deepInclude(more.kept[2]!.fields, { reason: "answer_cut", state: "failed" })
+    assert.deepInclude(more.kept[3]!.fields, { finish_reason: "length", reply_bytes: 4096, out_tokens: 1200 })
+    // A call with no 200 body (a timeout, an unreachable provider, a 401, a 429, a 5xx, a hedge's loser) has `-` for these.
+    const failedCalls = relay(
+      ...["timeout", "unreachable", "401", "429", "500", "abandoned"].map((status) =>
+        `[provider_call][PROVIDER_CALL] ${answerOp} job=answer purpose=query ${answerModel.replace("locality=cloud ", "")} host=openrouter.ai ` +
+        `upstream=- status=${status} attempt=1 documents=2 tokens=- cost=- elapsed_ms=900 out_tokens=- allowance=- finish_reason=- reply_bytes=-`),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "unavailable", " held_by=- finish_reason=-").replace("reason=-", "reason=job_held")
+    )
+    assert.deepStrictEqual(failedCalls.dropped, [])
+    assert.lengthOf(failedCalls.kept, 7)
+    assert.deepInclude(failedCalls.kept[0]!.fields, { status: "timeout", reply_bytes: "-", finish_reason: "-", out_tokens: "-" })
+    // The prompt's size and the part of it the provider's cache held: digits, or `-` where the call had no figure.
+    const cached = relay(
+      `[provider_call][PROVIDER_CALL] ${answerOp} job=answer purpose=query ${answerModel.replace("locality=cloud ", "")} host=openrouter.ai ` +
+        "upstream=- status=200 attempt=1 documents=2 tokens=120 cost=0.0008 elapsed_ms=900 out_tokens=150 allowance=- cached_tokens=900 in_tokens=1500",
+      `[provider_call][PROVIDER_CALL] ${answerOp} job=answer purpose=query ${answerModel.replace("locality=cloud ", "")} host=openrouter.ai ` +
+        "upstream=- status=timeout attempt=1 documents=2 tokens=- cost=- elapsed_ms=900 out_tokens=- allowance=- cached_tokens=- in_tokens=-",
+      `[provider_call][PROVIDER_CALL] ${answerOp} job=answer purpose=query provider=p model=m cached_tokens=many in_tokens=-3`
+    )
+    assert.lengthOf(cached.kept, 2)
+    assert.lengthOf(cached.dropped, 1)
+    assert.deepInclude(cached.kept[0]!.fields, { cached_tokens: 900, in_tokens: 1500 })
+    assert.deepInclude(cached.kept[1]!.fields, { cached_tokens: "-", in_tokens: "-" })
+    const moreText = relay(
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " other_script=maybe"),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " held_by=the model failed"),
+      `[provider_call][PROVIDER_CALL] ${answerOp} job=answer purpose=query provider=p model=m finish_reason=cut off reply_bytes=big`
+    )
+    assert.lengthOf(moreText.kept, 0)
+    assert.lengthOf(moreText.dropped, 3)
+    const retryText = relay(
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " retried=once"),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " retry_skipped=the question had these words"),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " retry_result=a/b"),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " retry_ms=slow")
+    )
+    assert.lengthOf(retryText.kept, 0)
+    assert.lengthOf(retryText.dropped, 4)
+    const text = relay(
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " question_script=Latin_with_words_of_the_question_x_y_z_1_2_3_4_5_6_7_8_9_0_a_b_c_d_e_f_g"),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " route_cost=twelve_dollars"),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " route_ms=slow"),
+      `[graph][GRAPH_READ] ${answerOp} graph=used reason=- facts_not_selected=-1`,
+      `[graph][GRAPH_READ] ${answerOp} graph=used reason=- facts_selected_by=has space`
+    )
+    assert.lengthOf(text.kept, 0)
+    assert.lengthOf(text.dropped, 5)
+    const keys = [
+      "question_script", "answer_script", "graph_decided_by", "facts_selected_by", "router", "retried", "retry_skipped", "retry_result", "retry_ms", "facts_not_selected", "facts_earlier_sent",
+      "facts_scored", "facts_below_score", "route_ms", "select_ms", "route_cost", "select_cost"
+    ]
+    for (const key of ["timestamp", "importance", "function", "block", "source", "child_timestamp"]) assert.notInclude(keys, key)
+    for (const key of keys) {
+      const value = /_(?:ms|selected|scored|score|sent)$|^retried$/.test(key) ? "1" : key.endsWith("_cost") ? "0.0001" : "latin"
+      assert.notStrictEqual(typeof searchFields(key, value), "symbol", key)
+    }
+  })
+
   it("drops an answer line whose missing outcome or count is not of the form", () => {
     const { kept, dropped } = relay(
       written("missing_outcome=a_missing_sentence_of_words_that_is_not_a_code_at_all_and_much_too_long_to_be_one_of_the_outcomes_x_y_z_1 missing_parts=0 parts_covered=0 parts_foreign=0"),

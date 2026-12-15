@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from graph_fixture import Fixture, GRAPH_SRC, add_note, cid, search_result
+from graph_fixture import Fixture, GRAPH_SRC, add_note, cid, read_all, search_result
 from graph_world import REQUEST, World, build, search_passages
 from kos_search import graph as graph_module
 from kos_search.graph import GraphReader
@@ -39,7 +39,7 @@ def read(world, query=None, request=None, transcripts=False, reader=None):
     if query:
         request["query"] = query
     reader = reader or GraphReader(str(world.folder))
-    return reader.read(OP, request["query"], passages, world.index, request, transcripts), passages
+    return read_all(reader, OP, request["query"], passages, world.index, request, transcripts), passages
 
 
 def shown(out) -> str:
@@ -51,24 +51,19 @@ def test_the_join_sends_current_facts_with_the_passage_that_holds_their_quote(wo
     c = out.counters
     assert out.state == "used" and out.reason == "-"
     first = out.facts[0]
-    assert first["assertion"] == world.keys["main"] and first["relation"] == "assigned_to"
+    assert first["assertion"] == world.keys["main"] and first["relation"] == "assigned_to" and first["current"] is True
     holder = next(p for p in out.passages if p["n"] == first["passage"])
     assert holder["unitId"] == "mdfy-v3-1-f2.2" and holder["origin"] == "graph" and holder["n"] == len(passages) + 1
+    # one step from the seeds: Timur Bekov (named), and the owner for the `assigned_to` relation the question's word "задачи" cues
     assert c["facts_stale_epoch"] == 1 and c["join_none"] == 1 and c["facts_no_source"] == 1 and c["facts_trashed"] == 1
     assert c["facts_not_allowed"] == 2 and c["facts_withheld"] == 1 and c["join_quote"] == 1 and c["facts_beyond_text"] == 1
-    assert c["facts_duplicate"] == 1 and c["facts_kind_other"] == 1
-    assert c["facts_name_withheld"] == 0 and c["objects_name_withheld"] == 0      # the fixture's runs are not in `run_runs`
+    assert c["facts_duplicate"] == 1 and c["facts_sent"] == 3 and c["depth"] == 1 and c["seeds_passage"] == 0
     terminals = ("facts_trashed", "facts_kind_other", "facts_no_source", "facts_not_allowed", "join_none", "facts_withheld",
-                 "facts_duplicate", "facts_beyond_text", "facts_name_withheld", "facts_value_withheld", "facts_capped", "facts_sent")
+                 "facts_duplicate", "facts_beyond_text", "facts_name_withheld", "facts_value_withheld", "facts_not_selected",
+                 "facts_capped", "facts_sent")
     assert c["facts_found"] == sum(c[name] for name in terminals)
-    assert c["join_unit"] + c["join_quote"] == c["facts_found"] - c["facts_trashed"] - c["facts_kind_other"] - c["facts_no_source"] \
-        - c["facts_not_allowed"] - c["join_none"]
     text = shown(out)
-    assert "2026-12-15" in text and "2026-11-30" not in text and "lead" not in text and "— role" not in text
-    kinds = {fact["assertion"]: fact["valueKind"] for fact in out.facts}
-    assert kinds[world.keys["number"]] == "number" and kinds[world.keys["state"]] == "member"
-    state = next(f for f in out.facts if f["assertion"] == world.keys["state"])
-    assert state["value"] == "open" and state["object"] is None
+    assert "lead" not in text and "— role" not in text
     sent = {f["assertion"] for f in out.facts}
     assert not sent & {world.keys[n] for n in ("gone", "code", "trashed", "intrash", "filtered", "speech", "beyond", "dup")}
     assert world.keys["fallback"] in sent and world.keys["stale"] in sent
@@ -78,7 +73,8 @@ def test_the_join_sends_current_facts_with_the_passage_that_holds_their_quote(wo
         from kos_search.normal import check_form
         assert check_form(fact["quote"]) in check_form(passage["_model"])
     assert all(len(line.encode()) <= 300 for line in out.lines)
-    assert all(re.fullmatch(r"\[G\d+\] .+ \| passage \d+", line) for line in out.lines)
+    assert all(re.fullmatch(r"\[G\d+\] .+ \| (?:no longer current|current) \| passage \d+", line) for line in out.lines)
+    assert all("| no dates |" in line or re.search(r"\| (on|from|until|[\d-]+ to) ", line) for line in out.lines)
 
 
 def test_a_transcript_fact_is_sent_when_transcripts_may_go(world):
@@ -86,15 +82,15 @@ def test_a_transcript_fact_is_sent_when_transcripts_may_go(world):
     assert out.counters["facts_withheld"] == 0 and any(f["assertion"] == world.keys["speech"] for f in out.facts)
 
 
-def test_seeds_are_named_the_owner_and_the_passages_and_the_walk_stays_in_its_limits(world):
+def test_seeds_are_the_named_objects_and_the_owner_for_the_cued_relations_only(world):
     out, _ = read(world)
-    assert out.counters["seeds_named"] == 1 and out.owner_seed is True
-    assert out.counters["depth"] <= 2 and len(out.facts) <= 40 and len(out.passages) <= 6
+    assert out.counters["seeds_named"] == 1 and out.owner_seed is True and out.counters["seeds_passage"] == 0
+    assert out.counters["depth"] == 1 and len(out.facts) <= 12 and len(out.passages) <= 6
     none, _ = read(world, query="Что говорится про team?")
     assert none.counters["seeds_named"] == 0 and none.owner_seed is False        # "team" is held by nine objects
-    assert none.state in ("used", "none_found") and none.counters["seeds_named"] == 0
+    assert (none.state, none.reason) == ("none_found", "no_seeds")
     nobody, _ = read(world, query="Какая погода?")
-    assert nobody.counters["seeds_named"] == 0 and nobody.owner_seed is False
+    assert nobody.counters["seeds_named"] == 0 and nobody.owner_seed is False and nobody.reason == "no_seeds"
     mine, _ = read(world, query="Какие у меня задачи?")
     assert mine.owner_seed is True and mine.counters["seeds_named"] == 0
 
@@ -106,7 +102,7 @@ def test_the_example_key_of_the_question_matches_the_alias():
     assert normal.latin_key(normal.stem_word("тимура")) == normal.latin_key(normal.normalise("Timur")) == "timur"
 
 
-def test_a_hub_gives_twelve_links_and_a_chain_is_two_links_deep(tmp_path, index):
+def test_a_hub_gives_at_most_twelve_links_and_no_second_step(tmp_path, index):
     c = cid("hub")
     add_note(index, c, [{"id": "h1", "anchor": "x-f1", "text": "Hub text. " + " ".join(f"Link {k} stands." for k in range(40))}])
     spans = {"text": None}
@@ -126,11 +122,11 @@ def test_a_hub_gives_twelve_links_and_a_chain_is_two_links_deep(tmp_path, index)
     del spans
     reader = GraphReader(str(tmp_path / "graph"))
     request = {"query": "Hub Person", "versions": "all", "filters": {}}
-    out = reader.read(OP, "Hub Person tasks", [], index, request, False)
+    out = read_all(reader, OP, "Hub Person tasks", [], index, request, False)
     assert out.counters["seeds_named"] == 1
-    assert out.counters["facts_found"] <= 12 + 12 + 12 * 13      # a bound: 12 from the hub, then 12 per object reached
+    assert out.counters["facts_found"] == 24                       # 24 candidates for a seed, of 41 links
     hub_links = [f for f in out.facts if f["subject"]["name"] == "Hub Person"]
-    assert len(hub_links) <= 12 and out.counters["depth"] <= 2
+    assert len(out.facts) == 12 and len(hub_links) >= 11 and out.counters["depth"] == 1 and out.counters["facts_not_selected"] == 12
     assert all(f["subject"]["name"] != "Chain 3" and not (f["object"] and f["object"]["name"] == "Chain 4") for f in out.facts)
 
 
@@ -271,7 +267,7 @@ def test_a_link_line_names_its_time_and_a_long_name_is_cut(tmp_path, index):
     g.link(a, "part_of", b, content=c, unit="fragment:1", byte_range=range_of(sp, "t1", "Aigerim leads the pilot."),
            quote="Aigerim leads the pilot.", epoch=1, time_kind="starts_and_ends", valid_from="2026-01-01", valid_to="2026-06-30")
     g.close()
-    out = GraphReader(str(tmp_path / "graph")).read(OP, "Aigerim", [], index, {"versions": "all", "filters": {}}, False)
+    out = read_all(GraphReader(str(tmp_path / "graph")), OP, "Aigerim", [], index, {"versions": "all", "filters": {}}, False)
     assert out.state == "used"
     line = out.lines[0]
     assert "2026-01-01 to 2026-06-30" in line and "part of →" in line and len(line.encode()) <= 300 and "P" * 81 not in line
@@ -317,7 +313,7 @@ def test_a_store_in_a_folder_with_uri_characters_is_read_only_and_nothing_is_cre
     before = {p.name for p in tmp_path.iterdir()}
     reader = GraphReader(str(folder))
     assert reader.probe() == ("configured", "-", 7)
-    out = reader.read(OP, "Aigerim", [], index, {"versions": "all", "filters": {}}, False)
+    out = read_all(reader, OP, "Aigerim", [], index, {"versions": "all", "filters": {}}, False)
     assert out.state == "used"
     assert {p.name for p in tmp_path.iterdir()} == before
     assert {p.name for p in folder.iterdir()} <= {"graph.sqlite", "graph.sqlite-wal", "graph.sqlite-shm"}
@@ -361,16 +357,17 @@ def invented_hub(tmp_path, index):
 def test_the_walk_stops_at_its_caps_and_the_counters_add_up(tmp_path, index):
     reader, smallest = invented_hub(tmp_path, index)
     assert smallest * 7 > graph_module.MAX_GRAPH_BYTES and 8 > graph_module.MAX_GRAPH_PASSAGES
-    out = reader.read(OP, "Capital Hub", [], index, {"versions": "all", "filters": {}}, False)
+    out = read_all(reader, OP, "Capital Hub", [], index, {"versions": "all", "filters": {}}, False)
     c = out.counters
     assert out.state == "used"
-    assert c["facts_found"] > graph_module.MAX_FACTS and c["facts_capped"] > 0
-    assert c["facts_sent"] == len(out.facts) == graph_module.MAX_FACTS
+    assert c["facts_found"] == 12 and c["facts_capped"] > 0 and c["depth"] == 1       # one step: the hub's 12 links, no second hop
+    assert c["facts_sent"] == len(out.facts) == c["facts_found"] - c["facts_capped"] <= graph_module.MAX_FACTS
     assert c["graph_passages"] == len(out.passages) == graph_module.MAX_GRAPH_PASSAGES
     assert 0 < c["graph_passage_bytes"] <= graph_module.MAX_GRAPH_BYTES
-    assert c["objects_visited"] == graph_module.MAX_OBJECTS
+    assert c["objects_visited"] == 13
     terminals = ("facts_trashed", "facts_kind_other", "facts_no_source", "facts_not_allowed", "join_none", "facts_withheld",
-                 "facts_duplicate", "facts_beyond_text", "facts_name_withheld", "facts_value_withheld", "facts_capped", "facts_sent")
+                 "facts_duplicate", "facts_beyond_text", "facts_name_withheld", "facts_value_withheld", "facts_not_selected",
+                 "facts_capped", "facts_sent")
     assert c["facts_found"] == sum(c[name] for name in terminals)
 
 
@@ -398,20 +395,21 @@ def test_a_graph_state_that_is_not_used_carries_no_objects(tmp_path, index):
     result = search_result(index, c)
     passages, _ = passages_of(result, True)
     passages, _ = budget(passages, index)
-    out = reader.read(OP, "Какая погода?", passages, index, {"versions": "all", "filters": {}}, False)
-    assert out.counters["seeds_passage"] == 2 and out.counters["facts_withheld"] == 1
+    query = "Aigerim Omarova Pilot Rollout"
+    out = read_all(reader, OP, query, passages, index, {"versions": "all", "filters": {}}, False)
+    assert out.counters["seeds_passage"] == 0 and out.counters["seeds_named"] == 2 and out.counters["facts_withheld"] == 1
     assert out.state == "none_found" and out.objects == {} and out.facts == [] and out.passages == []
-    allowed = reader.read(OP, "Какая погода?", passages, index, {"versions": "all", "filters": {}}, True)
+    allowed = read_all(reader, OP, query, passages, index, {"versions": "all", "filters": {}}, True)
     assert allowed.state == "used" and allowed.objects[passages[0]["n"]]
 
 
-def test_the_owner_is_a_seed_only_when_it_is_among_the_seeds_used(tmp_path, index):
+def test_the_owner_is_a_seed_only_when_it_is_among_the_seeds_used_and_a_cue_stands(tmp_path, index):
     names = ["Kestrel", "Marlow", "Tundra", "Vellum", "Quorum", "Sable", "Pylon", "Ember"]
     reader, _ = small_world(tmp_path, index, [*names, "Dauren Alzhanov"], owner="Dauren Alzhanov")
     request = {"versions": "all", "filters": {}}
-    eight = reader.read(OP, "Kestrel Marlow Tundra Vellum Quorum Sable Pylon Ember мои", [], index, request, False)
+    eight = read_all(reader, OP, "Kestrel Marlow Tundra Vellum Quorum Sable Pylon Ember my tasks", [], index, request, False)
     assert eight.counters["seeds_named"] == 8 and eight.owner_seed is False
-    seven = reader.read(OP, "Kestrel Marlow Tundra Vellum Quorum Sable Pylon мои", [], index, request, False)
+    seven = read_all(reader, OP, "Kestrel Marlow Tundra Vellum Quorum Sable Pylon my tasks", [], index, request, False)
     assert seven.counters["seeds_named"] == 7 and seven.owner_seed is True
 
 
@@ -430,21 +428,23 @@ def test_a_slow_read_in_the_seeds_the_passage_objects_or_the_index_loop_times_ou
 
     reader, _ = small_world(tmp_path, index, ["Aigerim Omarova", "Pilot Rollout"], links=[(0, 1)])
     with pytest.raises(GraphFault) as fault:
-        run_of(reader, index).seeds()
+        run_of(reader, index).find_seeds()
     assert fault.value.state == "timed_out"
     with pytest.raises(GraphFault) as fault:
         run_of(reader, index).passage_objects()
     assert fault.value.state == "timed_out"
     run = run_of(reader, index)
-    run.seeds, run.passage_objects = (lambda: []), (lambda: ({}, {}))
+    from kos_search.graph import Seeds
+
+    run.find_seeds, run.passage_objects = (lambda: Seeds(named=[next(iter(run.loaded.objects))])), (lambda: ({}, {}))
     with pytest.raises(GraphFault) as fault:
-        run.run()
+        run.read()
     assert fault.value.state == "timed_out"
 
 
 def test_a_name_with_line_breaks_or_control_characters_stays_on_one_line(tmp_path, index):
     reader, _ = small_world(tmp_path, index, ["Line\nBreak\r\nName", "Pilot\u2028Roll\x07out\x00"], links=[(0, 1)])
-    out = reader.read(OP, "Line Break Name", [], index, {"versions": "all", "filters": {}}, False)
+    out = read_all(reader, OP, "Line Break Name", [], index, {"versions": "all", "filters": {}}, False)
     assert out.state == "used" and len(out.lines) == 1
     line = out.lines[0]
     assert re.fullmatch(r"\[G1\] [^\x00-\x1f\x7f-\x9f\u2028\u2029]+", line)
@@ -463,7 +463,7 @@ def dated(tmp_path, index, **times):
     g.link(a, "part_of", b, content=c, unit="fragment:1", byte_range=range_of(sp, "d1", "Aigerim leads the pilot."),
            quote="Aigerim leads the pilot.", epoch=1, **times)
     g.close()
-    return GraphReader(str(tmp_path / "graph")).read(OP, "Aigerim", [], index, {"versions": "all", "filters": {}}, False)
+    return read_all(GraphReader(str(tmp_path / "graph")), OP, "Aigerim", [], index, {"versions": "all", "filters": {}}, False)
 
 
 def test_a_date_with_a_line_break_and_a_tab_is_one_line_and_the_returned_date_stays_as_stored(tmp_path, index):
@@ -476,7 +476,7 @@ def test_a_date_with_a_line_break_and_a_tab_is_one_line_and_the_returned_date_st
 
 def test_a_date_of_control_characters_only_is_shown_as_no_date(tmp_path, index):
     out = dated(tmp_path, index, time_kind="starts_and_ends", valid_from="\n\t\x07", valid_to="\u2028")
-    assert out.state == "used" and re.fullmatch(r"\[G1\] [^|]+ \| passage \d+", out.lines[0])
+    assert out.state == "used" and re.fullmatch(r"\[G1\] [^|]+ \| no dates \| current \| passage \d+", out.lines[0])
     only_end = dated(tmp_path / "second", index, time_kind="ends", valid_from="\n", valid_to="2026-06-30")
     assert "| until 2026-06-30 |" in only_end.lines[0]
 
@@ -499,7 +499,7 @@ def test_the_byte_cap_binds_at_the_third_graph_passage_before_the_six_passage_ca
         target = g.obj(f"Byte Target {number}", "task")
         g.link(seed, "about", target, content=c, unit="fragment:1", byte_range=range_of(sp, f"b{number}", quote), quote=quote, epoch=1)
     g.close()
-    out = GraphReader(str(tmp_path / "graph")).read(OP, "Byte Seed", [], index, {"versions": "all", "filters": {}}, False)
+    out = read_all(GraphReader(str(tmp_path / "graph")), OP, "Byte Seed", [], index, {"versions": "all", "filters": {}}, False)
     c = out.counters
     assert out.state == "used" and c["facts_found"] == 5
     assert c["graph_passages"] == len(out.passages) == 2 < graph_module.MAX_GRAPH_PASSAGES
@@ -581,7 +581,7 @@ QUERY = "Who prepares the onboarding checklist and the pilot report?"
 
 
 def read_named(reader, passages, index, *, transcripts=False, filters=None):
-    return reader.read(OP, QUERY, passages, index, {"versions": "all", "filters": filters or {}}, transcripts)
+    return read_all(reader, OP, QUERY, passages, index, {"versions": "all", "filters": filters or {}}, transcripts)
 
 
 def adds_up(c):
@@ -748,11 +748,11 @@ def test_withheld_objects_are_skipped_before_the_cap_of_twelve(tmp_path, index):
     g.close()
     passages, _ = passages_of(search_result(index, TEXT_NOTE), True)
     passages, _ = budget(passages, index)
-    out = GraphReader(str(tmp_path / "graph")).read(OP, "Task 3", passages, index, {"versions": "all", "filters": {}}, False)
+    out = read_all(GraphReader(str(tmp_path / "graph")), OP, "Task 0", passages, index, {"versions": "all", "filters": {}}, False)
     assert out.state == "used" and out.counters["facts_name_withheld"] == 1 and out.counters["objects_name_withheld"] == 1
     names = [o["name"] for o in out.objects[1]]
     assert len(names) == 12 and "Aigerim Sadykova" not in names                  # 13 candidates, one withheld: 12 listed
-    assert out.counters["seeds_passage"] + out.counters["seeds_named"] >= 1
+    assert out.counters["seeds_passage"] == 0 and out.counters["seeds_named"] == 1
 
 
 def test_objects_name_withheld_is_counted_when_no_fact_is_sent(tmp_path, index):
@@ -780,7 +780,7 @@ def value_world(tmp_path, index, *, kind="media", subject_run=None, values=("sta
 
 
 def read_values(reader, index, transcripts=False):
-    return reader.read(OP, "launch plan", [], index, {"versions": "all", "filters": {}}, transcripts)
+    return read_all(reader, OP, "launch plan", [], index, {"versions": "all", "filters": {}}, transcripts)
 
 
 def test_a_fact_of_a_recordings_note_waits_for_transcripts_so_the_value_rule_is_not_reached(tmp_path, index):
@@ -799,7 +799,7 @@ def test_a_fact_of_a_recordings_note_waits_for_transcripts_so_the_value_rule_is_
 
 def test_a_fact_of_a_recordings_note_is_counted_once_as_withheld_before_the_name_and_value_rules(tmp_path, index):
     reader = value_world(tmp_path, index, subject_run="run-v", values=("a lot more",), subject="Quarterly rollout")
-    out = reader.read(OP, "Quarterly rollout", [], index, {"versions": "all", "filters": {}}, False)
+    out = read_all(reader, OP, "Quarterly rollout", [], index, {"versions": "all", "filters": {}}, False)
     c = out.counters
     assert c["facts_withheld"] == 1 and c["facts_name_withheld"] == 0 and c["facts_value_withheld"] == 0 and c["facts_sent"] == 0
     adds_up(c)

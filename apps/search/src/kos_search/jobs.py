@@ -53,6 +53,9 @@ class Timing:
     check_hedge: float = 6.0            # SPEC-105: the meaning check's own figures; the answer as a whole has `answer_total`
     check_deadline: float = 15.0
     answer_total: float = 60.0
+    route_deadline: float = 4.0         # SPEC-106: the router's and the selection's own figures; each is also bounded by the time left
+    select_deadline: float = 5.0
+    model_min_left: float = 2.0         # less than this left of `answer_total` before a router or selection call: no call
 
 
 # -- the key -------------------------------------------------------------------------------------------------------
@@ -96,6 +99,7 @@ class Job:
     session_header: str | None = None   # the header an answer's session goes in (SPEC-091 Amendment 2, B1); the answer job only
     settled_cost: str = DEFAULT_SETTLED_COST   # the dotted `usage` path whose number is a request's spend
     drawn_allowance: str | None = None  # the dotted `usage` path of the USD drawn from a subscription's allowance
+    transcripts: bool = True            # a rerank job: whether facts of a recording may go to it (SPEC-106); a local one runs only with it
 
     @property
     def host(self) -> str:
@@ -120,7 +124,8 @@ def parse_job(data, protocol: str) -> tuple[str, Job | str | None]:
     (`protocol` is `embeddings` or `rerank`, the job's own).
 
     (`not_configured`, None); (`refused`, code); (`malformed_job`, None); (`job_not_run`, `http` | `local`), a valid description
-    this slice does not run; or (`configured`, Job), an HTTP job on a cloud provider or the local embed job.
+    this slice does not run; (`not_run`, reason), a local rerank job without the rule that names `transcripts`; or
+    (`configured`, Job), an HTTP job on a cloud provider, a local rerank job on loopback or the local embed job.
     """
     if data is None:
         return "not_configured", None
@@ -161,14 +166,23 @@ def parse_job(data, protocol: str) -> tuple[str, Job | str | None]:
     if parts.username is not None or parts.password is not None or parts.query or parts.fragment or "?" in base or "#" in base:
         return "malformed_job", None
     if more["locality"] == "local":
-        return "job_not_run", "http"                         # SPEC-064 allows one on loopback; this slice does not run it
+        # SPEC-106: a local `rerank` job on loopback runs, only with a rule that names `transcripts` (facts of a recording reach
+        # it); a local HTTP `embed` job stays not run.
+        if protocol != "rerank":
+            return "job_not_run", "http"
+        if parts.hostname not in ("127.0.0.1", "::1") or parts.scheme not in ("http", "https") or not port:
+            return "malformed_job", None
+        if data.get("transcripts") is not True:
+            return "not_run", "transcripts_not_allowed"
+        return "configured", Job(strings["provider"], protocol, base.rstrip("/"), more["model"], None, routing, "local", transcripts=True)
     if parts.scheme == "https" and parts.hostname:
         pass
     elif parts.scheme == "http" and parts.hostname == "127.0.0.1" and port:
         pass
     else:
         return "malformed_job", None
-    return "configured", Job(strings["provider"], protocol, base.rstrip("/"), more["model"], dimensions, routing, "cloud")
+    return "configured", Job(strings["provider"], protocol, base.rstrip("/"), more["model"], dimensions, routing, "cloud",
+                             transcripts=data.get("transcripts") is not False)
 
 
 # -- one request ----------------------------------------------------------------------------------------------------
@@ -197,6 +211,10 @@ class Outcome:
     key_refused: bool = False      # the key was refused before any request: `kind` is the refusal of `resolve_key`
     out_tokens: int | None = None  # the completion's tokens (a chat call only)
     allowance: float | None = None  # the figure at the job's `drawn_allowance` path (an answer call only)
+    finish_reason: str | None = None  # a chat reply's `finish_reason` code, read even when the reply fails validation (never its text)
+    reply_bytes: int | None = None  # the size of the body of a 200 read to its end
+    in_tokens: int | None = None    # `usage.prompt_tokens` alone (no fallback), for the log
+    cached_tokens: int | None = None  # `usage.prompt_tokens_details.cached_tokens`, for the log
 
     @property
     def ok(self) -> bool:
@@ -214,7 +232,7 @@ class Outcome:
 
 FAILED_KINDS = ("unauthorized", "bad_answer")
 CHECK_NO_CHANGE = ("server_error", "unreachable", "bad_answer")
-NUMBERED_PER_ATTEMPT = ("query", "check")      # a call numbered 1 (and 2 for its hedge), not by the job's running count
+NUMBERED_PER_ATTEMPT = ("query", "check", "route", "select", "retry")      # a call numbered 1 (and 2 for its hedge), not by the job's running count
 MAX_COST_CHARS = 24
 
 
@@ -297,11 +315,11 @@ class CloudJob:
     def __init__(self, role: str, job: Job, get_key: Callable[[], tuple[Secret | None, str | None]],
                  timing: Timing | None = None, max_threads: int = MAX_REQUEST_THREADS,
                  first_key: tuple[Secret | None, str | None] | None = None) -> None:
-        self.role = role                              # embed | rerank | answer
+        self.role = role                              # embed | rerank | answer | route
         self.job = job
         self.timing = timing or Timing()
-        self.prefix = {"embed": "MODEL", "rerank": "RERANKER", "answer": "ANSWER_JOB"}[role]
-        self.function = {"embed": "model_state", "rerank": "reranker_state", "answer": "answer_state"}[role]
+        self.prefix = {"embed": "MODEL", "rerank": "RERANKER", "answer": "ANSWER_JOB", "route": "ROUTER"}[role]
+        self.function = {"embed": "model_state", "rerank": "reranker_state", "answer": "answer_state", "route": "router_state"}[role]
         self.get_key = get_key                        # `resolve_key` of the models module: (secret, None) or (None, reason)
         self.opener = make_opener()
         self.cond = threading.Condition()
@@ -309,7 +327,7 @@ class CloudJob:
         self.reason: str | None = None
         self.since = time.monotonic()
         self.cooldown_until = 0.0
-        self.query_timeouts = 0
+        self.faults_in_row = 0
         self.attempts = 0
         self.backoff = self.timing.backoff_start
         self.next_probe_at = 0.0
@@ -397,7 +415,7 @@ class CloudJob:
         changed = (state, reason) != (self.state, self.reason)
         previous = self.state
         self.state, self.reason = state, reason
-        self.query_timeouts = 0
+        self.faults_in_row = 0
         if state == "ready":
             self.was_ready = True
             self.cooldown_until = 0.0
@@ -434,10 +452,18 @@ class CloudJob:
                 return
             if purpose == "check" and kind in CHECK_NO_CHANGE:
                 return               # a reply the check could not use must not shut the answers (SPEC-105, "The job's state")
-            if kind == "timeout" and purpose in ("query", "check"):
-                self.query_timeouts += 1
-                if self.query_timeouts >= 3:
-                    self._set("unavailable", "timeout", op, purpose)
+            if purpose == "select" and kind != "unauthorized":
+                return               # a slow or malformed selection never changes search's reranking; only a refused key does (SPEC-106)
+            if purpose == "route" and kind == "bad_answer":
+                return               # a reply the router could not use leaves it ready (SPEC-106)
+            fault = kind == "timeout" and purpose in ("query", "check", "route", "retry")
+            # SPEC-106 Amendment 4: the answer job's `bad_answer` of a query or a retry fails its own answer only; it counts in the
+            # same run as the timeouts, and the third in a row holds the job. Search's embed and rerank keep SPEC-063's table.
+            fault = fault or (kind == "bad_answer" and self.role == "answer" and purpose in ("query", "retry"))
+            if fault:
+                self.faults_in_row += 1
+                if self.faults_in_row >= 3:
+                    self._set("unavailable", kind, op, purpose)
                 elif self.state != "ready":
                     # A failed call of a job that is not ready (a query after the cool-down) starts the cool-down again;
                     # the state and the count of deadlines in a row are the table's.
@@ -460,7 +486,7 @@ class CloudJob:
         started = attempt.started
         def done(kind: str, status: str, **extra) -> Outcome:
             return Outcome(kind, status, elapsed_ms=int((time.monotonic() - started) * 1000), **extra)
-        answering = self.role == "answer"
+        answering = self.role in ("answer", "route")      # the chat jobs: the client's own user agent and the declared cost figure
         headers = {"Content-Type": "application/json", "User-Agent": ANSWER_USER_AGENT if answering else USER_AGENT}
         if answering and self.job.session_header and attempt.session:
             headers[self.job.session_header] = attempt.session
@@ -530,9 +556,8 @@ class CloudJob:
             data = json.loads(b"".join(chunks).decode("utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("shape")
-            parsed = validate(data)
         except Exception:
-            return done("bad_answer", status)
+            return done("bad_answer", status, reply_bytes=size)
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         tokens = usage.get("prompt_tokens", usage.get("total_tokens"))
         out_tokens = usage.get("completion_tokens")
@@ -540,16 +565,39 @@ class CloudJob:
         cost = _figure(usage, self.job.settled_cost) if answering else _figure(usage, DEFAULT_SETTLED_COST)
         if answering and self.job.settled_cost != DEFAULT_SETTLED_COST and cost == 0 and (out_tokens or 0) > 0:
             cost = None      # a declared figure of 0 while the answer produced tokens is unknown, never free (SPEC-064's zero rule)
+        tokens = tokens if type(tokens) is int and 0 <= tokens < 10 ** 15 else None
+        in_tokens = usage.get("prompt_tokens")
+        in_tokens = in_tokens if type(in_tokens) is int and 0 <= in_tokens < 10 ** 15 else None
+        details = usage.get("prompt_tokens_details")
+        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        cached = cached if type(cached) is int and 0 <= cached < 10 ** 15 else None
+        finish = None
+        try:
+            code = data["choices"][0].get("finish_reason")
+            finish = code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,24}", code) else None
+        except Exception:
+            pass
+        try:
+            parsed = validate(data)
+        except Exception:
+            # a 200 that is not an answer keeps what is readable: its real cost (else the cap, by the caller), its tokens, its
+            # finish code and its size, never its text (SPEC-106 Amendment 4)
+            return done("bad_answer", status, tokens=tokens, cost=cost, out_tokens=out_tokens, finish_reason=finish, reply_bytes=size,
+                        in_tokens=in_tokens, cached_tokens=cached)
         allowance = _figure(usage, self.job.drawn_allowance) if answering and self.job.drawn_allowance else None
-        return done("ok", status, data=parsed, upstream=_sanitize_upstream(data.get("provider")),
-                    tokens=tokens if type(tokens) is int and 0 <= tokens < 10 ** 15 else None, cost=cost,
-                    out_tokens=out_tokens, allowance=allowance)
+        return done("ok", status, data=parsed, upstream=_sanitize_upstream(data.get("provider")), tokens=tokens, cost=cost,
+                    out_tokens=out_tokens, allowance=allowance, finish_reason=finish, reply_bytes=size,
+                    in_tokens=in_tokens, cached_tokens=cached)
 
     def _log_call(self, op: str, purpose: str, number: int, outcome: Outcome, documents: int) -> None:
         extra = {}
-        if self.role == "answer":
+        if self.role in ("answer", "route"):
             extra["out_tokens"] = outcome.out_tokens if outcome.out_tokens is not None else "-"
             extra["allowance"] = format_number(outcome.allowance) if outcome.allowance is not None else "-"
+        extra["finish_reason"] = outcome.finish_reason or "-"
+        extra["reply_bytes"] = outcome.reply_bytes if outcome.reply_bytes is not None else "-"
+        extra["in_tokens"] = outcome.in_tokens if outcome.in_tokens is not None else "-"
+        extra["cached_tokens"] = outcome.cached_tokens if outcome.cached_tokens is not None else "-"
         log.event(8 if outcome.kind == "ok" or outcome.status == "abandoned" else 10, "provider_call", "PROVIDER_CALL",
                   operation_id=op, job=self.role, purpose=purpose, provider=self.job.provider, model=self.job.model,
                   host=self.job.host, upstream=outcome.upstream, status=outcome.status, attempt=number, documents=documents,
@@ -575,7 +623,7 @@ class CloudJob:
             routing = rotated_routing(payload.get("provider"))
             if routing is not None:
                 hedge_body = json.dumps({**payload, "provider": routing}).encode()      # a copy: the payload is not changed
-        if session is None and self.role == "answer" and self.job.session_header:
+        if session is None and self.role in ("answer", "route") and self.job.session_header:
             session = str(uuid.uuid4())      # one per answer (the caller passes its own for a check, so both share it), never from content
         outcome = self._adopted(self._run(op, purpose, key, path, json.dumps(payload).encode(), validate, documents, hedge_after,
                                           deadline, number, hedge_body, session))

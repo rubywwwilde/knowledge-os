@@ -372,8 +372,9 @@ export const readWritten = Schema.decodeUnknownOption(WrittenAnswer)
 
 export const writtenLimit = 75_000
 
-// The address asks for the passages alone with `graph=0` (for a comparison in the browser); any other address asks for the default.
-export const graphOffIn = (search: string): boolean => new URLSearchParams(search).get("graph") === "0"
+// The address asks for the graph's links with `graph=1` (SPEC-106); any other address, `graph=0` included (retired), asks for the
+// default: no `graph` is sent, and the server decides (the passages alone, unless the instance has a router).
+export const graphOnIn = (search: string): boolean => new URLSearchParams(search).get("graph") === "1"
 
 export type WrittenOutcome =
   | { readonly kind: "written"; readonly written: Written }
@@ -387,14 +388,14 @@ export const askAnswer = async (
   cancel: AbortSignal,
   fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(api(input), init),
   limit: number = writtenLimit,
-  graphOff: boolean = false
+  graphOn: boolean = false
 ): Promise<WrittenOutcome> => {
   try {
     const response = await fetcher("/notes/answer", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      // `graph` is sent only to turn the graph off; otherwise the server's default stands.
-      body: JSON.stringify({ ...requestOf(query), searchOperationId, ...(graphOff ? { graph: false } : {}) }),
+      // `graph` is sent only to ask for the graph; otherwise the server's default stands.
+      body: JSON.stringify({ ...requestOf(query), searchOperationId, ...(graphOn ? { graph: true } : {}) }),
       signal: AbortSignal.any([cancel, AbortSignal.timeout(limit)])
     })
     const operationId = response.headers.get("x-operation-id") ?? undefined
@@ -434,21 +435,30 @@ export const askStatus = async (
 
 // The answers this tab has had, kept by question as the search answers are, so Back shows one with no request.
 const hadWritten = new Map<string, Written>()
-// ... and by the graph switch, so an answer written with the graph is never shown for the same question asked with `graph=0`.
-const writtenKey = (query: string, graphOff: boolean): string => graphOff ? `graph=0\n${query}` : query
-export const rememberWritten = (query: string, written: Written, graphOff: boolean = false): void => {
-  if (written.answer.state === "timed_out" || written.answer.state === "unavailable" || written.answer.state === "failed") return
-  const key = writtenKey(query, graphOff)
+// ... and by the graph switch, so an answer written without the graph is never shown for the same question asked with `graph=1`.
+const writtenKey = (query: string, graphOn: boolean): string => graphOn ? `graph=1\n${query}` : query
+// An answer that asks to be tried again (no answer this time, a wrong language, no statement) is not kept: Back and Forward ask again.
+export const rememberWritten = (query: string, written: Written, graphOn: boolean = false): void => {
+  if (retryable(written)) return
+  const key = writtenKey(query, graphOn)
   hadWritten.delete(key)
   hadWritten.set(key, written)
   while (hadWritten.size > keptAnswers) hadWritten.delete(hadWritten.keys().next().value!)
 }
-export const recallWritten = (query: string, graphOff: boolean = false): Written | undefined => hadWritten.get(writtenKey(query, graphOff))
+export const recallWritten = (query: string, graphOn: boolean = false): Written | undefined => hadWritten.get(writtenKey(query, graphOn))
 
 export const writingWords = "Writing an answer from the passages below"
 export const noAnswerWords = "No answer this time"
 export const notFoundWords = "The passages found do not answer this question"
-export const rejectedWords = "The answer could not be checked against the passages"
+// SPEC-106: a `rejected` answer says why. The first two ask to be tried again; the third is followed by the lines that say what
+// was removed and why.
+export const wrongLanguageWords = "The answer came back in another language than the question, so it is not shown."
+export const noStatementsWords = "The model wrote no statement from the passages."
+export const noStatementShownWords = "No statement of the answer could be shown."
+// Amendment 4: the model failed on an answer a moment ago, so the job is held and this one was not asked.
+export const jobHeldWords = "The model failed on an answer a moment ago, so this one was not asked. Try again shortly."
+export const rejectedWordsOf = (reason: string | undefined): string =>
+  reason === "wrong_language" ? wrongLanguageWords : reason === "no_statements" ? noStatementsWords : noStatementShownWords
 export const refusedWords = (reason: string | undefined): string =>
   reason === "daily_cap_reached"
     ? "Today's limit on written answers is used up."
@@ -480,12 +490,17 @@ export const marksOf = (statement: Written["answer"]["statements"][number]): Rea
 export const stateWordsOf = (written: Written): string | undefined => {
   const { state, reason, missing } = written.answer
   if (state === "not_found") return missing ?? notFoundWords
-  if (state === "rejected") return rejectedWords
+  if (state === "rejected") return rejectedWordsOf(reason)
   if (state === "refused") return refusedWords(reason)
+  if ((state === "unavailable" || state === "failed") && reason === "job_held") return jobHeldWords
   if (state === "timed_out" || state === "unavailable" || state === "failed") return noAnswerWords
   return undefined
 }
-export const retryable = (written: Written): boolean => ["timed_out", "unavailable", "failed"].includes(written.answer.state)
+export const retryable = (written: Written): boolean =>
+  ["timed_out", "unavailable", "failed"].includes(written.answer.state) ||
+  (written.answer.state === "rejected" && (written.answer.reason === "wrong_language" || written.answer.reason === "no_statements"))
+// The meaning check's removal line shows only when the check ran: when it could not, its removals are the check's failure, said once.
+export const showsRemovedMeaning = (written: Written): boolean => written.answer.removedMeaning > 0 && !checkFailed(written)
 export const showsBlock = (written: Written): boolean =>
   !["no_passages", "search_not_ready", "not_configured"].includes(written.answer.state)
 
