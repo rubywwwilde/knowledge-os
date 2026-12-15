@@ -85,6 +85,27 @@ def _wait(value: object) -> int:
     return value
 
 
+_MAX_NAMES = 8
+_MAX_NAME_BYTES = 1024
+_NAME_FORBIDDEN = re.compile("[\u0000-\u001f\u007f-\u009f\u2028\u2029]")
+
+
+def _names(value: object) -> tuple[str, ...]:
+    """SPEC-113 part 2: the optional `names` of a submission or restart; every malformed value is `400 usage`."""
+    if not isinstance(value, list) or len(value) > _MAX_NAMES:
+        raise DoorError(400, "usage")
+    for name in value:
+        if not isinstance(name, str) or not name or name.startswith("/") or _NAME_FORBIDDEN.search(name):
+            raise DoorError(400, "usage")
+        try:
+            size = len(name.encode("utf-8"))
+        except UnicodeEncodeError:
+            raise DoorError(400, "usage") from None
+        if size > _MAX_NAME_BYTES or {".", ".."} & set(name.split("/")):
+            raise DoorError(400, "usage")
+    return tuple(value)
+
+
 def _include_fragment_metadata(fields: dict) -> bool:
     value = fields.get("include_fragment_metadata", "0")
     if value not in ("0", "1"):
@@ -329,7 +350,9 @@ class DoorHandler(BaseHTTPRequestHandler):
         door = self.server.door
         if route == "submit":
             self._query(query, set())
-            body = self._body({"path", "wait_seconds", "format", "expected_sha256", "submission_id"}, required=True)
+            body = self._body({"path", "wait_seconds", "format", "expected_sha256", "submission_id", "names"},
+                               required=True)
+            names = _names(body["names"]) if "names" in body else None
             hint = body.get("format")
             submission_id = body.get("submission_id")
             if ("submission_id" in body and not isinstance(submission_id, str)
@@ -338,7 +361,7 @@ class DoorHandler(BaseHTTPRequestHandler):
                 raise DoorError(400, "usage")
             return door.submit(_path(body.get("path")), _wait(body.get("wait_seconds", 0)),
                                operation, self._disconnected, format=hint,
-                               expected_sha256=body.get("expected_sha256"), submission_id=submission_id)
+                               expected_sha256=body.get("expected_sha256"), submission_id=submission_id, names=names)
         if route == "read":
             fields = self._query(query, {"wait_seconds", "submission_id", "include_fragment_metadata"})
             ref = validate_ref(arguments[0])
@@ -347,10 +370,11 @@ class DoorHandler(BaseHTTPRequestHandler):
                             include_fragment_metadata=_include_fragment_metadata(fields))
         if route == "again":
             self._query(query, set())
-            body = self._body({"wait_seconds", "step"}, required=False)
+            body = self._body({"wait_seconds", "step", "names"}, required=False)
+            names = _names(body["names"]) if "names" in body else None
             ref = validate_ref(arguments[0])
             return door.again(ref, _wait(body.get("wait_seconds", 0)), operation, self._disconnected,
-                              step=body.get("step", "full"))
+                              step=body.get("step", "full"), names=names)
         if route == "items":
             fields = self._query(query, {"after", "limit", "include_fragment_metadata"})
             return door.items(_decimal(fields.get("after", "0"), "invalid_cursor"),

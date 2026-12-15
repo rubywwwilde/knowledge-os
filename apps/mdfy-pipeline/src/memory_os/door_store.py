@@ -18,7 +18,7 @@ from .routes import PROMOTABLE
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 MAX_ATTEMPTS = 3
 DATABASE_NAME = "door.sqlite3"
 DUE = "(convert = 'waiting' OR describe = 'waiting')"
@@ -117,7 +117,7 @@ class DoorStore:
                     PRAGMA user_version = 3;
                     COMMIT;
                 """)
-            elif version not in {0, 3, 4, 5, 6, 7, 8, SCHEMA_VERSION}:
+            elif version not in {0, 3, 4, 5, 6, 7, 8, 9, SCHEMA_VERSION}:
                 raise ValueError("unsupported schema version")
             if version < 4:
                 self.db.executescript("""
@@ -160,6 +160,8 @@ class DoorStore:
                 self._migrate_to_8()
             if version < 9:
                 self._migrate_to_9()
+            if version < 10:
+                self._migrate_to_10()
             self.publisher_id = self.db.execute("SELECT publisher_id FROM publication_stream WHERE id = 1").fetchone()[0]
             self._status_indexes()
             if migrating:
@@ -240,6 +242,31 @@ class DoorStore:
             if "base_note" not in columns:
                 self.db.execute("ALTER TABLE items ADD COLUMN base_note TEXT")
             self.db.execute("PRAGMA user_version = 9")
+
+    def _migrate_to_10(self) -> None:
+        """Schema 10 (SPEC-113): `item_names` keeps, for an item, the names under which the person keeps the file (at most
+        8, as a JSON list), written with the entry that commits them. No row of another table changes."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS item_names (
+                item_id TEXT PRIMARY KEY REFERENCES items(item_id), names TEXT NOT NULL
+            )""")
+            self.db.execute("PRAGMA user_version = 10")
+
+    def names(self, item_id: str) -> tuple[str, ...]:
+        """The names kept for an item, in the order they were written; empty when none are kept."""
+        row = self.db.execute("SELECT names FROM item_names WHERE item_id = ?", (item_id,)).fetchone()
+        return tuple(json.loads(row["names"])) if row is not None else ()
+
+    def _keep_names(self, item_id: str, names: tuple[str, ...] | None) -> None:
+        """Replace the item's list inside the caller's transaction; None leaves it as it is and [] empties it."""
+        if names is None:
+            return
+        if names:
+            self.db.execute("INSERT OR REPLACE INTO item_names(item_id, names) VALUES (?, ?)",
+                            (item_id, json.dumps(list(names), ensure_ascii=False)))
+        else:
+            self.db.execute("DELETE FROM item_names WHERE item_id = ?", (item_id,))
 
     def _status_indexes(self) -> None:
         with self.db:
@@ -376,7 +403,8 @@ class DoorStore:
             (at, item_id, change, json.dumps(fields)),
         ).lastrowid
 
-    def receive(self, path: str, digest: str, kind: str) -> tuple[str, str, int, int]:
+    def receive(self, path: str, digest: str, kind: str,
+                names: tuple[str, ...] | None = None) -> tuple[str, str, int, int]:
         at = timestamp()
         with self.db:
             existing = self.item(digest)
@@ -389,6 +417,7 @@ class DoorStore:
                         (kind, path, existing["item_id"]),
                     )
                 event = self._event(existing["item_id"], "submitted_again", at)
+                self._keep_names(existing["item_id"], names)
                 return "seen_again", existing["item_id"], epoch, event
             item_id = str(uuid7())
             self.db.execute(
@@ -398,11 +427,14 @@ class DoorStore:
             )
             receipt = self._event(item_id, "received", at)
             self.db.execute("UPDATE items SET receipt = ? WHERE item_id = ?", (receipt, item_id))
+            self._keep_names(item_id, names)
         return "accepted", item_id, 0, receipt
 
-    def restart(self, item_id: str) -> int:
+    def restart(self, item_id: str, names: tuple[str, ...] | None = None) -> int:
         with self.db:
-            return self._restart(item_id, timestamp())
+            epoch = self._restart(item_id, timestamp())
+            self._keep_names(item_id, names)
+            return epoch
 
     def _restart(self, item_id: str, at: str) -> int:
         epoch = self._event(item_id, "restarted", at)
@@ -442,7 +474,7 @@ class DoorStore:
         """Whether publishing this description keeps the base beside it: a non-media description published capped."""
         return item["kind"] not in ("media", "unknown") and outcome == "done" and reason == "described_capped"
 
-    def reopen_for_description(self, item_id: str) -> dict | None:
+    def reopen_for_description(self, item_id: str, names: tuple[str, ...] | None = None) -> dict | None:
         """Open a describe-only epoch that keeps the stored base, in one transaction.
 
         Media: the current note stays; provenance moves to the new epoch with the same hashes. Any other kind (SPEC-114):
@@ -479,6 +511,7 @@ class DoorStore:
                 (epoch, at, at, json.dumps(moved, ensure_ascii=False), base_text, *self._note_size(note), item_id),
             )
             self.db.execute("DELETE FROM speech_checkpoints WHERE item_id=?", (item_id,))
+            self._keep_names(item_id, names)
             self._event(item_id, "step_started", at, epoch=epoch, unit=unit, step="convert")
             self._finished_events({"item_id": item_id, "epoch": epoch}, unit, "convert", "converted", "done",
                                   None, "reused", note, int((monotonic() - started) * 1000), at)

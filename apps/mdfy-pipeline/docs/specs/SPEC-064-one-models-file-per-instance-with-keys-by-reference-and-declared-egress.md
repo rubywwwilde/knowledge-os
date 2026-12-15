@@ -4,8 +4,12 @@ title: One models file per instance names which model does which job, with keys 
 roadmap: R-06
 status: ready
 created: 2026-11-30
-updated: 2026-12-12
+updated: 2026-12-15
 ---
+
+> Amendment of 2026-12-15 ([SPEC-113](SPEC-113-the-describing-model-reads-the-files-names-beside-its-text.md)): the
+> `text` material carries the file's names with its text: wherever an `[[egress]]` rule lets the file's text go, its
+> names go too, and nowhere else (the owner's answer, Q-070). `config check` says so in words and in its JSON.
 
 Task: [T-082](../../tasks/done/T-082-one-models-file-per-instance.md). Decision: [DEC-064](../decisions/DEC-064-one-stdlib-parser-in-the-pipeline-reads-the-models-file-for-every-reader.md) (one parser, the server learns from a check step, one model per job for now, egress bound to models, transcripts by consent whatever the locality, a closed set of request parameters, consent variables refused beside a file, the search call). The owner's decision of 2026-11-30 (translation): "The models.toml file"; keys "Keychain and file"; a read-only Models panel "Yes, read-only" (a later step); on fallback: "I choose never, but it must be logged when something is dropped because a model is not configured, so that we understand it explicitly and it is not hidden." The design memo of 2026-11-30, its inventory and its verification are outside the repository; where the verification corrects the memo, this specification follows the verification.
 

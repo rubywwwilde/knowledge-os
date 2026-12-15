@@ -93,6 +93,9 @@ def _header(front):
     _require(isinstance(doc_type, str) and doc_type in DOC_TYPES, "harness_document_type")
     _require(isinstance(summary, str) and summary.strip() and len(summary) <= (800 if version == 1 else 400)
              and "\n" not in summary and "\r" not in summary, "harness_summary")
+    # SPEC-113 part 4: the optional mark of a summary that rests on a file's name; no other value is allowed.
+    _require("summary_from" not in header or (type(header["summary_from"]) is str and header["summary_from"] == "name"),
+             "harness_summary_from")
     return header
 
 

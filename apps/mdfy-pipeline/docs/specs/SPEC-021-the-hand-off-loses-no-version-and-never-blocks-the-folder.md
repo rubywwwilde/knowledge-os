@@ -4,8 +4,20 @@ title: The hand-off from the folder watch to the pipeline loses no version, neve
 roadmap: R-03
 status: ready
 created: 2026-11-24
-updated: 2026-11-24
+updated: 2026-12-15
 ---
+
+> Amendment of 2026-12-15 (part B, a defect fixed in the host): an observation that follows a baseline (an `again`, a
+> full reprocess, a restart retry) starts its limit at the first `step_started` of the first epoch after the baseline,
+> never at the baseline epoch's, so a repeat that waits in the service's queue runs no limit; an epoch opened
+> describe-only reuses its convert unit without work, and its limit starts at the `describe` step's start. While the
+> item reads not final at the baseline, nothing limits the observation but the service's own budgets. When it reads
+> final at the baseline, no new epoch will open: if the service had acknowledged the restart, it dropped it (it drops
+> only a queued describe-only restart, when no stored base remains), and the observation ends `base_unavailable` with
+> the trace `RESTART_DROPPED`; if the service never acknowledged it (a recovery after a refused or lost request, or
+> after the service restarted), the host sends the restart again for a document (`RETRY_RESTART`) and ends
+> `restart_unresolved` for a recording. A recovery that finds the item at the baseline and not final observes it instead
+> of giving up.
 
 > The start sequence is now sync, then migrate, then serve: `uv run --locked --no-sync memory-os migrate --instance …` runs between `uv sync --locked` and `serve`, under its own 10-minute limit and outside the 30-second ready window: see [SPEC-031](SPEC-031-a-status-screen-sees-every-item-queue-and-log.md).
 

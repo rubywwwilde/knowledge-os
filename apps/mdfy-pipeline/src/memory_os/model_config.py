@@ -1641,6 +1641,10 @@ def _job_row(eff, job, leaf_at=None):
            "reason": None, "material": _material_list(job.name), "rules": []}
     if job.name == "extract_graph_harness":
         row["app_spend_cap"] = job.app_spend_cap   # the number the file gives, whatever the job's state, else null
+    if job.name in HARNESS_JOBS:
+        # SPEC-113 (Q-070): the file's names go wherever the file's text goes (its transcript, for a recording), under the same rule;
+        # they are no material of their own.
+        row["names_with"] = "text"
     if job.name == "harness_generate":
         row["mcp_enrich_again"] = job.mcp_enrich_again       # whatever the job's state (SPEC-114)
         row["mcp_spend_per_day"] = job.mcp_spend_per_day if job.mcp_enrich_again else None
@@ -1781,6 +1785,8 @@ def render_words(eff, answer):
                 parts.append(f"same as {row['same_as']}")
             egress = row["egress"] + (f" {row['listed']}" if row["listed"] else "")
             parts += [f"egress: {egress}", f"origin: {row['origin']}"]
+            if row.get("names_with"):
+                parts.append(f"the file's names go with the {row['names_with']}")
             lines.append(f"  {name}: " + "; ".join(parts))
     if not eff.valid:
         lines.append("Configuration not valid: what leaves this Mac was not judged.")

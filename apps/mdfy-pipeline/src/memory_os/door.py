@@ -101,6 +101,7 @@ class Submission:
     outcome: str = "queued"
     refusal: tuple[int, str] | None = None
     receipt: dict | None = None
+    names: tuple[str, ...] | None = None   # SPEC-113: None leaves the item's kept list as it is, a list replaces it at the commit
 
 
 @dataclass
@@ -110,6 +111,7 @@ class Restart:
     operation: str
     event: int | None = None
     step: str = "full"  # "describe" keeps the stored transcript and runs the description alone
+    names: tuple[str, ...] | None = None   # SPEC-113, as `Submission.names`
 
 
 # The keys the host's relay writes itself: a fact that carries one would be dropped with its whole line (SPEC-090).
@@ -328,13 +330,14 @@ class Door:
 
     def submit(self, path: str, wait_seconds: int, operation: str,
                cancelled: Cancellation | None = None, *, format: str | None = None,
-               expected_sha256: str | None = None, submission_id: str | None = None) -> dict:
+               expected_sha256: str | None = None, submission_id: str | None = None,
+               names: tuple[str, ...] | None = None) -> dict:
         if submission_id is not None:
             if (not isinstance(submission_id, str) or not SUBMISSION_ID.fullmatch(submission_id) or wait_seconds != 0
                     or format == "media" or format is not None and (not isinstance(format, str) or format not in HINTS)
                     or not isinstance(expected_sha256, str) or not DIGEST.fullmatch(expected_sha256)):
                 raise DoorError(400, "usage")
-            return self._submit_document(path, expected_sha256, format, submission_id, operation)
+            return self._submit_document(path, expected_sha256, format, submission_id, operation, names)
         hinted = format is not None or expected_sha256 is not None
         if hinted and (not isinstance(format, str) or format not in HINTS or not isinstance(expected_sha256, str)
                           or not DIGEST.fullmatch(expected_sha256)):
@@ -359,7 +362,7 @@ class Door:
                format=format or "-")
         with self.changed:
             self._admitting()
-            entry = self._enqueue_submission(path, digest, format, operation)
+            entry = self._enqueue_submission(path, digest, format, operation, names=names)
 
             if format == "media":
                 return self._submission_note(entry)
@@ -373,14 +376,15 @@ class Door:
 
             return self._wait(snapshot, wait_seconds, operation, cancelled)
 
-    def _submit_document(self, path: str, digest: str, hint: str | None, request_id: str, operation: str) -> dict:
+    def _submit_document(self, path: str, digest: str, hint: str | None, request_id: str, operation: str,
+                         names: tuple[str, ...] | None = None) -> dict:
         def acknowledged(entry):
             return {**self._waiting_note(entry.digest),
                     "submission": {"id": request_id, "sha256": entry.digest, "outcome": "queued"}}
 
         with self.changed:
             self._admitting()
-            entry = self._document_replay(path, digest, hint, request_id, operation)
+            entry = self._document_replay(path, digest, hint, request_id, operation, names)
             if entry is not None:
                 return acknowledged(entry)
         try:
@@ -392,33 +396,44 @@ class Door:
         _trace(8, "submit", "SOURCE_CHECKED", operation, size_bytes=size, sha256=digest, format=hint or "-")
         with self.changed:
             self._admitting()
-            entry = self._document_replay(path, digest, hint, request_id, operation)
-            return acknowledged(entry if entry is not None else self._enqueue_submission(path, digest, hint, operation, request_id))
+            entry = self._document_replay(path, digest, hint, request_id, operation, names)
+            return acknowledged(entry if entry is not None
+                                else self._enqueue_submission(path, digest, hint, operation, request_id, names))
 
-    def _document_replay(self, path: str, digest: str, hint: str | None, request_id: str, operation: str):
+    def _document_replay(self, path: str, digest: str, hint: str | None, request_id: str, operation: str,
+                         names: tuple[str, ...] | None = None):
         entry = self.receipted_submissions.get(request_id)
         if entry is None:
             return None
         if (entry.path, entry.digest, entry.hint, entry.request_id) != (path, digest, hint, request_id):
             raise DoorError(400, "usage")
         self._submission_trace("JOINED", operation, entry)
+        self._replace_names(entry, names)
         return entry
+
+    def _replace_names(self, entry: Submission, names: tuple[str, ...] | None) -> None:
+        """SPEC-113, part 2: a request that carries the key replaces the list of the entry it joins, while the entry is
+        pending; the caller holds the condition. An entry already committed or refused keeps what it wrote."""
+        key = (entry.path, entry.digest, entry.hint, entry.request_id)
+        if names is not None and self.submissions.get(key) is entry:
+            entry.names = names
 
     def _submission_trace(self, block: str, operation: str, entry: Submission) -> None:
         _trace(9, "submit", block, operation, sha256=entry.digest, queued=len(self.queue),
                queued_operation=entry.operation, submission_id=entry.id or "-")
 
     def _enqueue_submission(self, path: str, digest: str, hint: str | None, operation: str,
-                            request_id: str | None = None) -> Submission:
+                            request_id: str | None = None, names: tuple[str, ...] | None = None) -> Submission:
         key = (path, digest, hint, request_id)
         entry = self.submissions.get(key)
         if entry is not None:
             self._submission_trace("JOINED", operation, entry)
+            self._replace_names(entry, names)
             return entry
         self._capacity()
         entry = Submission(path, digest, operation, hint,
                            id=request_id if request_id is not None else str(uuid7()) if hint == "media" else None,
-                           request_id=request_id)
+                           request_id=request_id, names=names)
         self.submissions[key] = entry
         if entry.id is not None:
             self.receipted_submissions[entry.id] = entry
@@ -478,7 +493,8 @@ class Door:
             return outcome
 
     def again(self, ref: str, wait_seconds: int, operation: str,
-              cancelled: Cancellation | None = None, *, step: str = "full") -> dict:
+              cancelled: Cancellation | None = None, *, step: str = "full",
+              names: tuple[str, ...] | None = None) -> dict:
         if step not in ("full", "describe"):
             raise DoorError(400, "usage")
         with self.changed:
@@ -490,7 +506,7 @@ class Door:
                 self._check_describe_only(item, entry is not None, operation)
             if entry is None:
                 self._capacity()
-                entry = Restart(item_id, item["epoch"], operation, step=step)
+                entry = Restart(item_id, item["epoch"], operation, step=step, names=names)
                 self.restarts[item_id] = entry
                 self.queue.append(entry)
                 self.changed.notify_all()
@@ -498,6 +514,8 @@ class Door:
             else:
                 if step == "full":
                     entry.step = "full"  # a full request upgrades a pending describe-only restart
+                if names is not None:
+                    entry.names = names   # SPEC-113: the joining request's list replaces the pending entry's
                 block = "JOINED"
             marked = {"step": entry.step} if "describe" in (step, entry.step) else {}
             _trace(9, "again", block, operation, item_id=item_id, sha256=item["sha256"],
@@ -1032,7 +1050,7 @@ class Door:
             if isinstance(entry, Restart):
                 reused = held = None
                 if entry.step == "describe":
-                    reused = self.store.reopen_for_description(entry.item_id)
+                    reused = self.store.reopen_for_description(entry.item_id, entry.names)
                     if reused is None:
                         # No stored base to reuse: the request is dropped, never made a full restart
                         # (that would clear the note, and an earlier guide with it).
@@ -1046,13 +1064,13 @@ class Door:
                     entry.event = reused["epoch"]
                 else:
                     held = self.store.item(entry.item_id)["base_note"]
-                    entry.event = self.store.restart(entry.item_id)
+                    entry.event = self.store.restart(entry.item_id, entry.names)
                 restarted = self.store.item(entry.item_id)
                 self.last_refusals.pop(restarted["sha256"], None)
                 self.last_ended.pop(restarted["sha256"], None)
                 del self.restarts[entry.item_id]
                 _trace(8, "take", "RESTART_COMMITTED", entry.operation, item_id=entry.item_id,
-                       baseline=entry.baseline, epoch=entry.event)
+                       baseline=entry.baseline, epoch=entry.event, names=len(self.store.names(entry.item_id)))
                 if reused is None and held is not None:
                     # SPEC-114: a conversion drops the base a capped description kept.
                     _trace(8, "take", "BASE_DROPPED", entry.operation, item_id=entry.item_id,
@@ -1106,7 +1124,8 @@ class Door:
                        sha256=entry.digest, submission_id=entry.id, reason="media_timeout", error_class="Deadline")
             if refusal is None:
                 try:
-                    received = self.store.receive(entry.path, entry.digest, kind)
+                    received = self.store.receive(entry.path, entry.digest, kind,
+                                                   **({} if entry.names is None else {"names": entry.names}))
                 except Exception as error:
                     refusal, failure_class = (500, "unexpected"), _class(error)
             if refusal is None:
@@ -1120,7 +1139,7 @@ class Door:
                        item_id=item_id, epoch=epoch, event=seq, outcome=entry.outcome,
                        kind=stored_kind, promoted=promoted,
                        previous_epoch=previous["epoch"] if previous is not None else "-",
-                       submission_id=entry.id or "-")
+                       submission_id=entry.id or "-", names=len(self.store.names(item_id)))
             else:
                 entry.refusal = refusal
                 if entry.id is None or (entry.request_id is not None and (previous is None or previous["kind"] == "unknown")):
@@ -1280,5 +1299,8 @@ class Door:
         if step == "convert":
             return door_steps.convert(item, self.roles, trace, conversion_unit=unit)
         capped = self.fault is not None and self.fault.mode == "cap" and self.fault.sha256 == item["sha256"]
+        with self.changed:
+            names = self.store.names(item["item_id"])   # SPEC-113: read once, when the unit starts; no later write changes a pass
         return door_steps.describe(item, self.roles, trace, started + door_steps.DESCRIBE_SECONDS,
-                                   self.stopping.is_set, self.instance, **({"fault_cap": True} if capped else {}))
+                                   self.stopping.is_set, self.instance,
+                                   **({"names": names} if names else {}), **({"fault_cap": True} if capped else {}))

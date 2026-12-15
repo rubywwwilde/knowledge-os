@@ -986,7 +986,7 @@ def prepare(source, view, eligible, conversion_header, chunks=None, *, mention_t
     require(isinstance(conversion_header, dict) and required_header <= conversion_header.keys()
             and not conversion_header.keys() & {*CORE, *ROWS, "enrich_format_version", "enriched_by",
                                                 "source_sha256", "source_bytes", "eligible_runs", "credit_ranges",
-                                                "section_map", "sections"},
+                                                "section_map", "sections", "summary_from"},
             "harness_envelope")
     require(all(_text(conversion_header[k]) for k in ("kind", "media_type", "converter"))
             and isinstance(conversion_header["sha256"], str)
@@ -1223,6 +1223,13 @@ def section_row(item, prefix):
             f"<!--{prefix}{item['id']}-->\n")
 
 
+def _summary_mark(merged, fields):
+    """SPEC-113 part 4: `summary_from`, written right after `summary` and only with the value `name`."""
+    if "summary_from" in fields:
+        require(fields["summary_from"] == "name", "harness_summary_from", "summary_from")
+        merged["summary_from"] = "name"
+
+
 def _render(body, header, prefix, ranges, fields, eligible=None, credits=None, sections=(), section_map="-"):
     merged = dict(header, source_sha256="sha256:" + digest(body), source_bytes=len(body))
     if eligible is not None:
@@ -1236,7 +1243,9 @@ def _render(body, header, prefix, ranges, fields, eligible=None, credits=None, s
     if sections:
         merged["section_map"] = section_map
         merged["sections"] = section_entries(sections)
-    merged.update((k, shown[k]) for k in (*CORE, *ROWS) if k in shown)
+    merged.update((k, shown[k]) for k in CORE if k in shown)
+    _summary_mark(merged, fields)
+    merged.update((k, shown[k]) for k in ROWS if k in shown)
     front = _front(merged)
     parts = [f"---\n{front}---\n\n<!--{prefix}guide-->\n## Contents\n".encode()]
     parts.extend(section_row(item, prefix).encode() for item in sections)
@@ -1300,6 +1309,7 @@ def _render_v2(body, header, prefix, ranges, fields, eligible, credits, sections
         merged["credit_ranges"] = {key: [credits[key][1], credits[key][2]] for key in CREDIT_KEYS if key in credits}
         shown.update((key, credits[key][0]) for key in CREDIT_KEYS if key in credits)
     merged.update((k, shown[k]) for k in CORE if k in shown)
+    _summary_mark(merged, fields)
     rows = []
     if sections:
         merged["section_map"] = section_map

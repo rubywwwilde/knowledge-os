@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { channel } from "node:diagnostics_channel"
 import { BlobStore } from "./BlobStore.ts"
+import { makeNamesOf } from "./FileNames.ts"
 import * as DataDir from "./DataDir.ts"
 import { PassCounters, PipelineHandoff, registrationFor, type PassCountersState } from "./FolderWatch.ts"
 import { makeUploadHandoff, makeUploadNames, fileName as uploadNamesFile, UploadHandoff, uploadRegistrations } from "./UploadNames.ts"
@@ -94,7 +95,8 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   const queue = makePipelineQueue(blobs.pathOf, false, {
     reconcile: () => reconcileNow(),
     admitted: (digest) => forgetting.forget(digest),
-    workspace
+    workspace,
+    namesOf: makeNamesOf(store, names.nameFor)
   })
   // The watched folders' versions first, then every upload's. The walk of uploads waits for the first read of the
   // record of their names, and the watched folders' does not: while it waits, the first call says it is not complete.

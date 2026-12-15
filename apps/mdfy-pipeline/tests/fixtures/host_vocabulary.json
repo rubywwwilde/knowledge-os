@@ -763,6 +763,8 @@
   "dropped": "counter",
   "quotes": "counter",
   "quotes_found": "counter",
+  "names": "counter",
+  "name_quotes": "counter",
   "quotes_normalized": "counter",
   "quotes_repeated": "counter",
   "evidence_not_quote": "counter",
@@ -780,6 +782,7 @@
   "language_remark": "counter",
   "source_language": "code",
   "description_language": "code",
+  "summary_from": "code",
   "changed": "code",
   "containers": "counter",
   "volumes": "counter",
@@ -971,6 +974,7 @@
   "model_key_refused"
  ],
  "trace_only_reasons": [
+  "names_sentence_missing",
   "profile_missing",
   "media_not_allowed",
   "route_variable_ignored",

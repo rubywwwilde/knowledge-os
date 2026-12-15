@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from graph_fixture import Fixture, GRAPH_SRC, add_note, cid, read_all, search_result
+from graph_fixture import Fixture, GRAPH_SRC, add_note, cid, graph_modules, read_all, search_result
 from graph_world import REQUEST, World, build, search_passages
 from kos_search import graph as graph_module
 from kos_search.graph import GraphReader
@@ -133,7 +133,7 @@ def test_a_hub_gives_at_most_twelve_links_and_no_second_step(tmp_path, index):
 def test_the_store_states(tmp_path, index, world):
     assert GraphReader(None).probe()[0] == "not_configured" and GraphReader("relative/dir").probe()[0] == "not_configured"
     assert GraphReader(str(tmp_path / "nowhere")).probe()[0] == "absent"
-    assert GraphReader(str(world.folder)).probe() == ("configured", "-", 7)
+    assert GraphReader(str(world.folder)).probe() == ("configured", "-", len(graph_modules()[0].MIGRATIONS))
     out, _ = read(world, reader=GraphReader(str(tmp_path / "nowhere")))
     assert out.state == "absent"
     out, _ = read(world, reader=GraphReader(None))
@@ -275,10 +275,10 @@ def test_a_link_line_names_its_time_and_a_long_name_is_cut(tmp_path, index):
 
 def test_the_start_logs_the_state_without_the_path_and_the_status_says_it(tmp_path, world, capfd):
     reader = GraphReader.from_environment({"KOS_GRAPH_DATA_DIR": str(world.folder)})
-    assert reader.start() == {"state": "configured", "schemaVersion": 7}
+    assert reader.start() == {"state": "configured", "schemaVersion": len(graph_modules()[0].MIGRATIONS)}
     err = capfd.readouterr().err
-    assert "GRAPH_CONFIGURED graph=configured reason=- schema_version=7" in err.replace("operation_id=", "").replace("  ", " ") \
-        or re.search(r"GRAPH_CONFIGURED\] operation_id=\S+ graph=configured reason=- schema_version=7", err)
+    assert f"GRAPH_CONFIGURED graph=configured reason=- schema_version={len(graph_modules()[0].MIGRATIONS)}" in err.replace("operation_id=", "").replace("  ", " ") \
+        or re.search(rf"GRAPH_CONFIGURED\] operation_id=\S+ graph=configured reason=- schema_version={len(graph_modules()[0].MIGRATIONS)}", err)
     assert str(tmp_path) not in err
     absent = GraphReader.from_environment({"KOS_GRAPH_DATA_DIR": str(tmp_path / "none")})
     assert absent.start() == {"state": "absent", "schemaVersion": 0}
@@ -312,7 +312,7 @@ def test_a_store_in_a_folder_with_uri_characters_is_read_only_and_nothing_is_cre
     g.close()
     before = {p.name for p in tmp_path.iterdir()}
     reader = GraphReader(str(folder))
-    assert reader.probe() == ("configured", "-", 7)
+    assert reader.probe() == ("configured", "-", len(graph_modules()[0].MIGRATIONS))
     out = read_all(reader, OP, "Aigerim", [], index, {"versions": "all", "filters": {}}, False)
     assert out.state == "used"
     assert {p.name for p in tmp_path.iterdir()} == before

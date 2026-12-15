@@ -4,8 +4,13 @@ title: Pictures and scans, DOCX, PPTX and XLSX/CSV reach the watched folder dire
 roadmap: R-06
 status: ready
 created: 2026-11-24
-updated: 2026-11-26
+updated: 2026-12-15
 ---
+
+> Amendment of 2026-12-15 ([SPEC-113](SPEC-113-the-describing-model-reads-the-files-names-beside-its-text.md)): the
+> host's asynchronous hand-off and its restarts send `names`, the names under which the person keeps the file, computed
+> at each dispatch (a retry or a replay carries the list of its own dispatch); `[]` when no file holds the content open;
+> when the host cannot compute them, the request goes without the key and the host logs `NAMES_UNAVAILABLE`.
 
 Owner's decision: [Q-035](../../OWNER.md) (2026-11-24, «Directly first»): the four converters reach the watched folder now through today's mechanism, the module's route registry and the host's pipeline files, and the five slices of the converter contract ([SPEC-013](SPEC-013-one-registration-per-format.md)) follow as a refactor. His priority for these days: the finished pipeline from intake of a file to its Markdown, its status readable by API, failures shown, and an agreed set of formats. The converters are those accepted at stage A under [SPEC-014](SPEC-014-standalone-pictures-and-scans.md), [SPEC-015](SPEC-015-docx-to-source-linked-markdown.md), [SPEC-016](SPEC-016-read-pptx-slides-from-their-xml.md) and [SPEC-019](SPEC-019-read-xlsx-and-csv-into-addressed-sheet-tables.md), with their pinned dependencies in one regenerated lock (Q-036). Builds on [SPEC-030](SPEC-030-a-pipeline-view-for-other-server-code.md) (T-041: the one hand-off rule, the pipeline view) and lands after [SPEC-031](SPEC-031-a-status-screen-sees-every-item-queue-and-log.md) (T-040) by default. Paths are relative to the repository root; `MOD` is `apps/mdfy-pipeline`; `SRV` is `apps/server/src`.
 

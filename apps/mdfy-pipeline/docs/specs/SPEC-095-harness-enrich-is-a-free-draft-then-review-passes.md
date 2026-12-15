@@ -4,8 +4,13 @@ title: Harness Enrich is a free draft of the whole file, then review passes; cod
 roadmap: R-04
 status: ready
 created: 2026-12-08
-updated: 2026-12-08
+updated: 2026-12-15
 ---
+
+> Amendment of 2026-12-15 ([SPEC-113](SPEC-113-the-describing-model-reads-the-files-names-beside-its-text.md)): the
+> input archive may hold `/work/inputs/NAMES` (only where the text may go), the prompts gain the sentences SPEC-113's
+> part 3 lists, and `HARNESS_PASS_CHECKED` gains `names`, `name_quotes` and `summary_from`. The living rules are
+> SPEC-099's and SPEC-113's.
 
 > Superseded by SPEC-099 (2026-12-10); kept as history.
 

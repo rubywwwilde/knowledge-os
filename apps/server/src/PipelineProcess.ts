@@ -153,6 +153,8 @@ const counters = new Set([
   // The passes route of the Harness (SPEC-095): counts only, never a value or a quote.
   "dropped", "quotes", "quotes_found", "quotes_normalized", "quotes_repeated", "evidence_not_quote", "doc_type_defaulted",
   "seconds_left", "passes", "uncertain",
+  // The file's names beside its text (SPEC-113): how many were handed and how many quotes of the summary a name held; counts only.
+  "names", "name_quotes",
   // The description's spend cap (SPEC-095 amendment of 2026-12-09): whether a permanent budget refusal ended the pass.
   "budget_permanent", "map_refused",
   // The guard on a large body, the process's peak memory and the language remark (SPEC-095 part I): counts only.
@@ -161,6 +163,8 @@ const counters = new Set([
 const codes = new Set(["harness_phase", "changed", "address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient", "hint", "map",
   // The guard's reason and the two languages of the check (SPEC-095 part I): codes only.
   "parse_skip", "source_language", "description_language",
+  // Where the summary's found quotes are (SPEC-113): text, name or none.
+  "summary_from",
   // The format switch's reason (SPEC-097 part 1): a code.
   "format_reason",
   // The codes of the five formats (SPEC-022).

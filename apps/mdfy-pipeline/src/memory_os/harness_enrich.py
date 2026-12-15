@@ -156,6 +156,13 @@ def authorize(roles, profile, digest, material="text"):
     return result
 
 
+def names_that_go(keys, names):
+    """SPEC-113, part 3 (the owner's option (a), Q-070): the file's names go exactly where its text goes. `authorize` decided
+    that for these keys (`egress` is `-` only on keys it did not make), so a description that sends nothing sends no names, and the
+    names have no material of their own."""
+    return tuple(names or ()) if getattr(keys, "egress", "-") in ("all", "listed") else ()
+
+
 def preflight(profile, layer, trace):
     """After `authorize`, before the base is read and before any container starts (amendment 11, parts 4 and 5).
 
@@ -795,11 +802,12 @@ def _announce(plan, raw, eligible, header, keys, trace, reader):
 
 
 def run(body, spans, header, keys, trace, deadline, cancelled, source_current, *, diagnostics=None,
-        reader="-", item_starts=None, fault_cap=False):
+        reader="-", item_starts=None, fault_cap=False, names=()):
     """Return only a candidate that passed the host's checks over this epoch's exact source (SPEC-099: the passes route).
 
     `reader` names what read the base (`docling`, `text` or `whisper`), for the log (amendment 10, part 6). A variable
-    that used to select the route is ignored and said so (`route_variable_ignored`)."""
+    that used to select the route is ignored and said so (`route_variable_ignored`). `names` (SPEC-113) are the names under which
+    the person keeps the file, read once at the start of the description; they go with the text and only where it goes."""
     chosen = os.environ.get(FORMAT_VARIABLE)
     note_format = 2 if chosen == "2" else 1
     versions = {} if chosen is None else {"note_format": note_format, "format_reason": "-" if chosen == "2" else "format_invalid"}
@@ -831,4 +839,4 @@ def run(body, spans, header, keys, trace, deadline, cancelled, source_current, *
         trace(8, "HARNESS_MENTION_TYPES", types=len(types), reason=why)
     return harness_passes.run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keeper, 0.,
                               reader == "whisper", item_starts=item_starts, note_format=note_format, types=types,
-                              fault_cap=fault_cap)
+                              fault_cap=fault_cap, **({"names": sent} if (sent := names_that_go(keys, names)) else {}))

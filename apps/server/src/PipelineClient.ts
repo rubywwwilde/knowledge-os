@@ -8,6 +8,7 @@ import {
   type Receipt, type VerifiedNote
 } from "./PipelineResult.ts"
 import type { FormatHint } from "./FolderWatch.ts"
+import type { NamesOfContent } from "./FileNames.ts"
 
 type TraceFields = Record<string, string | number | boolean | null | undefined>
 type Trace = (fn: string, block: string, fields: TraceFields, importance?: number) => void
@@ -26,6 +27,11 @@ export type PipelineClientContext = {
   readonly workStarted?: () => boolean
   /** The observer saw, in the item's feed, the start of the target epoch's first unit: the limit starts now. */
   readonly markWorkStarted?: () => void
+  /**
+   * The names under which the person keeps the file (SPEC-113), computed when a request that submits or restarts the content
+   * is sent, so a retry, a replay and an `again` each carry the list of their own dispatch. Left out: no `names` key is sent.
+   */
+  readonly names?: () => NamesOfContent
 }
 
 export type ClientResult =
@@ -49,10 +55,11 @@ type ClientOptions = {readonly origin: string; readonly token: string; readonly 
 type Begin = (ctx: PipelineClientContext) => Promise<Observation>
 type DocumentHint = "text" | FormatHint
 type RequestData =
-  | {readonly path: string; readonly wait_seconds: 0; readonly format: "media"; readonly expected_sha256: string}
+  | {readonly path: string; readonly wait_seconds: 0; readonly format: "media"; readonly expected_sha256: string;
+    readonly names?: ReadonlyArray<string>}
   | {readonly path: string; readonly wait_seconds: 0; readonly format?: DocumentHint; readonly expected_sha256: string;
-    readonly submission_id: string}
-  | {readonly wait_seconds: number; readonly step?: "describe"}
+    readonly submission_id: string; readonly names?: ReadonlyArray<string>}
+  | {readonly wait_seconds: number; readonly step?: "describe"; readonly names?: ReadonlyArray<string>}
   | {readonly sha256: ReadonlyArray<string>; readonly wait_seconds?: undefined}
 
 const MAX_REQUEST_MS = 10_000
@@ -98,10 +105,25 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
     trace(fn, block, {operation_id: ctx.operationId, digest: ctx.digest, ...fields}, importance)
   }
 
-  async function request(ctx: PipelineClientContext, url: string, route: string, body?: RequestData): Promise<unknown> {
+  /** The names of this dispatch (SPEC-113). A failure to compute them never blocks the request: it goes without the key, and the log
+   * says so once with the error's class and no name. */
+  function namesOf(ctx: PipelineClientContext) {
+    try {
+      return ctx.names?.()
+    } catch (error) {
+      log(ctx, "pipelineRequest", "NAMES_UNAVAILABLE", {errorClass: errorClassOf(error) ?? "Error"}, 9)
+      return undefined
+    }
+  }
+
+  async function request(ctx: PipelineClientContext, url: string, route: string, body?: RequestData,
+    left?: number): Promise<unknown> {
     const requestTimeout = AbortSignal.timeout(Math.min(MAX_REQUEST_MS, remaining(ctx)))
     const signal = AbortSignal.any([ctx.signal, requestTimeout])
-    log(ctx, "pipelineRequest", "REQUEST_SENT", {route, waitSeconds: body?.wait_seconds ?? Number(new URL(url, issuer).searchParams.get("wait_seconds") ?? 0)})
+    // The counts of the names, never a name (SPEC-113).
+    const counts = body !== undefined && "names" in body && body.names !== undefined && left !== undefined
+      ? {names: body.names.length, namesLeftOut: left} : {}
+    log(ctx, "pipelineRequest", "REQUEST_SENT", {route, waitSeconds: body?.wait_seconds ?? Number(new URL(url, issuer).searchParams.get("wait_seconds") ?? 0), ...counts})
     let result: Response
     let value: unknown
     try {
@@ -198,7 +220,8 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
   }
 
   async function observe(ctx: PipelineClientContext, initial: Snapshot, baseline?: number, announcedEpoch?: number,
-    receipt?: Receipt): Promise<ClientResult> {
+    receipt?: Receipt, restartConfirmed = true): Promise<ClientResult> {
+    // `restartConfirmed`: the service acknowledged the restart this observation follows (`restart` knows; `recover` does not).
     const expectedEpoch = baseline === undefined ? receipt?.epoch ?? initial.epoch : undefined
     let snapshot = initial
     let itemId = initial.item_id ?? undefined
@@ -302,12 +325,31 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
         itemId = snapshot.item_id
         history = new ItemHistory(itemId, baseline)
       }
+      // The door reports an item not final while a restart is queued, and this check relies on it: an item final at
+      // exactly the baseline epoch means the epoch will not open. When the service acknowledged the restart, it dropped
+      // it (it does so only when no stored base remains). When it did not (a `recover` after a failure), the restart may
+      // never have arrived, or a service exit lost it: send it again, as `recover` does for a final item, except a
+      // recording, which the host never restarts again.
+      if (baseline !== undefined && snapshot.final && snapshot.epoch === baseline) {
+        if (restartConfirmed) {
+          log(ctx, "pipelineObserve", "RESTART_DROPPED", {baseline, itemId}, 9)
+          throw PipelineFailure.withReason("base_unavailable")
+        }
+        if (snapshot.kind === "media") throw PipelineFailure.withReason("restart_unresolved")
+        log(ctx, "pipelineRecover", "RETRY_RESTART", {baseline}, 9)
+        return (await restart(ctx, snapshot))()
+      }
       // The limit on the observation starts when the service starts the epoch's first unit, not before:
       // until then the feed is read on each poll (about once a second) to see it.
       if (ctx.markWorkStarted && !ctx.workStarted?.() && !snapshot.final && history && itemId) {
         const watched = target ?? expectedEpoch ?? snapshot.epoch
-        await updateHistory(ctx, history)
-        if (history.hasStarted(watched)) ctx.markWorkStarted()
+        // After a baseline (an acknowledged `queued` again, a restart retry) the request may still wait
+        // in the service's queue: the baseline epoch's units started long ago and are not this request's work.
+        // Only an epoch after the baseline can start the limit.
+        if (baseline === undefined || watched > baseline) {
+          await updateHistory(ctx, history)
+          if (history.hasStarted(watched)) ctx.markWorkStarted()
+        }
       }
       if (snapshot.epoch === past.epoch && snapshot.final === past.final) await waitToPoll(ctx)
     }
@@ -315,10 +357,13 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
 
   async function requestSubmission(path: string, ctx: PipelineClientContext, hint?: "media" | DocumentHint) {
     const media = hint === "media"
-    const body = {path, wait_seconds: 0 as const, expected_sha256: ctx.digest}
+    // The list of this dispatch (SPEC-113, part 1): `[]` when no file holds the content open, no key when the host gives none.
+    const named = namesOf(ctx)
+    const body = {path, wait_seconds: 0 as const, expected_sha256: ctx.digest,
+      ...(named === undefined ? {} : {names: named.names})}
     const reply = validateSnapshot(await request(ctx, "/v1/notes", "submit", media
       ? {...body, format: hint}
-      : {...body, submission_id: ctx.operationId, ...(hint === undefined ? {} : {format: hint})}), ctx)
+      : {...body, submission_id: ctx.operationId, ...(hint === undefined ? {} : {format: hint})}, named?.leftOut), ctx)
     const submission = reply.submission
     if (submission?.sha256 !== undefined && submission.sha256 !== ctx.digest) throw PipelineFailure.withReason("source_digest_mismatch")
     if (!submission?.id || (!media && submission.id !== ctx.operationId) || submission.outcome !== "queued" ||
@@ -381,9 +426,11 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
     ctx.markKind?.(known.kind)
     ctx.markBaseline(known.epoch)
     log(ctx, "pipelineAgain", "BASELINE_CAPTURED", {baseline: known.epoch, itemId: known.item_id})
+    const named = namesOf(ctx)
     const reply = validateSnapshot(
       await request(ctx, "/v1/notes/" + ctx.digest + "/again", "again",
-        {wait_seconds: 0, ...(step === "describe" ? {step} : {})}), ctx, known.item_id
+        {wait_seconds: 0, ...(step === "describe" ? {step} : {}), ...(named === undefined ? {} : {names: named.names})},
+        named?.leftOut), ctx, known.item_id
     )
     const again = reply.again
     if (!again || again.from < known.epoch ||
@@ -446,6 +493,12 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
     if (known?.item_id && known.epoch === baseline && known.final && known.kind !== "media") {
       log(ctx, "pipelineRecover", "RETRY_RESTART", {baseline}, 9)
       return restart(ctx, known)
+    }
+    // Not final at the baseline: the restart may still wait in the service's queue (the door reports an item not final
+    // while one is queued), but this does not know whether it reached the service. The observation goes on from the
+    // baseline, unconfirmed: if the item ends final at the baseline, the restart is sent again.
+    if (known?.item_id && known.epoch === baseline && !known.final) {
+      return () => observe(ctx, known, baseline, undefined, undefined, false)
     }
     throw PipelineFailure.withReason(known?.item_id ? "restart_unresolved" : "item_not_found")
   }

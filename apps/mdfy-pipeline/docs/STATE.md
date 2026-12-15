@@ -75,7 +75,7 @@ Models and search: one `models.toml` per instance names each job's model, key re
 - [T-116](../tasks/active/T-116-graph-objects-and-the-inbox-made-trustworthy.md): the graph keeps a Task only with its doer, asks about a spelling variant of a person, names no object by a hash, links a named file, and the inbox reads plainly (SPEC-103); built and accepted on invented data on its own branch, except the Harness task counts of
   AC-3 and AC-4 (model judgment), AC-11 live and AC-12 (waits for line 2's months graph).
 - [T-130](../tasks/active/T-130-forget-a-file.md): "Forget file" erases what was made of a file's bytes that no other file holds, on this machine (Q-067, Q-068, SPEC-112 ready, DEC-100); split into T-130 and T-133 to T-138, with T-139 for the graph's Lake objects; the build is held by the owner's freeze of new functions of 2026-12-15 until the volume run (one run of the pipeline over hundreds of files), which starts now that T-117 is on `main`; the owner lifts the hold.
-- [T-144](../tasks/active/T-144-the-describing-model-reads-the-files-names.md): the describing model reads the file's names beside its text, and a summary resting on one is marked `summary_from: name` (Q-070, SPEC-113 ready); being built, the files shared with a parallel line after it releases them.
+- [T-144](../tasks/active/T-144-the-describing-model-reads-the-files-names.md): the describing model reads the file's names beside its text, and a summary resting on one is marked `summary_from: name` (Q-070, SPEC-113 ready); built, reviewed and checked on the stand, AC-2 to AC-9 pass; it stays active until T-133 and T-134 tick AC-1's forget clause and AC-10. On the stand the summary did not use the names (open question 4 of SPEC-113, for the owner).
 
 ## Next step
 

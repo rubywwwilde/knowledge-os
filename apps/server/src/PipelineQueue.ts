@@ -14,6 +14,7 @@
 import { contentHash } from "@knowledge-os/lake/File"
 import { randomUUID } from "node:crypto"
 import { channel } from "node:diagnostics_channel"
+import type { NamesOfContent } from "./FileNames.ts"
 import { errorClassOf, makePipelineClient, type ClientResult, type PipelineClientContext, type Prepared } from "./PipelineClient.ts"
 import type { FormatHint } from "./FolderWatch.ts"
 import { type pipelineTrace, traceFor, type TraceFields } from "./PipelineProcess.ts"
@@ -126,6 +127,11 @@ export interface QueueDeps {
   readonly admitted?: (digest: string) => void
   /** The workspace this queue serves: every line it writes and every message it publishes names it (SPEC-102). */
   readonly workspace?: string
+  /**
+   * The names under which the person keeps a content's file (SPEC-113, part 1), read when a request that submits or restarts
+   * the content is sent. Left out: the queue sends no names.
+   */
+  readonly namesOf?: (contentId: string) => NamesOfContent
 }
 
 /** Why the host let a candidate go before the service had it (kept in memory, per key; nothing here acts on it). */
@@ -392,6 +398,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         return job.workStartedAt === undefined ? Infinity : job.workStartedAt + limitOf(job)
       },
       markBaseline: (baseline: number) => { job.baseline = baseline },
+      ...(deps.namesOf === undefined ? {} : { names: () => deps.namesOf!(`sha256:${job.digest}`) }),
       acknowledged: (info) => {
         const asked = primary.request
         if (asked.kind === "again") asked.acknowledge?.({ ok: true, baseline: info.baseline, epoch: info.epoch })

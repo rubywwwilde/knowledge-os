@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { Schema } from "effect"
 import { ItemRow } from "./PipelineResult.ts"
@@ -184,11 +185,11 @@ describe("PipelineClient", () => {
     expect(await observe()).toEqual({ok: false, digest, reason: "malformed_pdf"})
   })
 
-  it("does not retry a restart while its baseline is still unresolved", async () => {
+  it("does not retry a restart while the item is behind its baseline", async () => {
     const {client, ctx, fetch} = setup()
     fetch.mockResolvedValueOnce(response({...ok, final: false}))
-    expect(await (await client.recover(source, ctx, 0))()).toEqual({
-      ok: false, digest, reason: "restart_unresolved", baseline: 0
+    expect(await (await client.recover(source, ctx, 1))()).toEqual({
+      ok: false, digest, reason: "restart_unresolved", baseline: 1
     })
     expect(fetch).toHaveBeenCalledTimes(1)
   })
@@ -794,5 +795,268 @@ describe("a lookup of a row that carries jobs_not_run", () => {
     const {rows} = await client.lookupMany(ctx, [digest])
     expect(rows).toHaveLength(1)
     expect(Schema.decodeUnknownSync(ItemRow)(rows[0])).toMatchObject({item_id: item, state: "waiting", final: false})
+  })
+})
+
+describe("PipelineClient names, SPEC-113", () => {
+  const namesCtx = (ctx: PipelineClientContext, names: ReadonlyArray<string>, leftOut = 0): PipelineClientContext =>
+    ({...ctx, names: () => ({names, leftOut})})
+  const sent = (fetch: ReturnType<typeof setup>["fetch"], index: number) => JSON.parse(String(fetch.mock.calls[index]?.[1]?.body))
+  const traced = (trace: ReturnType<typeof setup>["trace"]) =>
+    trace.mock.calls.filter((call) => call[1] === "REQUEST_SENT").map((call) => call[2])
+
+  it("sends the list with a submission, a typed submission and a recording, and counts it in REQUEST_SENT", async () => {
+    for (const [hint, textCandidate, mediaCandidate] of [[undefined, false, false], ["text", true, false], ["media", false, true]] as const) {
+      const {client, ctx, fetch, trace} = setup()
+      fetch.mockResolvedValueOnce(acknowledged())
+      await client.submit(source, namesCtx(ctx, ["a/x.csv", "b/y.csv"], 3), textCandidate, mediaCandidate)
+      const body = sent(fetch, 0)
+      expect(body.names).toEqual(["a/x.csv", "b/y.csv"])
+      expect(body.format).toBe(hint)
+      expect(traced(trace)).toEqual([expect.objectContaining({route: "submit", names: 2, namesLeftOut: 3})])
+      // A count and never a name.
+      expect(JSON.stringify(trace.mock.calls)).not.toContain("x.csv")
+    }
+  })
+
+  it("sends an empty list as []", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(acknowledged())
+    await client.submit(source, namesCtx(ctx, []))
+    expect(sent(fetch, 0).names).toEqual([])
+  })
+
+  it("sends no key when the host gives no names", async () => {
+    const {client, ctx, fetch, trace} = setup()
+    fetch.mockResolvedValueOnce(acknowledged())
+    await client.submit(source, ctx)
+    expect(Object.keys(sent(fetch, 0))).not.toContain("names")
+    expect(traced(trace)[0]).not.toHaveProperty("names")
+  })
+
+  it("sends the list of the dispatch with a restart, a description repeat included", async () => {
+    for (const step of ["full", "describe"] as const) {
+      const {client, ctx, fetch, trace} = setup()
+      fetch.mockResolvedValueOnce(response(ok))
+      fetch.mockResolvedValueOnce(response({...ok, final: false, again: {from: 0, outcome: "queued"}}))
+      await client.again(namesCtx(ctx, ["a/x.csv"], 1), step)
+      const body = sent(fetch, 1)
+      expect(body).toEqual({wait_seconds: 0, names: ["a/x.csv"], ...(step === "describe" ? {step} : {})})
+      expect(traced(trace).at(-1)).toMatchObject({route: "again", names: 1, namesLeftOut: 1})
+    }
+  })
+
+  it("sends without the key and logs the error class once when computing the names throws", async () => {
+    const boom = () => { throw new RangeError("secret/folder/name.csv") }
+    const {client, ctx, fetch, trace} = setup()
+    fetch.mockResolvedValueOnce(acknowledged())
+    await client.submit(source, {...ctx, names: boom})
+    expect(Object.keys(sent(fetch, 0))).not.toContain("names")
+    const lines = trace.mock.calls.filter((call) => call[1] === "NAMES_UNAVAILABLE")
+    expect(lines).toHaveLength(1)
+    expect(lines[0]?.[2]).toMatchObject({errorClass: "RangeError"})
+    expect(JSON.stringify(trace.mock.calls)).not.toContain("secret")
+    const again = setup()
+    again.fetch.mockResolvedValueOnce(response(ok))
+    again.fetch.mockResolvedValueOnce(response({...ok, final: false, again: {from: 0, outcome: "queued"}}))
+    await again.client.again({...again.ctx, names: boom}, "full")
+    expect(Object.keys(sent(again.fetch, 1))).not.toContain("names")
+  })
+
+  it("asks for the list again for a replay of a lost submission", async () => {
+    const {client, ctx, fetch} = setup()
+    const names = vi.fn()
+      .mockReturnValueOnce({names: ["first.csv"], leftOut: 0})
+      .mockReturnValueOnce({names: ["second.csv"], leftOut: 0})
+    fetch.mockResolvedValueOnce(acknowledged())
+    fetch.mockResolvedValueOnce(response({result: null, errors: [{code: "submission_not_found"}]}, 404))
+    fetch.mockResolvedValueOnce(acknowledged())
+    const prepared = await client.submit(source, {...ctx, names})
+    void prepared().catch(() => undefined)
+    await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(3))
+    expect(sent(fetch, 0).names).toEqual(["first.csv"])
+    expect(sent(fetch, 2).names).toEqual(["second.csv"])
+    ctx.signal.dispatchEvent(new Event("abort"))
+  })
+})
+
+// A repeat's limit starts when the epoch it opens starts its first unit, never from the baseline epoch's own units.
+describe("PipelineClient limit of an observation after a baseline", () => {
+  const restart = {seq: 6, change: "started_again", item_id: item}
+  const waiting = (epoch: number) => ({...ok, source, epoch, final: false, stage: "convert", state: "waiting", reason: "intake_unfinished",
+    note: null, stages: {convert: {state: "waiting", reason: "intake_unfinished"}, describe: {state: "skipped", reason: "not_converted"}}})
+  // The service's item: it stays at epoch 0 for three polls (a queue), opens epoch 6 on the fourth and finishes it.
+  // The feed always holds the old epoch's finished units, so a read of it before epoch 6 opens shows a started unit of epoch 0.
+  const service = () => {
+    const seen = {itemReads: 0, feedReads: 0, posts: 0}
+    const started = vi.fn(() => ({itemReads: seen.itemReads, feedReads: seen.feedReads}))
+    const feedAt = (reads: number) => reads < 5 ? [receipt, ...first]
+      : reads === 5 ? [receipt, ...first, restart, {seq: 7, change: "step_started", item_id: item, epoch: 6, unit: newUnit, step: "convert"}]
+      : [receipt, ...first, restart, ...completed(6, 7, newUnit)]
+    const implementation = async (url: string | URL | Request, init?: RequestInit) => {
+      const address = String(url)
+      if (address.includes("/v1/changes")) {
+        seen.feedReads += 1
+        const after = Number(new URL(address).searchParams.get("after_event"))
+        const items = feedAt(seen.itemReads).filter((entry) => entry.seq > after)
+        return page(items, Math.max(after, ...items.map((entry) => entry.seq)))
+      }
+      if (init?.method === "POST") {
+        seen.posts += 1
+        return response({...ok, final: false, again: {from: 0, outcome: "queued"}})
+      }
+      seen.itemReads += 1
+      // Read 1 is the lookup of the repeat; 2 to 4 find the item still at the baseline epoch.
+      if (seen.itemReads === 1) return response(ok)
+      if (seen.itemReads <= 4) return response(waiting(0))
+      if (seen.itemReads === 5) return response(waiting(6))
+      return response({...ok, source, epoch: 6})
+    }
+    return {seen, started, implementation}
+  }
+
+  it.each([
+    ["an again acknowledged queued", (client: ReturnType<typeof setup>["client"], ctx: PipelineClientContext) => client.again(ctx)],
+    ["a recover with a baseline that retries the restart", (client: ReturnType<typeof setup>["client"], ctx: PipelineClientContext) =>
+      client.recover(source, ctx, 0)]
+  ])("%s marks no work started while the item stays at the baseline epoch", async (_name, run) => {
+    const {client, ctx, fetch} = setup()
+    const {seen, started, implementation} = service()
+    fetch.mockImplementation(implementation as typeof globalThis.fetch)
+    const result = await (await run(client, {...ctx, markWorkStarted: started, workStarted: () => started.mock.calls.length > 0}))()
+    expect(result).toMatchObject({ok: true, baseline: 0, epoch: 6, unit: newUnit})
+    expect(seen.posts).toBe(1)
+    expect(started).toHaveBeenCalledOnce()
+    // It marked on the poll that found epoch 6 (the fifth read of the item), and no read of the feed came before it.
+    expect(started.mock.results[0]!.value).toEqual({itemReads: 5, feedReads: 1})
+  })
+
+  // A media item whose earlier description failed (the saved invented note): the service refuses a describe-only repeat
+  // for a pdf, and only a media item keeps its note across one.
+  const mediaMarkdown = readFileSync(new URL("./fixtures/speech-meeting-v1.md", import.meta.url), "utf8")
+  const mediaNote = {markdown: mediaMarkdown, sha256: sha256(mediaMarkdown)}
+  const mediaDigest = "ae349ed76c07b65385d3ae1336db7628ae4c1affacb650bacc71853762f053b5"
+  const skipReason = "model_unreachable"
+  const mediaOk = {...ok, sha256: mediaDigest, kind: "media", note: mediaNote, state: "failed", stage: "describe", reason: skipReason,
+    stages: {convert: {state: "done"}, describe: {state: "failed", reason: skipReason, model: "gpt-6.1-terra"}}}
+  const mediaWaiting = (epoch: number) => ({...waiting(epoch), sha256: mediaDigest, kind: "media"})
+  const mediaCtx = (ctx: PipelineClientContext): PipelineClientContext => ({...ctx, digest: mediaDigest})
+
+  // The door reports an item not final while a restart is queued. A queued restart that is dropped (no base remains)
+  // leaves the item final at the baseline epoch.
+  it("ends with base_unavailable when a queued describe-only restart is dropped, after polls that found it still queued", async () => {
+    const {client, ctx, fetch, trace} = setup()
+    const started = vi.fn()
+    let reads = 0
+    fetch.mockImplementation((async (_url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "POST") return response({...mediaWaiting(0), again: {from: 0, outcome: "queued"}})
+      reads += 1
+      return response(reads === 1 ? mediaOk : reads <= 3 ? mediaWaiting(0) : {...mediaOk, source})
+    }) as typeof globalThis.fetch)
+    const result = await (await client.again({...mediaCtx(ctx), deadline: Date.now() + 1_000, markWorkStarted: started, workStarted: () => false}, "describe"))()
+    expect(result).toEqual({ok: false, digest: mediaDigest, reason: "base_unavailable", baseline: 0})
+    expect(reads).toBe(4)
+    expect(trace.mock.calls.some((call) => call[1] === "RESTART_DROPPED")).toBe(true)
+    expect(started).not.toHaveBeenCalled()
+  })
+
+  // `recover` does not know whether the restart reached the service: a restart refused or lost leaves the item's own
+  // work, which ends final at the baseline.
+  it("observes an item at the baseline and not final; a recording that then reads final at the baseline is unresolved", async () => {
+    const {client, ctx, fetch, trace} = setup()
+    let reads = 0
+    let posts = 0
+    fetch.mockImplementation((async (_url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "POST") { posts += 1; return response(mediaWaiting(0)) }
+      reads += 1
+      return response(reads <= 2 ? mediaWaiting(0) : {...mediaOk, source})
+    }) as typeof globalThis.fetch)
+    const result = await (await client.recover(source, {...mediaCtx(ctx), deadline: Date.now() + 1_000}, 0))()
+    expect(result).toEqual({ok: false, digest: mediaDigest, reason: "restart_unresolved", baseline: 0})
+    expect(posts).toBe(0)
+    expect(reads).toBe(3)
+    expect(trace.mock.calls.some((call) => call[1] === "RESTART_DROPPED")).toBe(false)
+  })
+
+  it("sends the restart again when an unconfirmed observation of a document reads final at the baseline", async () => {
+    const {client, ctx, fetch, trace} = setup()
+    let reads = 0
+    let posts = 0
+    const feed = [receipt, ...first, restart, ...completed(6, 7, newUnit)]
+    fetch.mockImplementation((async (url: string | URL | Request, init?: RequestInit) => {
+      const address = String(url)
+      if (address.includes("/v1/changes")) {
+        const after = Number(new URL(address).searchParams.get("after_event"))
+        const items = feed.filter((entry) => entry.seq > after)
+        return page(items, Math.max(after, ...items.map((entry) => entry.seq)))
+      }
+      if (init?.method === "POST") {
+        posts += 1
+        return response({...waiting(6), again: {from: 0, event: 6, outcome: "restarted"}})
+      }
+      reads += 1
+      return response(reads === 1 ? waiting(0) : reads === 2 ? {...ok, source} : {...ok, source, epoch: 6})
+    }) as typeof globalThis.fetch)
+    const result = await (await client.recover(source, {...ctx, deadline: Date.now() + 1_000}, 0))()
+    expect(result).toMatchObject({ok: true, baseline: 0, epoch: 6, unit: newUnit})
+    expect(posts).toBe(1)
+    expect(trace.mock.calls.some((call) => call[1] === "RETRY_RESTART")).toBe(true)
+    expect(trace.mock.calls.some((call) => call[1] === "RESTART_DROPPED")).toBe(false)
+  })
+
+  // An again acknowledged `restarted` knows its epoch (6). The limit starts when that epoch's first unit starts: for a
+  // describe-only epoch that is the describe step, not the convert unit the epoch reuses without doing work.
+  const describing = {seq: 6, change: "started_again", item_id: item, step: "describe"}
+  const reusedConvert = [
+    {seq: 7, change: "step_started", item_id: item, epoch: 6, unit: newUnit, step: "convert"},
+    {seq: 8, change: "converted", item_id: item, epoch: 6},
+    {seq: 9, change: "note_written", item_id: item, epoch: 6, note_sha256: mediaNote.sha256},
+    {seq: 10, change: "step_finished", item_id: item, epoch: 6, unit: newUnit, step: "convert", outcome: "done"}
+  ]
+  const describeStart = {seq: 11, change: "step_started", item_id: item, epoch: 6, unit: interrupted, step: "describe"}
+  const describeEnd = [
+    {seq: 12, change: "description_failed", item_id: item, epoch: 6, step: "describe", reason: skipReason},
+    {seq: 13, change: "step_finished", item_id: item, epoch: 6, unit: interrupted, step: "describe", outcome: "failed", reason: skipReason}
+  ]
+  const restarted = (describeOnly: boolean) => {
+    const seen = {itemReads: 0}
+    const started = vi.fn(() => ({itemReads: seen.itemReads}))
+    const feedAt = (reads: number) => {
+      const base = [receipt, ...first]
+      if (describeOnly) {
+        return reads < 4 ? [...base, describing, ...reusedConvert] : reads < 5 ? [...base, describing, ...reusedConvert, describeStart]
+          : [...base, describing, ...reusedConvert, describeStart, ...describeEnd]
+      }
+      const opened = [...base, restart]
+      return reads < 4 ? opened : [...opened, ...completed(6, 7, newUnit)]
+    }
+    const final = describeOnly ? {...mediaOk, source, epoch: 6} : {...ok, source, epoch: 6}
+    const implementation = async (url: string | URL | Request, init?: RequestInit) => {
+      const address = String(url)
+      if (address.includes("/v1/changes")) {
+        const after = Number(new URL(address).searchParams.get("after_event"))
+        const items = feedAt(seen.itemReads).filter((entry) => entry.seq > after)
+        return page(items, Math.max(after, ...items.map((entry) => entry.seq)))
+      }
+      const open = describeOnly ? mediaWaiting(6) : waiting(6)
+      if (init?.method === "POST") return response({...open, again: {from: 0, event: 6, outcome: "restarted"}})
+      seen.itemReads += 1
+      if (seen.itemReads === 1) return response(describeOnly ? mediaOk : ok)
+      return response(seen.itemReads <= 4 ? open : final)
+    }
+    return {started, implementation}
+  }
+
+  it.each([[false, "convert"], [true, "describe"]] as const)(
+    "starts the limit of a restarted again (describe-only %s) at its epoch's first %s unit, not at a reused one", async (describeOnly, _step) => {
+    const {client, ctx, fetch} = setup()
+    const {started, implementation} = restarted(describeOnly)
+    fetch.mockImplementation(implementation as typeof globalThis.fetch)
+    const result = await (await client.again({...(describeOnly ? mediaCtx(ctx) : ctx), markWorkStarted: started,
+      workStarted: () => started.mock.calls.length > 0}, describeOnly ? "describe" : "full"))()
+    expect(result).toMatchObject({ok: true, baseline: 0, epoch: 6})
+    expect(started).toHaveBeenCalledOnce()
+    // The fourth read of the item is the first poll after the feed holds the start (the describe start, when describe-only).
+    expect(started.mock.results[0]!.value).toEqual({itemReads: 4})
   })
 })

@@ -4,8 +4,14 @@ title: Observe and restart a PDF over HTTP
 roadmap: R-01
 status: ready
 created: 2026-11-20
-updated: 2026-11-20
+updated: 2026-12-15
 ---
+
+> Amendment of 2026-12-15 ([SPEC-113](SPEC-113-the-describing-model-reads-the-files-names-beside-its-text.md)): the
+> bodies of `POST /v1/notes` and `POST /v1/notes/{sha256}/again` may carry `names`, a list of at most 8 of the file's
+> names (each holder's path within its watched folder, or an upload's name); a malformed list is refused `400 usage`,
+> and a body without the key behaves as before. The door keeps the list per item (schema 10) in the transaction of
+> `RECEIPT_COMMITTED` or `RESTART_COMMITTED`.
 
 > The service has four more read routes (`GET /v1/items`, `POST /v1/items/lookup`, `GET /v1/queue`, `GET /v1/notes/{ref}/log`), a quiet-read header (`X-Log: failures`) and a description unit after every converted PDF, with no text role as for text and media: see [SPEC-031](SPEC-031-a-status-screen-sees-every-item-queue-and-log.md).
 

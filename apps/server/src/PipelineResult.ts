@@ -465,7 +465,8 @@ export class ItemHistory {
       }
       // A crash may leave an unfinished start. A fresh start always takes a new unit.
       this.#units.add(entry.unit)
-      this.#started.add(this.epoch)
+      // A describe-only epoch opens with a reused convert unit that does no work: only its describe start counts.
+      if (!this.describeOnly || entry.step === "describe") this.#started.add(this.epoch)
       this.#current = {id: entry.unit, epoch: this.epoch, step: entry.step}
       return
     }

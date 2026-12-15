@@ -4,8 +4,12 @@ title: Enrich with the Harness and check the note against the source
 roadmap: R-04
 status: ready
 created: 2026-12-05
-updated: 2026-12-08
+updated: 2026-12-15
 ---
+
+> Amendment of 2026-12-15 ([SPEC-113](SPEC-113-the-describing-model-reads-the-files-names-beside-its-text.md)): one
+> optional header key, `summary_from: name`, right after `summary`, when the summary rests at least in part on a quote
+> from the file's names. The living rules are SPEC-099's and SPEC-113's.
 
 > Superseded by SPEC-099 (2026-12-10); kept as history.
 

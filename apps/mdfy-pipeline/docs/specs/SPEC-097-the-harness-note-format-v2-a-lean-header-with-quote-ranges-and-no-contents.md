@@ -4,8 +4,12 @@ title: The Harness note format v2 — one section map with gists, topics only ac
 roadmap: R-04
 status: ready
 created: 2026-12-09
-updated: 2026-12-10
+updated: 2026-12-15
 ---
+
+> Amendment of 2026-12-15 ([SPEC-113](SPEC-113-the-describing-model-reads-the-files-names-beside-its-text.md)): format
+> 2's header may carry `summary_from: name` right after `summary`; readers accept only that value and refuse any other
+> (`harness_summary_from`); the format version does not change.
 
 Written by the module's Architect on the owner's product decisions (the product records, `docs/decisions/` at the
 product level): product decision 376 (format v2, its table, and its section of 2026-12-09 "The format's limits are

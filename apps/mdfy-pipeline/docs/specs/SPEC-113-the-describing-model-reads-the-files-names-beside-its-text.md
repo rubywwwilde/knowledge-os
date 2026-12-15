@@ -81,7 +81,7 @@ shares one note (the pipeline keys items by SHA-256; search keeps several `file_
   again with the recomputed list (built with SPEC-112's part A2, T-133). The door answers `seen_again`, replaces the
   kept list and starts no work.
 - The host sends names whatever the models file says; the pipeline decides whether they reach a model (part 3).
-- The host's `REQUEST_SENT` line of a submission or restart gains `names=N` and `names_left_out=M`.
+- The host's `REQUEST_SENT` line of a submission or restart gains `names=N` and `namesLeftOut=M` (the host's own key style).
 
 ### Part 2 · The door takes and keeps them
 
@@ -192,7 +192,7 @@ The months stand's two spreadsheets, described again with `again` after the buil
   request is accepted; the `names` list holds nothing of the watched folder's location; a retry, a replay and an
   `again` carry the list computed at their dispatch; after a forget of one of two holders, the host's resubmission
   leaves the door's list with the other holder's name only and starts no work.
-- **Trace:** `REQUEST_SENT` with `names=N` and `names_left_out=M`.
+- **Trace:** `REQUEST_SENT` with `names=N` and `namesLeftOut=M`.
 
 ### AC-2 · The door refuses a malformed `names`, and keeps a good one when its entry commits
 
@@ -365,3 +365,15 @@ Part 1 says that a repeat of the description alone (`again` with `step: describe
 routes through the same call) carries the names too. Part 1 and the scope also say that the host's submission
 again after a forget of one holder is built with SPEC-112's part A2 (T-133). Recording only; the behaviour is the one
 reading 3 checked.
+
+### Recorded in the build, 2026-12-15
+
+The build names the host's key `namesLeftOut`, in the host's own style, as reading 3 allowed; the trace lines above say
+so. A name kept in decomposed Unicode (macOS writes paths that way) and a quote of it in composed form are the same
+name: the check compares both after the NFC composition, beside `Quotes.find`'s normalisation, and the `NAMES` file
+keeps the names as the host sent them. When the host cannot compute the names (its query fails), the request goes
+without the `names` key, as before this change, and the host logs `NAMES_UNAVAILABLE` with the error's class only; its
+`REQUEST_SENT` then carries no counts. Without names the note and both prompts are today's byte for byte, and the
+format-1 golden test keeps them; its recorded log lines gain only the three keys part 4 adds to `HARNESS_PASS_CHECKED`
+(`names: 0`, `name_quotes: 0`, `summary_from`), and the host's vocabulary lists `names_sentence_missing`, the trace
+reason of a template that lost a sentence part 3 changes. Recording only; the behaviour is the one the readings checked.

@@ -608,7 +608,7 @@ def _spans_of_ranges(body, ranges):
     return spans
 
 
-def _describe_harness(item, roles, trace, deadline, cancelled, profile, instance=None, fault_cap=False):
+def _describe_harness(item, roles, trace, deadline, cancelled, profile, instance=None, fault_cap=False, names=()):
     """Describe the stored base's body of any kind on the text route (SPEC-081 amendment 10, parts 3 to 6)."""
     from . import harness_enrich, harness_structured
     from .harness_validation import ValidationError
@@ -693,6 +693,9 @@ def _describe_harness(item, roles, trace, deadline, cancelled, profile, instance
         try:
             markdown = harness_enrich.run(body, spans, header, keys, trace, deadline if grown is None else grown, cancelled,
                                           current, diagnostics=diagnostics, reader=reader, item_starts=starts,
+                                          # SPEC-113: the names the unit read at its start; `authorize` above has decided that the
+                                          # item's text may go to this recipient, and the names go only where it goes.
+                                          **({"names": tuple(names)} if names else {}),
                                           **({"fault_cap": True} if fault_cap else {}))
         except OSError as error:
             # T-142: the source's own checks during the run raise SourceError. An OSError from the Harness's processes,
@@ -719,15 +722,16 @@ def _describe_harness(item, roles, trace, deadline, cancelled, profile, instance
 
 
 def describe(item: Row, roles: ModelRoles, trace, deadline: float, cancelled=None, instance=None,
-             fault_cap=False) -> StepResult:
+             fault_cap=False, names=()) -> StepResult:
     """Describe one converted item on the Harness passes route, the only Enrich (SPEC-099). A kind whose route is
-    `none` is skipped with a stated reason and nothing is sent."""
+    `none` is skipped with a stated reason and nothing is sent. `names` (SPEC-113) are the names the item kept when the unit
+    started; the caller reads them once, and a description that sends nothing sends no names."""
     profile = os.environ.get("MEMORY_OS_DSH_PROFILE")
     media = item["kind"] == "media"
     effective = getattr(roles, "effective", None)
     routes = model_config.describe_routes(effective, os.environ)
     if routes["media" if media else "text"] == "harness":
-        return _describe_harness(item, roles, trace, deadline, cancelled, profile, instance, fault_cap)
+        return _describe_harness(item, roles, trace, deadline, cancelled, profile, instance, fault_cap, names)
     reason = ("profile_missing" if profile is None else "media_not_allowed")
     trace(9, "HARNESS_NOT_PUBLISHED", reason="model_not_configured", harness_reason=reason)
     _not_run(trace, "harness_generate", "model_not_configured", item["sha256"])

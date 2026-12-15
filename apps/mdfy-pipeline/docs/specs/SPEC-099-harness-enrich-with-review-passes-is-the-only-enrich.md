@@ -4,8 +4,13 @@ title: Harness Enrich with review passes is the only Enrich; the checked route, 
 roadmap: R-04
 status: ready
 created: 2026-12-10
-updated: 2026-12-12
+updated: 2026-12-15
 ---
+
+> Amendment of 2026-12-15 ([SPEC-113](SPEC-113-the-describing-model-reads-the-files-names-beside-its-text.md)): the
+> host's check finds the summary's quotes in the file's names too, and only the summary's: a summary with any found
+> quote from the names is marked `summary_from: name` in both formats, and the mark is kept across passes; every other
+> value still needs a quote from the file's text.
 
 ## What we build
 
