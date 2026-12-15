@@ -1901,6 +1901,11 @@ Kept as history: option (a) was not chosen (DEC-091), so this criterion is not p
   changes. Spend USD 1.31523 in all. Variant A's graph spend went over its cap (0.502 against 0.40) on runs outside the comparison, a
   deviation the product session accepted. During the run the whole cap was raised to USD 1.70 by the owner's word, "Yes, to $1.70",
   relayed by the product session, and C's cap was lowered to 0.45 (T-140 has the details).
+  Then, the same day, B against A on AC-20's sixteen notes, one pass a note, by a rule dated before the first paid request
+  ([T-147](../../tasks/done/T-147-b-against-a-on-sixteen-notes.md), the owner's word "Check B on 16 notes"): **keep A**. B's
+  whole-set recall is 87.5 against A's 60.9, but all of the gain is in two notes where A's reply was cut at the output cap and A
+  kept nothing; on the notes where both produced output A found more. B also fails the bar on Tasks matched (17.0 against 26.3:
+  B wrote 53 Tasks, A 19), at 1.44 times A's cost. No default changes. Spend USD 0.66095.
 
 ### AC-33 · SIGINT ends a Harness pass as cleanly as SIGTERM, and the process then ends by SIGINT
 
