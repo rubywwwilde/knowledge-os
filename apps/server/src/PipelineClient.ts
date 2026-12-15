@@ -46,7 +46,12 @@ export type ClientResult =
       readonly convert: Snapshot["stages"]["convert"]
       readonly baseline?: number | undefined
     } & VerifiedNote)
-  | {readonly ok: false; readonly digest: string; readonly reason: string; readonly baseline?: number | undefined; readonly retryable?: boolean}
+  | {
+      readonly ok: false; readonly digest: string; readonly reason: string; readonly baseline?: number | undefined
+      readonly retryable?: boolean
+      /** The epoch an observation judged when it failed (known only to an observation, never to a refusal of a request). */
+      readonly epoch?: number | undefined
+    }
 
 type Observation = () => Promise<ClientResult>
 /** What a submission gives back: the observation, or, for a refused submission, the refusal that ended it. */
@@ -75,12 +80,20 @@ const decodeSnapshot = Schema.decodeUnknownSync(Snapshot)
 const decodeFeed = Schema.decodeUnknownSync(Feed)
 const decodeItemRow = Schema.decodeUnknownOption(ItemRow)
 
-function reasonOf(error: unknown) {
+/** A failure of an observation that judged an epoch: the failure, and the epoch it is about. */
+class JudgedFailure extends Schema.TaggedError<JudgedFailure, {readonly brand: unique symbol}>()("JudgedFailure", {
+  failure: Schema.Unknown,
+  epoch: Schema.Int
+}) {}
+
+function reasonOf(error: unknown): string {
+  if (error instanceof JudgedFailure) return reasonOf(error.failure)
   return error instanceof PipelineFailure ? error.reason : "unexpected"
 }
 
 /** The class of an error that is none of ours, never its message; undefined for a failure with a code. */
-export function errorClassOf(error: unknown) {
+export function errorClassOf(error: unknown): string | undefined {
+  if (error instanceof JudgedFailure) return errorClassOf(error.failure)
   if (error instanceof PipelineFailure) return undefined
   const name = error instanceof Error ? error.constructor.name : typeof error
   return /^[A-Za-z][A-Za-z0-9_]{0,29}$/.test(name) ? name : "Error"
@@ -219,8 +232,20 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
     }
   }
 
+  /** Observes the item; a failure that judges an epoch (the target's, or the baseline's when the restart did not open) carries it. */
   async function observe(ctx: PipelineClientContext, initial: Snapshot, baseline?: number, announcedEpoch?: number,
     receipt?: Receipt, restartConfirmed = true): Promise<ClientResult> {
+    const judged: {epoch: number | undefined} = {epoch: undefined}
+    try {
+      return await observeEpoch(judged, ctx, initial, baseline, announcedEpoch, receipt, restartConfirmed)
+    } catch (error) {
+      if (judged.epoch !== undefined && !(error instanceof JudgedFailure)) throw new JudgedFailure({failure: error, epoch: judged.epoch})
+      throw error
+    }
+  }
+
+  async function observeEpoch(judged: {epoch: number | undefined}, ctx: PipelineClientContext, initial: Snapshot, baseline?: number,
+    announcedEpoch?: number, receipt?: Receipt, restartConfirmed = true): Promise<ClientResult> {
     // `restartConfirmed`: the service acknowledged the restart this observation follows (`restart` knows; `recover` does not).
     const expectedEpoch = baseline === undefined ? receipt?.epoch ?? initial.epoch : undefined
     let snapshot = initial
@@ -235,12 +260,14 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
     }
 
     while (true) {
+      judged.epoch = undefined
       let target = expectedEpoch
       if (baseline !== undefined) {
         if (snapshot.epoch < baseline) throw PipelineFailure.withReason("event_result_mismatch")
         if (snapshot.epoch > baseline) {
           await updateHistory(ctx, history!)
           target = history!.firstRestart
+          judged.epoch = target
           if (target === undefined || (announcedEpoch !== undefined && announcedEpoch !== target)) {
             throw PipelineFailure.withReason("event_result_mismatch")
           }
@@ -248,6 +275,7 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
         }
       }
 
+      if (target !== undefined) judged.epoch = target
       if (target !== undefined && (snapshot.epoch > target || (history && history.epoch > target))) {
         throw PipelineFailure.withReason("superseded")
       }
@@ -312,6 +340,7 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
         return {ok: true, digest: ctx.digest, itemId, epoch: target, ...units, ...snapshot.stages, ...verified, ...(baseline !== undefined ? {baseline} : {})}
       }
 
+      judged.epoch = undefined
       const past = snapshot
       try {
         snapshot = await readItem(true)
@@ -331,11 +360,18 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
       // never have arrived, or a service exit lost it: send it again, as `recover` does for a final item, except a
       // recording, which the host never restarts again.
       if (baseline !== undefined && snapshot.final && snapshot.epoch === baseline) {
+        // In the two failures below the restart did not open an epoch, and what the host judges is the epoch it started
+        // from: it is recorded as reported, so a later reconcile does not report the baseline epoch's own result (the
+        // cost of a dropped restart). The resend is a request: its refusal judges no epoch.
         if (restartConfirmed) {
           log(ctx, "pipelineObserve", "RESTART_DROPPED", {baseline, itemId}, 9)
+          judged.epoch = baseline
           throw PipelineFailure.withReason("base_unavailable")
         }
-        if (snapshot.kind === "media") throw PipelineFailure.withReason("restart_unresolved")
+        if (snapshot.kind === "media") {
+          judged.epoch = baseline
+          throw PipelineFailure.withReason("restart_unresolved")
+        }
         log(ctx, "pipelineRecover", "RETRY_RESTART", {baseline}, 9)
         return (await restart(ctx, snapshot))()
       }
@@ -526,11 +562,13 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
     const failed = (error: unknown): Extract<ClientResult, {ok: false}> => {
       const reason = reasonOf(error)
       const retryable = recoverableReasons.has(reason)
+      const epoch = error instanceof JudgedFailure ? error.epoch : undefined
       log(ctx, "pipelineObserve", reason === "deadline" ? "OBSERVATION_EXPIRED" : "FAILED",
-        {reason, baseline, retryable, error_class: errorClassOf(error)}, reason === "deadline" ? 8 : 10)
+        {reason, baseline, epoch, retryable, error_class: errorClassOf(error)}, reason === "deadline" ? 8 : 10)
       return {
         ok: false, digest: ctx.digest, reason,
         ...(baseline !== undefined ? {baseline} : {}),
+        ...(epoch !== undefined ? {epoch} : {}),
         ...(retryable ? {retryable: true} : {})
       }
     }

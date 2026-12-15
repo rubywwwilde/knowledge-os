@@ -279,8 +279,11 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   const submissionKey = (digest: string, hint: string | undefined) => `${digest}:${hint ?? ""}`
   let reconciledGeneration = -1
   let submitting = 0
-  // What this server process has handled (enqueued, submitted, observed) by digest, and what it has reported by
-  // digest and epoch (`?` when the failure named no epoch). Nothing is kept on disk: see DEC-024.
+  // What this server process has handled by digest (a request for it was admitted, hand-off or explicit: a lost reply
+  // to an `again` may still have queued its restart, and a missed report is worse than a repeated one), and what it has
+  // reported by digest and epoch. A refusal of a request settles no epoch, and a failure that judged none records none.
+  // The cost: a refused `again` on a digest this process never otherwise handled can make one later reconcile report
+  // that digest's already-final epoch once more. Nothing is kept on disk: see DEC-024.
   const handled = new Set<string>()
   const reported = new Set<string>()
   let workerStartedAt: string | undefined
@@ -324,7 +327,8 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       markdown_sha256: result.markdownSha256, body_sha256: result.bodySha256,
       describe_unit: result.describeUnit, describe_state: result.describe.state, describe_reason: result.describe.reason,
       describe_model: result.describe.model }
-    : { ok: false, reason: result.reason, retryable: "retryable" in result ? result.retryable : undefined }
+    : { ok: false, reason: result.reason, retryable: "retryable" in result ? result.retryable : undefined,
+      epoch: result.epoch }
 
   function makeEntry(request: Request, digest: string, baseline: number | undefined) {
     let complete!: (result: ClientResult) => void
@@ -338,7 +342,9 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         finished = true
         // A failure that is only the host's loss of sight (a transport failure, a passed limit) leaves the version
         // owed a report: the service goes on with it, and a later reconciliation finds its result.
-        if (result.ok || !result.retryable) reported.add(`${digest}:${result.ok ? result.epoch : "?"}`)
+        // A failure settles the epoch it judged; a refusal of a request, which judged none, settles nothing.
+        if (result.ok) reported.add(`${digest}:${result.epoch}`)
+        else if (!result.retryable && result.epoch !== undefined) reported.add(`${digest}:${result.epoch}`)
         trace("OUTCOME", { operationId, digest, request, baseline }, outcomeFields(result))
         if (outcomes.hasSubscribers) outcomes.publish({
           workspace, operationId, result, ...(request.kind === "watch" ? { registration: request.registration } : {})
@@ -688,7 +694,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
    * A version final before this worker started that this process never handled was reported by an earlier run.
    */
   function owesReport(digest: string, snapshot: Snapshot) {
-    if (reported.has(`${digest}:${snapshot.epoch}`) || reported.has(`${digest}:?`)) return false
+    if (reported.has(`${digest}:${snapshot.epoch}`)) return false
     if (handled.has(digest)) return true
     const ended = [snapshot.stages.convert.at, snapshot.stages.describe.at].filter((at): at is string => at !== undefined).sort().at(-1)
     return workerStartedAt !== undefined && ended !== undefined && ended >= workerStartedAt

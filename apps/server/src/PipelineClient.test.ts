@@ -141,7 +141,10 @@ describe("PipelineClient", () => {
   it("rejects a replacement digest before requesting the item feed", async () => {
     const {client, ctx, fetch, trace} = setup()
     fetch.mockResolvedValueOnce(response({...pending, submission: {sha256: "a".repeat(64), outcome: "queued"}}))
-    expect(await (await client.submit(source, ctx))()).toMatchObject({ok: false, reason: "source_digest_mismatch"})
+    const refused = await (await client.submit(source, ctx))()
+    expect(refused).toMatchObject({ok: false, reason: "source_digest_mismatch"})
+    // A refusal judged no epoch.
+    expect(refused).not.toHaveProperty("epoch")
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(JSON.stringify(trace.mock.calls)).not.toContain(source)
     expect(JSON.stringify(trace.mock.calls)).not.toContain(token)
@@ -165,7 +168,7 @@ describe("PipelineClient", () => {
     fetch.mockResolvedValueOnce(acknowledged())
     fetch.mockResolvedValueOnce(receipted(ok))
     fetch.mockResolvedValueOnce(page([receipt, ...first, {seq: 6, change: "started_again", item_id: item}], 6))
-    expect(await (await client.submit(source, ctx))()).toMatchObject({ok: false, reason: "superseded"})
+    expect(await (await client.submit(source, ctx))()).toMatchObject({ok: false, reason: "superseded", epoch: 0})
   })
 
   it("retries a missing submission and propagates its terminal failure without a note", async () => {
@@ -182,7 +185,7 @@ describe("PipelineClient", () => {
     fetch.mockResolvedValueOnce(page([receipt], 1))
     const observe = await client.recover(source, ctx)
     expect(fetch.mock.calls[1]?.[1]?.body).toBe(documentRequest())
-    expect(await observe()).toEqual({ok: false, digest, reason: "malformed_pdf"})
+    expect(await observe()).toEqual({ok: false, digest, reason: "malformed_pdf", epoch: 0})
   })
 
   it("does not retry a restart while the item is behind its baseline", async () => {
@@ -308,7 +311,7 @@ describe("PipelineClient description", () => {
       }
     }))
     fetch.mockResolvedValueOnce(page([receipt], 1))
-    expect(await (await client.submit(source, ctx))()).toEqual({ok: false, digest, reason: "model_answer_truncated"})
+    expect(await (await client.submit(source, ctx))()).toEqual({ok: false, digest, reason: "model_answer_truncated", epoch: 0})
   })
 
   it("rejects an enriched note supported only by a stale description unit", async () => {
@@ -954,7 +957,7 @@ describe("PipelineClient limit of an observation after a baseline", () => {
       return response(reads === 1 ? mediaOk : reads <= 3 ? mediaWaiting(0) : {...mediaOk, source})
     }) as typeof globalThis.fetch)
     const result = await (await client.again({...mediaCtx(ctx), deadline: Date.now() + 1_000, markWorkStarted: started, workStarted: () => false}, "describe"))()
-    expect(result).toEqual({ok: false, digest: mediaDigest, reason: "base_unavailable", baseline: 0})
+    expect(result).toEqual({ok: false, digest: mediaDigest, reason: "base_unavailable", baseline: 0, epoch: 0})
     expect(reads).toBe(4)
     expect(trace.mock.calls.some((call) => call[1] === "RESTART_DROPPED")).toBe(true)
     expect(started).not.toHaveBeenCalled()
@@ -972,7 +975,7 @@ describe("PipelineClient limit of an observation after a baseline", () => {
       return response(reads <= 2 ? mediaWaiting(0) : {...mediaOk, source})
     }) as typeof globalThis.fetch)
     const result = await (await client.recover(source, {...mediaCtx(ctx), deadline: Date.now() + 1_000}, 0))()
-    expect(result).toEqual({ok: false, digest: mediaDigest, reason: "restart_unresolved", baseline: 0})
+    expect(result).toEqual({ok: false, digest: mediaDigest, reason: "restart_unresolved", baseline: 0, epoch: 0})
     expect(posts).toBe(0)
     expect(reads).toBe(3)
     expect(trace.mock.calls.some((call) => call[1] === "RESTART_DROPPED")).toBe(false)
@@ -1002,6 +1005,19 @@ describe("PipelineClient limit of an observation after a baseline", () => {
     expect(posts).toBe(1)
     expect(trace.mock.calls.some((call) => call[1] === "RETRY_RESTART")).toBe(true)
     expect(trace.mock.calls.some((call) => call[1] === "RESTART_DROPPED")).toBe(false)
+  })
+
+  it("judges no epoch when the restart sent again is refused for good", async () => {
+    const {client, ctx, fetch} = setup()
+    let reads = 0
+    fetch.mockImplementation((async (_url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "POST") return response({result: null, errors: [{code: "item_not_found"}]}, 404)
+      reads += 1
+      return response(reads === 1 ? waiting(0) : {...ok, source})
+    }) as typeof globalThis.fetch)
+    const result = await (await client.recover(source, {...ctx, deadline: Date.now() + 1_000}, 0))()
+    expect(result).toMatchObject({ok: false, reason: "item_not_found"})
+    expect(result).not.toHaveProperty("epoch")
   })
 
   // An again acknowledged `restarted` knows its epoch (6). The limit starts when that epoch's first unit starts: for a

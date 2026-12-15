@@ -984,6 +984,101 @@ describe("PipelineQueue reconciliation", () => {
       expect(blocks("RECONCILE_FOUND").map((record) => record.owed)).toEqual([true, false])
     })
 
+    const later = snapshot({
+      epoch: 1,
+      stages: { convert: { state: "done", at: after }, describe: { state: "done", at: after } }
+    } as unknown as Partial<Snapshot>)
+    const refusal = (digest: string, reason: string, retryable: boolean) => {
+      const refused = { ok: false as const, digest, reason, retryable }
+      return Object.assign(async () => refused, { refused }) as never
+    }
+
+    it("reports a later epoch of a content whose earlier request was refused for good", async () => {
+      const { time, fake, queue } = setup({ [hex(5)]: later })
+      let asks = 0
+      fake.client.again = async (ctx) => {
+        asks += 1
+        // The first repeat is refused for good; the second is taken, and its watch ends at the limit.
+        if (asks === 1) return refusal(ctx.digest, "base_unavailable", false)
+        ctx.acknowledged?.({ baseline: 0, epoch: 1 })
+        return Object.assign(async () => ({ ok: false as const, digest: ctx.digest, reason: "deadline", retryable: true }), {}) as never
+      }
+      await queue.reprocess(contentOf(5), "describe")
+      await time.settle()
+      void queue.reprocess(contentOf(5), "describe")
+      await time.advance(1_000)
+      expect(reportsOf(hex(5)).map((record) => record.reason)).toEqual(["base_unavailable", "deadline"])
+      // The service has finished the second repeat's epoch since: the host owes its report.
+      await queue.reconcile([registration(5)], new AbortController().signal)
+      await time.advance(1_000)
+      expect(blocks("RECONCILE_FOUND").at(-1)).toMatchObject({ digest: hex(5), epoch: 1, final: true, owed: true })
+      expect(reportsOf(hex(5)).map((record) => record.ok)).toEqual([false, false, true])
+    })
+
+    it("reports an epoch a repeat opened when a second repeat, sent after its watch ended, was refused for good", async () => {
+      const { time, fake, queue } = setup({ [hex(7)]: later })
+      let asks = 0
+      fake.client.again = async (ctx) => {
+        asks += 1
+        // The first repeat opens epoch 1 and its watch ends at the limit; the second is refused while epoch 1 runs.
+        if (asks === 2) return refusal(ctx.digest, "epoch_not_final", false)
+        ctx.acknowledged?.({ baseline: 0, epoch: 1 })
+        return Object.assign(async () => ({ ok: false as const, digest: ctx.digest, reason: "deadline", retryable: true }), {}) as never
+      }
+      await queue.reprocess(contentOf(7), "describe")
+      await time.settle()
+      await queue.reprocess(contentOf(7), "describe")
+      await time.settle()
+      expect(reportsOf(hex(7)).map((record) => record.reason)).toEqual(["deadline", "epoch_not_final"])
+      await queue.reconcile([registration(7)], new AbortController().signal)
+      await time.advance(1_000)
+      expect(blocks("RECONCILE_FOUND").at(-1)).toMatchObject({ digest: hex(7), epoch: 1, final: true, owed: true })
+      expect(reportsOf(hex(7)).map((record) => record.ok)).toEqual([false, false, true])
+    })
+
+    it("does not report again an epoch whose conversion failed when a later request is refused as busy", async () => {
+      const { time, fake, queue } = setup({ [hex(6)]: settled(after) })
+      fake.client.submit = async (_path, ctx) =>
+        Object.assign(async () => ({ ok: false as const, digest: ctx.digest, reason: "malformed_pdf", epoch: 0 }), {})
+      fake.client.again = async (ctx) => refusal(ctx.digest, "door_busy", true)
+      queue.enqueue(registration(6))
+      await time.advance(1_000)
+      expect(blocks("OUTCOME")).toMatchObject([{ digest: hex(6), ok: false, reason: "malformed_pdf", epoch: 0 }])
+      await queue.reprocess(contentOf(6), "describe")
+      await time.settle()
+      await queue.reconcile([registration(6)], new AbortController().signal)
+      await time.advance(1_000)
+      expect(blocks("RECONCILE_FOUND").at(-1)).toMatchObject({ digest: hex(6), epoch: 0, final: true, owed: false })
+      expect(reportsOf(hex(6)).map((record) => record.reason)).toEqual(["malformed_pdf", "door_busy"])
+    })
+
+    it("owes the report of an epoch a repeat may have opened when the reply to the repeat was lost", async () => {
+      // The item was final before the worker started; the service queued the restart whose reply timed out, and opened and finished the next epoch.
+      const { time, fake, queue } = setup({ [hex(8)]: settled(before) })
+      fake.client.again = async (ctx) => refusal(ctx.digest, "request_timeout", true)
+      void queue.reprocess(contentOf(8), "describe")
+      await time.advance(1_000)
+      expect(reportsOf(hex(8)).map((record) => record.reason)).toEqual(["request_timeout"])
+      await queue.reconcile([registration(8)], new AbortController().signal)
+      await time.advance(1_000)
+      expect(blocks("RECONCILE_FOUND").at(-1)).toMatchObject({ digest: hex(8), final: true, owed: true })
+      expect(reportsOf(hex(8)).map((record) => record.ok)).toEqual([false, true])
+    })
+
+    it("owes the report of an epoch an accepted repeat opened, whose watch ended at the limit, though it ended before the worker started", async () => {
+      const { time, fake, queue } = setup({ [hex(9)]: settled(before) })
+      fake.client.again = async (ctx) => {
+        ctx.acknowledged?.({ baseline: 0, epoch: 1 })
+        return Object.assign(async () => ({ ok: false as const, digest: ctx.digest, reason: "deadline", retryable: true }), {}) as never
+      }
+      void queue.reprocess(contentOf(9), "describe")
+      await time.advance(1_000)
+      await queue.reconcile([registration(9)], new AbortController().signal)
+      await time.advance(1_000)
+      expect(blocks("RECONCILE_FOUND").at(-1)).toMatchObject({ digest: hex(9), final: true, owed: true })
+      expect(reportsOf(hex(9)).map((record) => record.ok)).toEqual([false, true])
+    })
+
     it("compares the later of the two stages' times", async () => {
       const mixed = snapshot({
         stages: { convert: { state: "done", at: before }, describe: { state: "done", at: after } }
