@@ -1048,13 +1048,24 @@ class _Pipe:
         return parsed
 
     def close(self):
+        refused = None
         try:
             if self.process.poll() is None:
                 os.killpg(self.process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        except PermissionError as error:
+            # T-142: macOS refuses a signal (EPERM) to a group whose only member is exiting or exited and not yet reaped, as
+            # the `docker` client is just after its container is removed. That refusal replaced the attempt's own stop, such
+            # as its timeout. The wait below reaps such a child; one still running after it is a real fault.
+            refused = error
         try:
-            self.process.wait(timeout=3)
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                if refused is None:
+                    raise
+                raise refused from None
         finally:
             self.process.stdin.close()
             self.process.stdout.close()

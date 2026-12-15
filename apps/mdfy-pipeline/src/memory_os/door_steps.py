@@ -679,8 +679,14 @@ def _describe_harness(item, roles, trace, deadline, cancelled, profile, instance
         grown = None
         if not media:
             grown = deadline - DESCRIBE_SECONDS + harness_enrich.PASSES_SECONDS
-        markdown = harness_enrich.run(body, spans, header, keys, trace, deadline if grown is None else grown, cancelled, current,
-                                      diagnostics=diagnostics, reader=reader, item_starts=starts)
+        try:
+            markdown = harness_enrich.run(body, spans, header, keys, trace, deadline if grown is None else grown, cancelled,
+                                          current, diagnostics=diagnostics, reader=reader, item_starts=starts)
+        except OSError as error:
+            # T-142: the source's own checks during the run raise SourceError. An OSError from the Harness's processes,
+            # pipes or files is not a fault of the source, so it is not named `source_unreadable`.
+            trace(10, "HARNESS_NOT_PUBLISHED", reason="unexpected", error_class=type(error).__name__)
+            return StepResult("failed", "unexpected")
         metadata = harness_structured.publication_map(report) if kind in {"html", "pdf"} else None
         return StepResult("done", getattr(markdown, "reason", "described"), _note(markdown), route="harness", model=harness_enrich.MODEL,
                           source_identity=identity, harness_item_map=metadata, deadline=grown)

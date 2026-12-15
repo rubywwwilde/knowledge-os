@@ -1274,6 +1274,9 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
         if empty_reasons and len(empty_reasons) == passes_run and set(empty_reasons) <= UPSTREAM_REASONS:
             # K4: every pass that ran failed on the way to the model; its answer was never seen.
             raise harness_enrich.HarnessFailure("model_unreachable", "harness_no_description")
+        if empty_reasons and len(empty_reasons) == passes_run and set(empty_reasons) == {"harness_timeout"}:
+            # T-142: every pass that ran used up its time, so no answer was seen to judge.
+            raise harness_enrich.HarnessFailure("model_timeout", "harness_no_description")
         raise harness_enrich.HarnessFailure("model_answer_invalid", "harness_no_description")
     harness_enrich._live(deadline, cancelled)
     source_current()
