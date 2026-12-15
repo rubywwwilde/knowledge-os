@@ -621,3 +621,24 @@ def test_both_rules_withhold_every_unit_of_a_recording_the_harness_described(tmp
     assert not any(answer_module.is_speech(unit) for unit in result["notes"][0]["units"])    # no unit is speech by itself
     assert passages_of(result, False) == ([], 2)                              # the passages' rule: kind `media`
     assert len(passages_of(result, True)[0]) == 2
+
+
+def test_the_log_names_the_search_and_the_graph_passages_in_n_order_before_the_answer_written(make, capfd):
+    from kos_search.rank import log_entry
+
+    rig = make(local=True)
+    rig.stub.chat_fn = lambda body: reply(("The pilot week starts on Monday.", [1], []))
+    got = rig.ask(graph=True)["answer"]
+    err = capfd.readouterr().err.splitlines()
+    at = next(i for i, line in enumerate(err) if "[ANSWER_PASSAGES]" in line)
+    assert "[ANSWER_WRITTEN]" in err[at + 1]
+    named = dict(re.findall(r"(\w+)=(\S+)", err[at].split("] ", 1)[-1]))
+    kept = written("\n".join(err))
+    passages = got["passages"]
+    assert named["operation_id"] == OP == kept["operation_id"] and set(named) == {"operation_id", "sent_passages"}
+    assert named["sent_passages"].split(",") == [log_entry(p["contentId"], p["unitId"]) for p in passages]
+    assert [p["n"] for p in passages] == sorted(p["n"] for p in passages)
+    searched = [p for p in passages if p["origin"] == "search"]
+    assert int(kept["passages_sent"]) == len(searched) and int(kept["graph_passages"]) == len(passages) - len(searched) >= 1
+    assert [p["origin"] for p in passages[:len(searched)]] == ["search"] * len(searched)
+    assert len(err[at]) <= 4096 and kept["requests"] == "1"

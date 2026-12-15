@@ -172,3 +172,18 @@ def test_a_reply_that_is_not_the_schema_still_logs_its_cached_tokens(make, capfd
     rig.ask()
     call = _query_call(capfd.readouterr().err)
     assert "in_tokens=500" in call and "cached_tokens=480" in call
+
+
+def test_on_the_job_gate_the_search_passages_are_named_though_no_call_was_made(make, capfd):
+    rig = make(answer="cloud")
+    rig.stub.script = [{"status": 401}]
+    assert rig.ask()["answer"]["state"] == "failed"
+    capfd.readouterr()
+    got = rig.ask()["answer"]
+    lines = capfd.readouterr().err.splitlines()
+    at = next(i for i, line in enumerate(lines) if "[ANSWER_PASSAGES]" in line)
+    assert "[ANSWER_WRITTEN]" in lines[at + 1] and got["reason"] == "job_held"
+    kept = written("\n".join(lines))
+    named = dict(re.findall(r"(\w+)=(\S+)", lines[at].split("] ", 1)[-1]))["sent_passages"].split(",")
+    assert kept["requests"] == "0" and len(named) == int(kept["passages_sent"]) == len(got["passages"]) >= 1
+    assert named == [f"{p['contentId']}:{p['unitId']}" for p in got["passages"]]

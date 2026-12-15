@@ -853,3 +853,33 @@ def test_a_missing_sentence_with_a_form_fault_is_emptied_and_a_part_over_120_cha
     assert (a["missing"], la["missing_outcome"]) == (None, "form")
     assert (b["missing"], lb["missing_outcome"], lb["parts_foreign"]) == (None, "unparted", "1")
     assert c["missing"] == "The budget is not given." and (lc["missing_parts"], lc["parts_foreign"]) == ("5", "3")
+
+
+# -- the passages named in the log (SPEC-068 Amendment 2, AC-23) -------------------------------------------------------------------
+
+
+def passages_line(err: str):
+    """(the ANSWER_PASSAGES line, the ANSWER_WRITTEN line that follows it directly)."""
+    lines = err.splitlines()
+    at = next(i for i, line in enumerate(lines) if "[ANSWER_PASSAGES]" in line)
+    assert "[ANSWER_WRITTEN]" in lines[at + 1]
+    return lines[at], lines[at + 1]
+
+
+def test_the_log_names_the_eight_passages_sent_in_their_order_right_before_the_answer_written(rig, capfd):
+    from kos_search.rank import log_entry
+
+    result = fake_search(*[[unit(k, f"Invented passage number {k} about the pool.")] for k in range(1, 9)])
+    made, stub = rig(lambda body: GOOD, result=result)
+    got = made.ask()["answer"]
+    err = capfd.readouterr().err
+    named, written = passages_line(err)
+    assert err.count("[ANSWER_PASSAGES]") == 1
+    ours = dict(re.findall(r"(\w+)=(\S+)", named.split("] ", 1)[-1]))
+    assert ours["operation_id"] == OP == dict(re.findall(r"(\w+)=(\S+)", written.split("] ", 1)[-1]))["operation_id"]
+    assert set(ours) == {"operation_id", "sent_passages"}
+    assert ours["sent_passages"].split(",") == [log_entry(p["contentId"], p["unitId"]) for p in got["passages"]]
+    assert len(got["passages"]) == 8 and [p["n"] for p in got["passages"]] == list(range(1, 9)) and "passages_sent=8" in written
+    assert "requests=1" in written and len(named) <= 4096
+    for word in ("Invented", "pool", "Camp", "Wednesday"):
+        assert word not in named, word

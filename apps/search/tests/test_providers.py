@@ -397,7 +397,7 @@ def test_the_reranker_orders_the_first_twenty_by_relevance_and_notes_by_their_sm
     assert sent["query"] == "lantern" and sent["top_n"] == len(sent["documents"]) == len(units) and sent["return_documents"] is False
 
 
-def test_only_the_first_twenty_units_are_reranked_and_the_rest_follow_in_fused_order(rig, stub):
+def test_only_the_first_twenty_units_of_the_fused_order_are_reranked_and_the_other_kept_units_follow_in_capped_order(rig, stub):
     stub.score_fn = lambda q, d: 0.5
     r = rig(embed=False)
     body = "\n\n".join(f"# Part {k}\n\n" + "lantern " * (30 - k) + f"filler{k}" for k in range(25))
@@ -407,14 +407,21 @@ def test_only_the_first_twenty_units_are_reranked_and_the_rest_follow_in_fused_o
     assert len(got["notes"][0]["units"]) == 10
     got = r.ask("lantern", limit=50, units_per_note=10)
     r2 = [u for n in got["notes"] for u in n["units"]]
-    assert len(r2) == 10 and sum("relevance" in u for u in r2) == 10 and len(stub.of("/rerank")[-1]["body"]["documents"]) == 10
+    # SPEC-068 Amendment 1: the 20 first units of the fused order go to the reranker before the note is cut to 10
+    assert len(r2) == 10 and sum("relevance" in u for u in r2) == 10 and len(stub.of("/rerank")[-1]["body"]["documents"]) == 20
     for k in range(3):
         put(r.index, f"more{k}", plain_note("text", "\n\n".join(f"# P{j}\n\n" + "lantern " * (9 - j) + f"x{k}{j}" for j in range(9))))
     got = r.ask("lantern", limit=50, units_per_note=10)
     units = sorted((u for n in got["notes"] for u in n["units"]), key=lambda u: u["rank"])
-    assert len(units) > 20 and sum("relevance" in u for u in units) == 20
-    assert all("relevance" in u for u in units[:20]) and all("relevance" not in u for u in units[20:])
-    tail = [u["score"] for u in units[20:]]
+    assert len(units) > 20 and len(stub.of("/rerank")[-1]["body"]["documents"]) == 20
+    sent = stub.of("/rerank")[-1]["body"]["documents"]
+    candidate = [any(u["text"] in doc for doc in sent) for u in units]
+    # `relevance` is on exactly the returned units that were candidates (a candidate cut by its note's cap is not returned)
+    assert [("relevance" in u) for u in units] == candidate
+    with_relevance = sum(candidate)
+    assert 0 < with_relevance <= 20
+    assert all("relevance" in u for u in units[:with_relevance]) and all("relevance" not in u for u in units[with_relevance:])
+    tail = [u["score"] for u in units[with_relevance:]]
     assert tail == sorted(tail, reverse=True)
 
 

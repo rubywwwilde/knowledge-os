@@ -947,6 +947,7 @@ Version 14 is not the cause of M1's loss.
 **What T-119 does with it.**
 - The per-note cap is not changed here. The product session decided its fix is its own task in line 2, started right after
   T-119's commit; that task also decides how search or the answer tells the person that the index is still being built.
+  Decided 2026-12-15 by [SPEC-068 Amendment 1](SPEC-068-a-smaller-limit-gives-the-top-of-the-larger-answer.md#amendment-1-2026-12-15), Part B (task T-128).
 - M1 is a known loss of this measurement, with this cause; T-119's report names it.
 
 **The runner's guard** (`graph_compare.py`): no question is answered while the index is incomplete.

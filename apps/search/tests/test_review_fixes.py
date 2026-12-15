@@ -23,9 +23,13 @@ from test_providers import OP, KEY_NAME, lantern_note, put, rig, stub, until  # 
 COUNTERS = {"port", "index_notes", "index_units", "dims", "load_ms", "count", "pending", "elapsed_ms", "units", "cards", "notes",
             "vector_ms", "tokens", "documents", "attempt", "retry_after_ms", "embed_ms", "rerank_ms", "embed_requests",
             "rerank_requests", "requests", "retries", "reranked", "query_chars", "query_terms", "allowed_contents", "words",
-            "exact", "vector", "attempts", "rerank_documents"}
+            "exact", "vector", "attempts", "rerank_documents", "rerank_notes", "beyond_cap", "part", "parts"}
 DIGESTS = {"rerank_digest", "rerank_score_digest"}
 DIGEST = re.compile(r"(?:[a-f0-9]{64}|-)")
+# SPEC-068 Amendment 2: `identifiedEntry` and `entryList` of Search.ts, and the relay's limit on a child line (PipelineProcess.ts).
+ENTRY = re.compile(r"(?:sha256:[a-f0-9]{64}|-):(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63}|~[a-f0-9]{16})")
+LISTS = {"result_units": 24, "sent_passages": 14}
+RELAY_LINE_LIMIT = 4096
 COUNTER = re.compile(r"(?:\d{1,15}|-)")
 COST = re.compile(r"(?:-|\d+(?:\.\d+)?(?:e[-+]?\d+)?)")
 
@@ -59,8 +63,33 @@ def test_every_number_the_child_logs_has_a_form_the_server_accepts(rig, stub, ca
             assert DIGEST.fullmatch(value), line
         if key == "cost":
             assert COST.fullmatch(value) and len(value) <= 24, line
+        if key in LISTS:
+            assert len(value.split(",")) <= LISTS[key] and all(ENTRY.fullmatch(entry) for entry in value.split(",")), line
+        assert len(line) <= RELAY_LINE_LIMIT
         seen.add(key)
-    assert {"cost", "tokens", "rerank_documents", "rerank_digest", "rerank_score_digest"} <= seen and "tokens=-" in err and "status=abandoned" in err
+    assert {"cost", "tokens", "rerank_documents", "rerank_digest", "rerank_score_digest", "rerank_notes", "beyond_cap"} <= seen and "tokens=-" in err and "status=abandoned" in err
+
+
+def test_the_children_lists_of_units_pass_the_servers_forms_at_their_longest(capsys):
+    """The longest `QUERY_UNITS` and `ANSWER_PASSAGES` lines (24 and 14 entries, 64-character unit IDs, the longest operation ID)
+    are under the relay's limit, and the entries the helper writes for any input have the server's form."""
+    from kos_search import log
+    from kos_search.rank import log_entry
+
+    operation = "00000000-0000-0000-0000-000000000000"
+    cid = "sha256:" + "f" * 64
+    for key, most in LISTS.items():
+        value = ",".join(log_entry(cid, "u" * 64) for _ in range(most))
+        log.event(9, "answer", "ANSWER_PASSAGES" if key == "sent_passages" else "QUERY_UNITS", operation_id=operation,
+                  **({"part": 3, "parts": 3} if key == "result_units" else {}), **{key: value})
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 2 and "[QUERY_UNITS]" in lines[0] and "[ANSWER_PASSAGES]" in lines[1]
+    assert len(lines[0]) < 3500 and len(lines[1]) < 2100
+    for line in lines:
+        (listed,) = [v for k, v in re.findall(r"(\w+)=(\S+)", line) if k in LISTS]
+        assert all(ENTRY.fullmatch(entry) for entry in listed.split(","))
+    for content, unit in ((cid, "Имя"), ("md5:x", "u"), (None, "~x"), (cid, ""), (cid, "a b"), (cid, "x" * 65), (cid, None)):
+        assert ENTRY.fullmatch(log_entry(content, unit)) and len(log_entry(content, unit)) <= 136
 
 
 def test_a_sum_of_costs_is_bounded():

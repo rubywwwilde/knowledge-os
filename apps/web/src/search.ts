@@ -346,10 +346,17 @@ const WrittenStatement = Schema.Struct({
   links: Schema.NullOr(Schema.Unknown)
 })
 
-export const WrittenAnswer = Schema.Struct({
+// What was still being indexed when the answer was written (SPEC-068 Amendment 1, Amendment 2 point 7). The page reads it apart from the
+// answer: an `index` it cannot read gives no index line, and the answer still decodes and shows.
+const WrittenIndex = Schema.Struct({ pendingNotes: Count, pendingVectors: Count, complete: Schema.Boolean })
+const readIndex = Schema.decodeUnknownOption(WrittenIndex)
+
+const WrittenAnswerBody = Schema.Struct({
   operationId: Schema.String,
   searchOperationId: Schema.String,
   searchReused: Schema.Boolean,
+  // Any value: `readWritten` reads it apart, so one that is `null`, or lacks a field, or has a field of another type costs the answer nothing.
+  index: Schema.optionalKey(Schema.Unknown),
   answer: Schema.Struct({
     // A state this page has no words for shows nothing, as the table says for the states that need no words.
     state: Schema.String,
@@ -365,10 +372,15 @@ export const WrittenAnswer = Schema.Struct({
     passages: Schema.Array(WrittenPassage)
   })
 })
-export type Written = typeof WrittenAnswer["Type"]
+export type Written = Omit<typeof WrittenAnswerBody["Type"], "index"> & { readonly index?: typeof WrittenIndex["Type"] }
 export type WrittenPassageType = typeof WrittenPassage["Type"]
 
-export const readWritten = Schema.decodeUnknownOption(WrittenAnswer)
+const decodeWritten = Schema.decodeUnknownOption(WrittenAnswerBody)
+export const readWritten = (body: unknown): Option.Option<Written> =>
+  Option.map(decodeWritten(body), ({ index, ...rest }): Written => {
+    const read = index === undefined ? Option.none() : readIndex(index)
+    return Option.isSome(read) ? { ...rest, index: read.value } : rest
+  })
 
 export const writtenLimit = 75_000
 
@@ -501,8 +513,19 @@ export const retryable = (written: Written): boolean =>
   (written.answer.state === "rejected" && (written.answer.reason === "wrong_language" || written.answer.reason === "no_statements"))
 // The meaning check's removal line shows only when the check ran: when it could not, its removals are the check's failure, said once.
 export const showsRemovedMeaning = (written: Written): boolean => written.answer.removedMeaning > 0 && !checkFailed(written)
+// The line under a written answer when the index was still being built (SPEC-068 Amendment 1, Part B), or undefined: the index is
+// complete or absent, or the state is one that wrote nothing from passages. `no_passages` has no answer, so its words speak of the search.
+export const indexWords = (written: Written): string | undefined => {
+  const index = written.index
+  if (index === undefined || index.complete) return undefined
+  const waiting = `Indexing wasn't finished (${counted(index.pendingNotes, "note", "notes")}, ${counted(index.pendingVectors, "passage", "passages")} waiting)`
+  if (written.answer.state === "no_passages") return `${waiting}: the search may have missed what isn't indexed yet.`
+  return ["answered", "not_found", "rejected"].includes(written.answer.state) ? `${waiting}: this answer may miss something.` : undefined
+}
 export const showsBlock = (written: Written): boolean =>
-  !["no_passages", "search_not_ready", "not_configured"].includes(written.answer.state)
+  written.answer.state === "no_passages"
+    ? indexWords(written) !== undefined
+    : !["search_not_ready", "not_configured"].includes(written.answer.state)
 
 // The id a passage of the results has in the page, from what the answer says of a passage, so a `[n]` finds it.
 export const passageKey = (noteContentId: string, offset: number): string => `${noteContentId}@${offset}`

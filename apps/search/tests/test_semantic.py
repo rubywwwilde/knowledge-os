@@ -58,7 +58,7 @@ def metadata_for(note, source, rows):
     return {"content_id": CONTENT, "note_content_id": digest(note), "source_sha256": digest(source), "fragments": rows}
 
 
-def test_one_linked_entry_cannot_fill_the_per_note_candidate_cap(tmp_path, monkeypatch):
+def test_one_linked_entry_adds_no_candidate_beyond_its_units(tmp_path, monkeypatch):
     source = [b"First bench card.\n\n", b"Second bench card.\n\n", b"Third bench card.\n\n", b"Matched fuse value is 614.\n"]
     note = published(source, topics=[{"id": "t1", "title": "Bench procedure",
                    "description": "One shared description", "anchors": [anchor(n) for n in range(1, 5)]}])
@@ -84,8 +84,15 @@ def test_one_linked_entry_cannot_fill_the_per_note_candidate_cap(tmp_path, monke
 
         answer = search(index, vectors, {"query": "unrelated", "versions": "all", "units_per_note": 3}, "test",
                         SimpleNamespace(precheck=lambda: None, rerank=rerank))
-        assert len(seen) == 3 and any("614" in item for item in seen)
+        # SPEC-068 Amendment 1: the candidates are the note's reached units, taken before the per-note cap (4 here); the four
+        # cards of the one linked entry add no document of their own
+        assert len(seen) == 4 and any("614" in item for item in seen)
         assert [unit["anchor"] for unit in answer["notes"][0]["units"]] == [anchor(4), anchor(1), anchor(2)]
+        # the repeated-cards rule: with no reranker the four cards of the one entry count once, so the passage order holds
+        plain = search(index, vectors, {"query": "unrelated", "versions": "all", "units_per_note": 3}, "test")
+        units = plain["notes"][0]["units"]
+        assert [unit["anchor"] for unit in units] == [anchor(4), anchor(1), anchor(2)]
+        assert units[0]["score"] > units[1]["score"]
     finally:
         index.close()
 

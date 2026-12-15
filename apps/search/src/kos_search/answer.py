@@ -25,7 +25,7 @@ from kos_search.graph import GraphOutcome, GraphReader, empty_graph, select_by_c
 from kos_search.jobs import (DEFAULT_SETTLED_COST, REFUSAL, SESSION_HEADER_FORM, USAGE_PATH_FORM, CloudJob, Job, Outcome, Secret, Timing,
                              _strings, format_number, rotated_routing)
 from kos_search.normal import check_form
-from kos_search.rank import TEXT_CHARS, Malformed, check_request
+from kos_search.rank import TEXT_CHARS, Malformed, check_request, log_entry
 from kos_search.spend import Ledger, today
 from kos_search.textproc import query_stems, stems_of
 
@@ -1285,6 +1285,8 @@ class Answerer:
         own = graph.facts if graph else []
         searched = [p for p in passages if p.get("origin", "search") == "search"]
         graph_cited = [p for p in passages if p.get("origin") == "graph" and p["n"] in cited]
+        log.event(9, "answer", "ANSWER_PASSAGES", operation_id=run.operation_id,
+                  sent_passages=",".join(log_entry(p.get("contentId"), p.get("unitId")) for p in sorted(passages, key=lambda p: p["n"])))
         log.event(9, "answer", "ANSWER_WRITTEN", operation_id=run.operation_id, search_operation_id=run.search_id,
                   search_reused=run.reused, query_chars=len(run.request["query"]), passages_sent=len(searched),
                   passages_withheld=run.withheld, passage_chars=sum(len(_model_text(p)) for p in passages),

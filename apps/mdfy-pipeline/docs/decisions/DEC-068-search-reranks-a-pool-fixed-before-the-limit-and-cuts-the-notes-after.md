@@ -33,6 +33,8 @@ Option A. The rerank step moves before the cut: the candidates are the first 20 
 
 This amends DEC-065's "Where the reranker cuts" ("After the per-note cap, over the first 20 units of the answer by fused score across notes"): the 20 are now the first of the capped fused order over every reached note, before the `limit`. The rest of DEC-065 stands.
 
+Amended 2026-12-15 by [DEC-094](DEC-094-search-reranks-before-the-per-note-cap-and-an-answer-says-when-the-index-was-still-being-built.md): the candidates are the first 20 of the fused order of every reached unit, before each note is cut to `units_per_note`.
+
 `engines.reranker` is `not_needed` when the query has fewer than 2 candidates, whatever `limit` and the number of returned units. `QUERY_ANSWERED` gains `rerank_documents` (documents sent), `rerank_digest` (a SHA-256 of the candidates' IDs) and `rerank_score_digest` (a SHA-256 of their scores), each of the call made and `0` or `-` when none was, so a reader can tell from the log whether two answers reranked the same passages with the same scores and separate provider variance from a defect; the server's field classifier gains the three keys, since it drops a line with an unknown key whole.
 
 ## Consequences

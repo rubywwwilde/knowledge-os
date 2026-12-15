@@ -222,7 +222,7 @@ export const AnswerAnswer = Schema.Struct({
     notes: Count, units: Count,
     pendingNotes: Count.annotate({ description: "Notes the pipeline holds that are not indexed yet." }),
     pendingVectors: Count.annotate({ description: "Passages whose meaning is not indexed yet." }),
-    complete: Schema.Boolean.annotate({ description: "True when nothing waits to be indexed; until then the passages may be incomplete." })
+    complete: Schema.Boolean.annotate({ description: "True when nothing waits to be indexed. False means notes or their meaning were still being indexed when the passages were found, so the answer may miss what they hold; say so with the answer." })
   }),
   engines: Schema.optionalKey(Engines),
   answer: AnswerBody
@@ -250,7 +250,8 @@ const AnswerTool = Tool.make("answer", {
     "configured on this instance: when there is none, the call is refused with answer_not_configured, and search still works. " +
     "A file in the trash gives no passage, and its ID in filters.fileIds matches nothing. " +
     "For the passages themselves, or many of them, use search. Each call spends money, and the day's spend has a cap " +
-    "(daily_cap_reached). It changes nothing in the notes.",
+    "(daily_cap_reached). index.complete false means notes or their meaning were still being indexed when the passages were found, " +
+    "so the answer may miss what they hold; say so with the answer. It changes nothing in the notes.",
   parameters: AnswerParameters,
   success: AnswerAnswer,
   failure: AnswerRefused
@@ -317,6 +318,7 @@ const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
       const progress = yield* search.progress
       yield* trace("MCP_ANSWER_READ", {
         operation_id: operationId, channel, query_chars: queryChars, in_trash: reduced.dropped, state: "no_passages",
+        complete: progress.complete,
         passages: 0, kept: 0, removed: 0, graph: graphState, facts: 0, removed_meaning: 0, search_reused: false, elapsed_ms: (yield* clock.currentTimeMillis) - started
       }, 9)
       return {
@@ -327,12 +329,13 @@ const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
     }
     if (status.state !== "starting") {
       const reason = status.state === "not_configured" ? "answer_not_configured" : (status.reason ?? "refused")
+      const progress = yield* search.progress
       yield* trace("MCP_ANSWER_READ", {
         operation_id: operationId, channel, query_chars: queryChars, in_trash: reduced.dropped, state: status.state, reason,
+        complete: progress.complete,
         passages: 0, kept: 0, removed: 0, graph: graphState, facts: 0, removed_meaning: 0, search_reused: false, elapsed_ms: (yield* clock.currentTimeMillis) - started
       }, 9)
       yield* trace("MCP_ANSWER_REFUSED", { operation_id: operationId, channel, reason }, 9)
-      const progress = yield* search.progress
       return {
         operationId, searchOperationId: operationId, searchReused: false, search: yield* search.state,
         index: { notes: progress.notes, units: progress.units, pendingNotes: progress.pendingNotes, pendingVectors: progress.pendingVectors, complete: progress.complete },
@@ -350,6 +353,7 @@ const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
     if (error._tag === "Search/Unavailable") {
       yield* trace("MCP_ANSWER_READ", {
         operation_id: operationId, channel, query_chars: queryChars, in_trash: reduced.dropped, state: "search_not_ready", reason: error.state.state,
+        complete: false,
         passages: 0, kept: 0, removed: 0, graph: graphState, facts: 0, removed_meaning: 0, search_reused: false, elapsed_ms: (yield* clock.currentTimeMillis) - started
       }, 9)
       return {
@@ -363,9 +367,10 @@ const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
   }
   const child = answered.success
   const body = yield* Schema.decodeUnknownEffect(AnswerBody)(child.answer).pipe(Effect.orDie)
+  // The returned `index` and the log line agree: the server's progress, and the child's own pending passages, decide.
   const complete = progress.complete && (child.index?.pendingVectors ?? 0) === 0
   yield* trace("MCP_ANSWER_READ", {
-    operation_id: operationId, channel, query_chars: queryChars, in_trash: reduced.dropped, state: body.state, reason: body.reason, passages: body.passages.length,
+    operation_id: operationId, channel, query_chars: queryChars, in_trash: reduced.dropped, state: body.state, reason: body.reason, complete, passages: body.passages.length,
     kept: body.statements.length, removed: body.removed, graph: body.graph.state, facts: body.graph.facts.length,
     removed_meaning: body.removedMeaning, search_reused: child.searchReused,
     elapsed_ms: (yield* clock.currentTimeMillis) - started

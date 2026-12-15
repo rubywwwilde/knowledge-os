@@ -5,7 +5,7 @@ Usage:
   python3 -B check_search_recall.py --base http://127.0.0.1:PORT \
       --index DATA_DIR/search/index.sqlite3 \
       --set stand=PATH/stand.toml --set cross=PATH/cross.toml ... \
-      [--world PATH/world.toml] --out DIR [--order rank|note|score]
+      [--world PATH/world.toml] --out DIR [--order rank|note|score] [--derive-limit 8]
 
 Each question is sent once to the `search` tool of `<base>/mcp` (limit 50,
 unitsPerNote 3, versions default). A right unit is a unit whose `context` and
@@ -15,7 +15,16 @@ The place is the `rank` of the first right unit: the unit's place in the answer
 across notes (--order rank, default, as AC-16 says). The places by the older
 orders, the units flattened in note order (note) and sorted by `score` (score),
 are kept beside it in recall.json for comparison, and so are each answer's
-`engines` (the vectors and the reranker). Standard library only.
+`engines` (the vectors and the reranker).
+
+--derive-limit N (SPEC-068 Amendment 1, Part C step 1) also scores the `limit` N answer from each
+`limit` 50 answer, with no second call: its first N notes, `rank` renumbered 1.. over the units
+kept (the prefix property). Its place is kept as `derived_place` in recall.json and its figures
+are printed and written to recall.md beside the `limit` 50 ones.
+
+The driver records each answer's `index.complete`; `incomplete` in recall.json lists the
+questions whose answer said false, and the run is marked PARTIAL (also on stdout) when there is
+any. Standard library only.
 """
 import argparse
 import json
@@ -169,6 +178,16 @@ def places_of(index, answer, alts):
     return rank_place, note_place, score_place
 
 
+def derive_answer(answer, limit):
+    """The `limit`-note answer from a longer one: its first `limit` notes, the units' `rank` renumbered from 1 in their old order."""
+    notes = [dict(n) for n in answer.get("notes", [])[:limit]]
+    units = sorted((u for n in notes for u in n.get("units", [])), key=lambda u: u.get("rank", 0))
+    renumber = {id(u): i for i, u in enumerate(units, 1)}
+    for note in notes:
+        note["units"] = [{**u, "rank": renumber[id(u)]} for u in note.get("units", [])]
+    return {**answer, "notes": notes}
+
+
 def measures(places):
     """places: list of int|None, one per answerable question."""
     n = len(places)
@@ -186,8 +205,12 @@ def main():
     ap.add_argument("--world")
     ap.add_argument("--out", required=True)
     ap.add_argument("--order", choices=("rank", "note", "score"), default="rank")
+    ap.add_argument("--derive-limit", type=int, default=None, metavar="N",
+                    help="also score the limit-N answer derived from each limit-50 answer (its first N notes)")
     ap.add_argument("--timeout", type=float, default=120)
     args = ap.parse_args()
+    if args.derive_limit is not None and not 1 <= args.derive_limit <= 50:
+        ap.error(f"--derive-limit must be from 1 to 50, not {args.derive_limit}")
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -196,7 +219,7 @@ def main():
     client = Mcp(args.base, args.timeout)
     client.start()
 
-    records, unmapped, status = [], [], {}
+    records, unmapped, status, incomplete = [], [], {}, []
     for spec in args.set:
         name, _, path = spec.partition("=")
         questions = load_questions(path)
@@ -217,18 +240,26 @@ def main():
             elapsed = int((time.monotonic() - t0) * 1000)
             status = {"search": ans.get("search"), "index": ans.get("index")}
             p_rank, p_note, p_score = places_of(index, ans, alts) if alts else (None, None, None)
+            if (ans.get("index") or {}).get("complete") is False:
+                incomplete.append(f"{name}/{qid}")
+            derived = None
+            if args.derive_limit is not None and alts:
+                d_rank, d_note, d_score = places_of(index, derive_answer(ans, args.derive_limit), alts)
+                derived = {"rank": d_rank, "note": d_note, "score": d_score}[args.order]
             records.append({
                 "id": qid, "set": name, "kind": "unknown" if unknown else ("stand" if q.get("must") else "anchor"),
                 "answerable": bool(alts), "indexable": (qid in indexable) if indexable is not None and alts else None,
                 "place": {"rank": p_rank, "note": p_note, "score": p_score}[args.order],
+                "derived_place": derived, "index_complete": (ans.get("index") or {}).get("complete"),
                 "place_rank": p_rank, "place_note_order": p_note, "place_score_order": p_score,
                 "notes": len(ans.get("notes", [])), "engines": ans.get("engines"), "elapsed_ms": elapsed,
                 "error": err})
 
     idx = status.get("index") or {}
-    complete = bool(idx.get("complete"))
+    complete = bool(idx.get("complete")) and not incomplete
     (out / "recall.json").write_text(json.dumps({
-        "order": args.order, "answer_state": status, "index_file": index.meta(), "complete": complete,
+        "order": args.order, "derive_limit": args.derive_limit, "incomplete": incomplete,
+        "answer_state": status, "index_file": index.meta(), "complete": complete,
         "unmapped": unmapped, "questions": records}, ensure_ascii=False, indent=1), encoding="utf-8")
 
     lines = ["# AC-16 recall", "",
@@ -236,8 +267,12 @@ def main():
              f"Index file: {index.meta()['notes']} notes, {index.meta()['units']} units; "
              f"last answer: `index.complete` = {str(complete).lower()}, `search.state` = "
              f"{(status.get('search') or {}).get('state')}."]
+    if args.derive_limit is not None:
+        lines.append(f"Derived `limit` {args.derive_limit} figures: the first {args.derive_limit} notes of each answer, `rank` renumbered.")
     if not complete:
         lines.append("**PARTIAL: the index was not complete, the figures are partial.**")
+        if incomplete:
+            lines.append("Answers with `index.complete` false: " + ", ".join(incomplete))
     if unmapped:
         lines += ["", "Questions with no strings to match (never right): " + ", ".join(u.split(":")[0] for u in unmapped)]
     summaries = []
@@ -258,6 +293,11 @@ def main():
             m = measures([r["place"] for r in sub])
             lines.append(f"| {label} | {m['questions']} | {m['answered']} | {m['mrr']:.3f} | {m['at1']} | {m['at8']} | {m['at50']} |")
             summaries.append(f"{name} [{label}]: n={m['questions']} MRR {m['mrr']:.3f} @1 {m['at1']} @8 {m['at8']} @50 {m['at50']}")
+            if args.derive_limit is not None:
+                dm = measures([r["derived_place"] for r in sub])
+                lines.append(f"| {label}, derived limit {args.derive_limit} | {dm['questions']} | {dm['answered']} | {dm['mrr']:.3f} | {dm['at1']} | {dm['at8']} | {dm['at50']} |")
+                summaries.append(f"{name} [{label}] derived limit {args.derive_limit}: n={dm['questions']} MRR {dm['mrr']:.3f} "
+                                 f"@1 {dm['at1']} @8 {dm['at8']} @50 {dm['at50']}")
         na = [r["id"] for r in rs if r["answerable"] and r["indexable"] is False]
         if na:
             lines.append("")

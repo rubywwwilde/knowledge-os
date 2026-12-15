@@ -32,6 +32,7 @@ import {
   showsRemovedMeaning,
   removedWords,
   retryable,
+  indexWords,
   showsBlock,
   sourcesWords,
   stateWordsOf,
@@ -379,6 +380,7 @@ function WrittenText(props: {
       <Show when={props.written.answer.statements.length > 0}>
         <p class="kos-hint">{sourcesWords(props.written.answer.passages.length, linksOf(props.written))}</p>
       </Show>
+      <Show when={indexWords(props.written)}>{(line) => <p class="kos-hint">{line()}</p>}</Show>
       <Show when={retryable(props.written)}>{props.retry()}</Show>
     </Show>
   )

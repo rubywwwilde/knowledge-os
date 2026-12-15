@@ -6,17 +6,19 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
+from kos_search.cut import cut_note
 from kos_search.embed import VectorEngine
 from kos_search.rerank import Reranked, Reranker
 from kos_search.store import Index
 from record_rank_answers import (FIXTURE_NAME, LIMITS, QUERY, TARGET, WIDE_LIMITS, WIDE_NOTES, ask, build, build_wide, note_name,
                                  score)
 from test_providers import OP, put, rig, stub, until  # noqa: F401  (fixtures)
-from support import content_id, plain_note
+from support import content_id, note_id, plain_note
 from kos_search.rank import search
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -75,10 +77,17 @@ def candidates_of(plain_answer: dict) -> list[tuple[str, str]]:
 def test_a_smaller_limit_gives_the_first_notes_of_a_larger_answer_with_a_fixed_reranker(rig, stub, capsys, per):
     r, ids = ready_rig(rig, stub)
     nothing = ask(r.index, r.vectors, Reranker(), 50, per)
-    order = candidates_of(nothing)
+    # Amendment 1, AC-1 and AC-9: the candidates are the first 20 units of the fused order, whatever `units_per_note`; the
+    # list is read from the answer at `units_per_note` 10 with no rerank job, exact while no note holds more than 9 of them
+    wide = ask(r.index, r.vectors, Reranker(), 50, 10)
+    order = candidates_of(wide)
+    assert len(order) == 20 and max(Counter(cid for cid, _ in order).values()) <= 9
     assert len({cid for cid, _ in order}) > 8                                     # the candidates span more than 8 notes
     target = ids[note_name(TARGET)]
     assert [n["contentId"] for n in nothing["notes"]].index(target) >= 2           # fused order alone puts it third or lower
+    reference = ask(r.index, r.vectors, r.reranker, 50, 10)                        # the candidates' scores, at units_per_note 10
+    scored = {(n["contentId"], u["unitId"]): u["relevance"] for n in reference["notes"] for u in n["units"] if "relevance" in u}
+    assert list(scored) and set(scored) == set(order)
     capsys.readouterr()
     answers = {limit: search(r.index, r.vectors, {"query": QUERY, "versions": "all", "limit": limit, "units_per_note": per}, OP,
                              r.reranker) for limit in (*range(1, 9), 20, 50)}
@@ -101,14 +110,15 @@ def test_a_smaller_limit_gives_the_first_notes_of_a_larger_answer_with_a_fixed_r
     assert all(l["reranker"] == "used" for l in lines)
     # AC-9: the digests are recomputable from the candidate list and the relevance of the reranked answer at limit 50
     first = lines[0]
-    relevance = {(n["contentId"], u["unitId"]): u["relevance"] for n in answers[50]["notes"] for u in n["units"] if "relevance" in u}
+    relevance = scored
     assert first["rerank_documents"] == str(len(order)) == str(len(sent[0]))
     assert first["rerank_digest"] == hashlib.sha256("".join(f"{c}:{u}\n" for c, u in order).encode()).hexdigest()
     assert first["rerank_score_digest"] == hashlib.sha256("".join(f"{relevance[key]:.6f}\n" for key in order).encode()).hexdigest()
     assert HEX.fullmatch(first["rerank_digest"]) and HEX.fullmatch(first["rerank_score_digest"])
     assert [int(l["reranked"]) for l in lines] == [sum("relevance" in u for n in a["notes"] for u in n["units"])
                                                    for a in answers.values()]
-    assert int(lines[-1]["reranked"]) == len(order)
+    if per == 3:                                                            # no note holds more than 3: every candidate is kept
+        assert int(lines[-1]["reranked"]) == len(order)
     assert not any(word in err for word in (*QUERY.split(), "starfish", "mark", "filler"))       # no query or note text is logged
 
 
@@ -186,14 +196,6 @@ def test_with_a_provider_that_answers_500_the_order_is_the_recorded_one_and_the_
     assert len(rerank_requests(stub)) == before
 
 
-def test_at_limit_20_or_more_the_reranked_answer_is_that_recorded_at_5d67fce(rig, stub):
-    r, _ = ready_rig(rig, stub)
-    for key, recorded in RECORD["stub_scores"].items():
-        limit, per = (int(part.split("=")[1]) for part in key.split(","))
-        got = ask(r.index, r.vectors, r.reranker, limit, per)
-        assert got == recorded, key
-
-
 # -- AC-4 -----------------------------------------------------------------------------------------------------------------
 
 
@@ -237,24 +239,144 @@ def test_a_note_without_a_row_is_left_out_before_the_limit_counts(plain):
     assert [n["contentId"] for n in got["notes"]] == [n["contentId"] for n in ask(index, vectors, Reranker(), 4, 3)["notes"]][:3]
 
 
-# -- AC-3 on more than 20 notes ---------------------------------------------------------------------------------------------
+# -- AC-12: the reranked answer changes only where the candidates change (it replaces AC-3's two tests) ---------------------
 
 
-def test_on_more_than_twenty_notes_limit_20_and_up_is_the_recorded_answer_and_a_small_limit_is_its_top(rig, stub):
-    r, ids = ready_rig(rig, stub, build_wide)
-    assert len(ids) == WIDE_NOTES > 20
-    for key, recorded in WIDE["stub_scores"].items():
+def first_twenty(index, vectors, per: int) -> list[tuple[str, str]]:
+    """The first 20 units of the answer order with no rerank job, at `limit` 50: the capped fused order at `per`."""
+    return candidates_of(ask(index, vectors, Reranker(), 50, per))
+
+
+def digest_of(units: list[tuple[str, str]]) -> str:
+    return hashlib.sha256("".join(f"{c}:{u}\n" for c, u in units).encode()).hexdigest()
+
+
+@pytest.mark.parametrize("builder, record", [(build, RECORD), (build_wide, WIDE)], ids=["stand", "wide"])
+def test_a_recorded_reranked_answer_stands_where_the_candidates_are_the_same_and_changes_where_they_are_not(
+        rig, stub, capsys, builder, record):
+    r, _ = ready_rig(rig, stub, builder)
+    same, changed = set(), set()
+    for key, recorded in record["stub_scores"].items():
         limit, per = (int(part.split("=")[1]) for part in key.split(","))
-        assert ask(r.index, r.vectors, r.reranker, limit, per) == recorded, key
+        fused = first_twenty(r.index, r.vectors, 10)             # exact while no note holds more than 9 reached units
+        capped = first_twenty(r.index, r.vectors, per)
+        capsys.readouterr()
+        got = ask(r.index, r.vectors, r.reranker, limit, per)
+        line = answered(capsys.readouterr().err)[0]
+        if fused == capped:
+            same.add(key)
+            assert got == recorded, key
+            assert line["beyond_cap"] == "0" and line["rerank_digest"] == digest_of(capped), key
+        else:
+            changed.add(key)
+            assert line["rerank_digest"] == digest_of(fused) != digest_of(capped), key
+            assert int(line["beyond_cap"]) >= 1, key
+    # the keys, named: the stand has at most 3 reached units a note, the wide one at most 2
+    assert changed == (set() if builder is build else {"limit=20,per=1", "limit=50,per=1"})
+    assert same | changed == set(record["stub_scores"])
+
+
+SCORES_B = {"m00": 0.10, "m01": 0.20, "m02": 0.30, "m10": 0.95, "m11": 0.15, "m12": 0.25, "m20": 0.60, "m21": 0.70, "m22": 0.05,
+            "m30": 0.40, "m31": 0.50, "m32": 0.35}
+# By relevance the units go m10 .95, m21 .70, m20 .60, m31 .50, m30 .40, m32 .35, m02 .30, m12 .25, m01 .20, m11 .15, m00 .10,
+# m22 .05, so the notes come in the order 1, 2, 3, 0 (the order of their first unit), though note 0 leads the fused order.
+EXPECTED_B = [(1, [("m10", 0.95), ("m12", 0.25), ("m11", 0.15)]), (2, [("m21", 0.70), ("m20", 0.60), ("m22", 0.05)]),
+              (3, [("m31", 0.50), ("m30", 0.40), ("m32", 0.35)]), (0, [("m02", 0.30), ("m01", 0.20), ("m00", 0.10)])]
+
+
+def feather(index, vectors, reranker, limit: int, per: int) -> dict:
+    return search(index, vectors, {"query": "quillfeather", "versions": "all", "limit": limit, "units_per_note": per}, OP, reranker)
+
+
+def put_notes(index, bodies: dict[str, str]) -> dict[str, str]:
+    ids = {}
+    for name, body in bodies.items():
+        raw = plain_note("text", body)
+        cid = content_id(name)
+        index.replace_note(cid, note_id(raw), 1, len(raw), cut_note(raw))
+        ids[name] = cid
+    return ids
+
+
+def test_a_hand_written_reranked_answer_is_what_the_search_returns_at_every_limit(rig, stub, capsys):
+    stub.score_fn = lambda query, document: next((value for mark, value in SCORES_B.items() if mark in document), 0.5)   # 0.5: the probe
+    r = rig(embed=False)
+    # note k holds three sections that reach the query; the lower k, the more often the query's word, so the fused order is
+    # note 0, 1, 2, 3 and the scores above reverse it
+    ids = put_notes(r.index, {f"quill-{k}": "".join(f"# S{k}{j}\n\n{' '.join(['quillfeather'] * (12 - 3 * k - j))} m{k}{j}\n\n"
+                                                    for j in range(3)) for k in range(4)})
+    until(lambda: r.reranker.state == "ready")
+    fused = feather(r.index, r.vectors, Reranker(), 20, 3)
+    assert [n["contentId"] for n in fused["notes"]] == [ids[f"quill-{k}"] for k in range(4)]
+    for limit in (2, 8, 20):
+        capsys.readouterr()
+        got = search(r.index, r.vectors, {"query": "quillfeather", "versions": "all", "limit": limit, "units_per_note": 3}, OP,
+                     r.reranker)
+        line = answered(capsys.readouterr().err)[0]
+        assert got["engines"]["reranker"] == "used" and line["beyond_cap"] == "0" and line["rerank_documents"] == "12"
+        mark = lambda unit: next(m for m in SCORES_B if m in unit["text"])
+        assert [(n["contentId"], [(mark(u), u["relevance"]) for u in n["units"]]) for n in got["notes"]] == \
+               [(ids[f"quill-{k}"], units) for k, units in EXPECTED_B][:limit]
+        assert ranks(got) == list(range(1, 3 * len(got["notes"]) + 1))
+
+
+# -- AC-11: a passage beyond the per-note cap reaches the reranker and can lead its note ------------------------------------
+
+
+@pytest.mark.parametrize("per", [3, 1])
+def test_a_passage_beyond_the_cap_reaches_the_reranker_and_leads_its_note(rig, stub, capsys, per):
+    stub.score_fn = score                                    # "starfish" has the highest score; the rest a function of the text
+    r = rig(embed=False)
+    # the big note: six sections, the query's word fewer times in each, the starfish one the last of them; three other notes
+    big = "".join(f"# Part {j}\n\n{' '.join(['quillfeather'] * (12 - 2 * j))}{' starfish' if j == 5 else ''} part{j}\n\n" for j in range(6))
+    bodies = {"quill-big": big} | {f"quill-small-{k}": f"# Small {k}\n\n{' '.join(['quillfeather'] * (6 - k))} small{k}\n\n"
+                                   f"# Other {k}\n\nquillfeather once other{k}\n" for k in range(3)}
+    ids = put_notes(r.index, bodies)
+    until(lambda: r.reranker.state == "ready")
+    wide = feather(r.index, r.vectors, Reranker(), 50, 10)
+    order = candidates_of(wide)
+    assert len(order) <= 20 and len(order) == sum(len(n["units"]) for n in wide["notes"]) and len(order) > 6
+    big_units = [(u["rank"], u["unitId"], u["text"]) for n in wide["notes"] if n["contentId"] == ids["quill-big"] for u in n["units"]]
+    assert len(big_units) >= 5
+    target = next(i for i, (_, _, text) in enumerate(sorted(big_units)) if "starfish" in text)
+    assert target >= 3                                       # the fourth or later of its note by fused score
+    target_key = (ids["quill-big"], sorted(big_units)[target][1])
+    answers, lines = {}, {}
+    for limit in (1, 8, 20):
+        capsys.readouterr()
+        answers[limit] = search(r.index, r.vectors, {"query": "quillfeather", "versions": "all", "limit": limit,
+                                                      "units_per_note": per}, OP, r.reranker)
+        lines[limit] = answered(capsys.readouterr().err)[0]
+    for limit, answer in answers.items():
+        first = answer["notes"][0]
+        assert first["contentId"] == ids["quill-big"] and first["units"][0]["unitId"] == target_key[1]
+        assert first["units"][0]["rank"] == 1 and len(first["units"]) <= per
+        assert all(len(n["units"]) <= per for n in answer["notes"])
+        returned = {(n["contentId"], u["unitId"]) for n in answer["notes"] for u in n["units"]}
+        assert {(n["contentId"], u["unitId"]) for n in answer["notes"] for u in n["units"] if "relevance" in u} == returned & set(order)
+        assert (lines[limit]["reranker"], lines[limit]["rerank_documents"]) == ("used", str(len(order)))
+        assert int(lines[limit]["beyond_cap"]) >= 1
+        assert lines[limit]["rerank_notes"] == str(len({cid for cid, _ in order}))
+        assert view(answer) == view(answers[20])[:limit]
+    sent = rerank_requests(stub)
+    assert all(docs == sent[0] and len(docs) <= 20 for docs in sent)
+    assert any("starfish" in doc for doc in sent[0])
+
+
+def test_the_rerank_request_holds_the_same_documents_at_both_units_per_note(rig, stub):
+    stub.score_fn = score
+    r = rig(embed=False)
+    big = "".join(f"# Part {j}\n\n{' '.join(['quillfeather'] * (12 - 2 * j))} part{j}\n\n" for j in range(6))
+    put_notes(r.index, {"quill-big": big, "quill-small": "# Small\n\nquillfeather small\n\n# Other\n\nquillfeather once other\n"})
+    until(lambda: r.reranker.state == "ready")
+    sent = {}
     for per in (3, 1):
-        old = WIDE["stub_scores"][f"limit=20,per={per}"]
-        assert len(old["notes"]) == 20
-        for limit in (limit for limit in WIDE_LIMITS if limit <= 20):
-            got = ask(r.index, r.vectors, r.reranker, limit, per)
-            assert [(n["contentId"], [(u["unitId"], u["score"], u.get("relevance")) for u in n["units"]]) for n in got["notes"]] == \
-                   [(n["contentId"], [(u["unitId"], u["score"], u.get("relevance")) for u in n["units"]])
-                    for n in old["notes"]][:limit], (per, limit)
-            assert got["engines"]["reranker"] == "used"
+        before = len(rerank_requests(stub))
+        search(r.index, r.vectors, {"query": "quillfeather", "versions": "all", "limit": 5, "units_per_note": per}, OP, r.reranker)
+        calls = rerank_requests(stub)[before:]
+        assert len(calls) == 1
+        sent[per] = calls[0]
+    assert len(sent[3]) >= 2 and sent[3] == sent[1]
 
 
 def test_on_more_than_twenty_notes_the_answers_without_a_reranker_are_the_recorded_ones(tmp_path):

@@ -494,6 +494,27 @@ test("an answer refused because the model is held says so, with Try again, and n
   expect(queries).toHaveLength(2)
 })
 
+test("an answer written while the index was still being built says so after its other lines and before Try again, and a search that found nothing says it alone (SPEC-068 Amendment 1, AC-18)", async ({ open, page }) => {
+  const index = { pendingNotes: 2, pendingVectors: 1, complete: false }
+  const wrong = await fakeRejected(page, { ...rejectedBody({ reason: "wrong_language" }), index })
+  await open("/search?q=who%20is%20on%20the%20team%3F")
+  const line = "Indexing wasn't finished (2 notes, 1 passage waiting): this answer may miss something."
+  await expect(page.getByText(line)).toBeVisible()
+  const block = page.getByRole("region", { name: "Answer" })
+  const lines = await block.locator("p, button").allTextContents()
+  expect(lines.slice(-2)).toEqual([line, "Try again"])
+  expect(wrong).toHaveLength(1)
+  // Nothing to write from while the index is incomplete: the heading and the line alone.
+  await page.route((url) => url.pathname === "/notes/answer", (route) =>
+    route.request().method() === "GET"
+      ? json(route, { state: "configured" })
+      : json(route, { ...writtenBody, index, answer: { ...writtenBody.answer, state: "no_passages", statements: [] } }))
+  await open("/search?q=something%20unindexed%3F")
+  const alone = "Indexing wasn't finished (2 notes, 1 passage waiting): the search may have missed what isn't indexed yet."
+  await expect(page.getByText(alone)).toBeVisible()
+  await expect(block.locator("p, button")).toHaveText([alone])
+})
+
 test("an answer whose statements were all removed says so, then the lines that say why (SPEC-106 AC-3)", async ({ open, page }) => {
   // The citation check removed them.
   await fakeRejected(page, rejectedBody({ reason: "all_statements_removed", removed: 2, removedMeaning: 0, meaningCheck: { state: "not_needed" } }))

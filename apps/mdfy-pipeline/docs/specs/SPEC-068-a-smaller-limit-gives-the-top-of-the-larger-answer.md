@@ -9,6 +9,8 @@ updated: 2026-12-15
 
 Amended 2026-12-15: [Amendment 1](#amendment-1-2026-12-15) reranks before the per-note cap, makes the web page's answer and the `answer` tool say when the index was still being built, and measures search and answers before and after, M1 included (task [T-128](../../tasks/active/T-128-search-keeps-the-unit-that-holds-the-answer-and-says-when-the-index-is-still-being-built.md), decision [DEC-094](../decisions/DEC-094-search-reranks-before-the-per-note-cap-and-an-answer-says-when-the-index-was-still-being-built.md)). It replaces steps 5 to 10, "The property"'s second consequence and AC-3 below; the rest stands.
 
+Amended again 2026-12-15: [Amendment 2](#amendment-2-2026-12-15) makes the judged runner's record name the units each search returned and the passages each answer sent, writes the same on two new log lines by content ID and unit ID, and makes the web page show a written answer whose `index` it cannot read. It lifts two lines of Amendment 1's "Must not change" narrowly; the rest stands.
+
 Task: [T-086](../../tasks/done/T-086-a-smaller-limit-gives-the-top-of-the-larger-answer.md). Decision: [DEC-068](../decisions/DEC-068-search-reranks-a-pool-fixed-before-the-limit-and-cuts-the-notes-after.md) (where the rerank step stands; amends DEC-065's "Where the reranker cuts"). Changes [SPEC-063](SPEC-063-agents-search-notes-by-words-and-meaning-over-mcp.md) as listed under "What this replaces".
 
 ## Current state (checked in the code on 2026-12-01 at `5d67fce`)
@@ -36,6 +38,7 @@ Every unit of the capped fused order is kept for step 8, so a note with no candi
 
 - **Without the reranker** (any state but `used`), the answer order is the capped fused order, whose notes come in today's step-5 order: every answer holds the notes, units, `score` and `rank` that `5d67fce` gives, at every `limit`. Only `engines.reranker` can differ: where `5d67fce` says `not_needed` because the cut answer held one unit, the new answer gives the reranker's state when the query has 2 or more candidates.
 - **At `limit` 20 or more** the answer equals today's at the same scores, `engines` included: a candidate's note has its best unit at or above the candidate's place, so it is among the first 20 notes, and today's selection already held every candidate. The new answer at `limit` L is today's answer at `limit` max(L, 20) cut to its first L notes, with `rank` renumbered. AC-16's sets (asked at `limit` 50) and the web page (20) are therefore unchanged.
+  - Replaced 2026-12-15 by [Amendment 1](#amendment-1-2026-12-15): with the reranker, answers can change at every `limit` where the candidates change.
 
 **Cost and latency.** At most 20 documents per rerank call, as today at the default `limit` 8 with `units_per_note` 3. A query with a small `limit` or `units_per_note` (for example `limit` 2, or `limit` 1 with `units_per_note` 1) now sends up to 20 documents where it sent 2 to 6 or none, so it costs one rerank call of up to 20 documents (DEC-065 measured about $0.0016 a question) and takes the rerank time of 20 passages (median about 1.6 s with the hedge). No query sends more than a default query does today. SPEC-063's AC-17 targets were set for 20 documents and stand unchanged.
 
@@ -48,6 +51,8 @@ Every unit of the capped fused order is kept for step 8, so a note with no candi
 The digests hold no text, only identifiers and numbers, and let a reader see from the log alone whether two answers reranked the same passages with the same scores, which separates provider variance from a defect. Two answers are **comparable** when their `rerank_digest` are equal, their `rerank_score_digest` are equal and not `-`, and every unit both answers hold has the same `score`. The server drops a child's line with an unknown key whole (`searchFields` in `apps/server/src/Search.ts`), so the three keys are added to its classifier in the same change (`rerank_documents` as a counter; the two digests as 64 hex characters or `-`), and to the search tests' mirror of the server's forms (`apps/search/tests/test_review_fixes.py`).
 
 **What the tool tells agents.** The MCP tool's descriptions (`apps/server/src/McpSearch.ts`) and `docs/mcp-schema.md` say: `relevance` is on the returned passages the reranker scored, which are among the first 20 passages of the whole ranking before the notes are cut to `limit`, so a short answer may have it on fewer passages; `engines.reranker` is `not_needed` when the query matched fewer than 2 passages in all (not when the answer holds fewer than 2); with `limit` below 20 the reranker may bring in a note of lower `score`; and asking a smaller `limit` gives the first notes of a larger answer when the scores are the same. Only the descriptions' text changes, not the schemas.
+
+Replaced 2026-12-15 for `relevance` and `not_needed` by [Amendment 1](#amendment-1-2026-12-15), Part A, "What the tool tells agents".
 
 **`relevance` on screen.** Unchanged here. The console and the web page print it with two decimals (SPEC-066), so most reranked passages read "0.00" while their order is real. A separate small change is recommended (Open questions).
 
@@ -78,6 +83,8 @@ The Orchestrator writes a dated pointer line to this specification beside each:
 - **Trace:** no job: `QUERY_ANSWERED reranker=not_configured reranked=0 rerank_documents=0 rerank_digest=- rerank_score_digest=-`. Stub at 500: the first query `reranker=unavailable` with `rerank_documents` equal to its `PROVIDER_CALL job=rerank`'s `documents`, a 64-hex `rerank_digest` and `rerank_score_digest=-`; later queries within the cool-down `reranker=unavailable rerank_documents=0 rerank_digest=- rerank_score_digest=-`, with no `PROVIDER_CALL`.
 
 ### AC-3 · At limit 20 or more the reranked answer is today's
+
+Replaced 2026-12-15 by AC-12 of [Amendment 1](#amendment-1-2026-12-15).
 
 - **Verified by:** the module's test, the index and stub scores of AC-1, `limit` 20 and 50 with `units_per_note` 3, against the records of AC-2's fixture made with the same stub scores.
 - **Passes when:** each answer equals the recorded one, `engines`, `rank` and `relevance` included.
@@ -140,6 +147,7 @@ Must keep working: SPEC-063's AC-7 (the same order after a rebuild), AC-19 as am
 
 - [non-blocking] Showing `relevance`. Recommended as a separate small change against SPEC-066 (console and web page, their tests): print `relevance` with up to 3 significant digits and no trailing zeros (0.947, 0.15, 0.00312; exactly 0 as "0"), and say once on the page that it is the reranker's 0-to-1 judgement, compared only within one answer. Two decimals hide the order the reranker found when most passages score below 0.005. Not in this task.
 - [non-blocking] Candidates beyond the per-note cap (DEC-065's "rerank before the cap", stand 0.848 with the local pair, never measured with Qwen) remain a question for a larger question set; this change keeps the cap before the reranker.
+  Answered 2026-12-15 by [Amendment 1](#amendment-1-2026-12-15): option A, rerank before the cap.
 - [non-blocking] A smaller pool for small limits, to save cost, would break the property again; DEC-068 records why the pool is fixed.
 - Read on 2026-12-01 by a Verifier (Opus): 2 blocking, 11 non-blocking. Corrected the same day by the Architect: B1 (`engines.reranker` defined from the candidates in step 7, AC-2's equality and traces, the log keys defined per call made), B2 (the tool's two description texts and `docs/mcp-schema.md` in scope, AC-10 excepts them), N1 (AC-5's expectation from `limit` 20 on `5d67fce`), N2 (`rerank_score_digest`, comparable pairs only, minimums of 1 and 10), N3 (rows dropped before counting, the property stated for an unchanging index), N4 (digest serialization), N5 (SPEC-063 lines 28, 209, 282 and the doc lines named), N6 (the console's `limit` 8), N7 (AC-16's pass lines kept beside the 0.05 margin), N8 (AC-1's fixture conditions), N9 (DEC-068's cost wording), N10 (`test_review_fixes.py`), N11 (the record's file, generator and regeneration at `5d67fce`). None rejected. Status stays `draft` until the Verifier confirms the corrected lines.
 - Second reading on 2026-12-01 set the status to `ready` with 5 non-blocking notes; applied the same day as wording by the Architect: R1 (AC-5's branches use comparable pairs, "all three"), R2 (comparable also needs an equal `score` on shared units, defined once under "Log"), R3 (a missed minimum is rerun with each job ordered to one provider before judging), R4 (AC-9's digest from the candidate list and `relevance`, not the stub's request), R5 ("the call made" is at least one request sent; the record is byte-stable).
@@ -357,13 +365,13 @@ The criterion rests on f5's recorded place: 15th of 29 in the fused order of eve
 
 May change:
 - `apps/search/src/kos_search/rank.py`: `search()` from step 5 on, and the two log keys;
-- `apps/search/tests/`: new tests, invented text only; `test_rank_limit.py` (AC-1 and AC-9's test read as above; AC-3's two tests replaced by AC-12's); the counters of `test_review_fixes.py`;
+- `apps/search/tests/`: new tests, invented text only; `test_rank_limit.py` (AC-1 and AC-9's test read as above; AC-3's two tests replaced by AC-12's); the counters of `test_review_fixes.py`; `test_providers.py` (its case "only the first twenty units" expects 20 documents, not 10, as candidates are now taken before the cap); `test_semantic.py` (its case "one linked entry" expects 4 documents, not 3, for the same reason);
 - `apps/search/scenarios/sent_passages.py` (new) and its test;
 - `apps/mdfy-pipeline/scenarios/check_search_recall.py` (`--derive-limit`, each answer's `index.complete`);
 - `apps/server/src/Search.ts` (`searchFields`: the two counters) and its test;
 - `apps/server/src/McpSearch.ts`: the description texts of `relevance` and `engines` only, and any test asserting them;
 - `apps/server/src/McpAnswer.ts`: the tool's description, the `index.complete` annotation, `complete` on `MCP_ANSWER_READ`; `McpAnswer.test.ts`;
-- `apps/web/src/search.ts` (`WrittenAnswer`'s optional `index`, the line's words, `showsBlock` for `no_passages` with an incomplete index), `apps/web/src/searchPage.tsx` (`AnswerBlock` and `WrittenText`), `apps/web/src/search.test.ts`;
+- `apps/web/src/search.ts` (`WrittenAnswer`'s optional `index`, the line's words, `showsBlock` for `no_passages` with an incomplete index), `apps/web/src/searchPage.tsx` (`AnswerBlock` and `WrittenText`), `apps/web/src/search.test.ts`; `apps/web/e2e/search.spec.ts` (one new case for the answer block's line);
 - docs that describe these: `docs/mcp-schema.md` (the `rank`/`relevance` paragraph, `not_needed`, the `answer` section's `index.complete`), `apps/search/docs/child-interface.md` (the `not_needed` line, and the order paragraph with its list of `QUERY_ANSWERED`'s keys, which gains `rerank_notes` and `beyond_cap`), `apps/search/AGENTS.md` (the summary line and the rerank sentence); the dated pointer lines that the Orchestrator writes (below);
 - the module's records of the task: `apps/mdfy-pipeline/docs/STATE.md`, T-128, its scenario in `apps/mdfy-pipeline/scenarios/`, and the pointer lines in SPEC-063, SPEC-091, SPEC-106, DEC-065 and DEC-068.
 
@@ -390,3 +398,209 @@ The Orchestrator writes a dated pointer line to this amendment beside each:
 - Corrected on 2026-12-15 by the Architect: B1 (AC-1 and AC-9 read anew under "Acceptance criteria of Amendment 1": AC-9's candidate list and scores from the answers at `units_per_note` 10, exact when no note holds more than 9 of the 20, which the test asserts; AC-1 sends 20 documents at `units_per_note` 1, the same as at 3; `test_rank_limit.py` in scope and in AC-20 as changed), B2 (the line's place in every state: after every other line and before "Try again"; a `no_passages` answer shows it alone under the heading while the index is incomplete, nothing otherwise; AC-18 asks both), B3 (f5's place recorded in "Current state" from the planning session's search at `limit` 50 and `unitsPerNote` 10 on `0c5ce62`: 15th of 29 reached units, so a candidate under option A, and first by `relevance` in that query; AC-13's pass line is f5 among the first 8 passages sent to the answer, its rank and whether it leads its note reported; the case of a place past 20 kept as one sentence). Non-blocking, all applied as wording: N1 (the embedding's variance named in Part C's conditions, comparable pairs reported in AC-14 and AC-15, the margin kept at 0.05), N2 (0.848 is one question below 0.85, in the options table and the choice), N3 (`media` notes skipped as `passages_of` does, in step 2 and AC-14's unit test), N4 (the per-passage mark defined from the before answer, "unknown" otherwise), N5 (every M1 search through MCP, the before one counted), N6 (`--max-spend` per run, its share), N7 (85 recall searches, 255 in all; `p` up to 0.002 for `a6`'s retry; SPEC-063's 0.0057; reruns need a new approval; the figures split into the charge and the judge's list-price estimate by the owner's rule of 2026-12-15), N8 (module records and `child-interface.md`'s key list in scope; SPEC-063's log table pointer), N9 (the words name no moment; when N and M are read is stated), N10 (`complete` on error paths is `progress.complete`), N11 (the last-slot rule's swap named in "Current state"), N12 (AC-18's stand on the stub and a local embedding), N13 (keeping both the swapped unit and its replacement is intended, in step 9). None rejected. Status stays `draft`.
 - Second reading on 2026-12-15 by a Verifier (Opus) of the corrected lines: 0 blocking, 4 non-blocking. B1, B2, B3 and N1 to N13 are fixed; AC-9's list from the answers at `units_per_note` 10 is exact under its "at most 9 of the 20" condition, the cost table's arithmetic is right (charge 0.41 + 0.0052 × n, at most 1.53 + 0.0160 × n; judge's estimate 0.0562 × n), and the prefix property still holds. f5's place rests on the planning session's record outside the repository, not read here. Non-blocking: R1 (`graph_compare.py` adds nothing for a call with no cost figure, so its spend line can read below the charge, not above it; only the router's and selection's calls are booked at their caps, and graph-off makes none), R2 (with a small S, `--max-spend` of 1.5 × n × 0.0301 can stop a run early on one costly trap question, as the runner stops when the spent sum plus its mean passes the cap; give each run a floor), R3 ("Current state" counts 219 units over 30 notes where SPEC-106 Part R counts the stand's 216; say whether the stand grew), R4 (the line's "this answer" reads oddly where no answer was written, `no_passages`, and also shows when every given file is in the trash). Status set to `ready`.
 - Corrected on 2026-12-15 by the Architect, as wording: R1 (the runner adds nothing for a call with no cost figure, so its spend line can read below the charge), R2 (each judged run's `--max-spend` share has a floor of USD 0.25), R3 (219 units are today's index rows, the removed Spanish note's unlinked rows included; 216 are held and searchable; the stand did not grow), R4 (exact words per case: "this answer may miss something" where an answer was written; "the search may have missed what isn't indexed yet" for `no_passages`; the all-trashed case never reaches the page, which sends no `filters`, and would take the `no_passages` words). No behaviour beyond the words changes. Status stays `ready`.
+- Corrected on 2026-12-15 by the Architect, with Amendment 2: "Scope of change of Amendment 1" now lists three files the build changed as consequences this amendment states, found by the build's review: `apps/search/tests/test_providers.py` ("only the first twenty units" expects 20 documents, not 10), `apps/search/tests/test_semantic.py` ("one linked entry" expects 4 documents, not 3) and `apps/web/e2e/search.spec.ts` (one new case for the page's line). No behaviour changes.
+
+## Amendment 2 (2026-12-15)
+
+Asked by the product session on 2026-12-15, before T-128's measurement (task [T-128](../../tasks/active/T-128-search-keeps-the-unit-that-holds-the-answer-and-says-when-the-index-is-still-being-built.md), decision [DEC-094](../decisions/DEC-094-search-reranks-before-the-per-note-cap-and-an-answer-says-when-the-index-was-still-being-built.md)). It adds
+identifiers to the judged runner's record and two new log lines, and makes the web page read a written answer's `index`
+leniently. It changes no order, prompt, selection, budget, answer shape or existing log line. It costs no paid call.
+
+### Current state (read in the code at `0c5ce62` and in Amendment 1's build)
+
+- **A breakdown of failed answers could not place 25 of its 68 rows.** The product session read each item that T-119's failed
+  judged answers missed against the stage where it was lost (its record, outside the repository). For 25 rows it could not tell
+  whether the unit that holds the item was in the search's result, or whether it was sent to the model. Two records are missing:
+  - `QUERY_ANSWERED`'s `semantic_units` lists the returned fragment units by unit ID only, note by note. A unit ID such as
+    `mdfy-v3-0-f3` repeats across notes, so the list does not say which note a unit belongs to. This blocks 23 rows.
+  - `apps/search/scenarios/graph_compare.py` reads `answer.passages` (in `fill_from_answer` and `cited_content`), counts the
+    graph's passages and drops the list. Its record does not say which passages went to the model. This blocks all 25.
+- **The runner already holds both lists.** The search body it posts to `/notes/search` returns every unit with its note's
+  content ID. The answer body carries `answer.passages`, each with `n`, `contentId`, `unitId` and `origin` (`search` or
+  `graph`), among others, and its text (`passages_of` in `answer.py`, `make_passage` in `graph.py`, `docs/mcp-schema.md`). The
+  search's passages are numbered first, from 1; the graph's follow. There are at most 14: 8 of the search (`MAX_PASSAGES`) and 6
+  of the graph (`MAX_GRAPH_PASSAGES`).
+- **`ANSWER_WRITTEN` counts the passages and names none** (`passages_sent`, `graph_passages`, their bytes and cuts). Every path
+  that writes it has at least one passage; with none the child writes `ANSWER_REFUSED` instead. On the job gate (job held,
+  loading, unavailable) it is written with the search's passages and `requests` 0: no model call was made.
+- **Identifiers already reach the log as digests.** `rerank_digest` is the SHA-256 of the candidates' lines
+  `<content ID>:<unit ID>`. A content ID is `sha256:` followed by 64 lower-case hex digits. A unit ID is made by the cutter from
+  the note's structure, but a table's row unit carries its first and last header cells (`table_units` in `cut.py`), so a unit
+  ID can hold a header's words, in any script.
+- **The relay drops a long line whole.** `pipelineStderr` in `apps/server/src/PipelineProcess.ts` discards any child line over
+  4,096 characters, timestamp included, without a dropped-line report. `searchFields` in `apps/server/src/Search.ts` then drops
+  a line with an unknown key or a value of another form. `apps/search/tests/test_review_fixes.py` mirrors the server's forms.
+- **The web page drops a whole written answer for one bad `index` field.** `WrittenAnswer` in `apps/web/src/search.ts` decodes
+  `index` as an optional struct whose three fields (`complete`, `pendingNotes`, `pendingVectors`) are all required. An `index`
+  that is `null`, or has a field missing or of another type, fails the decode of the whole written answer, so its statements do
+  not show. Since Amendment 1 the page reads `index` for its line.
+
+### What changes
+
+1. **The runner's record names the units returned and the passages given.** Each record of `graph_compare.py` gains three
+   fields, with no text in any of them:
+   - `resultUnits`: the search body's units in `rank` order, each `<content ID>:<unit ID>`. It is `null` when no search body was
+     read.
+   - `passages`: the answer's `answer.passages` in `n` order, each `{n, contentId, unitId, origin}`. It is `null` when no answer
+     was read (an HTTP failure, an unread search, a bad body, `vectors_pending`).
+   - `passagesSent`: whether those passages reached the model: true when the answer's `ANSWER_WRITTEN` line has `requests` above
+     0, false when it has 0 (the job gate), `null` when the log has no such line. The record's `state` and `reason` say the same
+     from the answer's side.
+   Nothing else in the record changes, nor the requests, the guard, the judging, the scoring, the spend or the reader files.
+2. **A new search line, `QUERY_UNITS`, names each returned unit's note.** Right after `QUERY_ANSWERED`, with the same
+   `operation_id`, the child writes one to three `QUERY_UNITS` lines with `part`, `parts` and `result_units`: the returned units
+   in `rank` order, each entry `<content ID>:<unit ID>`, joined by commas, at most 24 entries a line. They name at most the first
+   60 units by `rank`, the web page's whole result (`limit` 20, `unitsPerNote` 3); `QUERY_ANSWERED`'s `units` gives the total,
+   so fewer entries than `units` means the list was cut. A search that returns no unit writes no `QUERY_UNITS`.
+   `QUERY_ANSWERED` and `semantic_units` stay as they are.
+3. **A new answer line, `ANSWER_PASSAGES`, names the passages.** Right before every `ANSWER_WRITTEN`, with the same
+   `operation_id`, the child writes one `ANSWER_PASSAGES` line with `sent_passages`: the answer's `passages`, the search's and the
+   graph's, in `n` order, in the same entry form. It lists the same passages that `passages_sent` and `graph_passages` count, on
+   every path, the job gate included. Whether they reached the model is `ANSWER_WRITTEN`'s `requests`: 0 means no call was made.
+   `ANSWER_WRITTEN` stays as it is.
+4. **One entry form that never drops a line.** One helper in `rank.py`, which `answer.py` already imports, writes every entry:
+   - the content ID as it is when it reads `sha256:` and 64 lower-case hex digits, else `-`;
+   - the unit ID as it is when it is 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-` and starts with a letter or a
+     digit; else `~` and the first 16 hex digits of the SHA-256 of its UTF-8 bytes, which a reader can match against the index
+     offline. A header's words never reach the log.
+5. **The line budget.** The relay's 4,096 characters bound every child line. An entry is at most 136 characters, so a
+   `QUERY_UNITS` line of 24 entries is under 3,500 characters with its timestamp and keys, and an `ANSWER_PASSAGES` line of 14
+   under 2,100. `apps/search/docs/child-interface.md` names the budget, so a later key is measured against it.
+6. **The server keeps both lines.** `searchFields` accepts `result_units` (1 to 24 entries) and `sent_passages` (1 to 14
+   entries) in the entry form of point 4, joined by commas; `part` and `parts` join the counters. Any other value drops the line
+   whole, as today. `test_review_fixes.py` mirrors the form.
+7. **The page reads a written answer's `index` leniently.** `WrittenAnswer` takes `index` as an unknown value, and the page reads
+   it apart. An `index` it can read gives Amendment 1's line (Part B). An `index` it cannot read gives no index line, and the
+   answer still shows: `index` absent or `null`, a field missing, or a field of another type. The results' own line and the
+   decode of the search answer stay as they are.
+
+The logs still hold no text, only identifiers and numbers.
+
+**Part C's runs.** Part C's judged runs (step 4) use this amendment's runner on both sides. The runner reads both lists from the
+search and answer bodies over HTTP, and `requests` from `ANSWER_WRITTEN`, which the before code also writes; so the run on the
+before code records them too. `QUERY_UNITS` and `ANSWER_PASSAGES` appear only in the after side's log. AC-16 reports, for each
+question whose answer changed, the passages each side sent.
+
+### Acceptance criteria of Amendment 2
+
+### AC-21 · The runner's record names the units returned and the passages given
+
+- **Verified by:** `apps/search/tests/test_graph_compare.py`, with stubbed bodies and log lines: an answer with 3 search and 2
+  graph passages and `requests` 1; the same on the job gate with `requests` 0; an HTTP failure of the answer; an unread search;
+  a bad answer body; a `vectors_pending` search.
+- **Passes when:** `resultUnits` equals the search body's units in `rank` order as `<content ID>:<unit ID>`, and `null` for the
+  unread search; `passages` equals the answer's list in `n` order with exactly `n`, `contentId`, `unitId` and `origin`, and
+  `null` for the four cases without an answer; `passagesSent` is true, false on the gate, and `null` without an
+  `ANSWER_WRITTEN` line; no record holds a passage's text; every other field equals what the code at `0c5ce62` writes.
+- **Trace:** the record's `resultUnits`, `passages` and `passagesSent`.
+
+### AC-22 · The search log names each returned unit's note
+
+- **Verified by:** a test in `apps/search/tests/` on invented notes: two notes that each hold a unit `mdfy-v3-0-f3`, both
+  returned; a search at `limit` 20 and `units_per_note` 10 that returns more than 60 units; a table note whose header cells are
+  Cyrillic; a search that finds nothing.
+- **Passes when:** the `QUERY_UNITS` lines follow `QUERY_ANSWERED` with its `operation_id`; joined in `part` order, their
+  entries are the returned units in `rank` order, so the two `f3` units carry different content IDs; the long search writes 3
+  lines of 24, 24 and 12 entries, `parts=3`, while `units` gives the total; the table's row units appear as `~` and 16 hex
+  digits; the empty search writes no `QUERY_UNITS`; every line is at most 4,096 characters and holds none of the notes' or the
+  query's words; `QUERY_ANSWERED` and the search answers are unchanged.
+- **Trace:** `QUERY_UNITS part=1 parts=3 result_units=sha256:…:mdfy-v3-0-f3,…`.
+
+### AC-23 · The answer's log names its passages on every path
+
+- **Verified by:** tests in `apps/search/tests/test_answer.py` and `test_answer_graph.py` on the stub provider: an answer with 8
+  search passages; an answer with the graph on that adds graph passages; an answer on the job gate (job held).
+- **Passes when:** each writes one `ANSWER_PASSAGES` right before its `ANSWER_WRITTEN`, with the same `operation_id`;
+  `sent_passages` equals the answer's `passages` in `n` order, its first `passages_sent` entries the search's; on the gate it
+  lists the search's passages and `ANSWER_WRITTEN` has `requests=0`; the line holds no passage's or question's words; for the
+  same request the prompt the stub receives, `PROMPT_VERSION`, the passages chosen and their bytes, and `ANSWER_WRITTEN`'s keys
+  are the same as at `0c5ce62`.
+- **Trace:** `ANSWER_PASSAGES sent_passages=sha256:…`, then `ANSWER_WRITTEN passages_sent=8 requests=1`.
+
+### AC-24 · The relay and the server keep the longest lines and drop a malformed one
+
+- **Verified by:** `apps/server/src/Search.test.ts`, through `pipelineStderr` with `searchFields` (the real relay); the mirror in
+  `apps/search/tests/test_review_fixes.py`.
+- **Passes when:** a `QUERY_UNITS` line of 24 entries and an `ANSWER_PASSAGES` line of 14, every unit ID 64 characters long,
+  with the child's timestamp and the longest operation ID, are relayed whole with their values unchanged; so are entries with `-`
+  for the content ID and `~` with 16 hex digits for the unit ID; a line is dropped whole when its value has 25 entries (15 for
+  `sent_passages`), an entry with 63 hex digits or upper-case hex, or a unit ID with a space or over 64 characters; the mirror
+  passes on the child's own lines.
+- **Trace:** the relayed lines in the test.
+
+### AC-25 · A written answer whose `index` the page cannot read still shows
+
+- **Verified by:** `apps/web/src/search.test.ts`.
+- **Passes when:** written answers whose `index` lacks `pendingVectors`, has `complete` as the string `"false"`, or is `null`
+  each decode, show their statements and give no index line; an answer without `index` does the same; an `index` with its three
+  fields gives AC-18's line as before.
+- **Trace:** the test cases.
+
+### AC-26 · The tests and checks pass, and only Amendment 2's scope changed
+
+- **Verified by:** `uv run --locked pytest` in `apps/search`; `pnpm check` and `pnpm test` at the root;
+  `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`; `git diff` of Amendment 2's change.
+- **Passes when:** all pass; `answer.py` only gains the `ANSWER_PASSAGES` call; `rank.py` only gains the `QUERY_UNITS` lines
+  and the entry helper; `graph_compare.py` changes only in `shape_record`, `fill_from_answer`, where it reads the search body and
+  `ANSWER_WRITTEN`'s `requests`, and the docstring's list of record fields; `QUERY_ANSWERED`, `ANSWER_WRITTEN`,
+  `PipelineProcess.ts`, `PROMPT_VERSION`, `ROUTE_VERSION`, `CHECK_VERSION`, `MAX_PASSAGES`, the byte budgets, `passages_of`,
+  `budget`, the selection of facts and every request and answer shape of the tools, the routes and the child are unchanged; no
+  dependency or lock file changed; only the files of "Scope of change of Amendment 2" changed.
+- **Trace:** `git diff --stat`.
+
+### Scope of change of Amendment 2
+
+May change:
+- `apps/search/scenarios/graph_compare.py`: `shape_record`, `fill_from_answer`, the reading of the search body's units and of
+  `ANSWER_WRITTEN`'s `requests`, and the docstring's record fields; `apps/search/tests/test_graph_compare.py`;
+- `apps/search/src/kos_search/rank.py`: the `QUERY_UNITS` lines and the entry helper;
+- `apps/search/src/kos_search/answer.py`: the `ANSWER_PASSAGES` call only;
+- `apps/search/tests/`: the tests of AC-22 and AC-23, invented text only; the mirror in `test_review_fixes.py`;
+- `apps/server/src/Search.ts` (`searchFields`: the two keys, `part` and `parts`) and `apps/server/src/Search.test.ts`;
+- `apps/web/src/search.ts` (`WrittenAnswer`'s `index` and the reading the line is built from) and `apps/web/src/search.test.ts`;
+- docs: `apps/search/docs/child-interface.md` (the two lines, the entry form and the 4,096-character line budget); the
+  Orchestrator's dated pointer lines in SPEC-063's and SPEC-091's log tables;
+- the module's records: `apps/mdfy-pipeline/docs/STATE.md` and T-128.
+
+Must not change: `QUERY_ANSWERED` and `ANSWER_WRITTEN`; the relay (`PipelineProcess.ts`) and its limit; the prompts and their
+versions; `passages_of`, `budget`, `MAX_PASSAGES` and the byte budgets; `graph.py` and the selection of facts; the order of
+search; the request and answer shapes of the tools, the routes and the child; `apps/server/src/McpAnswer.ts` and
+`McpSearch.ts`; `graph_compare.py`'s requests, guard, judging, scoring, spend and reader files; `store.py` and its schema; the
+graph module and its extraction; the per-workspace process layout; the rule that no log line holds text.
+
+Amendment 2 lifts Amendment 1's "Must not change" for one new log call in `answer.py` and for `graph_compare.py`'s record only.
+The rest of that list stands.
+
+### What Amendment 2 replaces
+
+The Orchestrator writes a dated pointer line to this amendment beside each:
+- SPEC-063's log table: `QUERY_UNITS` follows `QUERY_ANSWERED`.
+- SPEC-091's log table: `ANSWER_PASSAGES` comes before `ANSWER_WRITTEN`. SPEC-091, "The web page": a written answer whose
+  `index` the page cannot read still shows, with no index line.
+- Amendment 1's "Must not change", as above.
+
+### Open questions of Amendment 2
+
+- [non-blocking] `semantic_units` now overlaps `QUERY_UNITS`. It stays, so that readers of earlier logs keep one key across both;
+  dropping it is a later change.
+- [non-blocking] Units past the 60th by `rank` are not named in the log. The answer reads only the first 8, the judged runner
+  records its whole result itself, and the web page returns at most 60. The recall driver (`limit` 50, up to 150 units) reads its
+  units from the answer, not the log; an agent's search at a larger `limit` is named only in part.
+- [non-blocking] The search answer's own `index` (the results' line) is still decoded strictly. The server always sends its three
+  fields today; the same leniency there is a later change.
+- [non-blocking] The fused order before the cap (the breakdown's record (c)) and the texts the checks removed (its record (d))
+  stay unlogged. Neither is asked for here.
+- Read on 2026-12-15 by a Verifier (Opus): 2 blocking, 5 non-blocking. B1 (a 60-entry list on `QUERY_ANSWERED` passes the
+  relay's 4,096-character limit, which drops the whole line silently; AC-24 tested `searchFields` alone), B2 (`sent_passages` on
+  the job gate was both "every passage" and `-`). Non-blocking: a unit ID can hold a table's header words; AC-21 lacked the bad
+  body; the gate's passages were not sent; the runner could keep the search's units itself; name the line budget.
+- Corrected on 2026-12-15 by the Architect: B1 (the lists move to two new lines, `QUERY_UNITS` of at most 24 entries in up to 3
+  parts and `ANSWER_PASSAGES` of at most 14, each under the budget at its longest; `QUERY_ANSWERED` and `ANSWER_WRITTEN` are
+  unchanged; AC-24 passes the longest lines through `pipelineStderr`), B2 (`sent_passages` always lists the answer's passages,
+  as `passages_sent` counts them, the gate included; `requests` says whether the model got them; AC-23 tests the gate).
+  Non-blocking, all applied: a unit ID outside the form is written `~` and 16 hex digits of its SHA-256, a content ID outside it
+  `-`, so no unit drops a line; AC-21 adds the bad body and the unread search; the runner saves `passagesSent` from
+  `requests`; the runner saves `resultUnits` from the search body, on both sides; `child-interface.md` names the 4,096-character
+  budget. Status stays `draft`.
+- Second reading on 2026-12-15 by a Verifier (Opus) of the corrected lines: 0 blocking, 3 non-blocking. B1 and B2 are fixed. Recomputed in the child's own form (timestamp, `[IMP:9][search][QUERY_UNITS]` or `[answer][ANSWER_PASSAGES]`, a 36-character `operation_id`, `part`, `parts`, entries of 136 characters at the longest): `QUERY_UNITS` of 24 entries is 3,418 characters and `ANSWER_PASSAGES` of 14 is 2,038, both under the relay's 4,096. The relay takes any block name of `[A-Z_]{1,32}` with no list of blocks, and the new keys are `Search.ts`'s, in scope. Non-blocking: S1 (Part C step 4 names `--server-log`, without which `passagesSent` and the costs are `null`), S2 (say whether the record's `resultUnits` and `passages` keep raw unit IDs, which a table row's header words can reach, or the log's `~` form), S3 (outside this amendment: `semantic_units` has no bound on its entries, so a search of 500 units can pass 4,096 and lose `QUERY_ANSWERED` silently; a backlog line). Status set to `ready`.
+- Corrected on 2026-12-15 by the Orchestrator, as wording (S1, S2): Part C step 4's two runs pass `--server-log` with the stand's server log, without which `passagesSent` and the costs are `null`. The runner's record keeps the raw unit IDs in `resultUnits` and `passages`, as the answer body gives them: the record stays outside the repository beside the answer's own text, and only the logs use the `~` form. S3 goes to the product session as a backlog item beside the relay's silent drop of long lines.

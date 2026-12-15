@@ -27,6 +27,7 @@ import {
   recallWritten,
   rememberWritten,
   retryable,
+  indexWords,
   showsBlock,
   stateWordsOf,
   type Written,
@@ -423,6 +424,67 @@ describe("the written answer", () => {
     assert.isFalse(retryable(written("answered")))
     for (const state of ["no_passages", "search_not_ready", "not_configured"]) assert.isFalse(showsBlock(written(state)))
     assert.isTrue(showsBlock(written("answered")))
+  })
+
+  it("says when the index was still being built, in the words of each state, and nowhere else (SPEC-068 Amendment 1, AC-18)", () => {
+    const waiting = (state: string, over: Record<string, unknown> = {}) =>
+      ({ ...written(state, over), index: { pendingNotes: 2, pendingVectors: 1, complete: false } }) as Written
+    const finished = (state: string) => ({ ...written(state), index: { pendingNotes: 0, pendingVectors: 0, complete: true } }) as Written
+    for (const state of ["answered", "not_found", "rejected"]) {
+      assert.strictEqual(indexWords(waiting(state)), "Indexing wasn't finished (2 notes, 1 passage waiting): this answer may miss something.", state)
+      assert.isUndefined(indexWords(finished(state)), state)
+      assert.isUndefined(indexWords(written(state)), state)
+      assert.isTrue(showsBlock(waiting(state)), state)
+    }
+    assert.strictEqual(
+      indexWords({ ...waiting("answered"), index: { pendingNotes: 1, pendingVectors: 3, complete: false } } as Written),
+      "Indexing wasn't finished (1 note, 3 passages waiting): this answer may miss something."
+    )
+    // No answer was written: the words speak of the search, and the block shows them alone, only while the index is incomplete.
+    assert.strictEqual(
+      indexWords(waiting("no_passages")), "Indexing wasn't finished (2 notes, 1 passage waiting): the search may have missed what isn't indexed yet."
+    )
+    assert.isTrue(showsBlock(waiting("no_passages")))
+    assert.isFalse(showsBlock(finished("no_passages")))
+    assert.isFalse(showsBlock(written("no_passages")))
+    for (const state of ["refused", "not_configured", "search_not_ready", "timed_out", "unavailable", "failed"]) {
+      assert.isUndefined(indexWords(waiting(state)), state)
+    }
+    assert.isFalse(showsBlock(waiting("not_configured")))
+    assert.isFalse(showsBlock(waiting("search_not_ready")))
+  })
+
+  it("decodes a written answer with its index, and one without", () => {
+    const full = { ...written("answered", { statements: [statement()], passages: [passage()] }) }
+    const withIndex = readWritten({ ...full, index: { notes: 3, units: 9, pendingNotes: 2, pendingVectors: 1, complete: false } })
+    assert.isTrue(Option.isSome(withIndex))
+    assert.deepStrictEqual(Option.getOrThrow(withIndex).index, { pendingNotes: 2, pendingVectors: 1, complete: false })
+    const without = readWritten(full)
+    assert.isTrue(Option.isSome(without))
+    assert.isUndefined(indexWords(Option.getOrThrow(without)))
+  })
+
+  it("shows a written answer whose index it cannot read, with no index line (SPEC-068 Amendment 2, AC-25)", () => {
+    const full = { ...written("answered", { statements: [statement()], passages: [passage()] }) }
+    const unreadable: Record<string, unknown> = {
+      "lacks pendingVectors": { pendingNotes: 2, complete: false },
+      "has complete as a string": { pendingNotes: 2, pendingVectors: 1, complete: "false" },
+      "is null": null
+    }
+    for (const [name, index] of Object.entries(unreadable)) {
+      const read = readWritten({ ...full, index })
+      assert.isTrue(Option.isSome(read), `an index that ${name} still decodes`)
+      const answer = Option.getOrThrow(read)
+      assert.strictEqual(answer.answer.statements.length, 1, name)
+      assert.isUndefined(answer.index, name)
+      assert.isUndefined(indexWords(answer), name)
+      assert.isTrue(showsBlock(answer), name)
+    }
+    const absent = readWritten(full)
+    assert.isTrue(Option.isSome(absent))
+    assert.isUndefined(indexWords(Option.getOrThrow(absent)))
+    const readable = Option.getOrThrow(readWritten({ ...full, index: { pendingNotes: 2, pendingVectors: 1, complete: false } }))
+    assert.strictEqual(indexWords(readable), "Indexing wasn't finished (2 notes, 1 passage waiting): this answer may miss something.")
   })
 
   it("says why an answer was rejected, and asks to try again only where a new answer may differ (SPEC-106 AC-3)", () => {

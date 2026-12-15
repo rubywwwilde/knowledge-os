@@ -157,6 +157,9 @@ class Stand:
         self.refused_line = False       # with `skip_log`, still write the ANSWER_REFUSED line
         self.retries = {}               # qid -> (retried, retry_skipped, cost text of the retry call or None, whether it is called)
         self.skip_log = False           # write no ANSWER_WRITTEN line
+        self.search_notes = []          # the `notes` the search returns (SPEC-068 Amendment 2)
+        self.search_unread = False      # the search answers 200 without an operation ID
+        self.requests_logged = 1        # `requests` of the ANSWER_WRITTEN line
         self.search_index = []          # the `index` of the next searches, in turn: (complete, pendingNotes, pendingVectors); then complete
         self.models = {}                # purpose -> model id logged on the PROVIDER_CALL line
         self.router_configured = True   # without a router the answer's `graph_decided_by` is `not_configured`
@@ -249,8 +252,8 @@ class Stand:
                         if stand.search_status != 200:
                             return self.reply(stand.search_status, {"error": "x"})
                         complete, notes, vectors = stand.search_index.pop(0) if stand.search_index else (True, 0, 0)
-                        return self.reply(200, {"notes": [], "index": {"complete": complete, "pendingNotes": notes, "pendingVectors": vectors}},
-                                          [("x-operation-id", f"S-{number}")])
+                        return self.reply(200, {"notes": stand.search_notes, "index": {"complete": complete, "pendingNotes": notes, "pendingVectors": vectors}},
+                                          [] if stand.search_unread else [("x-operation-id", f"S-{number}")])
                     failing = stand.answer_failures > 0
                     stand.answer_failures -= 1 if failing else 0
                 if failing:
@@ -299,7 +302,7 @@ class Stand:
                                                                      "block": "ANSWER_CHECKED"}) + "\n")
                     if not stand.skip_log:
                       handle.write("2|app-server | " + json.dumps({"source": "python", "operation_id": operation_id, "graph": "used" if graph else "off",
-                                                                 "cost": str(cost), "requests": 1, "graph_decided_by": decided,
+                                                                 "cost": str(cost), "requests": stand.requests_logged, "graph_decided_by": decided,
                                                                  "route_cost": "0.0002" if mode == "router" else "-",
                                                                  **({"retried": stand.retries[qid][0], "retry_skipped": stand.retries[qid][1] or "-"}
                                                                     if qid in stand.retries else {}),
@@ -1165,3 +1168,107 @@ def test_a_resume_asks_again_what_got_no_answer_and_keeps_every_answer_state_as_
     assert [r["id"] for r in quick.records()] == ["C1", "C6", "C1", "M1"]
     summary = quick.summary()
     assert summary["modes"]["narrow"]["n"] == 3 and "http_503" not in summary["modes"]["narrow"]["states"]
+
+
+# -- SPEC-068 Amendment 2, AC-21: the units returned and the passages given -------------------------------------------------------
+
+
+def search_unit(unit_id, rank):
+    return {"unitId": unit_id, "rank": rank, "text": "INVENTED TEXT OF A UNIT", "context": "INVENTED CONTEXT"}
+
+
+def invented_notes(stand):
+    """Two notes, ranks interleaved, so that the order of `rank` is not the order of the body."""
+    return [{"contentId": stand.hash["b.md"], "units": [search_unit("h2", 2), search_unit("h4", 4)]},
+            {"contentId": stand.hash["a.md"], "units": [search_unit("h1", 1), search_unit("h3", 3)]}]
+
+
+def three_search_two_graph(stand):
+    h = stand.hash
+    plan = [(1, "a.md", "h1", "search"), (2, "b.md", "h2", "search"), (3, "a.md", "h3", "search"), (4, "sub/c.md", "g1", "graph"),
+            (5, "b.md", "g2", "graph")]
+    passages = [{"n": n, "contentId": h[name], "unitId": unit, "origin": origin, "text": "INVENTED PASSAGE TEXT", "cited": False}
+                for n, name, unit, origin in reversed(plan)]            # the body lists them out of order
+    return {"state": "answered", "statements": [{"text": "Invented.", "cites": [1], "facts": [], "check": "supported"}],
+            "missing": "", "removed": 0, "removedMeaning": 0, "meaningCheck": meaning(), "passages": passages,
+            "graph": {"state": "used", "facts": []}}, [{"n": n, "contentId": h[name], "unitId": unit, "origin": origin}
+                                                       for n, name, unit, origin in plan]
+
+
+def first_record(stand, capsys, qid="C1"):
+    stand.run(capsys)
+    return {r["id"]: r for r in stand.records()}[qid]
+
+
+def test_the_record_names_the_units_returned_and_the_passages_given(stand, capsys):
+    stand.search_notes = invented_notes(stand)
+    answer, expected = three_search_two_graph(stand)
+    stand.answer_overrides[("C1", "narrow")] = answer
+    record = first_record(stand, capsys)
+    h = stand.hash
+    assert record["resultUnits"] == [f"{h['a.md']}:h1", f"{h['b.md']}:h2", f"{h['a.md']}:h3", f"{h['b.md']}:h4"]
+    assert record["passages"] == expected and all(set(p) == {"n", "contentId", "unitId", "origin"} for p in record["passages"])
+    assert record["passagesSent"] is True and record["state"] == "answered"
+    assert "INVENTED" not in json.dumps(record)
+    other = {r["id"]: r for r in stand.records()}["C6"]                           # an answer with the default passages
+    assert other["passagesSent"] is True and [p["n"] for p in other["passages"]] == [1, 2] and other["resultUnits"][0].endswith(":h1")
+
+
+def test_on_the_job_gate_the_passages_are_listed_and_not_sent(stand, capsys):
+    stand.search_notes = invented_notes(stand)
+    answer, expected = three_search_two_graph(stand)
+    stand.answer_overrides[("C1", "narrow")] = answer
+    stand.requests_logged = 0
+    record = first_record(stand, capsys)
+    assert record["passages"] == expected and record["passagesSent"] is False and len(record["resultUnits"]) == 4
+
+
+def test_without_an_answered_written_line_passages_sent_is_null(stand, capsys):
+    stand.skip_log = True
+    stand.refused_line = True
+    record = first_record(stand, capsys)
+    assert record["passages"] is not None and record["passagesSent"] is None
+
+
+def test_an_http_failure_of_the_answer_has_units_and_no_passages(stand, capsys):
+    stand.search_notes = invented_notes(stand)
+    stand.answer_failures = 1
+    record = first_record(stand, capsys)
+    assert record["state"] == "http_503" and record["passages"] is None and record["passagesSent"] is None
+    assert len(record["resultUnits"]) == 4
+
+
+def test_a_failed_or_unread_search_has_neither_list(stand, capsys):
+    stand.search_unread = True
+    record = first_record(stand, capsys)
+    assert record["state"] == "search_unread" and record["resultUnits"] is None
+    assert record["passages"] is None and record["passagesSent"] is None
+
+
+def test_a_search_that_failed_has_neither_list(stand, capsys):
+    stand.search_status = 500
+    record = first_record(stand, capsys)
+    assert record["resultUnits"] is None and record["passages"] is None and record["passagesSent"] is None
+
+
+def test_a_bad_answer_body_has_units_and_no_passages(stand, capsys):
+    stand.search_notes = invented_notes(stand)
+    stand.answer_overrides[("C1", "narrow")] = "not an object"
+    record = first_record(stand, capsys)
+    assert record["state"] == "bad_body" and record["passages"] is None and record["passagesSent"] is None
+    assert len(record["resultUnits"]) == 4
+
+
+def test_a_search_body_whose_notes_cannot_be_read_gives_null_units(stand, capsys):
+    stand.search_notes = [{"contentId": stand.hash["a.md"], "units": "not a list"}]
+    record = first_record(stand, capsys)
+    assert record["resultUnits"] is None and record["passages"] is not None
+
+
+def test_a_vectors_pending_search_names_its_units_and_no_passages(stand, capsys):
+    stand.search_notes = invented_notes(stand)
+    stand.search_index = [(False, 2, 5)] * 3
+    code, _, _ = stand.run(capsys, "--vectors-wait", "0")
+    record = stand.records()[0]
+    assert code == 8 and record["state"] == "vectors_pending" and len(record["resultUnits"]) == 4
+    assert record["passages"] is None and record["passagesSent"] is None

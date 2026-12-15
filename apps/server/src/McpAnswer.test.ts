@@ -6,7 +6,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Files, Folders, Objects } from "@knowledge-os/lake/operations"
 import { Clock, Effect, FileSystem, Layer, Schema, type Scope } from "effect"
 import { vi } from "vitest"
-import { AnswerBody, AnswerGraph, AnswerParameters, AnswerPassage, AnswerRequestBody, AnswerStatement, GraphFact, makeAnswer, MeaningCheck } from "./McpAnswer.ts"
+import { AnswerAnswer, AnswerBody, AnswerTools, AnswerGraph, AnswerParameters, AnswerPassage, AnswerRequestBody, AnswerStatement, GraphFact, makeAnswer, MeaningCheck } from "./McpAnswer.ts"
 import { SearchParameters } from "./McpSearch.ts"
 import {
   type AnswerRequest, type IndexProgress, Search, type SearchApi, SearchQueryFailed, SearchUnavailable
@@ -119,6 +119,13 @@ describe("the answer's schemas", () => {
     refuses(AnswerPassage, { ...passage, origin: "web" })
     refuses(AnswerStatement, { ...statement, check: "unchecked" })
     refuses(AnswerGraph, { ...graph, facts: [{ ...fact, origin: "person" }] })
+  })
+
+  it("tells an agent, in the tool's description and in `index.complete`, that an incomplete index means the answer may miss something (SPEC-068 Amendment 1)", () => {
+    const sentence = "index.complete false means notes or their meaning were still being indexed when the passages were found, " +
+      "so the answer may miss what they hold; say so with the answer."
+    assert.include((AnswerTools.tools.answer as { description?: string }).description ?? "", sentence)
+    assert.include(JSON.stringify(Schema.toJsonSchemaDocument(AnswerAnswer)), "so the answer may miss what they hold")
   })
 
   it("drop a key the child adds later when decoding with the default options, as it did before", () => {
@@ -282,5 +289,56 @@ describe("the answer function", () => {
       const none = yield* harness({ answer: undefined as any })
       const out = yield* none.answerFor(op, { query: "x", graph: false }, "mcp")
       assert.deepInclude(out.answer, { state: "search_not_ready", ...emptyChecks("off") })
+    })), 60_000)
+
+  it.live("writes `complete` on every MCP_ANSWER_READ: the index's own, or the server's progress on a path with no child answer (SPEC-068 Amendment 1, AC-19)", () =>
+    live(Effect.gen(function*() {
+      const waiting: IndexProgress = { notes: 3, units: 12, pendingVectors: 4, pendingNotes: 2, complete: false }
+      const done: IndexProgress = { notes: 3, units: 12, pendingVectors: 0, pendingNotes: 0, complete: true }
+      const completeOf = (h: { lines: Array<Line> }) => h.lines.filter((line) => line.block === "MCP_ANSWER_READ").map((line) => line.complete)
+      // Written: the server's progress, and the child's own pending passages, decide.
+      const written = yield* harness({ progress: Effect.succeed(waiting) })
+      const out = yield* written.answerFor(op, { query: "x" }, "mcp")
+      assert.deepInclude(out.index, { pendingNotes: 2, complete: false })
+      assert.deepStrictEqual(completeOf(written), [false])
+      const finished = yield* harness({ progress: Effect.succeed(done) })
+      assert.strictEqual((yield* finished.answerFor(op, { query: "x" }, "mcp")).index.complete, true)
+      assert.deepStrictEqual(completeOf(finished), [true])
+      const meaningWaits = yield* harness({
+        progress: Effect.succeed(done),
+        answer: (operationId) => Effect.succeed({
+          operationId, searchOperationId: operationId, searchReused: true, index: { notes: 3, units: 12, pendingVectors: 5 },
+          answer: { ...body, state: "answered" }
+        } as any)
+      })
+      assert.strictEqual((yield* meaningWaits.answerFor(op, { query: "x" }, "mcp")).index.complete, false)
+      assert.deepStrictEqual(completeOf(meaningWaits), [false])
+      // A refusal the child returns still carries an `index`: `complete` says what that index says, pending passages included.
+      const refused = yield* harness({
+        progress: Effect.succeed(done),
+        answer: (operationId) => Effect.succeed({
+          operationId, searchOperationId: operationId, searchReused: false, index: { notes: 3, units: 12, pendingVectors: 5 },
+          answer: { ...body, state: "refused", reason: "daily_cap_reached" }
+        } as any)
+      })
+      const refusedOut = yield* refused.answerFor(op, { query: "x" }, "mcp")
+      assert.deepInclude(refusedOut.index, { pendingVectors: 5, complete: false })
+      assert.deepStrictEqual(completeOf(refused), [false])
+      // Every file given is in the trash: no child call; a refused job or no model: the progress at that moment.
+      for (const [status, progress] of [
+        [{ state: "configured" }, waiting], [{ state: "configured" }, done],
+        [{ state: "not_configured" }, waiting], [{ state: "refused", reason: "daily_cap_reached" }, done]
+      ] as const) {
+        const h = yield* harness({ progress: Effect.succeed(progress), answerStatus: Effect.succeed(status as any) })
+        const trashed = yield* h.file(idOf("e"))
+        yield* h.copy.run(Objects.trash({ id: trashed.id }))
+        const out = yield* h.answerFor(op, { query: "x", filters: { fileIds: [trashed.id] } }, "http")
+        assert.strictEqual(out.index.complete, progress.complete)
+        assert.deepStrictEqual(completeOf(h), [progress.complete])
+      }
+      // The search module is not ready: the index says incomplete, and so does the line.
+      const down = yield* harness({ progress: Effect.succeed(done), answer: () => Effect.fail(new SearchUnavailable({ state: { state: "starting" } })) })
+      assert.strictEqual((yield* down.answerFor(op, { query: "x" }, "mcp")).index.complete, false)
+      assert.deepStrictEqual(completeOf(down), [false])
     })), 60_000)
 })

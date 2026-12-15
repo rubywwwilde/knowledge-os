@@ -109,3 +109,15 @@ the stand line option A's one measurement missed by one question, the answer lin
 cost in two parts.
 
 Corrected again on 2026-12-15 after the second reading: the `no_passages` case has its own words.
+
+Extended on 2026-12-15 by SPEC-068 Amendment 2, before the measurement runs. The measurement must be able to say, for each
+missed item, whether its unit was in the search's result and whether it was sent to the model. So the judged runner's record
+keeps the search's units and the answer's passages by content ID and unit ID, and whether the model got them. Two new log lines
+say the same for any search and answer: `QUERY_UNITS` (the first 60 returned units, at most 24 a line) and `ANSWER_PASSAGES` (at
+most 14). Existing lines are unchanged. Every line stays under the relay's 4,096 characters, and a unit ID outside the server's
+form is written as a short hash, so no line is dropped and no text is logged. The same amendment applies the index rule's
+spirit to the page: a written answer whose `index` the page cannot read still shows, with no index line. This adds no option and
+reverses no choice above, so it needs no decision of its own.
+
+Corrected on 2026-12-15 after the first reading of Amendment 2: the lists moved off `QUERY_ANSWERED` and `ANSWER_WRITTEN` to
+two lines of their own, within the relay's line budget.

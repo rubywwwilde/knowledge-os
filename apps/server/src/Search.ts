@@ -201,7 +201,7 @@ const searchCounters = new Set([
   "port", "index_notes", "index_units", "index_version", "cut_version", "dims", "load_ms", "count", "pending", "elapsed_ms",
   "units", "cards", "dropped_units", "moved_cards", "epoch", "from_epoch", "query_chars", "query_terms", "allowed_contents", "words", "exact", "vector",
   "notes", "vector_ms", "contents", "files", "tokens", "documents", "attempt", "retry_after_ms", "embed_ms", "rerank_ms",
-  "embed_requests", "rerank_requests", "rerank_documents", "requests", "retries", "reranked", "pending_notes", "sent", "removed", "failed",
+  "embed_requests", "rerank_requests", "rerank_documents", "rerank_notes", "beyond_cap", "requests", "retries", "reranked", "pending_notes", "sent", "removed", "failed",
   // The answer (SPEC-091): what it was written from, what the check kept and removed by reason, and how long it took.
   "statements", "kept", "removed_uncited", "removed_passage", "removed_quote", "removed_markup", "removed_long", "quotes",
   "quotes_found", "answer_chars", "answer_ms", "passages_sent", "passages_withheld", "passage_chars", "answers",
@@ -223,7 +223,9 @@ const searchCounters = new Set([
   // SPEC-106: the retry of an answer (how many times, 0 or 1).
   "retried",
   // FILL_STOPPED: how many times one batch was refused before the filler stopped.
-  "attempts", "publication_seq", "metadata_version", "reader_version"
+  "attempts",
+  // SPEC-068 Amendment 2: which part of a `QUERY_UNITS` line this is, and how many parts there are.
+  "part", "parts", "publication_seq", "metadata_version", "reader_version"
 ])
 const searchCodes = new Set([
   "action", "reason", "offline_flags", "reader", "device", "error_class", "state", "outcome", "trigger",
@@ -256,6 +258,14 @@ const hostName = /^(?:-|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,98}[A-Za-z0-9])?(?::\d{1,5
 // 24 characters, or `-` when the answer gave none.
 const costForm = /^(?:-|(?=.{1,24}$)\d{1,3}(?:\.\d{1,22})?(?:e[+-]?\d{1,3})?)$/
 
+// One unit or passage as the child names it (SPEC-068 Amendment 2, point 4): the content ID or `-`, a colon, then the unit ID or `~`
+// and 16 hex digits of its SHA-256. At most 71 + 1 + 64 = 136 characters, so 24 entries and 14 entries stay under the relay's 4,096.
+const identifiedEntry = /^(?:sha256:[a-f0-9]{64}|-):(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63}|~[a-f0-9]{16})$/
+const entryList = (value: string, most: number): boolean => {
+  const entries = value.split(",")
+  return entries.length <= most && entries.every((entry) => identifiedEntry.test(entry))
+}
+
 /**
  * The fields the search child's lines may carry: identifiers (the operation), digests, counts, codes, flags and the
  * model's identity. A line with any other key, or a value of another form, is dropped whole.
@@ -264,6 +274,8 @@ export const searchFields: FieldClassifier = (key, value) => {
   if (key === "operation_id" || key === "search_operation_id") return operationForm.test(value) ? value : rejected
   if (key === "semantic_units" && value.length <= 16_384 &&
       value.split(",").every((id) => /^mdfy-v3-\d{1,12}-f[1-9]\d{0,8}(?:\.\d{1,8})?$/.test(id))) return value
+  if (key === "result_units" && entryList(value, 24)) return value
+  if (key === "sent_passages" && entryList(value, 14)) return value
   if (["digest", "note_sha256", "offered_sha256", "accepted_sha256", "source_sha256", "metadata_sha256"].includes(key) &&
       /^(?:(?:sha256:)?[a-f0-9]{64}|-)$/.test(value)) return value
   if (searchCounters.has(key) && /^\d{1,15}$/.test(value)) return Number(value)

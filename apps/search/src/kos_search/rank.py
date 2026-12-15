@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import time
 
 from kos_search import log
@@ -27,6 +28,23 @@ FUSION_MARGIN = 0.02  # half a percent of the maximum fused score
 
 class Malformed(Exception):
     pass
+
+
+_CONTENT_ID_FORM = re.compile(r"sha256:[0-9a-f]{64}")
+_UNIT_ID_FORM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+UNITS_LINE_ENTRIES = 24      # entries of one QUERY_UNITS line (SPEC-068, Amendment 2)
+UNITS_LOGGED = 60            # the first units by `rank` that QUERY_UNITS names
+
+
+def log_entry(content_id, unit_id) -> str:
+    """One `<content ID>:<unit ID>` entry of a log line that never drops the line at the relay (SPEC-068, Amendment 2): a content
+    ID that is not `sha256:` and 64 lower-case hex digits is `-`; a unit ID of 1 to 64 of `A-Z a-z 0-9 . _ -` that starts with a
+    letter or a digit stands as it is, any other is `~` and the first 16 hex digits of the SHA-256 of its UTF-8 bytes."""
+    cid = content_id if isinstance(content_id, str) and _CONTENT_ID_FORM.fullmatch(content_id) else "-"
+    uid = unit_id if isinstance(unit_id, str) else ""
+    if not _UNIT_ID_FORM.fullmatch(uid):
+        uid = "~" + hashlib.sha256(uid.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return f"{cid}:{uid}"
 
 
 def check_request(body) -> dict:
@@ -240,14 +258,21 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
         return (-round(scores[key], 9), place.get(key, 10 ** 6), key[1])
 
     notes_ranked = sorted(by_note, key=lambda cid: (min(order(k) for k in by_note[cid]), cid))
-    # step 5, the capped fused order: every reached note, each with its units up to the per-note cap, all of them across the
-    # notes by fused score (ties in the order of the notes, then of the units). Nothing here depends on `limit`; a unit or a
-    # note the index holds no row for is left out before anything is counted.
+    # step 5, the fused order: every unit any engine reached (and the unit a note card counts for) whose row and whose note's
+    # row the index holds, across the notes by fused score (ties in the order of the notes, then of the units). Nothing here
+    # depends on `limit` or `units_per_note`.
+    ordered_units = {cid: sorted(by_note[cid], key=order) for cid in notes_ranked}
+    rows = index.unit_rows([key for cid in notes_ranked for key in ordered_units[cid]])
+    note_rows = index.note_rows(notes_ranked)
+    fused_order = sorted((key for cid in notes_ranked if cid in note_rows for key in ordered_units[cid] if key in rows),
+                         key=lambda key: -round(scores[key], 9))
+    # step 6, each note's capped list: its units up to the per-note cap, with the last-slot rule, exactly as before step 5 was
+    # widened. The capped fused order is every note's capped list across the notes by fused score.
     capped = {}
     per_note = request["units_per_note"]
     exact_scores = unit_level.get("exact", {})
     for cid in notes_ranked:
-        ordered = sorted(by_note[cid], key=order)
+        ordered = ordered_units[cid]
         selected = ordered[:per_note]
         last = selected[-1]
         # Close fused scores with the same literal signal can disagree on the
@@ -258,16 +283,15 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
                      and scores[last] - scores[key] <= FUSION_MARGIN]
             if peers:
                 selected[-1] = max((last, *peers), key=fragment_vectors.__getitem__)
-        capped[cid] = selected
-    rows = index.unit_rows([key for keys in capped.values() for key in keys])
-    note_rows = index.note_rows(notes_ranked)
-    fused_order = sorted((key for cid in notes_ranked if cid in note_rows for key in capped[cid] if key in rows),
-                         key=lambda key: -round(scores[key], 9))
+        capped[cid] = [key for key in selected if key in rows]
+    capped_order = sorted((key for cid in notes_ranked if cid in note_rows for key in capped[cid]),
+                          key=lambda key: -round(scores[key], 9))
 
-    # steps 6 and 7: the candidates are the first RERANK_DEPTH units, whatever the limit; fewer than 2 need no reranker
+    # steps 7 and 8: the candidates are the first RERANK_DEPTH units of the fused order, whatever the limit and the per-note
+    # cap; fewer than 2 need no reranker
     candidates = fused_order[:RERANK_DEPTH]
     reranker_status, relevance = "not_needed", {}
-    rerank_ms = rerank_requests = rerank_documents = 0
+    rerank_ms = rerank_requests = rerank_documents = rerank_notes = 0
     rerank_digest = rerank_score_digest = "-"
     if len(candidates) >= 2:
         reranker_status = (reranker or Reranker()).precheck() or "used"
@@ -277,6 +301,7 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
                 rerank_ms, rerank_requests, costs = result.ms, result.requests, costs + result.costs
                 if result.requests:       # a request was sent: the call's keys say so, whatever its outcome
                     rerank_documents = len(candidates)
+                    rerank_notes = len({cid for cid, _ in candidates})
                     rerank_digest = hashlib.sha256("".join(f"{cid}:{uid}\n" for cid, uid in candidates).encode()).hexdigest()
                 if result.status:
                     reranker_status = result.status
@@ -289,12 +314,26 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
                 log.event(10, "search", "QUERY_FAILED", operation_id=operation_id, reason="rerank_failed",
                           error_class=type(error).__name__)
                 reranker_status, relevance, rerank_score_digest = "failed", {}, "-"
-    # step 8: the candidates by relevance (stable: ties keep the capped fused order), then the other units in that order
+    # step 9, the units each note keeps (the cap, after the reranker). With `relevance`: the note's candidates by relevance
+    # (stable: ties keep the fused order), then the units of its capped list that are not candidates, in that list's order;
+    # the first `units_per_note` of these. Without it: the capped list. A note can keep both the unit the last-slot rule left
+    # out of its capped list (when it is a candidate) and the unit the rule put in its place.
     if relevance:
-        answer_order = sorted(candidates, key=lambda key: -relevance[key]) + fused_order[len(candidates):]
+        kept_by_note: dict[str, list[tuple[str, str]]] = {}
+        for key in sorted(candidates, key=lambda key: -relevance[key]):
+            kept_by_note.setdefault(key[0], []).append(key)
+        picked = {}
+        for cid in notes_ranked:
+            if cid in note_rows:
+                chosen = kept_by_note.get(cid, []) + [key for key in capped[cid] if key not in relevance]
+                picked[cid] = chosen[:per_note]
     else:
-        answer_order = fused_order
-    # step 9: the first `limit` notes in the order of their first unit in the answer order, each with all its capped units
+        picked = {cid: capped[cid] for cid in notes_ranked if cid in note_rows}
+    # step 10, the answer order: the kept candidates by relevance, then every other kept unit in the capped fused order; the
+    # notes come in the order of their first unit, the first `limit` are the answer, and `rank` numbers their units 1..N
+    kept = {key for keys in picked.values() for key in keys}
+    answer_order = ([key for key in sorted(candidates, key=lambda key: -relevance[key]) if key in kept] if relevance else []) + \
+                   [key for key in capped_order if key in kept and key not in relevance]
     chosen_notes: list[str] = []
     seen: set[str] = set()
     for cid, _ in answer_order:
@@ -303,10 +342,10 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
                 break
             seen.add(cid)
             chosen_notes.append(cid)
-    picked = {cid: [key for key in capped[cid] if key in rows] for cid in chosen_notes}
-    kept = [key for key in answer_order if key[0] in picked]
-    rank_of = {key: number for number, key in enumerate(kept, 1)}    # step 10
+    answer_order = [key for key in answer_order if key[0] in seen]
+    rank_of = {key: number for number, key in enumerate(answer_order, 1)}
     relevance = {key: value for key, value in relevance.items() if key in rank_of}
+    beyond_cap = sum(key not in capped[key[0]] for key in rank_of)       # returned units outside their note's capped list
 
     out_notes = []
     for cid in chosen_notes:
@@ -315,7 +354,7 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
             continue
         row = info_note["row"]
         units = []
-        for key in sorted((k for k in picked[cid] if k in rows), key=rank_of.get):
+        for key in sorted(picked[cid], key=rank_of.get):
             units.append(unit_answer(rows[key], scores[key], unit_engines.get(key, set()), unit_via[key], rank_of[key],
                                      relevance.get(key)))
         if not units:
@@ -334,7 +373,14 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
               elapsed_ms=int((time.monotonic() - started) * 1000), vectors=vector_status, vector_ms=vector_ms,
               embed_ms=embed_ms, embed_requests=embed_requests, reranker=reranker_status, reranked=len(relevance),
               rerank_ms=rerank_ms, rerank_requests=rerank_requests, rerank_documents=rerank_documents,
-              rerank_digest=rerank_digest, rerank_score_digest=rerank_score_digest, cost=format_cost(costs), **semantic_trace)
+              rerank_digest=rerank_digest, rerank_score_digest=rerank_score_digest, rerank_notes=rerank_notes, beyond_cap=beyond_cap,
+              cost=format_cost(costs), **semantic_trace)
+    ranked = sorted(((unit["rank"], log_entry(note["contentId"], unit["unitId"])) for note in out_notes for unit in note["units"]))
+    entries = [entry for _, entry in ranked[:UNITS_LOGGED]]
+    parts = -(-len(entries) // UNITS_LINE_ENTRIES)
+    for part in range(parts):
+        log.event(9, "search", "QUERY_UNITS", operation_id=operation_id, part=part + 1, parts=parts,
+                  result_units=",".join(entries[part * UNITS_LINE_ENTRIES:(part + 1) * UNITS_LINE_ENTRIES]))
     return {"engines": {"words": status["words"], "exact": status["exact"], "vectors": vector_status, "reranker": reranker_status},
             "index": {"notes": db_counts["notes"], "units": db_counts["units"], "pendingVectors": db_counts["pending_vectors"]},
             "notes": out_notes}

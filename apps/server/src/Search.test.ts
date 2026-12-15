@@ -1100,6 +1100,76 @@ describe("the child's lines", () => {
   const call = (fields: string) =>
     `[provider_call][PROVIDER_CALL] ${op} job=embed purpose=query provider=open-router model=qwen/qwen3-embedding-8b:nitro host=openrouter.ai ${fields}`
 
+  // SPEC-068 Amendment 2 (AC-24): the longest QUERY_UNITS and ANSWER_PASSAGES lines, written as the child writes them (timestamp,
+  // `[IMP:9][function][BLOCK]`, a 36-character operation ID), pass the relay whole; a malformed value drops the line and is counted.
+  describe("the unit and passage lists of Amendment 2", () => {
+    const longOp = "operation_id=00000000-0000-4000-8000-0000000000aa"
+    const hex = (seed: string) => createHash("sha256").update(seed).digest("hex")
+    const longest = (count: number) => Array.from({ length: count }, (_, i) => `sha256:${hex(`note${i}`)}:u${i}`.padEnd(136, "x").slice(0, 136))
+    const through = (lines: ReadonlyArray<string>) => {
+      const kept: Array<{ block: string; fields: Record<string, unknown> }> = []
+      const dropped: Array<Record<string, unknown>> = []
+      const write = pipelineStderr("0123456789abcdefsecret", ((_fn: string, block: string, fields: Record<string, unknown>) => {
+        if (block === "RELAY_DROPPED") dropped.push(fields)
+        else kept.push({ block, fields })
+      }) as any, new Set(), { classify: searchFields, everyMs: 0 })
+      for (const line of lines) write(Buffer.from(`${line}\n`))
+      return { kept, dropped }
+    }
+    const unitsLine = (list: string, part = "part=1 parts=3") =>
+      `2026-11-30 10:00:00,123 [IMP:9][search][QUERY_UNITS] ${longOp} ${part} result_units=${list}`
+    const passagesLine = (list: string) =>
+      `2026-11-30 10:00:00,123 [IMP:9][answer][ANSWER_PASSAGES] ${longOp} sent_passages=${list}`
+
+    it("relays 24 and 14 entries of the longest form whole, and the two other forms of an entry", () => {
+      const units = longest(24).join(",")
+      const passages = longest(14).join(",")
+      const lines = [unitsLine(units), passagesLine(passages)]
+      assert.isAtMost(lines[0]!.length, 3_500)
+      assert.isAtMost(lines[1]!.length, 2_100)
+      assert.isAtLeast(lines[0]!.length, 3_400)
+      assert.isAtLeast(lines[1]!.length, 2_030)
+      const { kept, dropped } = through(lines)
+      assert.deepStrictEqual(dropped, [])
+      assert.deepStrictEqual(kept.map((line) => line.block), ["QUERY_UNITS", "ANSWER_PASSAGES"])
+      assert.strictEqual(kept[0]!.fields.result_units, units)
+      assert.strictEqual(kept[0]!.fields.part, 1)
+      assert.strictEqual(kept[0]!.fields.parts, 3)
+      assert.strictEqual(kept[1]!.fields.sent_passages, passages)
+      const other = `-:${"a".repeat(64)},sha256:${hex("n")}:~${hex("u").slice(0, 16)},-:~0123456789abcdef`
+      const second = through([unitsLine(other), passagesLine(other)])
+      assert.deepStrictEqual(second.dropped, [])
+      assert.deepStrictEqual(second.kept.map((line) => line.fields.result_units ?? line.fields.sent_passages), [other, other])
+    })
+
+    it("drops a line whole, and counts it, for a value of another form", () => {
+      const good = `sha256:${hex("n")}:mdfy-v3-0-f3`
+      const bad: Array<[string, string]> = [
+        ["24 and one more entries", longest(25).join(",")],
+        ["an entry with 63 hex digits", `sha256:${hex("n").slice(1)}:u`],
+        ["an entry with upper-case hex", `sha256:${hex("n").toUpperCase()}:u`],
+        ["a unit ID with a space", `sha256:${hex("n")}:a b`],
+        ["a unit ID over 64 characters", `sha256:${hex("n")}:${"u".repeat(65)}`],
+        ["an empty list", ""],
+        ["a list with an empty entry", `${good},`]
+      ]
+      for (const [name, value] of bad) {
+        const { kept, dropped } = through([unitsLine(value)])
+        assert.deepStrictEqual(kept, [], name)
+        assert.lengthOf(dropped, 1, name)
+      }
+      for (const [name, value] of bad.filter(([name]) => name !== "24 and one more entries")) {
+        const { kept, dropped } = through([passagesLine(value)])
+        assert.deepStrictEqual(kept, [], name)
+        assert.lengthOf(dropped, 1, name)
+      }
+      const fifteen = through([passagesLine(longest(15).join(","))])
+      assert.deepStrictEqual(fifteen.kept, [])
+      assert.lengthOf(fifteen.dropped, 1)
+      assert.deepStrictEqual(through([unitsLine(good), passagesLine(good)]).dropped, [])
+    })
+  })
+
   it("keeps a NOTE_INDEXED line with the cut's two counters (SPEC-097 S0-6)", () => {
     const { kept, dropped } = relay(
       `[put_note][NOTE_INDEXED] ${op} digest=${"a".repeat(64)} note_sha256=${"b".repeat(64)} epoch=3 reader=semantic units=70 cards=84 dropped_units=4 moved_cards=1 replaced=false elapsed_ms=12`
@@ -1388,6 +1458,22 @@ describe("the child's lines", () => {
     assert.strictEqual(dropped.length, 3)
     assert.deepInclude(kept[0]!.fields, { rerank_documents: 20, rerank_digest: digest, rerank_score_digest: digest })
     assert.deepInclude(kept[1]!.fields, { rerank_documents: 0, rerank_digest: "-", rerank_score_digest: "-" })
+  })
+
+  it("keeps a query's answer with the rerank candidates' notes and the units beyond the per-note cap", () => {
+    const answered = (fields: string) =>
+      `[search][QUERY_ANSWERED] ${op} query_chars=21 query_terms=3 allowed_contents=3 words=4 exact=0 vector=0 notes=2 units=2 ` +
+      `elapsed_ms=15 vectors=used vector_ms=4 embed_ms=7 embed_requests=1 reranker=used reranked=1 rerank_ms=8 rerank_requests=1 ${fields} cost=-`
+    const { kept, dropped } = relay(
+      answered("rerank_documents=20 rerank_notes=7 beyond_cap=2"),
+      answered("rerank_documents=0 rerank_notes=0 beyond_cap=0"),
+      answered("rerank_documents=20 rerank_notes=-1 beyond_cap=2"),
+      answered("rerank_documents=20 rerank_notes=7 beyond_cap=two")
+    )
+    assert.strictEqual(kept.length, 2)
+    assert.strictEqual(dropped.length, 2)
+    assert.deepInclude(kept[0]!.fields, { rerank_notes: 7, beyond_cap: 2 })
+    assert.deepInclude(kept[1]!.fields, { rerank_notes: 0, beyond_cap: 0 })
   })
 
   it("keeps a query's answer with a long summed cost, and a vectors fill with its cost", () => {

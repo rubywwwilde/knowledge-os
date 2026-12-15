@@ -301,6 +301,9 @@ Server, through `pipelineTrace`: function `McpAnswer` with `MCP_ANSWER_READ` (9:
 `state`, `reason`, `passages`, `kept`, `removed`, `search_reused`, `elapsed_ms`), `MCP_ANSWER_REFUSED` (9:
 `reason`), `MCP_ANSWER_FAILED` (10: `reason`, `error_class`); `SearchRoutes` logs `ANSWER_REQUEST_REFUSED` (9).
 
+Amended 2026-12-15 by the Orchestrator: [SPEC-068 Amendment 1](SPEC-068-a-smaller-limit-gives-the-top-of-the-larger-answer.md#amendment-1-2026-12-15), Part B, adds `complete` to `MCP_ANSWER_READ`. "The web page"'s answer block gains one line when `index.complete` is false, and a `no_passages` answer shows that line alone under the heading while the index is incomplete.
+Amended 2026-12-15 by the Orchestrator: [SPEC-068 Amendment 2](SPEC-068-a-smaller-limit-gives-the-top-of-the-larger-answer.md#amendment-2-2026-12-15) adds the `ANSWER_PASSAGES` line before `ANSWER_WRITTEN`, naming the answer's passages by ID only, and the page reads a written answer's `index` leniently: an `index` it cannot read gives no line, and the answer still shows.
+
 All block names are `[A-Z_]`, at most 32 characters; all code values match `[A-Za-z][A-Za-z0-9_]*` with at most
 30 characters; no key is `timestamp`, `importance`, `function`, `block`, `source` or `child_timestamp`.
 

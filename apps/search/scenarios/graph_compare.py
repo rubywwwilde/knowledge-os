@@ -27,6 +27,13 @@ answered record, appends their records and writes `summary.json` over the whole 
 the spend already recorded counted. A question is answered when its newest record has an answer state, `failed`, `not_found` and
 `wrong_language` included (results). Re-asked: `http_*` (transport or HTTP failure of the search or the answer), `search_unread`,
 `bad_body` and `vectorsPending`.
+
+Three record fields name identifiers and never text (SPEC-068, Amendment 2): `resultUnits`, the units of the search body in `rank`
+order, each `<content ID>:<unit ID>` as the body gives them (`null` when no search body was read, or its notes cannot be read);
+`passages`, the answer's `answer.passages` in `n` order, each `{n, contentId, unitId, origin}` (`null` when no answer was read:
+an HTTP failure of the search or the answer, an unread search, a bad answer body, `vectors_pending`); `passagesSent`, whether
+those passages reached the model: true when the answer's `ANSWER_WRITTEN` line in the server log has `requests` above 0, false
+when it has 0 (the job gate), `null` when the log has no such line.
 `--baseline-exclude IDS` gives the baseline comparison a second time without those questions.
 """
 from __future__ import annotations
@@ -574,10 +581,36 @@ def shape_record(q: dict, mode: str, search_op: str | None) -> dict:
             "costRetry": 0.0, "retried": False, "retrySkipped": None,
             "costRoute": 0.0, "costAnswer": 0.0, "costCheck": 0.0, "costSelect": 0.0, "noFigure": {}, "tableNote": None,
             "graphPassagesSent": 0, "graphPassagesCited": 0, "citedContentIds": [],
+            "resultUnits": None, "passages": None, "passagesSent": None,
             "citedPaths": [], "seconds": None, "cost": 0.0, "costSource": "none", "present": None, "extras": None,
             "abstained": None, "judgeCost": 0.0, "trapped": None, "recall": None, "precision": None, "noise": None,
             "sourceHit": None, "pass": False, "fail": None, "http": None,
             "indexComplete": None, "vectorsPending": False, "pendingNotes": None, "pendingVectors": None}
+
+
+def result_units(body) -> list[str] | None:
+    """The search body's units in `rank` order, each `<content ID>:<unit ID>` as the body gives them; None when the body is not a
+    search answer whose notes and units can be read (no text of any unit is kept)."""
+    notes = body.get("notes") if isinstance(body, dict) else None
+    if not isinstance(notes, list):
+        return None
+    found = []
+    for note in notes:
+        units = note.get("units") if isinstance(note, dict) else None
+        if not isinstance(units, list) or not isinstance(note.get("contentId"), str):
+            return None
+        for unit in units:
+            if not isinstance(unit, dict) or not isinstance(unit.get("unitId"), str) or type(unit.get("rank")) is not int:
+                return None
+            found.append((unit["rank"], f"{note['contentId']}:{unit['unitId']}"))
+    return [entry for _, entry in sorted(found, key=lambda item: item[0])]
+
+
+def passage_ids(answer: dict) -> list[dict]:
+    """The answer's passages in `n` order with exactly `n`, `contentId`, `unitId` and `origin`, as the body gives them."""
+    listed = [p for p in answer.get("passages") or [] if isinstance(p, dict)]
+    listed.sort(key=lambda p: p["n"] if type(p.get("n")) is int else 10 ** 9)
+    return [{key: p.get(key) for key in ("n", "contentId", "unitId", "origin")} for p in listed]
 
 
 def fill_from_answer(record: dict, body: dict, answer: dict, by_hash: dict[str, str]) -> None:
@@ -585,6 +618,7 @@ def fill_from_answer(record: dict, body: dict, answer: dict, by_hash: dict[str, 
     facts = graph.get("facts") or []
     cites = set(cited_numbers(answer))
     passages = answer.get("passages") or []
+    record["passages"] = passage_ids(answer)
     record.update(
         operationId=body.get("operationId"), searchReused=body.get("searchReused"), state=answer.get("state"),
         reason=answer.get("reason"), statements=len(answer.get("statements") or []), removed=answer.get("removed", 0),
@@ -703,6 +737,7 @@ def run_question(q: dict, index: int, ctx: dict) -> tuple[list[dict], float, flo
         state = f"http_{status}" if status != 200 else "search_unread"
         record.update(searchOperationId=None, state=state, fail=state, http=status)
         return [record], product, judge, False
+    record["resultUnits"] = result_units(body)
     complete, pending_notes, pending_vectors = index_state(body)
     record.update(indexComplete=complete, pendingNotes=pending_notes, pendingVectors=pending_vectors)
     if complete is False:      # no answer on an index that is still being built
@@ -771,6 +806,10 @@ def fill_from_log(record: dict, details: dict) -> None:
     if said is not None:
         reason = said.get("graph_decided_by")
         record["routeReason"] = reason if isinstance(reason, str) and reason != "-" else None
+    if written is not None:
+        requests = written.get("requests")
+        requests = count(requests) if type(requests) is not bool else None
+        record["passagesSent"] = None if requests is None else requests > 0
     if said is not None:
         record["retried"] = str(said.get("retried")) == "1"
         skipped = said.get("retry_skipped")
