@@ -157,6 +157,29 @@ describe("the fetching of a note", () => {
     }
   })
 
+  it("shows the new note when a version goes ready, then enriching on the base, then ready on a new digest (SPEC-050, 2026-12-15)", async () => {
+    vi.useFakeTimers()
+    try {
+      const world = controllerWorld([noteReply("d1", "# Old"), noteReply("d2", "# New")])
+      world.controller.update(processing({ state: "ready", final: true, noteSha256: "d1" }))
+      await vi.advanceTimersByTimeAsync(0)
+      assert.strictEqual(world.controller.note()?.markdown, "# Old")
+      // Described again elsewhere: the state is enriching on the same base note, which is not fetched twice.
+      world.controller.update(processing({ state: "enriching", final: false, noteSha256: "d1" }))
+      await vi.advanceTimersByTimeAsync(5000)
+      assert.strictEqual(world.asked.length, 1)
+      assert.strictEqual(world.controller.note()?.markdown, "# Old")
+      // Ready again on the note the description made: it is fetched, and the panel ends on it.
+      world.controller.update(processing({ state: "ready", final: true, noteSha256: "d2" }))
+      await vi.advanceTimersByTimeAsync(0)
+      assert.strictEqual(world.asked.length, 2)
+      assert.strictEqual(world.controller.note()?.sha256, "d2")
+      assert.strictEqual(world.controller.note()?.markdown, "# New")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("keeps the note shown when the newer one can't be read, and says so through its failure", async () => {
     vi.useFakeTimers()
     try {

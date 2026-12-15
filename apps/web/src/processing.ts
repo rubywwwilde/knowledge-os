@@ -5,11 +5,18 @@
 // the page reloads, because no page gives a place for a provider.
 //
 // Cadence: a request 100 ms after the registered set gains a version; then (never closer than 1 s after the last request started) every 2 s while a
-// version is in a progress state and the pipeline is ready, every 10 s while one is not handed
-// over or unavailable or the pipeline isn't ready, and not at all when every registered version
-// is terminal or the document is hidden. A terminal answer is kept until a rename or a note for
-// the same bytes gives the store a reason to check it. A failed request keeps the answers, shows the versions that aren't terminal
-// as "Can't tell now" and is retried after 10 s. A request that hasn't answered in 10 s is a failed one.
+// version is in a progress state and the pipeline is ready, and every 10 s while one is not handed
+// over or unavailable or the pipeline isn't ready. Terminal versions (a final answer) never set that
+// cadence. They are asked again on one page-wide sweep (SPEC-050, amendment of 2026-12-15): due 30 s after the
+// start of the last request that carried the sweep (or after the first terminal answer), and when the document becomes visible; the
+// next request then carries every registered terminal version as well, or a request is sent for the sweep alone when none other
+// is due. So a version described again elsewhere (another tab, an agent) reaches this page within about 30 s. Nothing is sent
+// while the document is hidden. An answer a sweep brings replaces a terminal one only when it is final itself, is the service's own progress
+// (converting, enriching, queued by the pipeline or waiting to be enriched again), or says the file is not watched; a recheck, a new
+// registration and an ask after "Enrich again" are not held to that. Any
+// other (the pipeline starting, not handed over, queued by the host) leaves it on screen and on the sweep. A failed request
+// shows the versions that aren't terminal as "Can't tell now" and is retried after 10 s; one that carried only terminal
+// versions marks no cell and is retried at the next sweep. A request that hasn't answered in 10 s is a failed one.
 //
 // `createProcessingStore` takes its `fetch`, timers and the document's visibility, so tests run on
 // fake timers with no network. `processingStore` is the page's instance and `useSeen` its Solid
@@ -61,6 +68,8 @@ export const progressEvery = 2000
 export const slowEvery = 10_000
 // A request that hasn't answered by then has failed.
 export const requestLimit = 10_000
+// A sweep of the terminal versions is due this long after the start of the last request that carried or answered one.
+export const sweepEvery = 30_000
 // How many answers a version asked to be enriched again is asked about while its answer stays final.
 export const forcedAsks = 5
 
@@ -70,6 +79,13 @@ const versionOf = (version: VersionKey): string => JSON.stringify([version.fileI
 
 // After a rename or a note for the same bytes, recheck a final "Not supported" at most twice more.
 export const recheckAfter = [2000, 10_000] as const
+
+// Whether an answer may replace a version's terminal one (SPEC-050, amendment of 2026-12-15): it is final itself, the service's own
+// progress, or the host's stable knowledge that the file left its watched folder. Any other leaves the terminal answer.
+const mayReplaceTerminal = (answer: Processing): boolean =>
+  answer.final || answer.state === "converting" || answer.state === "enriching" || answer.state === "not_watched" ||
+  (answer.state === "queued" &&
+    (answer.why === "pipeline_intake" || answer.why === "pipeline_queue" || answer.why === "enrich_again_waiting"))
 
 // The body of the server's answer; an answer that doesn't decode is a failed request.
 const Answer = Schema.Struct({
@@ -97,6 +113,12 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
   // A version was registered (or the document shown) and hasn't been asked about since.
   let wanted = false
   let lastStart = Number.NEGATIVE_INFINITY
+  // The sweep of terminal versions: the start of the last request that carried it (or of the first terminal answer), and whether it is
+  // owed at once: the document became visible, or the last request could not carry every terminal version.
+  let sweepStart: number | undefined
+  let sweepOwed = false
+  // The terminal versions of the running sweep that no request has carried yet (a sweep above the limit takes several requests).
+  let sweepRest: Set<string> | undefined
   // When each version was last named in a request, so a set above the limit is asked in turns.
   const askedAt = new Map<string, number>()
   let sent = 0
@@ -126,6 +148,24 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
     }
     return found
   }
+
+  // The registered versions whose answer is terminal and that no other rule asks about: what the sweep carries.
+  const terminals = (): ReadonlyArray<VersionKey> => {
+    const found: Array<VersionKey> = []
+    for (const [key, entry] of registered) {
+      const answer = answers.get(key)
+      if (answer !== undefined && isFinal(answer) && !forced.has(key) && !(suspect.get(key)?.due !== undefined && suspect.get(key)!.due <= now())) {
+        found.push(entry.version)
+      }
+    }
+    return found
+  }
+
+  const sweepDue = (): boolean => sweepOwed || sweepStart === undefined || now() >= sweepStart + sweepEvery
+
+  // How long until the sweep alone is due, or undefined when no terminal version is registered.
+  const sweepDelay = (): number | undefined =>
+    terminals().length === 0 ? undefined : sweepOwed || sweepStart === undefined ? 0 : Math.max(0, sweepStart + sweepEvery - now())
 
   // How long until the next re-check of a renamed key is due, or undefined when none waits.
   const suspectDelay = (): number | undefined => {
@@ -168,8 +208,13 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
   const nextDelay = (): number | undefined => {
     const slow = cadence()
     const check = suspectDelay()
+    // The sweep alone is due only when no other request is: otherwise it rides on that one.
     if (failed && check !== undefined) return slowEvery
-    if (slow === undefined) return check
+    if (slow === undefined) {
+      // A pending recheck never delays a sweep that is due.
+      const sweep = sweepDelay()
+      return check === undefined ? sweep : sweep === undefined ? check : Math.min(check, sweep)
+    }
     return check === undefined ? slow : Math.min(slow, check)
   }
 
@@ -193,7 +238,12 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
 
   // One request, with a limit: a request that doesn't answer in `requestLimit` is a failed one,
   // and what it brings later is ignored.
-  const askOnce = async (versions: ReadonlyArray<VersionKey>): Promise<boolean> => {
+  const askOnce = async (
+    versions: ReadonlyArray<VersionKey>,
+    started: number,
+    countable: ReadonlySet<string>,
+    swept: ReadonlySet<string>
+  ): Promise<boolean> => {
     let abandoned = false
     // Only those who were waiting when this request started get its answer: a recheck made while it was in flight gets the next one.
     const waitersAtStart = new Map(versions.map((version) => [keyOf(version), [...(waiting.get(keyOf(version)) ?? [])]] as const))
@@ -226,7 +276,16 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
         const noted = new Set<string>()
         versions.forEach((version, index) => {
           const key = keyOf(version)
-          const answer = parsed[index]!
+          const previous = answers.get(key)
+          // An answer a sweep brings keeps the terminal one unless it may replace it; the pipeline's availability is taken either way.
+          // A recheck, a new registration and an ask after "Enrich again" are not held to that.
+          const answer = previous !== undefined && isFinal(previous) && swept.has(key) && !mayReplaceTerminal(parsed[index]!)
+            ? previous
+            : parsed[index]!
+          // The first terminal answer of the store starts the sweep clock; later ones do not move it.
+          if (sweepStart === undefined && isFinal(answer)) sweepStart = started
+          // A sweep's answer that is no longer a final "Not supported" leaves no recheck armed for it.
+          if (swept.has(key) && !(answer.final && answer.state === "not_supported")) suspect.delete(key)
           answers.set(key, answer)
           lastOfVersion.set(versionOf(version), answer)
           const asks = forced.get(key)
@@ -239,7 +298,8 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
             noted.add(version.contentId)
           }
           // A final "Not supported" may belong to the old name or to the old item kind.
-          const check = suspect.get(key)
+          // A recheck counts only when it was due when the request started, not for a sweep that happened to carry the key.
+          const check = countable.has(key) ? suspect.get(key) : undefined
           if (check !== undefined) {
             if (answer.final && answer.state === "not_supported" && check.checks < recheckAfter.length) {
               suspect.set(key, { checks: check.checks + 1, due: now() + recheckAfter[check.checks]! })
@@ -279,25 +339,59 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
       wanted = true
       return
     }
-    // Ask registered open versions or those due for a recheck.
+    // Ask registered open versions or those due for a recheck, and the terminal ones when the sweep is due.
     const open = pending()
     wanted = false
-    if (open.length === 0) {
+    const terminalList = terminals()
+    const sweeping = terminalList.length > 0 && sweepDue()
+    if (!sweeping) {
+      sweepRest = undefined
+      sweepOwed = false
+    } else if (sweepRest === undefined) sweepRest = new Set(terminalList.map(keyOf))
+    const toSweep = sweeping ? terminalList.filter((version) => sweepRest!.has(keyOf(version))) : []
+    if (sweeping && toSweep.length === 0) {
+      // Everything the sweep still owed has left: it is done.
+      sweepRest = undefined
+      sweepOwed = false
+      sweepStart = now()
+    }
+    if (open.length === 0 && toSweep.length === 0) {
       settle()
       return
     }
-    // The rest of a set above the limit is asked by the next request, a floor later.
-    const chunk = [...open]
-      .sort((a, b) => (askedAt.get(keyOf(a)) ?? -1) - (askedAt.get(keyOf(b)) ?? -1))
-      .slice(0, maxVersionsPerRequest)
+    // The rest of a set above the limit is asked by the next request, a floor later: the open versions go first, then the
+    // terminal ones asked longest ago.
+    const byAge = (list: ReadonlyArray<VersionKey>) => [...list].sort((a, b) => (askedAt.get(keyOf(a)) ?? -1) - (askedAt.get(keyOf(b)) ?? -1))
+    const carried = [...byAge(open), ...byAge(toSweep)]
+    const chunk = carried.slice(0, maxVersionsPerRequest)
+    const countable = new Set(chunk.filter((version) => {
+      const key = keyOf(version)
+      const check = suspect.get(key)
+      return answers.get(key) === undefined || (check !== undefined && check.due <= now())
+    }).map(keyOf))
+    const openKeys = new Set(open.map(keyOf))
+    const swept = new Set(chunk.filter((version) => !openKeys.has(keyOf(version))).map(keyOf))
+    const carriedOpen = chunk.some((version) => openKeys.has(keyOf(version)))
     sent++
     for (const version of chunk) askedAt.set(keyOf(version), sent)
-    if (open.length > chunk.length) wanted = true
+    if (carried.length > chunk.length) wanted = true
     inFlight = true
     lastStart = now()
-    const ok = await askOnce(chunk)
+    // The sweep clock restarts once every terminal version was carried; until then the rest is owed to the next request.
+    if (toSweep.length > 0) {
+      for (const key of swept) sweepRest!.delete(key)
+      const carriedAll = toSweep.every((version) => !sweepRest!.has(keyOf(version)))
+      sweepOwed = !carriedAll
+      if (carriedAll) {
+        sweepRest = undefined
+        sweepStart = lastStart
+      }
+    }
+    const ok = await askOnce(chunk, lastStart, countable, swept)
     inFlight = false
-    failed = !ok
+    // A request that carried only terminal versions marks no cell when it fails: that waits for the next sweep. One that
+    // succeeds ends the failed state whatever it carried.
+    if (carriedOpen || ok) failed = !ok
     onChange()
     settle()
   }
@@ -306,7 +400,9 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
     if (started) return
     started = true
     deps.onVisible(() => {
-      if (pending().length > 0) askSoon(0)
+      // Shown again: the sweep is due at once.
+      sweepOwed = true
+      if (pending().length > 0 || terminals().length > 0) askSoon(0)
       else settle()
     })
   }
@@ -330,6 +426,8 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
       // Joins an ask already armed; a stream of registrations doesn't push it back.
       if (!wanted || timer === undefined) askSoon(batchDelay)
     }
+    // A terminal version registered while nothing is armed (after the last cell left, or a re-run effect) still joins the sweep.
+    if (timer === undefined && !inFlight && !deps.hidden()) settle()
     let left = false
     return () => {
       if (left) return

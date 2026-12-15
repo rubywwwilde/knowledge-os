@@ -8,6 +8,7 @@ interface Answer {
   readonly state: string
   readonly why?: string
   readonly note?: boolean
+  readonly noteSha256?: string
   readonly final?: boolean
 }
 
@@ -30,6 +31,7 @@ const setup = (answers: Map<string, Answer>, options: { hidden?: boolean } = {})
             state: answer.state,
             final: answer.final ?? ["ready", "ready_base", "not_read", "not_supported"].includes(answer.state),
             note: answer.note ?? false,
+            ...(answer.noteSha256 === undefined ? {} : { noteSha256: answer.noteSha256 }),
             ...(answer.why === undefined ? {} : { why: answer.why })
           }
         })
@@ -44,6 +46,21 @@ const setup = (answers: Map<string, Answer>, options: { hidden?: boolean } = {})
     }
   }
   return { deps, control, asked, show: () => { control.hidden = false; onVisible() } }
+}
+
+// After the last request of a test the store is silent until the next sweep, 30 s after the start of the last request that carried or
+// answered a terminal version, and then asks exactly once (the sweep after it is another 30 s on).
+// The next sweep comes within 30 s of the clock's start and carries one request; the following 28 s are silent.
+const sweepAfter = async (world: { readonly asked: ReadonlyArray<ReadonlyArray<string>> }, count: number) => {
+  let waited = 0
+  while (world.asked.length === count && waited <= 31_000) {
+    await vi.advanceTimersByTimeAsync(1000)
+    waited += 1000
+  }
+  assert.strictEqual(world.asked.length, count + 1)
+  assert.isAtMost(waited, 30_000)
+  await vi.advanceTimersByTimeAsync(28_000)
+  assert.strictEqual(world.asked.length, count + 1)
 }
 
 beforeEach(() => {
@@ -79,7 +96,7 @@ describe("the processing store", () => {
     assert.strictEqual(world.asked.length, 3)
   })
 
-  it("stops when every registered version is terminal, and asks nothing about a terminal one again", async () => {
+  it("asks terminal versions only on the 30 s sweep, and nothing in between", async () => {
     const answers = new Map<string, Answer>([[sha(1), { state: "ready", note: true }], [sha(2), { state: "queued" }]])
     const world = setup(answers)
     const store = createProcessingStore(world.deps)
@@ -91,8 +108,8 @@ describe("the processing store", () => {
     answers.set(sha(2), { state: "ready" })
     await vi.advanceTimersByTimeAsync(2000)
     const count = world.asked.length
-    await vi.advanceTimersByTimeAsync(60_000)
-    assert.strictEqual(world.asked.length, count)
+    await sweepAfter(world, count)
+    assert.deepStrictEqual(world.asked.at(-1), [sha(1), sha(2)])
   })
 
   it.each([true, false])("rechecks an unsupported sibling after a new note (old row drawn: %s)", async (drawn) => {
@@ -116,8 +133,7 @@ describe("the processing store", () => {
     assert.strictEqual(store.seen(old).processing?.state, "ready_base")
     assert.isTrue(store.seen(old).processing?.note)
     assert.strictEqual(world.asked.length, 3)
-    await vi.advanceTimersByTimeAsync(60_000)
-    assert.strictEqual(world.asked.length, 3)
+    await sweepAfter(world, 3)
   })
 
   it("resumes a sibling recheck that became due after the tab is shown", async () => {
@@ -148,7 +164,9 @@ describe("the processing store", () => {
     answers.set(old.contentId, ready)
     await vi.advanceTimersByTimeAsync(1000)
     assert.strictEqual(store.seen(old).processing?.state, "ready_base")
-    assert.strictEqual(world.asked.length, 4)
+    // Shown again, the sweep is due at once: the request that resumes the recheck carries the terminal sibling too, and the
+    // recheck that answered still-unsupported is asked once more.
+    assert.deepStrictEqual(world.asked.map((each) => each.length), [1, 1, 1, 2])
   })
 
   it("keeps a terminal answer through an unavailable pipeline and a failed request", async () => {
@@ -169,6 +187,10 @@ describe("the processing store", () => {
     await vi.advanceTimersByTimeAsync(1000)
     assert.strictEqual(world.asked.length, count + 1)
     assert.deepStrictEqual(world.asked.at(-1), [sha(2)])
+    // The ready one rides on the request at its sweep, 30 s after the first, and keeps "Ready" while the other still fails.
+    await vi.advanceTimersByTimeAsync(21_000)
+    assert.deepStrictEqual(world.asked.at(-1), [sha(2), sha(1)])
+    assert.strictEqual(store.seen(version(1)).processing?.state, "ready")
   })
 
   it("slows to 10 s while the pipeline is down, and resumes at once on a new registration", async () => {
@@ -371,8 +393,7 @@ describe("the processing store", () => {
     answers.set(sha(2), { state: "not_read", final: true })
     await vi.advanceTimersByTimeAsync(10_000)
     const count = world.asked.length
-    await vi.advanceTimersByTimeAsync(60_000)
-    assert.strictEqual(world.asked.length, count)
+    await sweepAfter(world, count)
   })
 
   it("takes an answer that doesn't decode as a failed request", async () => {
@@ -396,15 +417,17 @@ describe("the processing store", () => {
       assert.strictEqual(ruleNameOf(null, "ignored.txt"), "")
     })
 
-    it("asks nothing when an upload is renamed, because it registers the same name", async () => {
+    it("sweeps an upload that is renamed, because it registers the same name again after the cell left", async () => {
       const world = setup(new Map([[sha(1), unsupported]]))
       const store = createProcessingStore(world.deps)
       const leave = store.register(version(1, ruleNameOf(null, null)))
       await vi.advanceTimersByTimeAsync(100)
       leave()
+      // Nothing is registered and nothing armed; the same terminal key comes back and is swept within 30 s.
       store.register(version(1, ruleNameOf(null, null)))
-      await vi.advanceTimersByTimeAsync(60_000)
+      await vi.advanceTimersByTimeAsync(5000)
       assert.strictEqual(world.asked.length, 1)
+      await sweepAfter(world, 1)
     })
 
     it("causes exactly one request for a version with a final answer, and none while the name stays", async () => {
@@ -412,11 +435,11 @@ describe("the processing store", () => {
       const store = createProcessingStore(world.deps)
       const leave = store.register(version(1, "a.txt"))
       await vi.advanceTimersByTimeAsync(100)
-      await vi.advanceTimersByTimeAsync(60_000)
+      await vi.advanceTimersByTimeAsync(14_000)
       assert.strictEqual(world.asked.length, 1)
-      // The same name again, as a cell drawn twice or redrawn: nothing is asked.
+      // The same name again, as a cell drawn twice or redrawn: nothing is asked before the sweep.
       store.register(version(1, "a.txt"))
-      await vi.advanceTimersByTimeAsync(5000)
+      await vi.advanceTimersByTimeAsync(14_000)
       assert.strictEqual(world.asked.length, 1)
       leave()
       // A new name: the old key leaves, the new one is asked once, and the old label stays meanwhile.
@@ -425,8 +448,7 @@ describe("the processing store", () => {
       assert.strictEqual(store.seen(renamed).processing?.state, "ready")
       await vi.advanceTimersByTimeAsync(1100)
       assert.strictEqual(world.asked.length, 2)
-      await vi.advanceTimersByTimeAsync(60_000)
-      assert.strictEqual(world.asked.length, 2)
+      await sweepAfter(world, 2)
     })
 
     it("asks a final \"Not supported\" twice more, 2 s and 10 s after it, and then no more", async () => {
@@ -447,8 +469,8 @@ describe("the processing store", () => {
       assert.strictEqual(world.asked.length, first + 2)
       await vi.advanceTimersByTimeAsync(300)
       assert.strictEqual(world.asked.length, first + 3)
-      await vi.advanceTimersByTimeAsync(120_000)
-      assert.strictEqual(world.asked.length, first + 3)
+      // No more checks: the sweep is the only request left, and the answer stays "Not supported".
+      await sweepAfter(world, first + 3)
       assert.strictEqual(store.seen(version(1, "a.txt")).processing?.state, "not_supported")
     })
 
@@ -472,8 +494,7 @@ describe("the processing store", () => {
       await vi.advanceTimersByTimeAsync(2000)
       assert.strictEqual(store.seen(version(1, "a.txt")).processing?.state, "ready")
       const done = world.asked.length
-      await vi.advanceTimersByTimeAsync(60_000)
-      assert.strictEqual(world.asked.length, done)
+      await sweepAfter(world, done)
     })
 
     it("keeps a first answer that isn't a final \"Not supported\" without checks", async () => {
@@ -482,8 +503,9 @@ describe("the processing store", () => {
       store.register(version(1, "a.txt"))
       await vi.advanceTimersByTimeAsync(100)
       store.register(version(1, "b.txt"))
-      await vi.advanceTimersByTimeAsync(60_000)
+      await vi.advanceTimersByTimeAsync(5000)
       assert.strictEqual(world.asked.length, 2)
+      await sweepAfter(world, 2)
     })
   })
 })
@@ -495,8 +517,8 @@ describe("the processing store's recheck (SPEC-114)", () => {
     store.register(version(1))
     await vi.advanceTimersByTimeAsync(100)
     assert.strictEqual(world.asked.length, 1)
-    // A final version is not asked again by itself.
-    await vi.advanceTimersByTimeAsync(30_000)
+    // A final version is not asked again by itself before its sweep.
+    await vi.advanceTimersByTimeAsync(20_000)
     assert.strictEqual(world.asked.length, 1)
     let settled = false
     const done = store.recheck(version(1)).then(() => { settled = true })
@@ -511,5 +533,248 @@ describe("the processing store's recheck (SPEC-114)", () => {
     const store = createProcessingStore(world.deps)
     await store.recheck(version(9))
     assert.strictEqual(world.asked.length, 0)
+  })
+})
+
+describe("the sweep of terminal versions (SPEC-050, amendment of 2026-12-15)", () => {
+  const start = async (answers: Map<string, Answer>, ...numbers: Array<number>) => {
+    const world = setup(answers)
+    const store = createProcessingStore(world.deps)
+    for (const n of numbers) store.register(version(n))
+    await vi.advanceTimersByTimeAsync(100)
+    return { world, store }
+  }
+
+  it("asks a final version again 30 s after its request while visible, never while hidden, and at once when shown", async () => {
+    const { world, store } = await start(new Map([[sha(1), { state: "ready", note: true }]]), 1)
+    assert.strictEqual(world.asked.length, 1)
+    await vi.advanceTimersByTimeAsync(29_999)
+    assert.strictEqual(world.asked.length, 1)
+    await vi.advanceTimersByTimeAsync(1)
+    assert.strictEqual(world.asked.length, 2)
+    assert.deepStrictEqual(world.asked.at(-1), [sha(1)])
+    // Hidden: no sweep, however long.
+    world.control.hidden = true
+    await vi.advanceTimersByTimeAsync(120_000)
+    assert.strictEqual(world.asked.length, 2)
+    // Shown: the sweep is due at once.
+    world.show()
+    await vi.advanceTimersByTimeAsync(0)
+    assert.strictEqual(world.asked.length, 3)
+    assert.strictEqual(store.seen(version(1)).processing?.state, "ready")
+  })
+
+  it.each([
+    [{ state: "enriching" }],
+    [{ state: "queued", why: "enrich_again_waiting", final: false }],
+    [{ state: "converting" }]
+  ] as Array<[Answer]>)("shows %o from a sweep, returns the version to the 2 s cadence, and ends terminal again on another note", async (progress) => {
+    const answers = new Map<string, Answer>([[sha(1), { state: "ready", note: true, noteSha256: "old" }]])
+    const { world, store } = await start(answers, 1)
+    answers.set(sha(1), progress)
+    await vi.advanceTimersByTimeAsync(30_000)
+    assert.strictEqual(world.asked.length, 2)
+    assert.strictEqual(store.seen(version(1)).processing?.state, progress.state)
+    await vi.advanceTimersByTimeAsync(2000)
+    assert.strictEqual(world.asked.length, 3)
+    answers.set(sha(1), { state: "ready", note: true, noteSha256: "new" })
+    await vi.advanceTimersByTimeAsync(2000)
+    assert.strictEqual(store.seen(version(1)).processing?.state, "ready")
+    assert.strictEqual(store.seen(version(1)).processing?.noteSha256, "new")
+    const count = world.asked.length
+    // Terminal again: no 2 s polling, the next request is the next sweep.
+    await sweepAfter(world, count)
+  })
+
+  it("keeps Ready through a sweep answered unavailable, or one that failed, with no polling and the next request at the next sweep", async () => {
+    const answers = new Map<string, Answer>([[sha(1), { state: "ready", note: true }]])
+    const { world, store } = await start(answers, 1)
+    answers.set(sha(1), { state: "unavailable", why: "pipeline_starting" })
+    world.control.pipeline = { state: "starting" }
+    await vi.advanceTimersByTimeAsync(30_000)
+    assert.strictEqual(world.asked.length, 2)
+    assert.strictEqual(store.seen(version(1)).processing?.state, "ready")
+    assert.strictEqual(store.seen(version(1)).pipeline?.state, "starting")
+    await vi.advanceTimersByTimeAsync(29_999)
+    assert.strictEqual(world.asked.length, 2)
+    world.control.fail = true
+    await vi.advanceTimersByTimeAsync(1)
+    assert.strictEqual(world.asked.length, 3)
+    // The failed sweep marks no cell and is retried at the next sweep, not after 10 s.
+    assert.strictEqual(store.seen(version(1)).failed, false)
+    assert.strictEqual(store.seen(version(1)).processing?.state, "ready")
+    await vi.advanceTimersByTimeAsync(29_999)
+    assert.strictEqual(world.asked.length, 3)
+    await vi.advanceTimersByTimeAsync(1)
+    assert.strictEqual(world.asked.length, 4)
+  })
+
+  it("takes only the answers that may replace a terminal one: not_watched does, a queue by the host or a starting pipeline does not", async () => {
+    const answers = new Map<string, Answer>([[sha(1), { state: "ready" }], [sha(2), { state: "ready" }], [sha(3), { state: "ready" }]])
+    const { world, store } = await start(answers, 1, 2, 3)
+    answers.set(sha(1), { state: "not_watched", why: "not_watched", final: false })
+    answers.set(sha(2), { state: "queued", why: "host_queue" })
+    answers.set(sha(3), { state: "not_handed_over", why: "not_handed_yet" })
+    await vi.advanceTimersByTimeAsync(30_000)
+    assert.strictEqual(store.seen(version(1)).processing?.state, "not_watched")
+    assert.strictEqual(store.seen(version(2)).processing?.state, "ready")
+    assert.strictEqual(store.seen(version(3)).processing?.state, "ready")
+    // The version that left its folder is now open at the 10 s cadence; the others stay on the sweep.
+    await vi.advanceTimersByTimeAsync(10_000)
+    assert.deepStrictEqual(world.asked.at(-1), [sha(1)])
+  })
+
+  it("sends a mixed set at most one request per 10 s, the terminal row riding on one of them every 30 s", async () => {
+    const answers = new Map<string, Answer>([[sha(1), { state: "not_handed_over", why: "overflow" }], [sha(2), { state: "ready" }]])
+    const { world } = await start(answers, 1, 2)
+    await vi.advanceTimersByTimeAsync(60_000)
+    const sweeps = world.asked.filter((each) => each.includes(sha(2)))
+    assert.deepStrictEqual(world.asked.map((each) => each.length), [2, 1, 1, 2, 1, 1, 2])
+    assert.strictEqual(sweeps.length, 3)
+  })
+
+  it("sweeps a terminal key registered while nothing is armed, as soon as the sweep is due", async () => {
+    const world = setup(new Map([[sha(1), { state: "ready" }]]))
+    const store = createProcessingStore(world.deps)
+    const first = store.register(version(1))
+    await vi.advanceTimersByTimeAsync(100)
+    first()
+    await vi.advanceTimersByTimeAsync(40_000)
+    assert.strictEqual(world.asked.length, 1)
+    // Every cell has left and nothing is armed; the same terminal key is registered again once the sweep is due.
+    store.register(version(1))
+    await vi.advanceTimersByTimeAsync(100)
+    assert.strictEqual(world.asked.length, 2)
+  })
+
+  it("applies the may-replace rule to a sweep's answers only: a recheck brings queued by the host, it shows and is polled", async () => {
+    const answers = new Map<string, Answer>([[sha(1), { state: "not_supported", why: "not_a_candidate", final: true }]])
+    const world = setup(answers)
+    const store = createProcessingStore(world.deps)
+    store.register(version(1, "a.bin"))
+    await vi.advanceTimersByTimeAsync(100)
+    store.register(version(1, "a.txt"))
+    await vi.advanceTimersByTimeAsync(1100)
+    answers.set(sha(1), { state: "queued", why: "host_queue", final: false })
+    await vi.advanceTimersByTimeAsync(2000)
+    assert.strictEqual(store.seen(version(1, "a.txt")).processing?.state, "queued")
+    assert.strictEqual(store.seen(version(1, "a.txt")).processing?.why, "host_queue")
+    const count = world.asked.length
+    await vi.advanceTimersByTimeAsync(2000)
+    assert.strictEqual(world.asked.length, count + 1)
+  })
+
+  it("keeps the sweep clock through a busy stream of versions turning final: the old row is swept every 30 s", async () => {
+    const answers = new Map<string, Answer>([[sha(1), { state: "ready" }]])
+    const { world, store } = await start(answers, 1)
+    const sweeps: Array<number> = []
+    for (let second = 1; second <= 65; second++) {
+      if (second % 3 === 0) {
+        answers.set(sha(100 + second), { state: "ready" })
+        store.register(version(100 + second))
+      }
+      const before = world.asked.length
+      await vi.advanceTimersByTimeAsync(1000)
+      if (world.asked.slice(before).some((each) => each.includes(sha(1)))) sweeps.push(second)
+    }
+    assert.isTrue(sweeps.some((second) => second >= 29 && second <= 31), `sweeps at ${sweeps.join(",")}`)
+    assert.isTrue(sweeps.some((second) => second >= 59 && second <= 62), `sweeps at ${sweeps.join(",")}`)
+  })
+
+  it("ends the failed state with a sweep-only request that succeeds", async () => {
+    const answers = new Map<string, Answer>([[sha(1), { state: "ready" }], [sha(2), { state: "queued" }]])
+    const { world, store } = await start(answers, 1)
+    const leave = store.register(version(2))
+    world.control.fail = true
+    await vi.advanceTimersByTimeAsync(1100)
+    assert.strictEqual(store.seen(version(2)).failed, true)
+    leave()
+    world.control.fail = false
+    await vi.advanceTimersByTimeAsync(30_000)
+    assert.strictEqual(store.seen(version(1)).failed, false)
+  })
+
+  it("disarms the recheck of a version when a sweep answer replaces its Not supported", async () => {
+    const answers = new Map<string, Answer>([[sha(1), { state: "not_supported", why: "unsupported_source" }]])
+    const world = setup(answers)
+    const store = createProcessingStore(world.deps)
+    store.register(version(1, "a.bin"))
+    await vi.advanceTimersByTimeAsync(27_000)
+    store.register(version(1, "a.txt"))
+    await vi.advanceTimersByTimeAsync(1100)
+    // The renamed key's check is due about 2 s after its answer; the tab is shown before that and the sweep brings a note.
+    answers.set(sha(1), { state: "ready_base", note: true })
+    world.show()
+    await vi.advanceTimersByTimeAsync(100)
+    assert.strictEqual(store.seen(version(1, "a.txt")).processing?.state, "ready_base")
+    const count = world.asked.length
+    await vi.advanceTimersByTimeAsync(10_000)
+    assert.strictEqual(world.asked.length, count)
+  })
+
+  it("keeps the rechecks of a Not supported version when a sweep answers Not supported again", async () => {
+    const answers = new Map<string, Answer>([[sha(1), { state: "not_supported", why: "unsupported_source" }]])
+    const world = setup(answers)
+    const store = createProcessingStore(world.deps)
+    store.register(version(1, "a.bin"))
+    await vi.advanceTimersByTimeAsync(27_000)
+    store.register(version(1, "a.txt"))
+    await vi.advanceTimersByTimeAsync(1100)
+    // The sweep comes before the 2 s check, and the answer is still Not supported.
+    world.show()
+    await vi.advanceTimersByTimeAsync(100)
+    const count = world.asked.length
+    assert.strictEqual(store.seen(version(1, "a.txt")).processing?.state, "not_supported")
+    // The 2 s check still goes out, and so does the 10 s one, which brings the later answer.
+    await vi.advanceTimersByTimeAsync(2500)
+    assert.strictEqual(world.asked.length, count + 1)
+    answers.set(sha(1), { state: "ready_base", note: true })
+    await vi.advanceTimersByTimeAsync(10_000)
+    // The 10 s check, and the sibling asked again because it found a note.
+    assert.strictEqual(world.asked.length, count + 3)
+    assert.strictEqual(store.seen(version(1, "a.txt")).processing?.state, "ready_base")
+  })
+
+  it("owes no second sweep after the tab is shown and a request that carried no sweep", async () => {
+    const answers = new Map<string, Answer>([[sha(1), { state: "queued" }]])
+    const world = setup(answers, { hidden: true })
+    const store = createProcessingStore(world.deps)
+    store.register(version(1))
+    world.show()
+    await vi.advanceTimersByTimeAsync(100)
+    // The open row turns final on this request; its sweep is 30 s later, not owed at once.
+    answers.set(sha(1), { state: "ready" })
+    await vi.advanceTimersByTimeAsync(2000)
+    const count = world.asked.length
+    await vi.advanceTimersByTimeAsync(20_000)
+    assert.strictEqual(world.asked.length, count)
+  })
+
+  it("carries the open versions first and then the terminal ones asked longest ago, at most 200 a request", async () => {
+    const answers = new Map<string, Answer>()
+    for (let n = 1; n <= 205; n++) answers.set(sha(n), { state: "ready" })
+    answers.set(sha(300), { state: "queued", why: "host_queue" })
+    const world = setup(answers)
+    const store = createProcessingStore(world.deps)
+    for (let n = 1; n <= 205; n++) store.register(version(n))
+    // 205 never-answered versions: the first request takes 200, the next the other 5.
+    await vi.advanceTimersByTimeAsync(1200)
+    assert.deepStrictEqual(world.asked.map((each) => each.length), [200, 5])
+    // One open version joins; the sweep, 30 s after the last request that answered terminal ones, carries it first.
+    store.register(version(300))
+    await vi.advanceTimersByTimeAsync(40_000)
+    const sweep = world.asked.find((each) => each.length === 200 && each[0] === sha(300))
+    assert.isDefined(sweep)
+    // The terminal ones not carried ride on the next request, a floor (1 s) later, and the clock restarts once all were carried.
+    const at = world.asked.indexOf(sweep!)
+    assert.strictEqual(world.asked[at]!.length, 200)
+    const carriedSoFar = new Set(sweep!.filter((each) => each !== sha(300)))
+    const rest = world.asked[at + 1]!
+    for (const each of rest) if (each !== sha(300)) carriedSoFar.add(each)
+    assert.strictEqual(carriedSoFar.size, 205)
+    // Nothing else is owed: the next sweep is 30 s after the request that carried the last of them.
+    const count = world.asked.length
+    await vi.advanceTimersByTimeAsync(0)
+    assert.strictEqual(world.asked.length, count)
   })
 })

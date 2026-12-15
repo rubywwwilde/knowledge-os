@@ -4,7 +4,7 @@ title: The web app shows each watched file's processing state on the folder's pa
 roadmap: R-05
 status: ready
 created: 2026-11-24
-updated: 2026-11-25
+updated: 2026-12-15
 ---
 
 Task: [T-060](../../tasks/done/T-060-show-processing-and-the-note-in-the-web-app.md). Decision: [DEC-050](../decisions/DEC-050-processing-state-and-notes-are-served-not-recorded.md). Related tasks of the shared-pipeline session: [T-040](../../tasks/done/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md) (status contract in the Python service) and [T-041](../../tasks/done/T-041-give-other-server-code-a-pipeline-service.md) (the `PipelineView` service the host's layer provides; that session's [SPEC-030](SPEC-030-a-pipeline-view-for-other-server-code.md)). Paths are relative to the repository root.
@@ -312,3 +312,94 @@ Criteria to accept again after these changes, beyond the unit tests: AC-2 (the p
   current note under the sentence "Waiting to be enriched again. The note below is the current one until the description
   starts." The line ends when the epoch opens, on a result or a refusal other than a lost reply, when the pipeline child the request
   went to is gone, or when the service drops the request; every other shape keeps its line.
+
+## Amendment of 2026-12-15: a terminal row is asked again while the page is visible ([T-149](../../tasks/done/T-149-a-terminal-row-is-asked-again-while-the-page-is-visible.md))
+
+**Why.** A version's terminal answer was kept until the page reloaded, a rename or a note for the same bytes, and the
+store sent no request at all once every registered version was terminal. A version that someone described again
+elsewhere (another tab, another window, an agent over MCP with `enrich_again`, the service's own `again`) went on
+reading "Ready" with its old note in every other open page: the waiting state of
+[SPEC-114](SPEC-114-enrich-again-from-the-stored-base.md), the enriching state and the new note never reached it.
+This amendment **replaces the rule "no requests while every registered version is terminal"** with a slow sweep of the
+terminal versions while the page is visible: a page that did not ask can then see a change made elsewhere, at the cost
+of one small request per 30 s per visible tab.
+
+**The sweep.** In "Requests", the bullet "not at all while all registered versions are terminal …" is replaced by:
+
+- Terminal versions are asked again on one page-wide clock, the sweep. A sweep is due 30 s after the start of the last request that carried
+  the sweep (or after the store's first terminal answer, when no request has carried one yet), and when the document
+  becomes visible; a request that carried no sweep leaves the clock as it was. Once a sweep is due, the next request carries
+  every registered terminal version as well as the open ones; when no other request is due before it, a request is
+  sent for the sweep alone (as soon as the 1 s floor allows). The terminal versions a request carries do not set the
+  cadence: the 2 s and 10 s rules above are judged on the open versions alone, so a page with one row "Not handed
+  over" and others "Ready" still sends at most one request per 10 s. No sweep is sent while the document is hidden.
+  With more than 200 versions to carry, the open versions go first, then the terminal ones asked longest ago; the
+  terminal ones left out are carried by the next request, a floor later, and the sweep's clock restarts once all were
+  carried.
+- A failed request that carried only terminal versions is retried at the next sweep (30 s), not after 10 s, and marks
+  no cell; a request that succeeds ends the failed state whatever it carried: a failed request still marks only non-terminal and never-answered cells "Can't tell now".
+
+**What may replace a terminal answer.** This rule is for the answers a sweep brings, nothing else: a SPEC-051
+  recheck, a version registered anew and the asks after "Enrich again" keep their own rules (an answer they bring
+  replaces the old one, as before). An answer a sweep brings to a terminal version replaces it only when it is final itself, when
+it is the service's own progress (`converting`, `enriching`, or `queued` with why `pipeline_intake`, `pipeline_queue`
+or `enrich_again_waiting`), or when it is `not_watched` (the route's own state for a file that left its watched folder, shown "Not supported": the
+host's stable knowledge, and the panel then says the note shown is its last). Any other answer (`unavailable` of any
+why, such as "Pipeline starting" or "Can't tell now", `not_handed_over`, or `queued` with why `host_queue` or
+`not_handed_yet`) leaves the terminal answer on screen and the version on the sweep; the pipeline's availability from
+that answer is still taken. So the rule on terminal states holds as written: the terminal answer stays while the
+pipeline restarts, and AC-5's rows already "Ready" keep "Ready". An answer that replaces a terminal one with a
+non-final state puts the version under the 2 s or 10 s cadence its new state calls for; an answer that names another
+note digest makes the Note panel fetch that note under the fetch rule (`noteSource.ts` already does this).
+
+**SPEC-051's rechecks.** A sweep's answer counts as one of the bounded rechecks of SPEC-051 only when that recheck was
+due; otherwise it is taken as an answer and the recheck stays as it was.
+
+**Text this replaces.**
+
+- "Numbers" bullet: "none once every drawn row is terminal and its rechecks are done" becomes "once every drawn row is
+  terminal and its rechecks are done, one sweep per 30 s while visible and none while hidden".
+- AC-9, "Passes when": "10 s after every drawn row is terminal and nothing scrolls, the page sends none" becomes "once
+  every drawn row is terminal and nothing scrolls, the page sends at most one request per 30 s while visible and none
+  while hidden, each naming only drawn rows". Each visible tab sweeps on its own clock: N tabs cost N requests per
+  30 s, which is accepted.
+- AC-9, "Trace": "none in the 60 s after the scroll once all drawn rows are terminal" becomes "at most 2".
+- "Tests that guard it": "stops polling when all are terminal" becomes "asks terminal versions only on the 30 s sweep
+  while visible and never while hidden".
+- "Requests": "A request names registered versions that are open or due for a recheck" gains "and, when a sweep is
+  due, the terminal ones".
+- "Numbers" bullet, its tail: "a scrolled-through folder of 10,000 files asks only about the drawn rows not yet
+  terminal" gains "and, once per 30 s while visible, the drawn terminal ones".
+- The failed-request rule ("retries after 10 s") holds for a request that carried an open version; one that carried
+  only terminal versions is retried at the next sweep, as above.
+- The head comment of `apps/web/src/processing.ts` states the new cadence.
+- A sweep that falls due while open versions are on the 10 s cadence rides on their next request, so it can come up
+  to 10 s after it fell due; the live criterion's 31 s then reads 41 s for a page with such a row.
+
+**Accepted when.**
+
+1. Unit tests of the store on fake timers (they fail on the code before this amendment):
+   - a registered version answered `final: true` is asked again 30 s later while the document is visible, not while it
+     is hidden, and at once (after the 1 s floor) when the document becomes visible;
+   - a sweep answered `enriching` (or `queued` / `enrich_again_waiting`) shows that state and returns the version to
+     the 2 s cadence; then `ready` with another note digest ends it terminal again;
+   - a sweep answered `unavailable` / `pipeline_starting`, or a failed sweep, keeps "Ready", with no 2 s polling and
+     the next request at the next sweep;
+   - a mixed set (one `not_handed_over` row, one `ready` row): the `ready` row rides on a 10 s request every 30 s, and
+     no extra request is sent beside the 10 s cadence.
+   The existing tests that assert 60 s or 120 s of silence after a final answer (in `processing.test.ts`, "stops when
+   every registered version is terminal…", "rechecks an unsupported sibling…", "keeps a terminal answer through an
+   unavailable pipeline and a failed request", "causes exactly one request for a version with a final answer…", "asks
+   a final 'Not supported' twice more…") are rewritten to the new bound (sweeps at 30 s, nothing in between), not
+   deleted. A `noteSource` test: `ready` → `enriching` (base digest) → `ready` (new digest) fetches twice and ends on
+   the new note.
+2. Live, in a real browser, on an invented stand: a note capped under `MEMORY_OS_FAULT=cap:<sha>:describe`, then the
+   server restarted without the fault (one real description follows, within the task's spending limit). The note's page is open in two browser windows side by side, both visible. "Enrich again" is clicked in the first. From the moment the first tab shows
+   "Waiting to be enriched again" or "Enriching", the second window (never clicked) shows the waiting or enriching state,
+   or already the new note, within 31 s; after the description ends it shows "Ready" and the new note with no reload:
+   the SHA-256 of its panel text equals the service's `note.sha256` for that digest (read independently, as in AC-2)
+   and differs from the note shown before. A hidden tab (a third one, at the back of a window) sends no `POST /processing` until it is shown, and one within
+   about 1 s after.
+
+**Must not change.** The cadences of non-terminal versions, labels, tooltips, `noteSource.ts`, the routes and their
+answers, the server.
