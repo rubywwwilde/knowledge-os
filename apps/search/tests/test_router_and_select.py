@@ -596,7 +596,7 @@ def test_a_cjk_answer_and_an_arabic_answer_count_all_their_words():
     from kos_search.answer import script_of
 
     assert script_of("会議は金曜日に行われます", answer=True) == "cjk" and script_of("الاجتماع يوم الجمعة", answer=True) == "arabic"
-    assert script_of("Owner: Марат Султанов.", answer=True) is None and script_of("Owner: Марат Султанов.") == "cyrillic"
+    assert script_of("Owner: Марат Султанов.", answer=True) is None and script_of("Owner: Марат Султанов.") == "latin"
     assert script_of("The owner is «Марат Султанов» here", answer=True) == "latin"
     assert script_of("The owner is Марат Султанов.", answer=True) == "latin"
     assert script_of("OK", answer=True) is None

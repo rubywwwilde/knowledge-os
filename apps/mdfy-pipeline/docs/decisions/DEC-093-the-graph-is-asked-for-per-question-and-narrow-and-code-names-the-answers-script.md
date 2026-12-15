@@ -105,3 +105,5 @@ router and the threshold are the Architect's.
 - `graph.seeds.passages` is always 0 and stays in the shape; `graph.facts[].current` is added.
 - The owner's relation cues are a word list in English and Russian; a question about them in other words gets no owner seed.
 - A wrong-language answer is still refused whole; the page says so and offers "Try again".
+
+Amended 2026-12-15 by [SPEC-106 Amendment 5](../specs/SPEC-106-the-answer-speaks-the-questions-language-a-picture-reads-as-text-and-the-graph-is-asked-for.md#amendment-5-2026-12-15--a-capital-that-opens-a-sentence-is-grammar-not-a-name) (task T-141): on the question's side, "leaving out capitalised words" no longer leaves out a word that opens a sentence, since that capital is grammar, not a name; the answer's side still leaves out every capitalised word.

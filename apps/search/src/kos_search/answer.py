@@ -90,11 +90,12 @@ PICTURE_LABEL = re.compile(r"^Visual (?:transcription|description) \(picture \d+
 
 def other_script(passages: list[dict], script: str | None) -> bool:
     """Whether the sent passages are in another script than the question's (SPEC-106 Amendment 3): `script_of` over the topic,
-    context and text of all of them joined; never the header's labels, the picture labels or the links block."""
+    context and text of all of them joined; never the header's labels, the picture labels or the links block. The passages count the
+    words that open a sentence too, as the question does, but not the question's last-opener step (Amendment 5)."""
     if not script:
         return False
     joined = "\n".join(f"{p.get('topic') or ''}\n{p.get('context') or ''}\n{PICTURE_LABEL.sub('', _model_text(p))}" for p in passages)
-    found = script_of(joined)
+    found = script_of(joined, passages=True)
     return found is not None and found != script
 
 
@@ -539,40 +540,83 @@ def letter_script(char: str) -> str:
     return "cjk" if first in CJK_FAMILY else SCRIPT_NAMES.get(first, "other")
 
 
-def words_of(text: str) -> list[tuple[str, int, bool]]:
-    """The words of a text (runs of letters, digits, `-` and `'`) that hold a letter: (script, letters, capitalised)."""
+def marked_words(text: str) -> list[tuple[str, int, bool, bool]]:
+    """The words of a text (runs of letters, digits, `-` and `'`) that hold a letter: (script, letters, capitalised, opens). A word
+    opens a sentence (SPEC-106 Amendment 5) when, going back from its first character over characters that are neither letters
+    nor digits, one reaches the start of the text or one of `.` `!` `?` `…` before any letter or digit; opening punctuation,
+    spaces, `:`, `;`, `,` and a line break alone are passed over."""
     out = []
-    for word in WORD.findall(text):
-        letters = [c for c in word if c.isalpha()]
+    for match in WORD.finditer(text):
+        letters = [c for c in match.group() if c.isalpha()]
         if not letters:
             continue
         counts: dict[str, int] = {}
         for c in letters:
             script = letter_script(c)
             counts[script] = counts.get(script, 0) + 1
-        out.append((max(counts, key=counts.get), len(letters), letters[0].isupper()))
+        at, opens = match.start() - 1, True
+        while at >= 0:
+            if text[at] in OPENING_MARKS:
+                break
+            if text[at].isalnum():
+                opens = False
+                break
+            at -= 1
+        out.append((max(counts, key=counts.get), len(letters), letters[0].isupper(), opens))
     return out
 
 
-def script_of(text: str, answer: bool = False) -> str | None:
-    """The script of a text (SPEC-106): by its words, from the first of three sets holding 3 letters: the words outside quoted
-    fragments that are not capitalised, all words outside quoted fragments, all words. The script of most words, a tie to the
-    script with more letters; a tie of both, or `other`: none. A lower-case word (`cyrillic`, `cjk`), or None. `answer`: the
-    answer's side, which counts only the first set (names and quoted fragments never count; fewer than 3 letters: none)."""
-    outside = words_of(without_quotes(text))
-    for words in ([[w for w in outside if not w[2]]] if answer else [[w for w in outside if not w[2]], outside, words_of(text)]):
+def words_of(text: str) -> list[tuple[str, int, bool]]:
+    """The words of a text that hold a letter: (script, letters, capitalised); see `marked_words` for what a word is."""
+    return [w[:3] for w in marked_words(text)]
+
+
+OPENING_MARKS = ".!?…"
+
+
+def script_of(text: str, answer: bool = False, passages: bool = False) -> str | None:
+    """The script of a text (SPEC-106, Amendment 5): by its words, from the first of three sets holding 3 letters. The question
+    (the default) and the passages (`passages=True`) have as set 1 the words outside quoted fragments that are not capitalised or
+    that open a sentence (a capital there is grammar, not a name), then all words outside quoted fragments, then all words. In
+    set 1 the script of most words wins, a tie to the script with more not-capitalised words, a tie to (the question only) the
+    script of the last capitalised word opening a sentence, a tie to the script with more letters; still tied, or `other`: none.
+    Sets 2 and 3 rank by words, then letters. `answer=True`: the answer's side, which counts only the lower-case words outside
+    quotes (names, openers and quoted fragments never count; fewer than 3 letters: none). Both keywords at once: ValueError."""
+    if answer and passages:
+        raise ValueError("script_of: `answer` and `passages` are two sides; pass one")
+    outside = marked_words(without_quotes(text))
+    if answer:
+        sets = [[w for w in outside if not w[2]]]
+    else:
+        sets = [[w for w in outside if not w[2] or w[3]], outside, marked_words(text)]
+    for index, words in enumerate(sets):
         if sum(w[1] for w in words) < 3:
             continue
         count: dict[str, list[int]] = {}
-        for script, letters, _cap in words:
+        for script, letters, _cap, _opens in words:
             entry = count.setdefault(script, [0, 0])
             entry[0] += 1
             entry[1] += letters
+        if index == 0 and not answer:
+            tied = _leaders(count, lambda s: count[s][0])
+            tied = _leaders(tied, lambda s: sum(1 for w in words if w[0] == s and not w[2]))
+            if len(tied) > 1 and not passages:
+                last = [w[0] for w in words if w[3] and w[2]][-1:]
+                tied = last if last and last[0] in tied else tied
+            tied = _leaders(tied, lambda s: count[s][1])
+            return None if len(tied) > 1 or tied[0] == "other" else tied[0]
         ranked = sorted(count.items(), key=lambda item: (-item[1][0], -item[1][1]))
         if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
             return None
         return None if ranked[0][0] == "other" else ranked[0][0]
     return None
+
+
+def _leaders(scripts, key) -> list[str]:
+    """The scripts with the largest `key(script)`."""
+    scripts = list(scripts)
+    best = max(key(s) for s in scripts)
+    return [s for s in scripts if key(s) == best]
 
 
 def without_quotes(text: str) -> str:

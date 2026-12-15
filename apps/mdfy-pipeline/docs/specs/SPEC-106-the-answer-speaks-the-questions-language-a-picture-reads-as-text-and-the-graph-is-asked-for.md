@@ -4,7 +4,7 @@ title: The answer speaks the question's language, a table in a note reads as tex
 roadmap: R-07
 status: ready
 created: 2026-12-14
-updated: 2026-12-14
+updated: 2026-12-15
 ---
 
 Changes to search's answer and cut, for task T-119. Parts 1 and 2 are defects the live check of T-118 found. Part 3 carries
@@ -1128,3 +1128,259 @@ dropped.
 refusal, `held_by`), their tests; `apps/server/src/Search.ts` (`held_by`) and `Search.test.ts`; `McpAnswer.ts` (the reason's
 description) and its test; `apps/web/src/search.ts`, its test and `apps/web/e2e/search.spec.ts`; `docs/mcp-schema.md`;
 `apps/search/docs/child-interface.md` (the field and the reason). Nothing else.
+
+## Amendment 5 (2026-12-15) · A capital that opens a sentence is grammar, not a name
+
+Read 2026-12-15 by a Verifier (Opus), before any code: no blocking finding. The rule, modelled from this text alone, gives every row of the examples' table and every known limit as written; patched over `script_of` on the answer's test files it fails exactly the one assertion named (`test_router_and_select.py:599`, the question side of «Owner: Марат Султанов.»), keeps Amendment 3's `other_script` cases, and leaves the answer's side unchanged on AC-18's nine inputs; the opener, the punctuation passed over, the tie order and the sets each have one reading. Ready, with 8 non-blocking notes: a name then a one-word question still goes by the letters to the name («Qadam AI? Кто CTO?» `latin`, «Тимур Беков. Who?» `cyrillic`, as today; list it, or add before the letters "the script of the word opening the last sentence", which changes no row of the table); «1) Кто CTO в Qadam AI?» stays `latin` (the digit stops the scan), list it beside `1.`; names separated by terminators can now outvote the question («Тимур? Алия? Марат? Who leads?» `latin` → `cyrillic`, «Damu. Qadam. Atlas. Что общего?» `cyrillic` → `latin`) and initials stay as abbreviations («Кто J. Smith?» `latin`), list them; `other_script` can flip too (topic `Damu`, text `Roadmap. Q1 launch. Q2 pilot. Тимур отвечает за запуск.` reads `cyrillic` today, `latin` after), so a before/after run differs beyond the changed `question_script`s, visible in `ANSWER_WRITTEN other_script`; AC-18's second stub answer also fails on `01d6b88`, not only the first and third; AC-19's Trace should allow `answer_script=-` as its Passes when does; AC-20's diff against `01d6b88` will also show SPEC-106, T-141 and `docs/STATE.md`, so name the records in the scope; and DEC-093, which states the rule as "leaving out capitalised words", is not named, nor is it said that the table's «…» are delimiters, not part of the question.
+
+Notes of reading 1 settled (2026-12-15, Architect): 1 adopted, a step before the letters in set 1, the script of the last opener ("How the question's words are counted"), on the question's side only, since in the passages joined for `other_script` the last sentence is only the last-ranked passage's and the step would flip Amendment 3's tie case («Заметка один.», «Note one.») by passage order; it fixes «Qadam AI? Кто CTO?», «Qadam AI. Кто CTO?» and «Тимур Беков. Who?», changes no other row, and «Qadam AI⏎Кто CTO?» is a known limit; 2 «1) Кто CTO в Qadam AI?» listed as a known limit (a list-marker rule would be a second scan for a rare form); 3 the contrived regressions and initials listed among the known limits, re-checked under the new step (unchanged by it); 4 "Where it applies" says `other_script` can flip, and "Log, prompt, versions" separates such answers by `other_script`; 5 AC-18 names all three stub answers as failing at `01d6b88`; 6 AC-19's Trace allows `answer_script=-`; 7 the scope names the records; 8 DEC-093 gets a pointer line, and the table says its «…» are delimiters.
+
+Blocking finding of reading 2 settled (2026-12-15, Architect): step 3's last opener is now the last **capitalised** word of set 1 that opens a sentence, so a lower-case first word («k8s где?», «ok кто?», «v2.0 Damu: кто?», «кто owner?») never reaches it and keeps today's script; these four join the examples and AC-18. Note 1: `answer=True` stays the answer side's spelling, the passages' side is a new keyword `passages=True`, and the question is the default. Note 2: «Qadam AI! Кто CTO?» and «Qadam AI… Кто CTO?» join AC-18.
+
+Read again 2026-12-15 by a Verifier (Opus), reading 3: reading 2's blocking finding is answered (step 3 counts only a capitalised opener, so «k8s где?», «ok кто?», «v2.0 Damu: кто?» stay `cyrillic` and «кто owner?» `latin`, while «Qadam AI? Кто CTO?», «Qadam AI! Кто CTO?», «Qadam AI… Кто CTO?» and «Тимур Беков. Who?» are still settled by it); the keyword paragraph (the question by default, `passages=True`, `answer=True` kept) is exact and consistent with AC-18, AC-20 and the scope; modelled from this text, all 40 questions of the table and all 11 known limits give their stated results, the answer's side and `other_script`'s cases are as AC-18 states, and the whole `apps/search` suite with the rule patched in fails only the named assertion at `test_router_and_select.py:599`. Ready, with 2 non-blocking notes: no criterion checks the `ValueError` for both keywords at once; and step 3's "when set 1 has no opener" should read "no capitalised opener".
+
+Notes of reading 3 settled (orchestrator, wording only): step 3 reads "no capitalised opener", and AC-18 checks the `ValueError`. After the code reviews (orchestrator, wording only, no result changed): the `Damu` / `Roadmap` example's explanation names the words that open sentences in the joined text, and three questions whose name follows the question are added to the known limits.
+
+Task: [T-141](../../tasks/done/T-141-a-question-in-one-script-that-names-things-in-another-keeps-its-script.md). The product
+session's instruction, in its words: "Fix the root: a capital that opens a sentence is grammar, not a name. Test it on «Кто CTO
+в Qadam AI?» and a few like it, both ways: Latin questions with Cyrillic names, and Cyrillic questions with Latin names." It
+refines, for the question's side, the "leaving out capitalised words" of
+[DEC-093](../decisions/DEC-093-the-graph-is-asked-for-per-question-and-narrow-and-code-names-the-answers-script.md).
+
+**Why.** In T-128's live check on the months stand (invented data) the Russian question «Кто CTO в Qadam AI?» was rejected
+`wrong_language`. The cause is the question's side of `script_of` (`apps/search/src/kos_search/answer.py:557`), read at
+`01d6b88`:
+- Set 1 counts the words outside quoted fragments that are not capitalised. «Кто» is capitalised only because it opens the
+  sentence, so it is left out with the names, and set 1 holds «в» alone, 1 letter.
+- Under 3 letters the rule falls to set 2, all words outside quotes: CTO, Qadam, AI (3 Latin) against Кто, в (2 Cyrillic),
+  so the question is `latin`.
+- The prompt then asks for Latin script; the model writes Russian; the answer's side reads it `cyrillic` and the answer is
+  `rejected`, `wrong_language` (after the one retry, Amendment 2).
+The same fall happens the other way: «Who is Тимур Беков?» keeps only «is» (2 letters) in set 1, and set 2 ties 2 words to 2,
+which the letters (10 Cyrillic against 5 Latin) give to `cyrillic`. A question's first word is nearly always a question word
+or a verb («Кто», «Когда», «Who», «Is»), so leaving it out removes the one word that most surely carries the language.
+
+### The rule
+
+**What opens a sentence.** Sets 1 and 2 are counted on the text outside quoted fragments: the text with each `QUOTED` match,
+its marks included, replaced by one space (`without_quotes`, unchanged). In that text a word **opens a sentence** (an
+**opener**) when, going back from its first character over the characters that are neither letters nor digits (Unicode
+`isalnum` false), one reaches the start of the text, or one of `.` `!` `?` `…` (U+2026), before reaching any letter or digit.
+So:
+- opening punctuation and spaces are passed over: `«Кто…`, `"Кто…`, `(Кто…`, `— Кто…`, `- Кто…`, `¿Qué…`, and `1. Кто…`
+  (the scan meets `.` before the digit);
+- `:`, `;` and `,` are passed over too, so they never open a sentence, and neither does a line break alone. After a colon a
+  capital is more often a name or a label's value than a sentence («Owner: Марат», «Тема: Damu»); Russian writes lower case
+  after a colon and a semicolon; a list of names one per line would otherwise make every name an opener. A line that follows a
+  line ending in `.`, `!`, `?` or `…` does open a sentence, since the scan crosses the line break and meets the terminator;
+- `...` is three `.` and works as `…`; `?!` and `!?` work. No other terminator is used: a case-less script (Arabic, Hebrew,
+  Devanagari, Thai, Hangul, `cjk`) has no capitalised word, so its sentence ends do not matter; Greek writes its question mark
+  as `;`, which is not a terminator, so a Greek capital after it counts as a name, as today. A period after an abbreviation or
+  an initial («т.е. Damu», «J. Smith») makes the next word an opener: accepted, below.
+
+**How the question's words are counted.** Set 1 of the question (and of the passages, "Where it applies") becomes: the
+words outside quoted fragments that are not capitalised **or** that open a sentence. Sets 2 and 3 and the 3-letter threshold stay. The ranking in set 1, each step used
+only when the steps before it tie:
+1. the script of the most words;
+2. the script with more words that are **not capitalised**;
+3. on the question's side only, the script of the **last opener**: the last word of set 1, in text order, that opens a
+   sentence and is capitalised (a lower-case opener is an ordinary lower-case word and already counted in step 2). When its script is one of the scripts still tied, that script wins (and if it is `other`, the result is no
+   script, as for any `other` winner); when set 1 has no capitalised opener, or the last opener's script is not among the tied ones,
+   this step decides nothing;
+4. the script with more letters;
+5. still tied, or the winner `other`: no script.
+In sets 2 and 3 the ranking stays as today (most words, then more letters, then no script).
+- Step 2 keeps a name that opens the question from deciding it: in «Qadam AI — кто CTO?» set 1 holds Qadam (an opener, Latin,
+  5 letters) and «кто» (Cyrillic, 3 letters); one word each, and the lower-case word decides, `cyrillic`.
+- Step 3 settles a name followed by a short question: in «Qadam AI? Кто CTO?» set 1 holds two openers, Qadam and Кто, and
+  no lower-case word; the question is the last sentence, so Кто decides, `cyrillic`, where the letters (5 to 3) would give
+  `latin`. Likewise «Тимур Беков. Who?» is `latin`. Only capitalised openers count here because the step is about a name
+  followed by a question: a lower-case first word («k8s где?», «ok кто?») would otherwise hand a tie to its own script and
+  read a Russian question as Latin, the defect this amendment fixes.
+- Steps 2 and 3 are used only in set 1, where openers and lower-case words meet: in set 3 step 2 would turn `"Поток 4" ok?`
+  (Part 1's example, `cyrillic`) into `latin` through «ok».
+
+**Where it applies.** Three callers, which `script_of` tells apart by keyword: the question is the default
+(`script_of(text)`), the passages are `script_of(text, passages=True)`, and the answer stays `script_of(text, answer=True)`,
+so the current tests keep their calls; both keywords at once is a programming error (`ValueError`).
+- the question: `answer.py:718` in `check` and `:1045` `run.question_script`, so the prompt's instruction, the retry's
+  correction and `ANSWER_WRITTEN question_script`. Set 1 with openers, steps 1 to 5.
+- the passages: `other_script` (`:97`), which Amendment 3 bound to the question's rule. Set 1 with openers, steps 1, 2, 4
+  and 5, not step 3: in the passages joined, the last sentence is the last-ranked passage's, so step 3 would make the
+  instruction's shape depend on passage order (Amendment 3's tie case, «Заметка один.» then «Note one.», would read `latin`,
+  and `cyrillic` in the other order). Without it both orders read `cyrillic` (step 4, the letters), as today.
+- the answer: unchanged, below.
+
+The passages gain their openers, so `other_script` can flip for some questions whose `question_script` does not change. Invented example: topic `Damu`, context
+`Damu / Roadmap`, text `Roadmap. Q1 launch. Q2 pilot. Тимур отвечает за запуск.` reads `cyrillic` today and `latin` after
+(in the joined text the topic's `Damu` opens it, and `Q1`, `Q2` and `Тимур` open sentences; `Roadmap` does not, as the context line before it ends in a letter: Latin 5 words against Cyrillic 4), so a Russian question over it gets the long instruction and the quoting rule. Over
+passages of ordinary length an opener adds about one word a sentence, mostly in the passages' own language.
+
+**The answer's side does not change.** `script_of(text, answer=True)` keeps Amendment 2's set: only the words outside quoted
+fragments that are not capitalised, openers or not; fewer than 3 letters, no script; ranked as today (most words, then more
+letters). Steps 2 and 3 are not used there, so the answer's result is today's for every text. The trade-off:
+- An answer's sentences often open with a name: "Марат Султанов." or "Тимур Беков. CTO." to an English question. Counting
+  openers there would read them `cyrillic` and reject an answer the instruction allows ("names may stay as written"), with
+  a retry call each. Questions open with question words; answers open with their subject.
+- Kept as Amendment 2's known limit: a Russian reply made only of capitalised one-word sentences ("Да.", "Решено.
+  Принято.") has no script and stands for an English question.
+- `script_of("Owner: Марат Султанов.", answer=True)` stays `None`.
+
+**Log, prompt, versions.** Nothing new is logged: `ANSWER_WRITTEN` already carries `question_script`, `answer_script` and
+`other_script`. `PROMPT_VERSION` stays `a6` and `CHECK_VERSION` `c2`: no prompt text changes, only which script, and which
+shape of the instruction, some answers get. A run before this change and one after differ on the answers whose
+`question_script` or `other_script` changed; each answer's line carries both, so a comparison can set those answers apart.
+AC-19 lists the control-set questions whose `question_script` changes.
+
+**Examples.** The «…» around a question are this table's delimiters, not part of the question: a test passes the text
+between them (a question actually wrapped in guillemets is wholly quoted, a known limit below). "Today" is `01d6b88`, with the
+set that decided it; "After" is this rule, set 1 unless said. Each is a suite case of AC-18.
+
+| Question | Today | After | Why after |
+|---|---|---|---|
+| «Кто CTO в Qadam AI?» | latin (set 2) | cyrillic | Кто (opener), в |
+| «Кто CTO в Qadam AI» (no question mark) | latin (set 2) | cyrillic | Кто (opener), в |
+| «(Кто CTO в Qadam AI?)», «— Кто CTO в Qadam AI?», «1. Кто CTO в Qadam AI?» | latin (set 2) | cyrillic | punctuation and a list number with `.` are passed over |
+| «Qadam AI — кто CTO?» | cyrillic (set 1) | cyrillic | Qadam (opener) 1, кто 1; step 2: the lower-case word |
+| «Qadam AI? Кто CTO?» | latin (set 2) | cyrillic | Qadam, Кто: two openers; step 3: the last opener, Кто |
+| «Qadam AI. Кто CTO?» | latin (set 2) | cyrillic | as above |
+| «Где работает Timur Bekov?» | cyrillic | cyrillic | Где (opener), работает |
+| «Что решили на Damu kickoff?» | cyrillic | cyrillic | Что, решили, на against kickoff |
+| «Когда Series A у Qadam?» | latin (set 2) | cyrillic | Когда (opener), у; Series, A, Qadam are names |
+| «Кто CTO и CFO в Qadam AI?» | latin (set 2) | cyrillic | Кто, и, в |
+| «Кто такой Damu owner?» | none (a tie in set 1) | cyrillic | Кто, такой against owner |
+| «Timur Bekov? Кто он?» | latin (set 2) | cyrillic | Кто (opener), он against Timur (opener): 2 to 1 |
+| «Who is Тимур Беков?» | cyrillic (set 2) | latin | Who (opener), is |
+| «Who is Марат Султанов?» | cyrillic (set 2) | latin | Who, is |
+| «Тимур Беков. Who?» | cyrillic (set 2) | latin | Тимур, Who: two openers; step 3: Who |
+| «Qadam AI! Кто CTO?», «Qadam AI… Кто CTO?» | latin (set 2) | cyrillic | as «Qadam AI? Кто CTO?» |
+| `k8s где?` | cyrillic | cyrillic | k8s is a lower-case opener: step 2 ties 1 to 1, step 3 skips it, the letters give где |
+| `ok кто?` | cyrillic | cyrillic | as above |
+| `v2.0 Damu: кто?` | cyrillic | cyrillic | v2 opens the text in lower case; Damu follows a digit, a name; step 3 has no capitalised opener |
+| `кто owner?` | latin | latin | step 3 skips the lower-case opener; the letters give owner, as for «Кто owner?» (a known limit) |
+| «What did Алия decide about Damu?» | latin | latin | What (opener), did, decide, about; Алия and Damu are names |
+| «Алия Нурланова — who is she?» | latin | latin | Алия (opener) 1 against who, is, she 3 |
+| «Is Марат the owner?» | latin | latin | Is (opener), the, owner |
+| «Тимур? Алия? Who leads?» | latin | latin | 2 words each (Тимур, Алия; Who, leads); step 2: leads |
+| «Кто?» | cyrillic (set 2) | cyrillic | the opener alone, 3 letters |
+| «CTO?» | latin (set 2) | latin | the opener alone; a question of one Latin word is Latin |
+| «Who?» | latin (set 2) | latin | |
+| `Q3?` | none | none | 1 letter in every set |
+| «Какие задачи у Timur Bekov и Aigerim Sadykova?» | cyrillic | cyrillic | |
+| «Что решили по Knowledge OS pilot?» | cyrillic | cyrillic | |
+| `potok 4 course plan dates` | latin | latin | |
+| `Тимур contract tasks` | latin | latin | Тимур (opener) 1 against contract, tasks 2 |
+| `Задачи Timur?` | cyrillic (set 2) | cyrillic | Задачи (opener) |
+| `Что такое "project plan"?` | cyrillic | cyrillic | |
+| `"Поток 4" ok?` | cyrillic (set 3) | cyrillic (set 3) | «ok» opens the text outside quotes but has 2 letters; set 3 unchanged |
+| «Скажи, что такое API gateway Kafka?» | cyrillic | cyrillic | Скажи now counts too |
+| «Owner: Марат Султанов.» (question side) | cyrillic (set 2) | **latin** | Owner opens the text and is its one ordinary word; Марат follows a colon, a name |
+
+Every other case of the current suites keeps its result (checked with this rule in place of `script_of` over the whole
+`apps/search` suite, no model call). The one assertion that changes is the question's side of «Owner: Марат Султанов.» in
+`apps/search/tests/test_router_and_select.py:599`, from `cyrillic` to `latin`. That is right by the product session's rule:
+as a question its only word that is not a name is the English «Owner». The answer's side of the same line stays `None`.
+
+**Known limits, accepted** (each a suite case of AC-18 with the result given).
+- A question wholly inside quotation marks, «"Кто CTO в Qadam AI?"» or the same in guillemets, has no word outside quotes and
+  falls to set 3, which stays as today: `latin`. Applying openers in set 3 would change `"Поток 4" ok?`.
+- A capital after a colon or a bare line break is a name: «Qadam AI: Кто CTO?» and «Qadam AI⏎Кто CTO?» (⏎ a line break)
+  stay `latin`, as today. Making `:` a terminator would make «Owner: Марат Султанов.» a tie; making a line break one would make
+  every name of a one-per-line list an opener.
+- A list number with `)`: «1) Кто CTO в Qadam AI?» stays `latin`, as today: the digit stops the scan before any terminator.
+  Skipping a list marker would need a second scan (digits, `)`, at a sentence start) for a form questions rarely take, and the
+  scan as it is keeps «v2.0 Damu» from opening.
+- A period after an abbreviation or an initial makes the next capital an opener: «Кто ведёт т.е. Damu?» counts Damu (still
+  `cyrillic`); «Кто J. Smith?» stays `latin` and «Who's А.Б. Сидоров?» stays `cyrillic`, as today.
+- Names set apart as sentences now count, and enough of them outvote the question: «Тимур? Алия? Марат? Who leads?» goes
+  `latin` → `cyrillic` and «Damu. Qadam. Atlas. Что общего?» goes `cyrillic` → `latin` (three openers against two words;
+  step 3 is not reached). Contrived; accepted.
+- Latin terms written in lower case inside a Russian question still count as Latin words, as Amendment 2's reading noted:
+  «Кто owner?» is `latin` (one opener against one lower-case word; step 2 gives it to the lower-case word).
+- A name after the question, as its own sentence or after a dot or an ellipsis inside it, decides a tie of one word each by
+  step 3: «Кто CTO? Qadam AI.», «Кто... Damu?» and «Где Qadam.AI?» stay `latin`, as today.
+
+### Criteria
+
+### AC-18 · A capital that opens a sentence counts as the question's language, both ways, and the answer's side is unchanged
+
+- **Verified by:** the suites in `apps/search`, invented text only:
+  - `script_of` on every question of the examples' table and of the known limits (`k8s где?`, `ok кто?`, `v2.0 Damu: кто?`,
+    `кто owner?`, «Qadam AI! Кто CTO?» and «Qadam AI… Кто CTO?» among them), and on the cases of the current suites;
+  - `script_of(..., answer=True)` on «Owner: Марат Султанов.», «The owner is Марат Султанов.», «Марат Султанов.», «Тимур
+    Беков. CTO.», «Да.», «Решено. Принято.», a wholly Cyrillic statement, a Japanese and an Arabic one;
+  - `other_script` on Amendment 3's AC-2 cases, on its tie case in both orders («Заметка один.» and «Note one.», then the
+    reverse), and on the `Damu` / `Roadmap` passage above with a Cyrillic question;
+  - `script_of(text, answer=True, passages=True)` raises `ValueError`;
+  - with the stub provider recording the bodies, over one invented Cyrillic passage that says Тимур Беков is the CTO of
+    Qadam AI and that its Series A closed in March: «Кто CTO в Qadam AI?», the stub answering `Тимур Беков — CTO компании
+    Qadam AI.`; «Who is Тимур Беков?», the stub answering `Тимур Беков is the CTO of Qadam AI.`; «Когда Series A у Qadam?»,
+    the stub answering `Раунд Series A у Qadam закрыли в марте.`; each statement citing the passage.
+  These cases are written first and fail on `01d6b88`: the scripts of the rows whose "After" differs from "Today", and all
+  three stub answers, which are `rejected`, `wrong_language` there.
+- **Passes when:**
+  - every question's script is the table's "After" column, and each known limit gives the result it states;
+  - every other case of the current suites keeps its result, and only the question-side assertion on «Owner: Марат
+    Султанов.» changes (to `latin`);
+  - the answer's side gives `None`, `latin`, `None`, `None`, `None`, `None`, `cyrillic`, `cjk`, `arabic`, as today;
+  - Amendment 3's `other_script` cases keep their flags, the tie case `False` in both orders; the `Damu` / `Roadmap`
+    passage gives `other_script` true for a Cyrillic question;
+  - the first and third stub answers are `answered` with `question_script=cyrillic`, `answer_script=cyrillic`, `retried=0`,
+    and the last line of the system message and of the user message say "in Cyrillic script";
+  - the second is `answered` with `question_script=latin`, `answer_script=latin`, `retried=0`, both last lines say "in Latin
+    script";
+  - `prompt_version=a6` and `check_version=c2` on each.
+  - both keywords at once raise `ValueError`.
+- **Trace:** `ANSWER_WRITTEN prompt_version=a6 question_script=cyrillic answer_script=cyrillic state=answered retried=0`
+  twice, and `question_script=latin answer_script=latin state=answered retried=0` once.
+
+### AC-19 · On the months stand, Russian questions that name things in Latin are answered, not refused (live)
+
+- **Verified by:** the months stand (the planning session's stand on the invented corpus «months», started from the tested
+  tree, its `answer` job on its declared provider), over MCP `answer` with `graph: false`, each asked once: «Кто CTO в Qadam
+  AI?», «Когда Series A у Qadam?», «Кто CTO и CFO в Qadam AI?», and one Latin question that names a person of the corpus in
+  Cyrillic by first and last name, «Who is <Имя Фамилия>?», the person chosen by the Verifier from the corpus's invented
+  notes and named in the evidence. Spend: at most USD 0.02 of real charge (4 answers with their meaning checks; Flash's
+  answer is about USD 0.001). Reported beside it, with no model call: `script_of` before and after on the control set's 40
+  questions, by question ID, listing those whose script changes (old → new).
+- **Passes when:** the three Russian questions log `question_script=cyrillic` and the Latin one `question_script=latin`;
+  none of the four is `rejected`; each is `answered` or `not_found`, with `answer_script` equal to its `question_script` or
+  `-`; the evidence gives each answer's operation ID, `retried`, `other_script`, state and cost, and the summed real charge is
+  at most USD 0.02 (a call booked without a cost figure is named as such, not counted as a real charge). The list of changed
+  control-set questions is in the evidence, even when it is empty.
+- **Trace:** `ANSWER_WRITTEN prompt_version=a6 question_script=cyrillic graph_decided_by=request` three times and
+  `question_script=latin` once, each with `answer_script` equal to its `question_script` (or `-` when `state=not_found`) and
+  no `reason=wrong_language`; `MCP_ANSWER_READ` for each.
+
+### AC-20 · The tests and checks pass, and only Amendment 5's scope changed
+
+- **Verified by:** `uv run --locked pytest` in `apps/search`; `pnpm check` and `pnpm test` at the root;
+  `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`; `git diff --stat` against `01d6b88`.
+- **Passes when:** all pass; the answer's side of `script_of`, `QUOTED`, `without_quotes`, `PROMPT_VERSION`,
+  `CHECK_VERSION`, the prompt's text, the retry, `other_script`'s inputs, the log's fields and every request and answer shape
+  of the child and the tools are unchanged; no dependency or lock file changed; only the code and the records of Amendment
+  5's scope changed.
+- **Trace:** `git diff --stat`.
+
+### Scope of change of Amendment 5
+
+Code, which may change:
+- `apps/search/src/kos_search/answer.py`: `script_of` (the set 1 of the question and the passages, its ranking, and the
+  keyword `passages`), `words_of` or a helper beside it that marks the words that open a sentence,
+  `other_script`'s call to `script_of` (`passages=True`); their docstrings;
+- `apps/search/tests/test_router_and_select.py` (the one assertion above and AC-18's cases), `apps/search/tests/test_answer.py`
+  (AC-18's cases), or a new test file in `apps/search/tests/` for them;
+- `apps/search/AGENTS.md`: the phrase on `script_of` ("the question keeps three fallback sets") says that a word opening a
+  sentence counts in the question's first set.
+
+Records, which change with it: this specification; the task T-141; `apps/mdfy-pipeline/docs/STATE.md`; DEC-093's pointer line
+to this amendment.
+
+Must not change: the answer's side of the rule; anything in `apps/server/`, `apps/web/`, `apps/graph/` and the pipeline's
+code; the prompt, its versions and the log.
+
+**With the next prompt change.** The task planned next on this line, in which the answer keeps the passages' details,
+changes the answer's prompt. Its before-run is taken on this amendment's code, so a script that changed here is not counted
+as the prompt's effect.
+
+Nothing else.
