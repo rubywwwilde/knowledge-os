@@ -66,9 +66,12 @@ the scans line on a clean `main`; the product session took it as a test-isolatio
 ## Findings
 
 - `test_replay_provider.py::test_a_client_that_disconnects_mid_stream_records_nothing_stops_reading_and_leaves_a_partial_line`
-  failed once in a full run on a loaded machine (`partial["reasoning"]` was empty instead of `"thinking"`) and passed 5
-  times of 5 alone. It reads no setting this task touches; it looks like a timing race between the client's
-  disconnect and the proxy's write of the partial line. Not fixed here: outside the task, and a fix needs its cause.
+  (the SPEC-077 replay recorder, `scenarios/replay_provider.py`, a test tool of this module, not the service) failed
+  once: in the full module suite on `a6f4d5f` with this task's change, run without the Docling variables on 2026-12-15
+  on a loaded machine (`1 failed, 3675 passed`), at `tests/test_replay_provider.py:195`, `partial["reasoning"]` was
+  empty instead of `"thinking"`. It passed 5 times of 5 alone and in the three later full runs. It reads no setting this
+  task touches; it looks like a timing race between the client's disconnect and the recorder's write of the partial
+  line. Not fixed here: outside the task, and a fix needs its cause; the product session routes it.
 
 ## Work log
 

@@ -83,6 +83,11 @@ change; the product session took it as a fix under the owner's freeze (decision 
   during a running unit or job is where it would appear. Hardening it (longer joins, or a flush and an exit that skips
   the interpreter's close of the streams) is a change of the stop's design, left for a task of its own if a crash report
   shows it.
+- Seen in the live check, not a defect: after SIGTERM the server itself exits with status 130. The server runs under
+  Effect's `NodeRuntime.runMain`, whose teardown gives 130 to an exit made only of an interruption (a signal) and 1 to
+  a failure that sets no exit code of its own (`Runtime.defaultTeardown` in `effect`; the server sets none), so 130
+  marks the requested stop and hides no other status. The product session decided it needs no task unless it is shown
+  to hide one.
 
 ## Work log
 
