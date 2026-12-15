@@ -14,9 +14,10 @@ Part A2 of [SPEC-112](../../docs/specs/SPEC-112-forget-a-file.md): the server ru
 calls the pipeline, search and the graph, removes the blob and its own records of an erased content, resumes a forget
 that stopped, and lets a content that a new file holds again leave the forget at once. Needs T-130. After SPEC-113
 (T-144) it also submits each kept content again with its remaining holders' names (SPEC-112, "Edits after SPEC-113"). A2
-touches `Search.ts`, which the parallel lines also change. The build waits for line 1 (the parallel line building the
-graph broker change) to reach `main` (line 2's change is there); before it, the files this part touches (SPEC-112,
-"Scope of change") are named to the other lines.
+touches `Search.ts`, which the parallel lines also change. The build is held by the owner's freeze of new functions of
+2026-12-15 until the volume run (one run of the pipeline over hundreds of files), which starts now that T-117 is on
+`main`; the owner lifts the hold; before the build starts, the files this part touches (SPEC-112, "Scope of change") are
+named to the other lines.
 
 ## Acceptance criteria
 

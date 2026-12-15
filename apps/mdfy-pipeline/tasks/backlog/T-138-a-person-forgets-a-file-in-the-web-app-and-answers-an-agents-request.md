@@ -15,7 +15,9 @@ step; an agent over MCP can only file a request (`forget_file`), which a person 
 request page names the limit the owner accepted in
 [Q-068](../../OWNER.md#q-068--decision--closed--what-a-forget-leaves-in-the-lake-and-who-confirms-it): the app has no
 sign-in yet, so a program with a shell on this computer could confirm. Starts once T-137 is accepted. Before it starts,
-a Verifier reads SPEC-112's Part B text changed after reading 3 (its "Edits after reading 3").
+a Verifier reads SPEC-112's Part B text changed after reading 3 (its "Edits after reading 3"). The build is held by the
+owner's freeze of new functions of 2026-12-15 until the volume run (one run of the pipeline over hundreds of files),
+which starts now that T-117 is on `main`; the owner lifts the hold.
 
 ## Acceptance criteria
 

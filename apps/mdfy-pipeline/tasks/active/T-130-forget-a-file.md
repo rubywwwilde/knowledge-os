@@ -18,8 +18,9 @@ else holds, then cleans the stores. [SPEC-112](../../docs/specs/SPEC-112-forget-
 task is part A1, the server's plan of a forget, its record, and the read paths that from the first step serve nothing of
 an erased content and make nothing of it again. The steps are T-133, the stores T-134 to T-136, the sweep of every store
 T-137, and the person's way in, the web app and MCP, T-138; the graph's Lake objects go to the trash in T-139. The build
-waits for line 1 (the parallel line building the graph broker change) to reach `main` (line 2's change is there); A1
-touches `Search.ts` and `GraphInbox.ts`, which the parallel lines also change.
+is held by the owner's freeze of new functions of 2026-12-15 until the volume run (one run of the pipeline over hundreds
+of files), which starts now that T-117 is on `main`; the owner lifts the hold; the parts T-130 and T-133 to T-139 wait
+for it. A1 touches `Search.ts` and `GraphInbox.ts`, which the parallel lines also change.
 
 ## Acceptance criteria
 
@@ -42,3 +43,6 @@ touches `Search.ts` and `GraphInbox.ts`, which the parallel lines also change.
   read by the records' two reviewers; a Verifier reads Part B's new text before T-138 starts. Split into T-130 (A1) and
   T-133 to T-138; the graph's Lake objects go to the trash in T-139. Stopping point: the build waits for lines 1 and 2
   on `main`.
+- 2026-12-15, Orchestrator: the owner froze new functions until the volume run (the owner's decision of
+  2026-12-15, "Freeze after current"); this task and T-133 to T-139 wait for it, though the parallel lines they
+  waited for are on `main`. Stopping point: held by the freeze.

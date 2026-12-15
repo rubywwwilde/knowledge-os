@@ -16,7 +16,8 @@ that they go to the trash with the Lake operations that exist, without a new syn
 history. A short specification of its own is written after part A of
 [SPEC-112](../../docs/specs/SPEC-112-forget-a-file.md) (T-130, T-133 to T-137); it can come before or after T-138: built
 first, it changes SPEC-112's confirm step words before T-138 builds them; built after, it changes them in the spec and
-in the built page.
+in the built page. The build is held by the owner's freeze of new functions of 2026-12-15 until the volume run (one run
+of the pipeline over hundreds of files), which starts now that T-117 is on `main`; the owner lifts the hold.
 
 ## Acceptance criteria
 

@@ -14,9 +14,10 @@ Part A3 of [SPEC-112](../../docs/specs/SPEC-112-forget-a-file.md): the pipeline 
 and `POST /v1/store/clean`, drops the item's queued and running work, erases everything it keeps for it (schema 11 with
 its high-water mark; 9 and 10 are taken first by a parallel line and by SPEC-113) and cleans `door.sqlite3`. Touches
 `apps/server/src/PipelineProcess.ts`, which line 3, a parallel line of work on the pipeline's relay, also changes: agree
-the order with line 3 before the build. The build waits for line 1 (the parallel line building the graph broker change)
-to reach `main` (line 2's change is there); before it, the files this part touches (SPEC-112, "Scope of change") are
-named to the other lines.
+the order with line 3 before the build. The build is held by the owner's freeze of new functions of 2026-12-15 until the
+volume run (one run of the pipeline over hundreds of files), which starts now that T-117 is on `main`; the owner lifts
+the hold; before the build starts, the files this part touches (SPEC-112, "Scope of change") are named to the other
+lines.
 
 ## Acceptance criteria
 
