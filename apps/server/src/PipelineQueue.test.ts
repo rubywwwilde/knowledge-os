@@ -1079,6 +1079,27 @@ describe("PipelineQueue reconciliation", () => {
       expect(reportsOf(hex(9)).map((record) => record.ok)).toEqual([false, true])
     })
 
+    it("owes the report of the baseline epoch whose watch ended retryably when a repeat from it is dropped by the service", async () => {
+      const { time, fake, queue } = setup({ [hex(10)]: settled(after) })
+      // The hand-off's watch of epoch 0 ends at the limit, so epoch 0 is handled and not reported.
+      fake.client.submit = async (_path, ctx) =>
+        Object.assign(async () => ({ ok: false as const, digest: ctx.digest, reason: "deadline", retryable: true }), {})
+      // The repeat from baseline 0 is dropped (`base_unavailable`): the failure judges no epoch.
+      fake.client.again = async (ctx) => {
+        ctx.acknowledged?.({ baseline: 0, epoch: undefined })
+        return Object.assign(async () => ({ ok: false as const, digest: ctx.digest, reason: "base_unavailable", baseline: 0 }), {}) as never
+      }
+      queue.enqueue(registration(10))
+      await time.advance(1_000)
+      void queue.reprocess(contentOf(10), "describe")
+      await time.advance(1_000)
+      expect(reportsOf(hex(10)).map((record) => record.reason)).toEqual(["deadline", "base_unavailable"])
+      await queue.reconcile([registration(10)], new AbortController().signal)
+      await time.advance(1_000)
+      expect(blocks("RECONCILE_FOUND").at(-1)).toMatchObject({ digest: hex(10), epoch: 0, final: true, owed: true })
+      expect(reportsOf(hex(10)).map((record) => record.ok)).toEqual([false, false, true])
+    })
+
     it("compares the later of the two stages' times", async () => {
       const mixed = snapshot({
         stages: { convert: { state: "done", at: before }, describe: { state: "done", at: after } }

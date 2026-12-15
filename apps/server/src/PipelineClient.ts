@@ -232,7 +232,7 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
     }
   }
 
-  /** Observes the item; a failure that judges an epoch (the target's, or the baseline's when the restart did not open) carries it. */
+  /** Observes the item; a failure that judges an epoch (the target's) carries it; one at the baseline, where the restart did not open, carries none. */
   async function observe(ctx: PipelineClientContext, initial: Snapshot, baseline?: number, announcedEpoch?: number,
     receipt?: Receipt, restartConfirmed = true): Promise<ClientResult> {
     const judged: {epoch: number | undefined} = {epoch: undefined}
@@ -360,18 +360,13 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
       // never have arrived, or a service exit lost it: send it again, as `recover` does for a final item, except a
       // recording, which the host never restarts again.
       if (baseline !== undefined && snapshot.final && snapshot.epoch === baseline) {
-        // In the two failures below the restart did not open an epoch, and what the host judges is the epoch it started
-        // from: it is recorded as reported, so a later reconcile does not report the baseline epoch's own result (the
-        // cost of a dropped restart). The resend is a request: its refusal judges no epoch.
+        // The restart did not open an epoch, and nothing in these two failures judges the baseline epoch: its own
+        // result is still owed a report, so they carry no epoch. The resend below is a request: its refusal judges none.
         if (restartConfirmed) {
           log(ctx, "pipelineObserve", "RESTART_DROPPED", {baseline, itemId}, 9)
-          judged.epoch = baseline
           throw PipelineFailure.withReason("base_unavailable")
         }
-        if (snapshot.kind === "media") {
-          judged.epoch = baseline
-          throw PipelineFailure.withReason("restart_unresolved")
-        }
+        if (snapshot.kind === "media") throw PipelineFailure.withReason("restart_unresolved")
         log(ctx, "pipelineRecover", "RETRY_RESTART", {baseline}, 9)
         return (await restart(ctx, snapshot))()
       }

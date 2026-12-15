@@ -281,9 +281,10 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   let submitting = 0
   // What this server process has handled by digest (a request for it was admitted, hand-off or explicit: a lost reply
   // to an `again` may still have queued its restart, and a missed report is worse than a repeated one), and what it has
-  // reported by digest and epoch. A refusal of a request settles no epoch, and a failure that judged none records none.
-  // The cost: a refused `again` on a digest this process never otherwise handled can make one later reconcile report
-  // that digest's already-final epoch once more. Nothing is kept on disk: see DEC-024.
+  // reported by digest and epoch. A refusal of a request settles no epoch, and a failure that judged none (a dropped
+  // restart at its baseline included) records none.
+  // The cost: a refused or dropped explicit request on a digest this process never otherwise handled can make one
+  // later reconcile report that digest's already-final epoch once more. Nothing is kept on disk: see DEC-024.
   const handled = new Set<string>()
   const reported = new Set<string>()
   let workerStartedAt: string | undefined
