@@ -14,11 +14,12 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { makePersistedAdapter } from "@livestore/adapter-web"
 import LiveStoreSharedWorker from "@livestore/adapter-web/shared-worker?sharedworker"
-import { type Crypto, Effect, Layer, ManagedRuntime, Predicate } from "effect"
+import { type Crypto, Effect, Layer, ManagedRuntime } from "effect"
 import { createSignal } from "solid-js"
 import { makePace } from "./pace.ts"
 import { schema } from "./schema.ts"
 import { claimSession } from "./session.ts"
+import { whyStopped } from "./stopped.ts"
 import { workspace } from "../workspace.ts"
 import { render, rendering } from "./updates.ts"
 import LakeWorker from "./worker.ts?worker"
@@ -104,16 +105,6 @@ export const lakeInMemory = (): boolean => {
 export const lake = (): LakeStore.LakeStore["Service"] => {
   if (opened === undefined) throw new Error("The Lake isn't open yet")
   return opened
-}
-
-// What a stopped store says about why, for people.
-const whyStopped = (stopped: LakeStore.Stopped): string => {
-  const tag = Predicate.hasProperty(stopped, "_tag") ? String(stopped._tag) : ""
-  if (tag.includes("BackendIdMismatch")) {
-    return "The server's history was replaced, so this browser stopped syncing. Its changes are kept; clear the site's data to sync again."
-  }
-  const detail = Predicate.hasProperty(stopped, "message") ? String(stopped.message) : tag
-  return `This browser stopped saving the Knowledge Lake${detail === "" ? "" : ` (${detail})`}. Changes made from now on aren't saved; reload the page.`
 }
 
 // Opens this browser's copy of the Lake. The page calls it once, when it has decided to show the

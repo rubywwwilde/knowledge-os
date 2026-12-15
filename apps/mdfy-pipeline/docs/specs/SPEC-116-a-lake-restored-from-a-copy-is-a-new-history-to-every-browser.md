@@ -233,7 +233,9 @@ refused before the shutdown), not a loop.
 
 - After a restore, every open or reloaded tab of the workspace shows the existing message that the server's history
   was replaced, its changes are kept, and the site's data must be cleared to sync again (`worker.ts` and `runtime.ts`
-  are unchanged). The tab's own copy stays readable under the message, as after a deleted history. After the site's
+  are unchanged). Its wording was made true by [T-156](../../tasks/done/T-156-a-stopped-tab-says-truly-what-it-keeps.md) on
+  2026-12-15: what the tab holds stays readable but cannot reach the server, and changes made after it stopped are lost
+  on reload. The tab's own copy stays readable under the message, as after a deleted history. After the site's
   data is cleared, the tab receives the restored Lake. MCP answers from the server's copy, which holds the restored
   history before the server takes its first request.
 - While the server's copy catches up (at most once per restore, move or lost `lake/`; a restore with `lake/` is a
@@ -455,6 +457,11 @@ this step is built without it. This section is not built now, and none of its ch
 nothing above depends on it. AC-6's figure decides its fate:
 - the full replay of the stage-1a copy (or its fallback) takes **seconds**: this section becomes a task of its own;
 - it takes **minutes**: it becomes T-152's second step.
+
+**Decided 2026-12-15 (product session):** the full replay of the fallback stand (327 events) took 155 ms, about
+2,100 events a second, so a million events would take about 8 minutes, and only when `lake/` is lost. This section is
+a candidate after the volume run, in the backlog under the owner's freeze (decision 397); it has no task number. The
+repeat on the stage-1a copy is not needed.
 
 When it is taken up, a Verifier reads this section again before it is built. As drafted:
 
