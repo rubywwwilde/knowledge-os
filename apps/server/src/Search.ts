@@ -201,7 +201,7 @@ const searchCounters = new Set([
   "port", "index_notes", "index_units", "index_version", "cut_version", "dims", "load_ms", "count", "pending", "elapsed_ms",
   "units", "cards", "dropped_units", "moved_cards", "epoch", "from_epoch", "query_chars", "query_terms", "allowed_contents", "words", "exact", "vector",
   "notes", "vector_ms", "contents", "files", "tokens", "documents", "attempt", "retry_after_ms", "embed_ms", "rerank_ms",
-  "embed_requests", "rerank_requests", "rerank_documents", "rerank_notes", "beyond_cap", "requests", "retries", "reranked", "pending_notes", "sent", "removed", "failed",
+  "embed_requests", "rerank_requests", "rerank_documents", "rerank_notes", "rerank_reserved", "beyond_cap", "requests", "retries", "reranked", "pending_notes", "sent", "removed", "failed",
   // The answer (SPEC-091): what it was written from, what the check kept and removed by reason, and how long it took.
   "statements", "kept", "removed_uncited", "removed_passage", "removed_quote", "removed_markup", "removed_long", "quotes",
   "quotes_found", "answer_chars", "answer_ms", "passages_sent", "passages_withheld", "passage_chars", "answers",

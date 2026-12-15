@@ -121,3 +121,9 @@ reverses no choice above, so it needs no decision of its own.
 
 Corrected on 2026-12-15 after the first reading of Amendment 2: the lists moved off `QUERY_ANSWERED` and `ANSWER_WRITTEN` to
 two lines of their own, within the relay's line budget.
+
+Refined on 2026-12-15 by SPEC-068 Amendments 3 and 4 (task T-143): the candidates are still the fused order's first 20, and
+each note with a unit among the first 20 of the per-note-capped ranking adds its best unit when it is not among them, at
+most 10 units and 30 documents in all, so a
+note's only unit is not crowded out by units beyond the cap of stronger notes and no unit of the first 20 is displaced. The
+product session ruled that this refines the choice above and needs no decision of its own.

@@ -11,6 +11,10 @@ Amended 2026-12-15: [Amendment 1](#amendment-1-2026-12-15) reranks before the pe
 
 Amended again 2026-12-15: [Amendment 2](#amendment-2-2026-12-15) makes the judged runner's record name the units each search returned and the passages each answer sent, writes the same on two new log lines by content ID and unit ID, and makes the web page show a written answer whose `index` it cannot read. It lifts two lines of Amendment 1's "Must not change" narrowly; the rest stands.
 
+Amended again 2026-12-15: [Amendment 3](#amendment-3-2026-12-15) keeps, among the reranker's 20 candidates, the best unit of each note the per-note-capped ranking reaches first, and fills the other places by the fused order, so a note's only unit (M20's data-room table) is reranked again beside the units beyond the cap (M1's section 4) (task [T-143](../../tasks/done/T-143-the-reranker-still-sees-every-note-the-capped-ranking-reached.md); DEC-094 stands and is refined, not replaced). It replaces Amendment 1's step 7 and the reading of AC-12 (a); the rest stands.
+
+Amended again 2026-12-15: [Amendment 4](#amendment-4-2026-12-15) keeps the fused order's first 20 candidates whole and adds on top the best unit of each capped-window note that is not among them, up to 30 documents, so no candidate is traded for another (C6's term-sheet unit stays one) (task [T-143](../../tasks/done/T-143-the-reranker-still-sees-every-note-the-capped-ranking-reached.md)). It replaces Amendment 3's step 7 and what follows from it; the rest stands.
+
 Task: [T-086](../../tasks/done/T-086-a-smaller-limit-gives-the-top-of-the-larger-answer.md). Decision: [DEC-068](../decisions/DEC-068-search-reranks-a-pool-fixed-before-the-limit-and-cuts-the-notes-after.md) (where the rerank step stands; amends DEC-065's "Where the reranker cuts"). Changes [SPEC-063](SPEC-063-agents-search-notes-by-words-and-meaning-over-mcp.md) as listed under "What this replaces".
 
 ## Current state (checked in the code on 2026-12-01 at `5d67fce`)
@@ -604,3 +608,567 @@ The Orchestrator writes a dated pointer line to this amendment beside each:
   budget. Status stays `draft`.
 - Second reading on 2026-12-15 by a Verifier (Opus) of the corrected lines: 0 blocking, 3 non-blocking. B1 and B2 are fixed. Recomputed in the child's own form (timestamp, `[IMP:9][search][QUERY_UNITS]` or `[answer][ANSWER_PASSAGES]`, a 36-character `operation_id`, `part`, `parts`, entries of 136 characters at the longest): `QUERY_UNITS` of 24 entries is 3,418 characters and `ANSWER_PASSAGES` of 14 is 2,038, both under the relay's 4,096. The relay takes any block name of `[A-Z_]{1,32}` with no list of blocks, and the new keys are `Search.ts`'s, in scope. Non-blocking: S1 (Part C step 4 names `--server-log`, without which `passagesSent` and the costs are `null`), S2 (say whether the record's `resultUnits` and `passages` keep raw unit IDs, which a table row's header words can reach, or the log's `~` form), S3 (outside this amendment: `semantic_units` has no bound on its entries, so a search of 500 units can pass 4,096 and lose `QUERY_ANSWERED` silently; a backlog line). Status set to `ready`.
 - Corrected on 2026-12-15 by the Orchestrator, as wording (S1, S2): Part C step 4's two runs pass `--server-log` with the stand's server log, without which `passagesSent` and the costs are `null`. The runner's record keeps the raw unit IDs in `resultUnits` and `passages`, as the answer body gives them: the record stays outside the repository beside the answer's own text, and only the logs use the `~` form. S3 goes to the product session as a backlog item beside the relay's silent drop of long lines.
+
+## Amendment 3 (2026-12-15)
+
+Task: [T-143](../../tasks/done/T-143-the-reranker-still-sees-every-note-the-capped-ranking-reached.md). It answers Amendment 1's
+open question on the candidates' diversity, which T-128's measurement turned into a defect (T-128's work log, "Found by the
+measurement"). The product session decided on 2026-12-15 that it is its own task, after T-129.
+
+Decision: [DEC-094](../decisions/DEC-094-search-reranks-before-the-per-note-cap-and-an-answer-says-when-the-index-was-still-being-built.md)
+stands. The product session ruled on 2026-12-15 that the candidates still come from a window over the fused order and that
+this amendment only refines how that window is filled; this line is the dated pointer, and no new decision record is
+written.
+
+In the ranking it changes Amendment 1's step 7 only: which passages go to the reranker. It adds one log counter and
+changes the words of the `relevance` description. It changes no engine, cap, call, answer shape or prompt.
+
+### Current state (read in the code at `c0d734e` and in T-128's records)
+
+- **The candidates are the first 20 of the fused order.** `search()` in `apps/search/src/kos_search/rank.py` builds the
+  fused order of every reached unit (step 5), each note's capped list and the capped fused order (step 6), and sends
+  `fused_order[:RERANK_DEPTH]` to the reranker (step 7). The capped fused order is still computed, and is used only to
+  choose the units each note keeps (step 9) and to order the units the reranker did not score (step 10).
+- **M20 shows the loss.** M20 of the months stand's control set asks for the MRR in an invented data room. The answer's
+  figure is in `dataroom-metrics.csv`, a note of one unit (f1, a bare table). T-128's records (outside the repository):
+  - Before Amendment 1 (`0c5ce62`): its unit was among the 20 candidates, ranked 4th of 22 and was sent to the answer.
+  - After Amendment 1: its fused score is 0.137 and at least 20 units of the fused order lie above it, among them units
+    beyond the cap of stronger notes. The search said `rerank_documents=20`, `reranked=14` and `beyond_cap=1`; the unit
+    holds rank 18 of 22 with no `relevance`, so it was not a candidate and was not sent. On that same call it is 18th
+    of the capped fused order: the 7 candidate notes' capped lists hold 17 units above it, and its note is the first
+    note after them.
+  - Asked directly with the 22 returned passages (one rerank call, another upstream than the search's), the reranker
+    scores it 0.654, 4th of 22. Adding the note's section title or its path to the passage moves it no higher. Neither
+    the table's text nor the reranker is the cause; the candidate window is.
+  - Over the 40 control questions, the required facts held by the passages sent to an answer, matched by the world's
+    anchors, went from 102 of 112 before Amendment 1 to 106 after: M1, M17, C6 and C10 gained 5, and M20 lost 1 (its
+    MRR). The 5 gains are option A's reason; the loss is this amendment's.
+- **M1 shows what must stay.** M1's answer is the term sheet's f5, its note's 5th unit by fused score, 15th of the 29
+  units the query reached, over 9 notes (the planning session's search, Amendment 1's "Current state"). In T-128's
+  search of M1 on Amendment 1's code, 7 notes have a best unit above f5's fused score of 1.000.
+- **No faithful replay offline.** The saved results of the stand hold, per question, only the units a `limit` 8 search
+  returned, with `score` and `rank`, and no query vector. The fused order beyond the returned notes, and the scores the
+  query's vector gives, cannot be rebuilt from them, so a rule cannot be replayed over the stand's real candidates at no
+  spend. Only M20 and M1 can be read from the records, as below.
+
+### Options compared
+
+Each keeps one rerank call of at most 20 documents per query.
+
+| Option | Which 20 the reranker sees | M20 (records) | M1 (records) | Cost of the choice |
+|---|---|---|---|---|
+| **R. Reserve the notes the capped ranking reaches (chosen)** | Each note that has a unit among the first 20 of the capped fused order gives its best unit; the remaining places go to the fused order, whatever a unit's place in its note | Kept: its note was in the capped window, and the table is its best unit | Kept: at most 9 places are reserved, and f5 is at most the 8th other unit (below) | No new constant. A unit near the 20th place of the fused order can lose its place to a reserved one; the log counts it |
+| (a) Every reached note's best unit first, then the fused order | The best units of the first 20 notes, then the rest | Kept | Kept on M1 (9 notes) | On a query that reaches 20 notes or more, only the 20 best units are reranked: no unit beyond the cap and no second unit of a strong note. That undoes option A on wide queries |
+| (b) A per-note ceiling K on candidates | The first 20 of the fused order with at most K units of a note | Unknown: the records do not say how many units of K or fewer per note lie above the table | Needs K of 5 or more (f5 is its note's 5th) | A second constant beside `units_per_note`, measured on one stand; it protects a lone unit only by bounding the strong notes, never directly |
+| (c) Both windows: the capped window and the fused window together | Up to 40 units | Kept | Kept | Up to twice the documents and time per call; breaks the 20-document bound SPEC-063's latency targets and AC-17 rest on |
+| (d) Back to the cap before the reranker | The capped window | Kept | Lost: f5 is beyond the cap | Undoes option A |
+
+R is chosen. It is the only option that, by the records, keeps both M20's table and M1's section, and it adds no
+constant: its two ends are the two measured designs. When every reserved unit is already among the first 20 of the fused
+order, the candidates are Amendment 1's exactly. When the capped window's notes take all 20 places (at `units_per_note` 1
+on a query that reaches 20 notes or more), they are those of the code before Amendment 1. Its risk is that the reserved
+units displace units near the 20th place of the fused order, which can be a gain of option A; the new log key counts the
+displaced units on every query, and AC-31 measures option A's gains.
+
+**The records, read for R.**
+- M20: on the after call itself the table is 18th of the capped fused order, so its note is in the capped window with 2
+  places to spare (before Amendment 1 it was a candidate too). Under R its best unit, the table itself, is a candidate.
+  At least one of Amendment 1's candidates (the lowest in the fused order that is not reserved) leaves.
+- M1: f5 is 15th of the fused order and not reserved (its note's best is f2). With R reserved units, b of them above f5,
+  f5 is taken while 15 − b ≤ 20 − R, that is while at least R − 5 notes have their best unit above it. The query
+  reached 9 notes, so R is at most 9 and 4 such notes suffice, the term sheet's own included; T-128's after call shows
+  7. The two records are different calls whose fused scores differ a little; the bound leaves 3 notes to spare.
+
+### What changes
+
+**The step.** Amendment 1's step 7 becomes:
+
+7. **The candidates.** The **reserved units** are, for each note that has a unit among the first `RERANK_DEPTH` (20)
+   units of the capped fused order (step 6), that note's first unit in the fused order (its best unit). R is their
+   number, at most 20. The candidates are the units of the fused order (step 5), taken in its order: every reserved
+   unit, and every other unit while fewer than 20 − R other units have been taken. They are listed in fused order.
+
+Steps 1 to 6 and 8 to 10, the tie rules and the last-slot rule are unchanged. The units a note keeps (step 9) are still its
+candidates by `relevance`, then the rest of its capped list.
+
+**Consequences, each for the same index, query, filters, `versions`, `units_per_note` and reranker scores.**
+- **The number of candidates is Amendment 1's:** min(20, the units of the fused order). So `not_needed` (fewer than 2
+  candidates), `rerank_documents` and the cost of the call are as under Amendment 1. Every other unit R takes lies within
+  the fused order's first 20.
+- **Where every reserved unit is among the first 20 of the fused order, the candidates are Amendment 1's**, and so are
+  the answers. Otherwise, as many of Amendment 1's candidates leave as there are reserved units outside the first 20:
+  the lowest in the fused order among the units that are not reserved.
+- **Every note the code before Amendment 1 reranked is reranked**, by its best unit, and units beyond the cap still reach
+  the reranker in the remaining places.
+- **The prefix property holds as before.** Nothing before the cut depends on `limit` (AC-1).
+- **Without the reranker nothing changes** (AC-2). The answer order is the capped fused order.
+- **The candidates can depend on `units_per_note` again**, as before Amendment 1, but only when the fused order holds more
+  than 20 units and a reserved unit lies outside its first 20. At `units_per_note` 1, on a query that reaches 20 notes or
+  more, the 20 candidates are the best units of the first 20 notes. That is the code before Amendment 1, except where the
+  last-slot rule kept another unit of a note; R takes the note's best unit then.
+- **Known limit, accepted by the product session on 2026-12-15:** at `units_per_note` 1, on a query that reaches 20 notes
+  or more, the reserved units take all 20 places, so no unit beyond its note's best reaches the reranker, and the same
+  query at `units_per_note` 3 can send other documents.
+- **Cost and time.** One rerank call per query, as today, of the same number of documents; a reserved unit replaces
+  another passage, so a call's tokens differ only by those passages' lengths. About USD 0.0016 a search with rerank.
+  No new provider call. Locally, one more pass over the reached units (at most about 200), inside AC-17's bound on the
+  local part.
+
+**Log.** `QUERY_ANSWERED` gains one counter; every key it carried stays.
+- `rerank_reserved`: the number of reserved units among the candidates of the call made that are not among the first 20
+  units of the fused order. It is the number of Amendment 1's candidates they displaced. It is `0` when no call was made
+  (the rule of `rerank_documents`).
+
+`rerank_digest` and `rerank_score_digest` keep their definitions over the candidates in candidate order (fused order).
+The server's classifier `searchFields` in `apps/server/src/Search.ts` gains `rerank_reserved` as a counter in the same
+change (it drops a line with an unknown key whole), and so does the search tests' mirror of its forms
+(`apps/search/tests/test_review_fixes.py`).
+
+**What the tool tells agents** (`apps/server/src/McpSearch.ts` and `docs/mcp-schema.md`; descriptions only, no schema
+change). `relevance`: the reranker scored up to 20 passages of the whole ranking, chosen before each note is cut to
+`unitsPerNote` and before the notes are cut to `limit`: the best passage of each note among the first 20 passages once each
+note is cut to `unitsPerNote`, and the next passages by `score` whatever their place in their note. So an answer may carry it on fewer passages, and the
+reranker may bring in a note of lower `score` or a passage that is not among its note's best by `score`.
+
+### Acceptance criteria of Amendment 3
+
+AC-1, AC-2, AC-4, AC-9, AC-11, AC-12 (b) and AC-21 to AC-26 stand unchanged, and their tests pass unchanged. On AC-1's
+fixture every reserved unit lies among the fused order's first 20 at `units_per_note` 3 and 1, so step 7's list there is
+Amendment 1's and AC-1's and AC-9's test does not move; in general "the same documents whatever the limit" holds for one
+`units_per_note`, as the known limit says. AC-12 (a) stands with this reading, and its test changes with it
+(`apps/search/tests/test_rank_limit.py`):
+- **AC-12 (a).** A recorded key gives the recorded answer when its candidates under step 7 are the first 20 units of the
+  capped fused order (the test decides it from the index it built and names the keys); every other key gives an answer
+  with `beyond_cap` or a different candidate list in its `rerank_digest`, and the work log names these keys. Predicted:
+  every recorded key now gives the recorded answer. The wide fixture's keys at `units_per_note` 1 (`limit` 20 and 50),
+  which differed under Amendment 1, reserve the best units of 20 notes, so their candidates are the capped first 20 again
+  (`rerank_reserved=10`, `beyond_cap=0`). The "every other key" branch then holds no key; AC-27 carries a changed
+  answer.
+
+### AC-27 · A note's only unit that the capped ranking reached stays a candidate, beside a unit beyond the cap
+
+- **Verified by:** the search module's test, on the stub provider with a fixed score per document text, over an invented
+  index shaped like M20 and M1 together:
+  - at least 5 notes each with at least 4 reached units, so that at least 20 units of the fused order lie above a unit L;
+  - L is the only reached unit of its note, and lies among the first 20 units of the capped fused order at
+    `units_per_note` 3;
+  - a unit B is the 4th or later unit of one of those notes by fused score, among the first 20 of the fused order and
+    among the units step 7 takes besides the reserved ones (the test asserts these conditions from the answers without a
+    rerank job, as AC-29 says);
+  - the stub gives B the highest score and L the 4th highest among the candidates.
+  Asked at `limit` 1, 8 and 20, `units_per_note` 3. The Implementer runs the test on `c0d734e` before changing `rank.py`.
+- **Passes when:** on `c0d734e` the test fails because L's document is not in the rerank request, and the work log records
+  that failure. After the change, the stub's request holds the documents of L and B, 20 documents, the same at every
+  limit; B holds `rank` 1 and is the first unit of its note at every limit; at `limit` 8 and 20, L is returned with
+  `relevance` and holds a `rank` of 4 or less, so it is among the first 8 passages by `rank` an answer is sent; the answer
+  at `limit` 1 and 8 is the first notes of the answer at `limit` 20.
+- **Trace:** `QUERY_ANSWERED reranker=used rerank_documents=20 rerank_reserved=N` with N at least 1, `beyond_cap` at
+  least 1, and `rerank_notes` equal to the distinct notes among the request's documents.
+
+### AC-28 · Where the reserved units are already among the first 20, nothing changes
+
+- **Verified by:** the tests of AC-2, AC-4, AC-11, AC-12 (b) and AC-21 to AC-26; and one new test on an invented index
+  whose fused order holds more than 20 units, every note of the capped window having its best unit among the fused
+  order's first 20, asked at `limit` 8 and 20 with `units_per_note` 3.
+- **Passes when:** the named tests pass unchanged; in the new test the rerank request is the fused order's first 20 units
+  in that order (computed as AC-29 (a) says), at both limits.
+- **Trace:** `QUERY_ANSWERED rerank_reserved=0 rerank_documents=20`.
+
+### AC-29 · The candidates follow step 7 at every `limit` and `units_per_note`, and never pass 20
+
+- **Verified by:** the module's tests:
+  - (a) the expected list computed from answers without a rerank job: the reserved notes are those of the first 20 units
+    by `rank` of the answer at `limit` 50 and the request's `units_per_note` (the capped fused order); each one's best
+    unit and the fused order's first 20 are read from the answer at `limit` 50 and `units_per_note` 10, exact when no
+    note holds more than 9 of those 20, which the test asserts;
+  - (b) AC-1's fixture at `units_per_note` 3 and 1, at every `limit` of AC-1;
+  - (c) an invented index on which a query reaches more than 20 notes, each with at least 2 units, asked at
+    `units_per_note` 1 and 3;
+  - (d) an index whose fused order holds fewer than 20 units;
+  - (e) two notes of one unit each (AC-4's index).
+  The fixtures of (a) to (d) hold no `mdfy-v3-` fragment unit, so the last-slot rule cannot fire and the lists read from
+  the answers are exact; the test asserts it.
+- **Passes when:**
+  - every rerank request equals the list (a) computes, in that order, with at most 20 documents and exactly
+    min(20, the fused order's units);
+  - in (c) at `units_per_note` 1, the request holds the best unit of each of the first 20 notes, and `rerank_reserved` is
+    the number of them outside the fused order's first 20;
+  - in (d) the request holds every unit of the fused order, with `rerank_reserved=0`;
+  - in (e) AC-4's answers stand;
+  - for one `units_per_note`, the answers at a smaller `limit` are the first notes of the answers at a larger one
+    (AC-1's property).
+- **Trace:** `QUERY_ANSWERED` with `rerank_documents` and `rerank_reserved` as computed.
+
+### AC-30 · The log says how many candidates the reservation brought in, the server keeps the line, and agents read the new meaning
+
+- **Verified by:** the tests of AC-27 to AC-29 reading stderr; `test_review_fixes.py`; the server's
+  `apps/server/src/Search.test.ts`, which relays a `QUERY_ANSWERED` line with the new key through `pipelineStderr` and
+  `searchFields`; a new assertion in `apps/server/src/McpSearch.test.ts` on the `relevance` description (no server test
+  asserts its text today, so the build adds one); `tools/list` on the months stand of AC-31, at no charge.
+- **Passes when:** `QUERY_ANSWERED` carries `rerank_reserved` as "Log" defines it, and every key it carried before; the
+  digests recomputed from step 7's list equal the logged ones (AC-9's test); the server relays the line with the key; no
+  query or unit text is logged. The `search` tool's `relevance` description, in the test and in `tools/list` on the
+  stand, says what "What the tool tells agents" says: the best passage of each note among the first 20 passages once each
+  note is cut to `unitsPerNote`, and the next passages by `score` whatever their place in their note. The tool's input and output schemas are unchanged in
+  shape.
+- **Trace:** `QUERY_ANSWERED ... rerank_notes=N rerank_reserved=N beyond_cap=N`.
+
+### AC-31 · On the stands, M20's table is sent again and option A's gains stay (search only)
+
+- **Verified by:** the Verifier, in two parts, under Part C's conditions of Amendment 1 (embed and rerank each held to
+  one provider, fallbacks off). Every condition below that `sent_passages.py` or the recall driver does not record
+  (`vectors`, `reranker`, `rerank_documents`, `rerank_reserved`, `rerank_notes`, `beyond_cap`) is read from the stand's
+  `QUERY_ANSWERED` by `operationId`. A search whose embedding timed out (`vectors=timed_out`) is asked again and not
+  counted.
+  - (a) The months stand (invented data, 30 notes), served from the build. First, the index's content fingerprint
+    (SHA-256 of the units' content ID, unit ID and text, in order) equals the one recorded at T-129's AC-32, so the notes
+    are those T-128 measured. Then `apps/search/scenarios/sent_passages.py` (`limit` 8, `unitsPerNote` 3, `--transcripts`
+    as the stand's answer job allows) over the 40 control questions once. A question that loses a required fact T-128's
+    after record carried is searched twice more, with a set file of that one question. M20, M1, M17, C6 and C10 get
+    their second and third searches from AC-32's asks, whose sent passages are counted here too.
+  - (b) The wide queries where T-128 gained the most: cross X7 and X9 and chat C-P1 of SPEC-063 AC-16's model stand,
+    each not found before Amendment 1 and found first after it (T-128's AC-15; X9 alone comparable between the two
+    sides). X8, which gained the same way, is the spare if one of the three cannot be asked. The copy T-128's AC-15 used
+    was removed after its run, and the model stand itself is kept unchanged, so the Verifier makes a new throwaway copy
+    of it as T-128's AC-15 did: Enrich removed, embed and rerank each held to one provider, fallbacks off, served from
+    the build, which re-cuts it and fills its vectors. Before any search, the copy's index must hold 52 notes and 336
+    units at the current cut, as T-128's did, with nothing pending. Then the recall driver `check_search_recall.py` with
+    a set file of the three questions, at its request (`limit` 50, `unitsPerNote` 3, `--derive-limit 8`), 3 times.
+    Afterwards the copy is deleted and its server log kept, outside the repository. (b) is reported as not run only if
+    a copy cannot be made, with the reason.
+- **Passes when:**
+  - every counted search says `index.complete` true, `vectors` used, `reranker` used and `rerank_documents` at most 20;
+  - (a) M20 and M1 are counted over 4 searches, this part's and AC-32's three asks: M20's data-room table is among the
+    sent passages in at least 3 of the 4; M1's term-sheet section-4 unit (f5) in all 4, as AC-13 asked;
+  - (a) every required fact that T-128's after record carried is carried again: in the first search, or, where the first
+    search lost it, in at least 2 of its question's 3 searches; the five facts option A gained (M1, M17, C6, C10) in at
+    least 3 of their question's 4 searches (this part's and AC-32's three);
+  - (b) for each of the three questions, the driver's place at `limit` 8 (`derived_place`, the place of the note of a
+    right unit among the first 8 notes) is set in at least 2 of its 3 searches (T-128 after: 1 in each);
+  - reported, with no threshold: the **headline count** of required facts held by the sent passages over the first
+    search of the 40 questions, matched by the world's anchors at no spend (T-128: 102 of 112 before Amendment 1, 106
+    after); in (b) each place; per search `rerank_reserved`, `rerank_notes` and `beyond_cap`, with the searches whose
+    `rerank_reserved` is above 0 listed.
+- **Trace:** per search, `QUERY_ANSWERED reranker=used rerank_documents=20 rerank_reserved=N`, and `QUERY_UNITS` whose
+  entries hold the table's unit for M20, correlated by `operationId`.
+
+### AC-32 · On the months stand, the answers to M20 and the controls keep their facts
+
+- **Verified by:** the Verifier, on the stand and conditions of AC-31: the MCP `answer` tool with the graph off
+  (`graph: false`), M20, M1, M17, C6 and C10, 3 asks each (15). For each ask, the required facts are counted in the sent
+  passages (`answer.passages`) and in the answer, matched by the world's anchors at no spend; a judge rules only on an
+  item the anchors cannot settle, once. An ask whose search timed out its embedding is asked again and not counted.
+- **Passes when:**
+  - every answer says `index.complete` true;
+  - M20's data-room table is among `answer.passages` in at least 2 of 3 asks; M1's f5 in all 3;
+  - M1's answer states both items, the liquidation preference (1x, non-participating) and the option pool (10%), in at
+    least 2 of 3 asks, as AC-16 asked;
+  - the **headline count**, required facts present in the answers, is at least 8.5 per ask on average over the five
+    questions (of 12). T-128's AC-16 counted 9.5 per ask on Amendment 1's code and 6.0 before it, but by another path and
+    another count: the judge's majority of three over `graph_compare.py`, with the question router deciding the graph.
+    Here the count is by anchors first, through MCP `answer` with `graph: false`. The line allows one item for the
+    judge's scatter and that difference;
+  - reported, with no threshold: the same count in the sent passages, and whether M20's answers state the MRR. T-128 saw
+    no answer state it on either side, even when the table was sent; that is the answer's matter, not search's.
+  - The spend is reported in two parts: the charge, and the judge's estimate at list price.
+- **Trace:** per ask `QUERY_ANSWERED`, then `ANSWER_PASSAGES` whose entries hold the table's unit for M20, then
+  `ANSWER_WRITTEN`, then `MCP_ANSWER_READ complete=true`, by operation ID.
+
+### AC-33 · The tests and checks pass, and only Amendment 3's scope changed
+
+- **Verified by:** `uv run --locked pytest` in `apps/search`; `pnpm check` and `pnpm test` at the root, with the load
+  average recorded beside the result; `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`; `git diff --stat`
+  against `c0d734e`.
+- **Passes when:** all pass; the tests this amendment names as unchanged pass unchanged; AC-12 (a)'s test changes only as
+  read above, and the work log names each changed assertion; `record_rank_answers.py` and the two
+  `rank_*5d67fce.json` fixtures are unchanged byte for byte; no dependency or lock file changed; only the files of "Scope
+  of change of Amendment 3" changed.
+
+### The spend
+
+Real charges, which the providers bill. A search with its embedding and rerank call costs about USD 0.0016, at most 0.006
+for 20 long passages (Amendment 1's `s`); an answer ask (search, answer and meaning check) about USD 0.0026, at most
+0.008 (`s` + `p` at their upper values). The 0.0026 lies between M20's recorded parts (about 0.0021) and T-128's runner
+with the router (about 0.0029). A search on the model stand's copy cost about 0.0020 at T-128 (0.170 for 85), and making
+the copy (its re-cut and the fill of its vectors) USD 0.0022.
+
+| Step | Calls | Typical | Upper (with re-asks) |
+|---|---|---|---|
+| AC-31 (a), months stand searches | 40 | 40 × 0.0016 = 0.064 | |
+| AC-31 (b), the model stand's copy | one copy | 0.002 | 0.005 |
+| AC-31 (b), searches | 9 (3 questions × 3) | 9 × 0.0020 = 0.018 | |
+| AC-31, all searches with re-asks | 69 | | 69 × 0.006 = 0.414 |
+| AC-32, answer asks | 15 (5 questions × 3) | 15 × 0.0026 = 0.039 | 20 × 0.008 = 0.16 |
+| **Charge** | | **0.12** (0.123) | **0.58** (0.579) |
+
+The upper figure holds 20 searches and 5 answers asked again (an embedding timeout, a lost fact's re-asks, the spare X8),
+and a copy that costs more than twice T-128's.
+
+The product session approved on 2026-12-15 a real charge of USD 0.12 typical and 0.58 at most. The Verifier stops between
+steps if the total nears 0.58. The judge runs on a subscription, so nobody is billed for it. Its estimate at list price is
+reported apart and is not capped beyond its stated figure: USD 0.034 a judging, once per answer an item of which the
+anchors cannot settle; typically 5 judgings, USD 0.17; at most 20, USD 0.68.
+
+AC-27 to AC-30 and AC-33 cost nothing, `tools/list` included. A rerun of a step not reported needs a new approval.
+
+### Scope of change of Amendment 3
+
+May change:
+- `apps/search/src/kos_search/rank.py`: step 7 (the candidates) and the `rerank_reserved` key only;
+- `apps/search/tests/`: the new tests of AC-27 to AC-29, invented text only; `test_rank_limit.py` (AC-12 (a) as read
+  above); the mirror in `test_review_fixes.py`;
+- `apps/server/src/Search.ts` (`searchFields`: `rerank_reserved`) and `apps/server/src/Search.test.ts`;
+- `apps/server/src/McpSearch.ts`: the text of the `relevance` description only; `apps/server/src/McpSearch.test.ts`: one
+  new assertion on that text (AC-30);
+- docs: `docs/mcp-schema.md` (the `relevance` sentence), `apps/search/docs/child-interface.md` (the candidates in the order
+  paragraph, and its list of `QUERY_ANSWERED`'s keys, which gains `rerank_reserved`), `apps/search/AGENTS.md` (the summary
+  line and the rerank sentence); the dated pointer lines the Orchestrator writes (below);
+- the module's records: `apps/mdfy-pipeline/docs/STATE.md` and T-143.
+
+Must not change: steps 1 to 6 and 8 to 10, the tie rules and the last-slot rule; `RERANK_DEPTH`, the rerank call's body,
+deadlines, hedges and job states; `apps/search/src/kos_search/answer.py` and `graph.py`; `store.py` and its schema; the cut
+and index versions; the graph module and its extraction; the per-workspace process layout; the scenarios
+`graph_compare.py`, `sent_passages.py` and `check_search_recall.py`; `record_rank_answers.py` and its two fixtures; the
+request and answer shapes of the tools, the routes and the child; the web page's and the console's code; anything in
+`apps/mdfy-pipeline/src`; the dependencies and lock files.
+
+Must keep working: what Amendment 1 fixed, M1's section-4 unit among the first 8 passages (AC-13, asked again in AC-31)
+and a unit beyond the cap reaching the reranker (AC-11, and on wide queries AC-31 (b)); the prefix property (AC-1); answers without the reranker
+(AC-2); Amendment 2's lines and records (AC-21 to AC-26).
+
+### What Amendment 3 replaces
+
+The Orchestrator writes a dated pointer line to this amendment beside each:
+- In this specification: Amendment 1's step 7; Amendment 1's reading of AC-1, "The candidates no longer depend on
+  `units_per_note`", which now holds only where no reserved unit lies outside the fused order's first 20; AC-12 (a)'s
+  "every other key"; Part A's "What the tool tells agents" for `relevance`; Amendment 1's open question on the diversity
+  of the candidates (answered: option R).
+- SPEC-063's Log table: `QUERY_ANSWERED` gains `rerank_reserved`.
+
+DEC-094 is not replaced: the pointer is the "Decision" line at the head of this amendment.
+
+### Open questions of Amendment 3
+
+- [non-blocking] Answered by the product session on 2026-12-15: the narrow case where the candidates depend on
+  `units_per_note` is accepted as a known limit ("Consequences"). The prefix property, which DEC-068 protects, is over
+  `limit` and holds. Every surface asks with `unitsPerNote` 3 today.
+- [non-blocking] No faithful replay at no spend: the stand's saved searches hold only the returned units. A later change
+  could log the candidates by ID (20 entries fit one line, in the entry form of Amendment 2), so a rule could be replayed
+  over any logged query offline. Not asked here.
+- [non-blocking] Answered by the product session on 2026-12-15: the recall run on SPEC-063 AC-16's model stand is not
+  repeated in full; its three widest gains are AC-31 (b), and the volume run covers the rest at scale.
+- [non-blocking] M20's answer may still not state the MRR when the table is sent (T-128 saw that before Amendment 1).
+  That is the answer's matter. A subject in the note's header would raise the table's fused score, not its rerank place;
+  it is the describing model's line (SPEC-113) and is not measured here.
+- [non-blocking] Answered by the product session on 2026-12-15: no new decision record; the dated pointer is the
+  amendment's "Decision" line.
+- Written on 2026-12-15 by the Architect. Nothing is built from this amendment until a Verifier's reading finds no
+  blocking question. The product session approved its paid runs on 2026-12-15 (real charge typical USD 0.12, upper 0.58;
+  the judge's estimate apart, 0.68 at most), to hold once the amendment is ready.
+- Reading 1's notes applied on 2026-12-15 by the Architect: B1 (AC-30 checks the `relevance` description in a new
+  `McpSearch.test.ts` assertion and in `tools/list` on the stand, the schemas unchanged in shape), N1 (AC-1 and AC-9 do
+  not move), N2 (AC-12 (a)'s predicted outcome, AC-27 carries the changed branch), N3 (M20 read from the after call, 18th
+  of the capped fused order), N4 (M1's margin as a bound, R − 5 notes), N5 (no `mdfy-v3-` fragment in AC-29's fixtures),
+  N6 (AC-31's conditions from `QUERY_ANSWERED` by `operationId`, one-question set files), N7 (AC-32's path differs from
+  the 9.5 baseline's), N8 (the header's status is the Orchestrator's to restore, as the methodology says; not changed
+  here), N9 (STATE's line shortened), N10 (the answer ask's cost figure placed). With the product session's answers:
+  the spend approved with a stop between steps, the decision pointer, the three wide queries of AC-31 (b) in place of
+  the recall run, the known limit.
+- Reading 2's B2 applied on 2026-12-15 by the Architect: AC-31 (b) runs on a new throwaway copy of the model stand, made
+  as T-128's AC-15 made it, checked at 52 notes and 336 units before any search, deleted afterwards with its server log
+  kept; X8 is the spare; "not run" only if a copy cannot be made. The copy (USD 0.002, at most 0.005) and the model
+  stand's search cost (0.0020) are in "The spend": typical 0.12, upper 0.579. (b)'s pass line reads the driver's place at
+  `limit` 8. The header stays as it is, as the reading agrees.
+- Read 2026-12-15 by a Verifier (Opus), reading 3, before any code: no blocking finding. Reading 1's B1 and reading 2's
+  B2 are answered: AC-30 checks the `relevance` description in a server test and in `tools/list`, and AC-31 (b) makes a
+  new throwaway copy of the model stand as T-128's AC-15 did, which T-128's records describe step by step (Enrich
+  removed, each job held to one provider, fallbacks off, re-cut at the first start). It checks the copy at 52 notes and
+  336 units first, which holds because the cut is still 14, as at T-128. Step 7, modelled from this text alone over a
+  scratch copy of `apps/search`, moves only the one assertion named (AC-12 (a), wide, `limit=20,per=1`). The AC-27-shaped
+  test fails on `c0d734e` and passes after. M20's and M1's readings hold against T-128's records. The spend is right:
+  typical 0.064 + 0.002 + 0.018 + 0.039 = USD 0.123, upper 69 × 0.006 + 0.005 + 20 × 0.008 = 0.579, within the approved
+  0.58. `gm.py check` gives 0 errors. Ready, with 2 non-blocking notes:
+  - the header stayed `ready` while the amendment was a draft; methodology 08 wants `draft` and the flag it raises,
+    which is moot now that this reading passes;
+  - the copy's providers are those of T-128's step-1 record. If either provider is unavailable, name the substitute in
+    the evidence, since X7 and C-P1 were not comparable between calls even with one provider.
+- Changed after the code review (Opus, L3), 2026-12-15: the `relevance` sentence of "What the tool tells agents" and AC-30's quoted phrase now read "the best passage of each note among the first 20 passages once each note is cut to `unitsPerNote`, and the next passages by `score` whatever their place in their note", the same words in both, because "leads the (capped) ranking" could be read as the whole uncut ranking.
+
+## Amendment 4 (2026-12-15)
+
+Task: [T-143](../../tasks/done/T-143-the-reranker-still-sees-every-note-the-capped-ranking-reached.md). Decided by the
+product session on 2026-12-15 after Amendment 3's measurement: "keep the plain ranking's first 20; add each reached note's
+best passage on top, only where it isn't already among those 20; cap the reranker request at a hard 30 passages. A fix
+should only add, not trade one fact for another." It replaces Amendment 3's step 7 and what follows from it; the rest of
+Amendment 3 stands. DEC-094 stands as Amendment 3's "Decision" line says.
+
+### What the measurement of Amendment 3 showed
+
+Option R was built, reviewed and checked on the months stand (the Verifier's record, outside the repository; real charge
+USD 0.106). M20's table came back (sent in 3 of 4 searches) and M1's f5 held (4 of 4); the answers carried 10.0 required
+facts per ask of 12 (AC-32 passed). AC-31 (a) failed on one line: C6's `ts_missing`, the term sheet's unit f7, lies 19th
+of the fused order, and two reserved units from places 27 and 31 displaced places 19 and 20, so f7 was not a candidate in
+3 of 3 searches and C6 was answered `not_found` in 2 of 3. The candidate lists were rebuilt offline from a copy of the
+index with one embed call per question and no rerank call (USD 0.0000011), which proves the displacement. Over the 40
+searches `rerank_reserved` was 2.1 on average, 0 to 6.
+
+### The rule
+
+Step 7 becomes:
+
+7. **The candidates.** First, the first `RERANK_DEPTH` (20) units of the fused order, or all of them when fewer. Then the
+   **added units**: for each note with a unit among the first 20 of the capped fused order (the window, as in
+   Amendment 3), its best unit (its first in the fused order), when that unit is not already among the first 20. At most
+   `RERANK_MAX_DOCUMENTS` − `RERANK_DEPTH` (10) are added; when there are more, those first in the fused order are added
+   and the rest are not. The candidates are both lists together, in fused order: at most `RERANK_MAX_DOCUMENTS` (30).
+
+So:
+- **Nothing is traded.** Amendment 1's candidates, the fused first 20, are always candidates; a unit that ranks 19th, as
+  C6's f7 did, stays one. Amendment 3's reserved units come on top. The units a note keeps (step 9) and the answer order
+  (step 10) are unchanged, so an added unit with a higher `relevance` can still move a passage down the answer.
+- **With fewer than 20 units in the fused order** every unit is a candidate and nothing is added, since every best unit
+  is already among them: the candidates are the whole fused order, as under Amendments 1 and 3.
+- **`not_needed`** still means fewer than 2 candidates. Nothing depends on `limit`, so the prefix property holds (AC-1).
+  Without the reranker nothing changes (AC-2).
+- **Known limit**, restating Amendment 3's: at `units_per_note` 1, on a query that reaches 20 notes or more, the window
+  holds 20 notes; when more than 10 of their best units lie outside the fused first 20, only the 10 first in fused order
+  are added, so a lower note's only unit may not be reranked, and the same query at `units_per_note` 3 can send other
+  documents.
+
+**The cap.** A new constant `RERANK_MAX_DOCUMENTS = 30` in `apps/search/src/kos_search/rerank.py`, beside
+`RERANK_DEPTH = 20`, which keeps its value and now names the fused window only. This lifts, narrowly, the "`RERANK_DEPTH`
+… must not change" of Amendments 1 and 3 and the "at most 20 documents" of Amendment 1's AC-17 and Amendment 3's AC-29
+and AC-31: a call now sends at most 30. The rerank call's body, its hedge (5.0 s) and its deadline (10.0 s) stay
+(`jobs.py`, `rerank_hedge` and `rerank_deadline`): Amendment 3's 40 searches took a median `rerank_ms` of 1,131 ms and at
+most 2,115 ms for 20 documents, so even half again as long stays well inside the hedge. AC-36 checks it.
+
+**Log.** `rerank_reserved` is now the number of added units, 0 to 10: the documents sent beyond the first 20. It is `0`
+when no call was made. `rerank_documents` is min(20, the fused order's units) + `rerank_reserved`, at most 30. The other
+keys keep their definitions; `rerank_digest` and `rerank_score_digest` run over the candidates in fused order.
+
+**What the tool tells agents** (replaces Amendment 3's `relevance` sentence; `McpSearch.ts` and `docs/mcp-schema.md`,
+descriptions only). `relevance`: the reranker scored up to 30 passages of the whole ranking, chosen before each note is cut
+to `unitsPerNote` and before the notes are cut to `limit`: the first 20 passages by `score`, whatever their place in their
+note, and the best passage of each other note among the first 20 passages once each note is cut to `unitsPerNote`, at
+most 10 more. So an answer may carry it on fewer passages, and the reranker may bring in a note of lower `score` or a
+passage that is not among its note's best by `score`.
+
+**What it costs.** The rerank charge grows with the documents. Over Amendment 3's 40 searches a search cost USD 0.00164 on
+average (0.00103 to 0.00247), almost all of it the rerank call; with 2.1 documents added on average the typical search
+costs about USD 0.0018 (+10 %), and a search at the cap of 30, half again as much: at most about USD 0.0037 by the
+stand's costliest search.
+
+### Acceptance criteria of Amendment 4
+
+AC-1, AC-2, AC-4, AC-9, AC-11, AC-12 (b), AC-21 to AC-26 and AC-28 stand unchanged, and their tests pass unchanged, except
+that `test_providers.py`'s fused-window case moves to 23 documents (the best units of 3 window notes lie beyond the first
+20) and the work log names it. These stand with new readings:
+- **AC-12 (a).** Amendment 3's reading stands; its prediction changes: the wide fixture's keys at `units_per_note` 1
+  (`limit` 20 and 50) now send the fused first 20 and 10 added units, 30 documents, so they fall in "every other key"
+  with a different candidate list; the other keys give the recorded answer.
+- **AC-27.** The fixture gives 21 documents: the fused first 20 and L. The rest stands, `rerank_reserved=1`.
+- **AC-29.** (a) computes the list as step 7 above; "exactly min(20, the fused order's units)" reads "min(20, the fused
+  order's units) + the added units, at most 30"; in (c) at `units_per_note` 1, the request holds the fused first 20 and
+  the best units of the first 20 notes that lie outside them, at most 10, the first in fused order; (d) and (e) stand.
+- **AC-30.** `rerank_reserved` as defined above; the `relevance` description as above, in `McpSearch.test.ts` and
+  `tools/list`.
+- **AC-31 and AC-32** are run again on Amendment 4's build, as below, with their pass lines and `rerank_documents` at most
+  30.
+
+### AC-34 · A unit near the 20th place of the fused order stays a candidate while reserved units are added (C6's shape)
+
+- **Verified by:** the module's test, on the stub provider, over an invented index with no `mdfy-v3-` fragment unit: a
+  unit F, not its note's best, at fused place 19; two window notes whose best units lie at fused places beyond 20; the
+  stub gives F the highest score. Asked at `limit` 8 and 20, `units_per_note` 3. The Implementer runs it first on the
+  build of Amendment 3 and records its failure.
+- **Passes when:** on Amendment 3's build it fails because F's document is not in the request. After the change the
+  request holds the fused first 20, F included, and the two added best units: 22 documents in fused order; F is returned
+  with `relevance` and `rank` 1; the answer at `limit` 8 is the first notes of the answer at `limit` 20.
+- **Trace:** `QUERY_ANSWERED rerank_documents=22 rerank_reserved=2`.
+
+### AC-35 · The request never sends more than 30
+
+- **Verified by:** the module's test over an invented index at `units_per_note` 1 on which more than 10 window notes have
+  their best unit outside the fused first 20. The Implementer runs it first on the build of Amendment 3 and records that it
+  sends 20 documents.
+- **Passes when:** the request holds 30 documents: the fused first 20 and the 10 added units first in fused order; the
+  other window notes' best units are not in it; `rerank_reserved=10`.
+- **Trace:** `QUERY_ANSWERED rerank_documents=30 rerank_reserved=10`.
+
+### AC-36 · The rerun keeps C6's fact, and the longer call stays inside its hedge
+
+- **Verified by:** the Verifier, on Amendment 4's build: AC-31 (a) again on the months stand (the 40 control questions,
+  with its re-asks), AC-32 again (15 asks), then AC-31 (b) on a new copy of the model stand, as Amendment 3 describes
+  them; the `QUERY_ANSWERED` lines of (a), by `operationId`.
+- **Passes when:** AC-31's and AC-32's pass lines hold; C6's `ts_missing` is carried again, in the first search or in at
+  least 2 of its 3 searches, and in at least 3 of its 4 searches with AC-32's three asks; every `rerank_documents` is at
+  most 30 and equals min(20, the fused order's units) + `rerank_reserved`; the 95th percentile of `rerank_ms` over (a)'s
+  counted searches is below the hedge, 5.0 s. Reported beside Amendment 3's run: the median and 95th percentile of
+  `rerank_ms` (1,131 and 1,932 ms then), the mean `rerank_reserved` and the mean cost per search (USD 0.00164 then).
+- **Trace:** `QUERY_ANSWERED reranker=used rerank_documents=N rerank_reserved=N`, with N at most 30 and 10.
+
+### The spend of the rerun
+
+Spent so far on T-143: USD 0.106 of the approved 0.58, so 0.474 remains. A search costs about USD 0.0018 now (above) and a
+search on the model stand's copy about 0.0022 (0.0020 at T-128, +10 %); an answer ask about 0.0028. The upper rests on
+the stand's costliest search scaled to 30 documents, about 0.0037, taken as 0.005 a search with margin, and 0.006 an
+answer ask: 0.0037 for its search at the cap, plus at most 0.002 for the answer and its check. On the 0.005 search figure
+an ask would be 0.007, which makes the upper 0.490 and the total 0.596; the cap below covers that.
+
+| Step | Calls | Typical | Upper |
+|---|---|---|---|
+| AC-31 (a), months stand searches | 40 | 40 × 0.0018 = 0.072 | |
+| AC-32, answer asks | 15 | 15 × 0.0028 = 0.042 | 20 × 0.006 = 0.120 |
+| AC-31 (b), the copy | one | 0.002 | 0.005 |
+| AC-31 (b), searches | 9 | 9 × 0.0022 = 0.020 | |
+| All searches, with 20 re-asks | 69 | | 69 × 0.005 = 0.345 |
+| **Rerun charge** | | **0.14** (0.136) | **0.47** (0.470) |
+
+Both fit in the 0.474 left: typical 0.106 + 0.136 = 0.242 in all, upper 0.106 + 0.470 = 0.576. The upper has little room:
+on Amendment 1's older upper figure (0.006 a search for 20 long passages, so 0.009 for 30) it would not fit (about 0.85).
+So the Verifier stops between steps when the running total nears 0.65 (raised from 0.58, below), and asks the product session before going over.
+Raised to USD 0.65 on 2026-12-15 by the product session, so the rerun is not cut at 0.596; the stop-between-steps rule now applies at 0.65.
+The judge is apart at list price, at most USD 0.68, as Amendment 3 says.
+
+### Scope of change of Amendment 4
+
+May change, beyond Amendment 3's scope: `apps/search/src/kos_search/rerank.py` (the constant `RERANK_MAX_DOCUMENTS` only);
+`rank.py`'s step 7 and `rerank_reserved` again; the tests of AC-27, AC-29, AC-34 and AC-35, and `test_providers.py`'s count
+as said above; `McpSearch.ts`'s `relevance` text and its assertion; the same doc lines (`docs/mcp-schema.md`,
+`apps/search/docs/child-interface.md`, `apps/search/AGENTS.md`). Must not change: everything Amendment 3 lists, except
+`RERANK_DEPTH`'s role as above; the rerank call's hedge and deadline.
+
+### Open questions of Amendment 4
+
+- [non-blocking] An added unit can outrank a unit of the fused first 20 and push it past the 8 passages sent to an answer;
+  only candidacy is protected. AC-36's C6 line measures the case that failed.
+- [non-blocking] SPEC-063's latency targets were set for 20 documents; AC-36 bounds the rerank time by the hedge and
+  reports the rest. A wider check is the volume run's.
+- Written on 2026-12-15 by the Architect. Nothing is built from it until a Verifier's reading finds no blocking question;
+  then two reviewers read the diff.
+- Read 2026-12-15 by a Verifier (Opus), before any code: no blocking finding.
+  - The rule, modelled from this text over the Amendment 3 build (`rank.py` `27484ea0`), has one reading.
+  - Rebuilt offline from a copy of the months stand's index (one embed call per question, no rerank call):
+    - C6 sends 22 documents, with the term sheet's f7 at fused place 19 among them;
+    - M20 sends 22, with the table at place 28;
+    - M1 sends 21, with f5 at place 15;
+    - over the 40 control questions, no unit of the fused first 20 leaves; 1.95 units are added on average (0 to 6), so
+      at most 26 documents are sent and the cap of 30 is never reached.
+  - On the search suite exactly the four named cases move:
+    - AC-27, at 21 documents;
+    - AC-29 (c) at `units_per_note` 1, at 25;
+    - AC-12 (a) wide, at `limit=20,per=1`;
+    - `test_providers.py`'s fused-window case, at 23 documents.
+  - An AC-34-shaped test fails on the Amendment 3 build and passes after, with 22 documents and F at `rank` 1.
+  - The `relevance` text is exact: a window note's best unit lies outside the first 20 only when none of its units is
+    inside.
+  - The latency figures (median 1,131, 95th percentile 1,932, at most 2,115 ms) and the mean cost per search
+    (USD 0.00165) match the stand's log.
+  - The spend is right: typical 0.136; upper 0.345 + 0.120 + 0.005 = 0.470, so 0.576 in all.
+  - `gm.py check` gives 0 errors.
+  - Ready, with 3 non-blocking notes:
+    - `test_providers.py`'s case does move, to 23 documents, so the "if" can be stated as fact;
+    - the answer ask's upper of 0.006 rests on 0.0037 + 0.002, not on the 0.005 search figure: on that figure it would
+      be 0.007 and the upper 0.596, so state the basis; the stop-and-ask rule covers it either way, and the Amendment 3
+      run's asks cost 0.0023 each in all;
+    - AC-35 should also be run first on the Amendment 3 build, where it sends 20 documents.

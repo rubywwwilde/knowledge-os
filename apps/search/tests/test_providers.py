@@ -413,7 +413,8 @@ def test_only_the_first_twenty_units_of_the_fused_order_are_reranked_and_the_oth
         put(r.index, f"more{k}", plain_note("text", "\n\n".join(f"# P{j}\n\n" + "lantern " * (9 - j) + f"x{k}{j}" for j in range(9))))
     got = r.ask("lantern", limit=50, units_per_note=10)
     units = sorted((u for n in got["notes"] for u in n["units"]), key=lambda u: u["rank"])
-    assert len(units) > 20 and len(stub.of("/rerank")[-1]["body"]["documents"]) == 20
+    # Amendment 4: the fused first 20, and the best units of the 3 notes beyond them (added units)
+    assert len(units) > 20 and len(stub.of("/rerank")[-1]["body"]["documents"]) == 23
     sent = stub.of("/rerank")[-1]["body"]["documents"]
     candidate = [any(u["text"] in doc for doc in sent) for u in units]
     # `relevance` is on exactly the returned units that were candidates (a candidate cut by its note's cap is not returned)

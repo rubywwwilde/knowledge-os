@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from kos_search import log
 from kos_search.jobs import CloudJob, Outcome, rerank_validator
 
-RERANK_DEPTH = 20
+RERANK_DEPTH = 20            # the fused window every query reranks
+RERANK_MAX_DOCUMENTS = 30    # a search's rerank call sends at most this many (the graph's fact selection sends more): the window and the added units (SPEC-068 Amendment 4)
 
 
 @dataclass

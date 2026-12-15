@@ -77,7 +77,7 @@ def candidates_of(plain_answer: dict) -> list[tuple[str, str]]:
 def test_a_smaller_limit_gives_the_first_notes_of_a_larger_answer_with_a_fixed_reranker(rig, stub, capsys, per):
     r, ids = ready_rig(rig, stub)
     nothing = ask(r.index, r.vectors, Reranker(), 50, per)
-    # Amendment 1, AC-1 and AC-9: the candidates are the first 20 units of the fused order, whatever `units_per_note`; the
+    # Amendment 1, AC-1 and AC-9: on this fixture every window note already has a unit among the first 20 units of the fused order, so nothing is added and the candidates are those, whatever `units_per_note`; the
     # list is read from the answer at `units_per_note` 10 with no rerank job, exact while no note holds more than 9 of them
     wide = ask(r.index, r.vectors, Reranker(), 50, 10)
     order = candidates_of(wide)
@@ -251,28 +251,54 @@ def digest_of(units: list[tuple[str, str]]) -> str:
     return hashlib.sha256("".join(f"{c}:{u}\n" for c, u in units).encode()).hexdigest()
 
 
+def expected_candidates(index, vectors, per: int, query: str = QUERY) -> tuple[list[tuple[str, str]], int, list[tuple[str, str]]]:
+    """SPEC-068 Amendment 4, step 7, computed from answers with no rerank job: the fused first 20, then the added units (each
+    window note's best unit not among them, the first 10 in fused order); the window notes are those of the first 20 units of
+    the capped fused order (limit 50, `per`); each one's best unit and the fused order come from `units_per_note` 10, exact
+    while no note holds more than 9 of the fused first 20. Returns the candidates in fused order, the number of added units
+    (the `rerank_reserved` of the call) and the fused order."""
+    def listing(units_per_note: int) -> list[tuple[str, str]]:
+        answer = search(index, vectors, {"query": query, "versions": "all", "limit": 50, "units_per_note": units_per_note}, OP, Reranker())
+        return [(cid, uid) for _, cid, uid in sorted((u["rank"], n["contentId"], u["unitId"]) for n in answer["notes"] for u in n["units"])]
+    fused, window = listing(10), {cid for cid, _ in listing(per)[:20]}
+    first = fused[:20]
+    assert max(Counter(cid for cid, _ in first).values()) <= 9
+    assert not any(uid.startswith("mdfy-v3-") for _, uid in fused)               # the last-slot rule cannot fire
+    best, seen = [], set()
+    for key in fused:
+        if key[0] in window and key[0] not in seen:
+            seen.add(key[0])
+            best.append(key)
+    added = [key for key in best if key not in set(first)][:10]
+    keep = set(first) | set(added)
+    return [key for key in fused if key in keep], len(added), fused
+
+
 @pytest.mark.parametrize("builder, record", [(build, RECORD), (build_wide, WIDE)], ids=["stand", "wide"])
 def test_a_recorded_reranked_answer_stands_where_the_candidates_are_the_same_and_changes_where_they_are_not(
         rig, stub, capsys, builder, record):
     r, _ = ready_rig(rig, stub, builder)
-    same, changed = set(), set()
+    same, changed, line_documents = set(), set(), {}
     for key, recorded in record["stub_scores"].items():
         limit, per = (int(part.split("=")[1]) for part in key.split(","))
-        fused = first_twenty(r.index, r.vectors, 10)             # exact while no note holds more than 9 reached units
+        chosen, outside, _ = expected_candidates(r.index, r.vectors, per)       # step 7 (Amendment 4)
         capped = first_twenty(r.index, r.vectors, per)
         capsys.readouterr()
         got = ask(r.index, r.vectors, r.reranker, limit, per)
         line = answered(capsys.readouterr().err)[0]
-        if fused == capped:
+        assert line["rerank_digest"] == digest_of(chosen) and line["rerank_reserved"] == str(outside), key
+        if chosen == capped:
             same.add(key)
             assert got == recorded, key
-            assert line["beyond_cap"] == "0" and line["rerank_digest"] == digest_of(capped), key
+            assert line["beyond_cap"] == "0", key
         else:
             changed.add(key)
-            assert line["rerank_digest"] == digest_of(fused) != digest_of(capped), key
-            assert int(line["beyond_cap"]) >= 1, key
-    # the keys, named: the stand has at most 3 reached units a note, the wide one at most 2
+            line_documents[key] = int(line["rerank_documents"])
+            assert digest_of(chosen) != digest_of(capped) and len(chosen) == 20 + outside, key
+    # the keys, named: under step 7 (Amendment 4) the wide stand's keys at `per=1` send the fused first 20 and 10 added units,
+    # 30 documents, a candidate list that is not the capped first 20; every other key gives the recorded answer
     assert changed == (set() if builder is build else {"limit=20,per=1", "limit=50,per=1"})
+    assert all(line_documents[key] == 30 for key in changed)
     assert same | changed == set(record["stub_scores"])
 
 

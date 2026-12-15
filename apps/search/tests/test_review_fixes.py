@@ -23,7 +23,7 @@ from test_providers import OP, KEY_NAME, lantern_note, put, rig, stub, until  # 
 COUNTERS = {"port", "index_notes", "index_units", "dims", "load_ms", "count", "pending", "elapsed_ms", "units", "cards", "notes",
             "vector_ms", "tokens", "documents", "attempt", "retry_after_ms", "embed_ms", "rerank_ms", "embed_requests",
             "rerank_requests", "requests", "retries", "reranked", "query_chars", "query_terms", "allowed_contents", "words",
-            "exact", "vector", "attempts", "rerank_documents", "rerank_notes", "beyond_cap", "part", "parts"}
+            "exact", "vector", "attempts", "rerank_documents", "rerank_notes", "rerank_reserved", "beyond_cap", "part", "parts"}
 DIGESTS = {"rerank_digest", "rerank_score_digest"}
 DIGEST = re.compile(r"(?:[a-f0-9]{64}|-)")
 # SPEC-068 Amendment 2: `identifiedEntry` and `entryList` of Search.ts, and the relay's limit on a child line (PipelineProcess.ts).
@@ -67,7 +67,7 @@ def test_every_number_the_child_logs_has_a_form_the_server_accepts(rig, stub, ca
             assert len(value.split(",")) <= LISTS[key] and all(ENTRY.fullmatch(entry) for entry in value.split(",")), line
         assert len(line) <= RELAY_LINE_LIMIT
         seen.add(key)
-    assert {"cost", "tokens", "rerank_documents", "rerank_digest", "rerank_score_digest", "rerank_notes", "beyond_cap"} <= seen and "tokens=-" in err and "status=abandoned" in err
+    assert {"cost", "tokens", "rerank_documents", "rerank_digest", "rerank_score_digest", "rerank_notes", "rerank_reserved", "beyond_cap"} <= seen and "tokens=-" in err and "status=abandoned" in err
 
 
 def test_the_children_lists_of_units_pass_the_servers_forms_at_their_longest(capsys):

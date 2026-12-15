@@ -169,7 +169,8 @@ const Passage = Schema.Struct({
   }),
   relevance: Schema.optionalKey(Schema.Finite.annotate({
     description: "The reranker's 0 to 1 score of how well the passage answers the query. Only on the returned passages the reranker scored: " +
-      "the first 20 passages of the whole ranking, taken before each note is cut to unitsPerNote and before the notes are cut to limit; " +
+      "up to 30 passages of the whole ranking, chosen before each note is cut to unitsPerNote and before the notes are cut to limit: " +
+      "the first 20 passages by score, whatever their place in their note, and the best passage of each other note among the first 20 passages once each note is cut to unitsPerNote, at most 10 more; " +
       "so an answer may carry it on fewer passages, and the reranker may bring in a note of lower score or a passage that is not among its note's best by score. " +
       "A smaller limit gives the first notes of a larger answer when the scores are the same."
   })),

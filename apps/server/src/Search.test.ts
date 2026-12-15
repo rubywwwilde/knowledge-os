@@ -1488,20 +1488,21 @@ describe("the child's lines", () => {
     assert.deepInclude(kept[1]!.fields, { rerank_documents: 0, rerank_digest: "-", rerank_score_digest: "-" })
   })
 
-  it("keeps a query's answer with the rerank candidates' notes and the units beyond the per-note cap", () => {
+  it("keeps a query's answer with the rerank candidates' notes, the reserved units and the units beyond the per-note cap", () => {
     const answered = (fields: string) =>
       `[search][QUERY_ANSWERED] ${op} query_chars=21 query_terms=3 allowed_contents=3 words=4 exact=0 vector=0 notes=2 units=2 ` +
       `elapsed_ms=15 vectors=used vector_ms=4 embed_ms=7 embed_requests=1 reranker=used reranked=1 rerank_ms=8 rerank_requests=1 ${fields} cost=-`
     const { kept, dropped } = relay(
-      answered("rerank_documents=20 rerank_notes=7 beyond_cap=2"),
-      answered("rerank_documents=0 rerank_notes=0 beyond_cap=0"),
-      answered("rerank_documents=20 rerank_notes=-1 beyond_cap=2"),
-      answered("rerank_documents=20 rerank_notes=7 beyond_cap=two")
+      answered("rerank_documents=20 rerank_notes=7 rerank_reserved=3 beyond_cap=2"),
+      answered("rerank_documents=0 rerank_notes=0 rerank_reserved=0 beyond_cap=0"),
+      answered("rerank_documents=20 rerank_notes=-1 rerank_reserved=3 beyond_cap=2"),
+      answered("rerank_documents=20 rerank_notes=7 rerank_reserved=3 beyond_cap=two"),
+      answered("rerank_documents=20 rerank_notes=7 rerank_reserved=three beyond_cap=2")
     )
     assert.strictEqual(kept.length, 2)
-    assert.strictEqual(dropped.length, 2)
-    assert.deepInclude(kept[0]!.fields, { rerank_notes: 7, beyond_cap: 2 })
-    assert.deepInclude(kept[1]!.fields, { rerank_notes: 0, beyond_cap: 0 })
+    assert.strictEqual(dropped.length, 3)
+    assert.deepInclude(kept[0]!.fields, { rerank_notes: 7, rerank_reserved: 3, beyond_cap: 2 })
+    assert.deepInclude(kept[1]!.fields, { rerank_notes: 0, rerank_reserved: 0, beyond_cap: 0 })
   })
 
   it("keeps a query's answer with a long summed cost, and a vectors fill with its cost", () => {

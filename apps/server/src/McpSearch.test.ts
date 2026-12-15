@@ -191,6 +191,9 @@ describe("search is listed", () => {
       assert.isFalse(tool.inputSchema.additionalProperties)
       assert.deepStrictEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false })
       assert.isDefined(tool.outputSchema)
+      // SPEC-068 Amendment 4: what the reranker scored, as an agent reads it
+      assert.include(JSON.stringify(tool.outputSchema), "the reranker scored: up to 30 passages of the whole ranking, chosen before each note is cut to unitsPerNote")
+      assert.include(JSON.stringify(tool.outputSchema), "the first 20 passages by score, whatever their place in their note, and the best passage of each other note among the first 20 passages once each note is cut to unitsPerNote, at most 10 more")
       assert.deepStrictEqual(tool.inputSchema.required, ["query"])
       const properties = tool.inputSchema.properties
       assert.deepStrictEqual(Object.keys(properties).sort(), ["filters", "limit", "query", "unitsPerNote", "versions"])

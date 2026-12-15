@@ -15,7 +15,7 @@ import time
 from kos_search import log
 from kos_search.embed import VectorEngine
 from kos_search.jobs import format_cost
-from kos_search.rerank import RERANK_DEPTH, Reranker
+from kos_search.rerank import RERANK_DEPTH, RERANK_MAX_DOCUMENTS, Reranker
 from kos_search.store import Index
 from kos_search.textproc import COMMON_FLOOR, COMMON_SHARE, ENGINE_DEPTH, exact_terms, levels, query_stems, term_pattern
 
@@ -287,11 +287,24 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
     capped_order = sorted((key for cid in notes_ranked if cid in note_rows for key in capped[cid]),
                           key=lambda key: -round(scores[key], 9))
 
-    # steps 7 and 8: the candidates are the first RERANK_DEPTH units of the fused order, whatever the limit and the per-note
-    # cap; fewer than 2 need no reranker
-    candidates = fused_order[:RERANK_DEPTH]
+    # steps 7 and 8 (SPEC-068, Amendment 4): the candidates are the first RERANK_DEPTH units of the fused order, whole, and on top
+    # the added units: the best unit (first in the fused order) of each note with a unit among the first RERANK_DEPTH of the
+    # capped fused order, when it is not among those; at most RERANK_MAX_DOCUMENTS - RERANK_DEPTH, the first in fused order.
+    # Listed in fused order, whatever the limit; fewer than 2 need no reranker
+    window = fused_order[:RERANK_DEPTH]
+    window_set = set(window)
+    window_notes = {cid for cid, _ in capped_order[:RERANK_DEPTH]}
+    added, noted = [], set()
+    for key in fused_order:
+        if key[0] in window_notes and key[0] not in noted:
+            noted.add(key[0])
+            if key not in window_set and len(added) < RERANK_MAX_DOCUMENTS - RERANK_DEPTH:
+                added.append(key)
+    keep = window_set.union(added)
+    candidates = [key for key in fused_order if key in keep]
+    reserved_in = len(added)                                               # the documents sent beyond the first RERANK_DEPTH
     reranker_status, relevance = "not_needed", {}
-    rerank_ms = rerank_requests = rerank_documents = rerank_notes = 0
+    rerank_ms = rerank_requests = rerank_documents = rerank_notes = rerank_reserved = 0
     rerank_digest = rerank_score_digest = "-"
     if len(candidates) >= 2:
         reranker_status = (reranker or Reranker()).precheck() or "used"
@@ -302,6 +315,7 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
                 if result.requests:       # a request was sent: the call's keys say so, whatever its outcome
                     rerank_documents = len(candidates)
                     rerank_notes = len({cid for cid, _ in candidates})
+                    rerank_reserved = reserved_in
                     rerank_digest = hashlib.sha256("".join(f"{cid}:{uid}\n" for cid, uid in candidates).encode()).hexdigest()
                 if result.status:
                     reranker_status = result.status
@@ -373,7 +387,8 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
               elapsed_ms=int((time.monotonic() - started) * 1000), vectors=vector_status, vector_ms=vector_ms,
               embed_ms=embed_ms, embed_requests=embed_requests, reranker=reranker_status, reranked=len(relevance),
               rerank_ms=rerank_ms, rerank_requests=rerank_requests, rerank_documents=rerank_documents,
-              rerank_digest=rerank_digest, rerank_score_digest=rerank_score_digest, rerank_notes=rerank_notes, beyond_cap=beyond_cap,
+              rerank_digest=rerank_digest, rerank_score_digest=rerank_score_digest, rerank_notes=rerank_notes, rerank_reserved=rerank_reserved,
+              beyond_cap=beyond_cap,
               cost=format_cost(costs), **semantic_trace)
     ranked = sorted(((unit["rank"], log_entry(note["contentId"], unit["unitId"])) for note in out_notes for unit in note["units"]))
     entries = [entry for _, entry in ranked[:UNITS_LOGGED]]
