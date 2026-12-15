@@ -1,5 +1,37 @@
 # Owner: mdfy-pipeline
 
+## Grants
+
+The standing rules on what agents may do on this module, gathered on 2026-12-14 from the records that set them; this
+section adds no permission. A grant for one case (an example, a source, a consent) stays in its own entry below. Where
+this copy and its source differ, the source holds; the repository's and this module's `AGENTS.md`, a later entry and the
+assignment may narrow it.
+
+- **Who and where:** the repository's instructions apply in this module (this module's `AGENTS.md`). All work goes to
+  `main`; a finished task is committed on `main` and pushed to `local` and `origin` only after the human approves it; a
+  release is made only when the human asks (the repository's "Version control"). One writer per record when two sessions
+  work here (this module's `AGENTS.md`, "Project records").
+- **Before a commit:** a review, by two reviewers on different models where two can run, and a check that runs the app
+  as the person will use it, on a copy of their kind of data at their size, in a real browser, each by an agent that did
+  not write the change; a change after either goes through both again; a change that alters nothing that runs needs the
+  review alone (the repository's "Before a commit").
+- **Dependencies:** agents install exactly what the committed lock records (`uv sync --locked`, `uv run --locked`, `pnpm
+  install --frozen-lockfile`) and never change the set: a new or regenerated lock is a step the owner runs or allows
+  ([Q-042](#q-042--decision--closed--may-agents-install-from-the-committed-lock)).
+- **Data:** fictional fixtures for development and acceptance; credentials stay in the process environment (this
+  module's `AGENTS.md`, "Trust") and never enter project records (`methodology/05-owner.md`, "Secrets"), logs or
+  checked-in evidence; logs and evidence carry identifiers, counts and reason codes, never document contents, personal
+  identities or machine paths (this module's `AGENTS.md`, "Trust"); the repository holds no machine, user, path or setup
+  of any one machine (the repository's "What the repository holds").
+- **The deployed instance:** its records and reports carry counts only, and an agent reads its content only on the
+  owner's word (SPEC-081, amendment 11). A kept Harness diagnostics file is opened only on the owner's word for that
+  named file, given in the conversation and recorded in the task (date, file, purpose) before it is read; what is read
+  is copied into no record, repository or evidence
+  ([SPEC-081](docs/specs/SPEC-081-enrich-with-the-harness-and-check-the-note-against-the-source.md), amendment 12, part
+  5).
+- **Stop:** when authority for a step ends or is unclear, the affected work stops and the question comes here
+  (`methodology/05-owner.md`).
+
 ## Q-001 · decision · closed · Adopt the project baseline for the first implementation
 
 - **Created:** 2026-11-20
