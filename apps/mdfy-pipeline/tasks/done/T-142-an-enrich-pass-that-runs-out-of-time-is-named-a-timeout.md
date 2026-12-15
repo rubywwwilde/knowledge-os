@@ -55,6 +55,12 @@ All on invented data; no model was paid.
   service's start sweeps such leftovers by their labels (SPEC-109, part C). The check's containers carried no labels and
   were removed by hand.
 
+## Finding
+
+The model's own path, not load, used up the pass. On the shared stand the draft took 84 tool steps and 40,240 output tokens
+and did not finish in 600 s, rebuilding its section anchors again and again. The same note's draft alone took 36 steps and
+9,784 tokens. Recorded at the product session's word of 2026-12-15; not fixed here.
+
 ## Work log
 
 - 2026-12-15, line 3 (pipeline and server fixes): recon at no spend on the AC-20 stand's log and diagnostics. Cause found
@@ -63,3 +69,4 @@ All on invented data; no model was paid.
   `harness_timeout`: a description whose last pass ran into it after earlier timeouts now ends `model_timeout`, where it
   read `model_answer_invalid`. Not done here: an app action to Enrich one file again (a product choice, put to the
   product session), and `docs/STATE.md` (the shared-pipeline session writes it).
+- 2026-12-15, line 3: accepted by the product session; the model-path finding recorded above as a finding.
