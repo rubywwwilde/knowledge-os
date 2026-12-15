@@ -4,6 +4,7 @@ title: Search reranks the first 20 passages of the capped fused order before it 
 status: accepted
 date: 2026-12-01
 decided_by: architect
+amended_by: DEC-094
 ---
 
 ## Context

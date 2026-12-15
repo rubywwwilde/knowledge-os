@@ -4,7 +4,7 @@ title: Search embeds and reranks through two configured jobs, Qwen3 on OpenRoute
 status: accepted
 date: 2026-11-30
 decided_by: architect
-amended_by: DEC-068
+amended_by: DEC-068, DEC-094
 ---
 
 ## Context

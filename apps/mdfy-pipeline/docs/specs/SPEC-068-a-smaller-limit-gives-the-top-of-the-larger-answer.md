@@ -4,8 +4,10 @@ title: The reranker chooses among the same passages whatever the limit, so a sma
 roadmap: R-07
 status: ready
 created: 2026-12-01
-updated: 2026-12-01
+updated: 2026-12-15
 ---
+
+Amended 2026-12-15: [Amendment 1](#amendment-1-2026-12-15) reranks before the per-note cap, makes the web page's answer and the `answer` tool say when the index was still being built, and measures search and answers before and after, M1 included (task [T-128](../../tasks/active/T-128-search-keeps-the-unit-that-holds-the-answer-and-says-when-the-index-is-still-being-built.md), decision [DEC-094](../decisions/DEC-094-search-reranks-before-the-per-note-cap-and-an-answer-says-when-the-index-was-still-being-built.md)). It replaces steps 5 to 10, "The property"'s second consequence and AC-3 below; the rest stands.
 
 Task: [T-086](../../tasks/done/T-086-a-smaller-limit-gives-the-top-of-the-larger-answer.md). Decision: [DEC-068](../decisions/DEC-068-search-reranks-a-pool-fixed-before-the-limit-and-cuts-the-notes-after.md) (where the rerank step stands; amends DEC-065's "Where the reranker cuts"). Changes [SPEC-063](SPEC-063-agents-search-notes-by-words-and-meaning-over-mcp.md) as listed under "What this replaces".
 
@@ -142,3 +144,249 @@ Must keep working: SPEC-063's AC-7 (the same order after a rebuild), AC-19 as am
 - Read on 2026-12-01 by a Verifier (Opus): 2 blocking, 11 non-blocking. Corrected the same day by the Architect: B1 (`engines.reranker` defined from the candidates in step 7, AC-2's equality and traces, the log keys defined per call made), B2 (the tool's two description texts and `docs/mcp-schema.md` in scope, AC-10 excepts them), N1 (AC-5's expectation from `limit` 20 on `5d67fce`), N2 (`rerank_score_digest`, comparable pairs only, minimums of 1 and 10), N3 (rows dropped before counting, the property stated for an unchanging index), N4 (digest serialization), N5 (SPEC-063 lines 28, 209, 282 and the doc lines named), N6 (the console's `limit` 8), N7 (AC-16's pass lines kept beside the 0.05 margin), N8 (AC-1's fixture conditions), N9 (DEC-068's cost wording), N10 (`test_review_fixes.py`), N11 (the record's file, generator and regeneration at `5d67fce`). None rejected. Status stays `draft` until the Verifier confirms the corrected lines.
 - Second reading on 2026-12-01 set the status to `ready` with 5 non-blocking notes; applied the same day as wording by the Architect: R1 (AC-5's branches use comparable pairs, "all three"), R2 (comparable also needs an equal `score` on shared units, defined once under "Log"), R3 (a missed minimum is rerun with each job ordered to one provider before judging), R4 (AC-9's digest from the candidate list and `relevance`, not the stub's request), R5 ("the call made" is at least one request sent; the record is byte-stable).
 - Corrected 2026-12-01 by the Orchestrator after the live check: the slice's scope includes the module's records (`docs/STATE.md`, the task, its scenario, and the dated pointer lines in SPEC-063 and DEC-065), which the methodology requires. AC-6 (b)'s rerun with the rerank job held to one provider was made on the base stand with local embeddings, since the cloud stand's query vectors also vary between calls. The Orchestrator accepts it as meeting the rule, because the property under test is the order the module builds, not the cloud's answers.
+
+## Amendment 1 (2026-12-15)
+
+Task: [T-128](../../tasks/active/T-128-search-keeps-the-unit-that-holds-the-answer-and-says-when-the-index-is-still-being-built.md). Decision: [DEC-094](../decisions/DEC-094-search-reranks-before-the-per-note-cap-and-an-answer-says-when-the-index-was-still-being-built.md) (amends [DEC-068](../decisions/DEC-068-search-reranks-a-pool-fixed-before-the-limit-and-cuts-the-notes-after.md) and DEC-065's "Where the reranker cuts"). The product session decided on 2026-12-15 that line 2's next task fixes search's per-note cap, measures search and answers before and after (M1 included), and decides how search and answers say that the index is still being built.
+
+### Current state (read in the code at `0c5ce62`)
+
+- **The cap comes before the reranker.** `search()` in `apps/search/src/kos_search/rank.py` (lines 243–265) keeps each reached note's units in fused order up to `units_per_note`, with one refinement of the last slot (close fused scores with the same literal level: the fragment's own vector settles it). Only then are the first `RERANK_DEPTH` (20, `rerank.py`) units of that capped order sent to the reranker (line 268). At the default `units_per_note` 3, a unit that is the fourth or later of its note by fused score reaches the reranker only when the last-slot rule swaps it into the third slot.
+- **M1 shows the loss.** M1 of the months stand's control set asks, in Russian, for the liquidation preference and the option pool of an invented funding round. The round's term sheet holds the answer in its section 4 ("Liquidation preference. 1x, non-participating", and the option pool of 10%). With vectors present, a search after T-119's run returned the term sheet's units f3, f2 and f1 (ranks 1, 7 and 17) and not section 4's unit f5, which is the fourth or later unit of its note by fused score. The answer then gives the option pool and names the liquidation preference as missing. The note's indexed text is byte-identical at cut versions 13 and 14, so the cut is not the cause (SPEC-106, Part R). The planning session's search of 2026-12-15 on `0c5ce62` (MCP `search`, `limit` 50, `unitsPerNote` 10, nothing pending over 30 notes and 219 units; its record is outside the repository. The 219 count every unit row of today's index, including those of the Spanish note removed from the stand, whose rows stay in the index unlinked to any file; the 216 of SPEC-106 Part R are the units held and searchable. The stand did not grow) reached 29 units of 9 notes, no note more than 10, so its order by `score` is the whole fused order. f5 is 15th of the 29 (score 1.0000); the term sheet's f2 is 1st (2.7488) and its f1, f3 and f4 are 7th, 8th and 10th, so today's cap of 3 keeps f2, f1 and f3. The first 20 of that order were the reranker's 20 documents, and it put f5 first among them (`relevance` 0.9998, ahead of f3's 0.984).
+- **The answer takes its passages from the search answer.** `passages_of` in `apps/search/src/kos_search/answer.py` takes the first `MAX_PASSAGES` (8) units by `rank`, skipping speech units when transcripts may not go; `budget` then sends at most `PASSAGE_BYTES` (6,000) per passage and `PASSAGES_BYTES` (16,000) in all. The MCP `answer` tool searches with `limit` 8 and `unitsPerNote` 3 by default; the web page's answer reuses the page's search (`limit` 20, `unitsPerNote` 3). So the answer can only cite a unit the search returned among its first 8 by `rank`.
+- **What says the index is still being built, today.**
+  - The child's search answer carries `index.pendingVectors`, and `engines.vectors` is `pending` when the query used vectors while some passages lack one (`rank.py` line 182).
+  - The search route `POST /notes/search` and the MCP `search` tool return `index` with `notes`, `units`, `pendingNotes`, `pendingVectors` and `complete`; `complete` is true when the first reconciliation finished, no note waits and `pendingVectors` is 0 (`McpSearch.ts` line 344). The tool's description says that `index.complete` false means the results may be incomplete. `MCP_SEARCH_READ` logs `complete`.
+  - The web page's results say "Indexing isn't finished (N notes, M passages waiting): results may be incomplete." above the notes, and its state line says "meaning used, still indexing (M passages to go)" (`apps/web/src/search.ts`, `incompleteLine` and `stateLine`; SPEC-066). The console says the same in its state line.
+  - The route `POST /notes/answer` and the MCP `answer` tool return the same `index` beside the answer (`McpAnswer.ts` line 366); for a reused search the child returns that search's `index`. The tool's description does not mention it. `MCP_ANSWER_READ` does not log it.
+  - The web page's answer block shows nothing about the index: `WrittenAnswer` in `search.ts` does not decode `index`, and `AnswerBlock` in `searchPage.tsx` has no line for it. A person reads the answer above the results, so an answer written while vectors were missing looks like any other.
+  - The judged runner `apps/search/scenarios/graph_compare.py` already refuses to answer while the index is incomplete (SPEC-106 Amendment 3, Part R: exit code 8, `vectorsPending`).
+- **The recall driver** `apps/mdfy-pipeline/scenarios/check_search_recall.py` asks every question at `limit` 50 and `unitsPerNote` 3 only, and marks a run partial only when its last answer said `index.complete` false.
+
+### Part A · The reranker chooses among a note's units before the cap
+
+**Options compared.** Each keeps `RERANK_DEPTH` 20, so each sends the same one rerank call of at most 20 documents per query as today: no change in cost (about USD 0.0016 a query, DEC-065; SPEC-063 measured USD 0.0036 to 0.0057 a call for 20 long passages) or in the call's time (median about 1.6 s with the hedge). They differ in which 20 go.
+
+| Option | Which 20 the reranker sees | M1 | Cost of the choice |
+|---|---|---|---|
+| **A. Rerank before the cap (chosen)** | The first 20 units of the fused order of every reached unit, whatever its place in its note; the cap is applied after reranking | f5 is 15th of the query's 29 reached units by fused score, so it becomes a candidate; in the one recorded query the reranker put it first among the 20 (relevance 0.9998) | The 20 can come from fewer notes: one long note with many close units can fill them. Measured once, with the local pair (DEC-065): stand MRR 0.848 against 0.862 (@1 18 in both), which is one question below the 0.85 line AC-15 enforces; cross 0.907 against 0.741, chat 0.734 against 0.714, quoted 0.889 in both. Never measured with Qwen. No new constant |
+| B. A higher cap for candidates only (for example 6 per note) | The first 20 of the fused order with at most 6 units per note | f5 reaches the reranker only when it is at most its note's sixth unit, which nobody has measured | A second cap to tune and explain beside `units_per_note`; no measurement of any value |
+| C. Keep a unit beyond the cap when its vector or exact level clears a bar | Today's 20, plus or instead of units over the bar | Depends on f5's levels, which are min-max scaled per query | A threshold on scaled levels, fitted to four small sets; it moves when the fusion moves |
+| D. More candidates (`RERANK_DEPTH` 40) with the cap kept | Today's capped order, 40 deep | Not fixed: the cap still drops f5 before the reranker | Twice the documents per call; more cost and time for no gain on M1 |
+
+A is chosen. It is the only option with a measurement behind it, it adds no constant, and it removes an interaction (two cuts in a row) instead of adding one. Its main risk is the stand set: its one measurement fell one question below AC-15's 0.85 line there, with the local pair. Its second risk is fewer notes among the candidates; the log's new `rerank_notes` shows it on every query, and AC-15 bounds its effect on recall. If AC-15 fails on that cause, the fallback is B with a measured value, through a new amendment.
+
+**What changes in the steps.** Steps 1 to 4 and the tie rules are unchanged. Steps 5 to 10 of "What we build" become:
+
+5. **The fused order.** Every unit any engine reached, and the unit a note card counts for (step 4), whose row and whose note's row the index holds; all of them across the notes by fused score from the highest, equal scores in the order of the notes (by their best unit, as today), then of the units within a note (today's order). Nothing here depends on `limit` or `units_per_note`.
+6. **Each note's capped list.** A note's units in today's order up to `units_per_note`, with today's last-slot rule, as `0c5ce62` computes it (`capped`). The **capped fused order** is every note's capped list across the notes, sorted as `0c5ce62` sorts it.
+7. **The candidates.** The first `RERANK_DEPTH` (20) units of the fused order of step 5, or all of them when fewer. They depend on neither `limit` nor `units_per_note`.
+8. **`engines.reranker` and the call.** As in step 7 of "What we build", over these candidates: fewer than 2 is `not_needed` with no call; 2 or more is the job's state, and all candidates go in one call, each document built as today.
+9. **The units each note keeps (the cap, after the reranker).** With `relevance`: the note's candidates by `relevance` from the highest (equal values in fused order), then the units of its capped list that are not candidates, in that list's order; the note keeps the first `units_per_note` of these. Without `relevance` (any state but `used`): the note keeps its capped list, as today. With `relevance`, a note can keep both the unit the last-slot rule left out of its capped list (when it is a candidate) and the unit the rule put in its place; this is intended: the reranker's judgement then decides between them, and the rule only settles the fused order.
+10. **The answer order, the cut and `rank`.** With `relevance`: the kept candidates by `relevance` from the highest (equal values in fused order), then every other kept unit in capped fused order. Without `relevance`: the capped fused order. Notes come in the order of their first unit in the answer order; the first `limit` notes are the answer, each with its kept units. `rank` numbers the returned units in answer order 1..N without a gap. `relevance` is on exactly the returned units that were candidates.
+
+**Consequences, each for the same index, query, filters, `versions` and reranker scores.**
+
+- **The prefix property holds as before.** Nothing before the cut depends on `limit`, so the answer at a smaller `limit` is the first notes of the answer at a larger one, with the same units, `score` and `relevance`. AC-1 keeps testing it.
+- **Without the reranker nothing changes.** The answer order is the capped fused order, so every answer equals `0c5ce62`'s at every `limit` (AC-2's record holds). Only `engines.reranker` can differ: a query whose capped order has 1 unit but which reached 2 or more units now has 2 or more candidates, so it says the job's state instead of `not_needed` (AC-2 already allows this).
+- **With the reranker, answers change only where the candidates change.** When the first 20 units of the fused order are the first 20 of the capped fused order (no note has more than `units_per_note` units among them, and the last-slot rule swapped none of them), the answer equals `0c5ce62`'s at every `limit`. Otherwise it can differ at every `limit`, 20 and 50 included: a note may return a unit beyond its first `units_per_note` by fused score, its units may come in another order, and another note may rise or fall. This replaces the second consequence of "The property" ("At `limit` 20 or more the answer equals today's").
+- **Who sees it.**
+  - The web page (`limit` 20, `unitsPerNote` 3): the notes, their passages and their order can change on any search where the reranker is used.
+  - The console and agents (MCP `search`, default `limit` 8): the same. An agent's request and answer shapes do not change; a note still holds at most `unitsPerNote` passages.
+  - The answer path: the MCP `answer` tool and the route (search at `limit` 8) and the web page's answer (the page's `limit` 20 search, reused) send the first 8 units by `rank`. These change when the first 8 change, and then the passage numbers `[n]` change with them. `answer.py` does not change.
+- **`RERANK_DEPTH` and the call.** `RERANK_DEPTH` stays 20; every call sends at most 20 documents, as today; `rerank_digest` and `rerank_score_digest` keep their definitions over the candidates. A query that today sent fewer than 20 because its capped order was short can now send up to 20, never more than a default query sends today.
+- **`relevance` on fewer passages.** A candidate cut by its note's cap is not returned, so an answer at `limit` 20 can hold fewer than 20 units with `relevance` even when the query had 20 candidates.
+- **Local time.** The child reads the index rows of every reached unit instead of the capped ones: at most about 200 point reads (three engines of at most 50 documents each, plus note cards), against at most about 150 today. No new provider call is made. AC-17 bounds the added time.
+
+**Log.** `QUERY_ANSWERED` gains two counters; every key it carried stays.
+
+- `rerank_notes`: the number of distinct notes among the candidates of the call made; `0` when no call was made (the same rule as `rerank_documents`).
+- `beyond_cap`: the number of returned units that are not in their note's capped list (step 6); `0` without `relevance`.
+
+The server's classifier `searchFields` in `apps/server/src/Search.ts` gains both as counters in the same change (it drops a line with an unknown key whole), and so does the search tests' mirror of its forms (`apps/search/tests/test_review_fixes.py`).
+
+**What the tool tells agents** (`apps/server/src/McpSearch.ts`, `docs/mcp-schema.md`; descriptions only, no schema change):
+- `relevance`: the reranker scored the first 20 passages of the whole ranking, taken before each note is cut to `unitsPerNote` and before the notes are cut to `limit`; so an answer may carry it on fewer passages, and the reranker may bring in a note of lower `score` or a passage that is not among its note's best by `score`.
+- `engines.reranker` `not_needed`: fewer than 2 candidate passages in the whole ranking (the words "after the per-note cap" go).
+- "Reranking changes neither which notes nor which passages the answer holds at `limit` 20 or more" (`docs/mcp-schema.md`) goes: reranking can change both at any `limit`.
+
+### Part B · Search and answers say when the index is still being built
+
+**The rule.** One flag says it everywhere: `index.complete`, as SPEC-063 defines it (the first reconciliation finished, no note waits, `pendingVectors` is 0). Every place that shows search results or a written answer says so when it is false, in words that name what waits. Nothing is held back or waited for: results and answers are given as today. No new field is added to any answer.
+
+**What each surface says.**
+
+| Surface | Today | After this amendment |
+|---|---|---|
+| Search route `POST /notes/search`, MCP `search` | `index` with `complete`, `pendingNotes`, `pendingVectors`; `engines.vectors` `pending`; the description explains `index.complete` | Unchanged |
+| Web page, results | "Indexing isn't finished (N notes, M passages waiting): results may be incomplete." and "meaning used, still indexing (M passages to go)" | Unchanged |
+| Console | The same line in its state line | Unchanged |
+| Answer route `POST /notes/answer`, MCP `answer` | `index` beside the answer; the description is silent | The tool's description gains one sentence: "index.complete false means notes or their meaning were still being indexed when the passages were found, so the answer may miss what they hold; say so with the answer." The `index.complete` annotation of `AnswerAnswer` says the same. No field changes |
+| Web page, answer block | Nothing | The line below, under the answer |
+| Server log | `MCP_SEARCH_READ` has `complete` | `MCP_ANSWER_READ` gains `complete` (`true` or `false`) on every path that writes the line: the `index.complete` the call returns; on a path that ends in a tool error and returns no `index` (`answer_not_configured`, a refused job, `daily_cap_reached`), the server's `progress.complete` at that moment |
+
+**The web page's answer line.** When a written answer's `answer.state` is `answered`, `not_found`, `rejected` or `no_passages`, and its `index.complete` is false, the answer block shows one line. Its words are exact:
+
+- `answered`, `not_found`, `rejected` (an answer was written, or refused after it was written):
+
+  > Indexing wasn't finished (N notes, M passages waiting): this answer may miss something.
+
+- `no_passages` (the search found nothing to write from, so no answer exists):
+
+  > Indexing wasn't finished (N notes, M passages waiting): the search may have missed what isn't indexed yet.
+
+- Every file given in `filters.fileIds` in the trash: the server answers `no_passages` without searching. The web page never meets this case, because it sends no `filters` (`requestOf` in `apps/web/src/search.ts`); it reaches only tool and route callers, who get `index` and no words. Were it ever shown, it would take the `no_passages` words.
+
+N is `index.pendingNotes` and M is `index.pendingVectors` of the written answer, counted as the results' line counts them ("1 note", "2 notes"). M is the count when the passages were found (the search's own, also for a reused search); N is the server's count when the answer was written. The words therefore name no moment.
+
+Where it stands:
+- `answered`, `not_found`, `rejected`: after every other line of the block (the statements, `missing`, the state's words, the removal lines, the sources line "Written by a model from …") and before the "Try again" button when that button is shown (`rejected` with `wrong_language` or `no_statements`). The button stays the block's last element.
+- `no_passages`: today `showsBlock` shows nothing under the block's heading for this state (`apps/web/src/search.ts`). With `index.complete` false the block shows this line alone under its heading; with `index.complete` true it shows nothing, as today. `no_passages` while the index is incomplete is the case where the line matters most: the search found nothing perhaps only because the notes are not indexed yet.
+- Not shown for `refused`, `not_configured`, `search_not_ready`, `timed_out`, `unavailable` or `failed`: nothing was written from passages, and the results area or the retry line already speaks.
+
+`WrittenAnswer` decodes `index` as an optional key, so a written answer without it shows no line.
+
+**What an agent's tool output carries.** Unchanged in shape. `search` and `answer` both carry `index.complete`, `index.pendingNotes` and `index.pendingVectors`, and `engines.vectors` `pending` when the query used vectors while some passages had none. The `answer` tool's description now tells the agent to say so with the answer.
+
+**A reused search.** The page's answer reuses the page's search; the child then returns that search's `index` (its `pendingVectors` when the passages were found), and the server combines it with its own `pendingNotes` and reconciliation at the time of the answer. So an answer written after notes stopped waiting can say `complete` true for passages found while they waited; the results' line above, read from the search itself, still says it. This edge stays; it is recorded under "Open questions of Amendment 1".
+
+### Part C · The measurement
+
+**Conditions, for every run below.** The months stand (the control set of 40 questions, invented data) for the answers and for M1's search; the model stand of SPEC-063's AC-16 (its four sets) for recall. Both jobs ready on the providers the stands' models files name, each job ordered to one provider with fallbacks off (`order: [X]`, `allow_fallbacks: false`). For rerank this keeps the scores of the same documents fixed between calls (SPEC-063's amendment measured it). For the embedding it is not measured: query vectors have varied between calls (T-086's AC-6), so a before/after difference can come from the embedding as well as from the change. Each comparison therefore reports, per question, whether the before and after answers are **comparable**: every unit both hold has the same `score` (the definition of "Log" above, restricted to `score`). Every answer says `index.complete` true; a run with any other answer is not reported. **Before** is `0c5ce62`'s code; **after** is the build. Both run on the same index, with no re-cut between them: the build changes no cut or index version, and the Verifier checks that the index's `cut_version`, notes and units are equal in both. Paid runs start only after the product session approves the figure below.
+
+**1. Recall, no answer spend** (AC-15). `check_search_recall.py` on the model stand, the four sets of SPEC-063's AC-16 (`stand25`, `cross`, `chat`, `quoted`; 83 questions, about 85 searches with the re-asks AC-16 allows, as T-086 recorded), once before and once after, `limit` 50, `unitsPerNote` 3. The driver gains `--derive-limit 8`: from each `limit` 50 answer it also scores the `limit` 8 answer, which is its first 8 notes with `rank` renumbered (the prefix property), so no second call is made. The driver also records each answer's `index.complete` and marks the run partial when any answer said false.
+
+**2. Which answers can change, no answer spend** (AC-14). A new script `apps/search/scenarios/sent_passages.py` (standard library only) asks `POST /notes/search` for each of the 40 control questions with the runner's request (`limit` 8, `unitsPerNote` 3) and writes, per question, the passages the answer would be sent: the first 8 units by `rank` after every skip rule of `passages_of` (a speech unit, and every unit of a note of kind `media`, are skipped when transcripts may not go; `--transcripts yes|no`, as the stand's answer job allows), as `contentId:unitId`, with `index.complete` and the operation ID. With `--compare BEFORE.jsonl` it lists the questions whose sent passages differ as a set from before's, each marked comparable or not (Part C's conditions). The **changed set** S is those questions plus M1; a question whose difference may come from the embedding stays in S (S may be larger than the change alone needs, never smaller).
+
+**3. M1's search, no answer spend** (AC-13). M1's question through the MCP `search` tool: once on the before code at `limit` 8, and on the after code three times at `limit` 8 and once at `limit` 20.
+
+**4. Judged answers on S** (AC-16). `apps/search/scenarios/graph_compare.py --mode off --only S`, once on the before code and once on the after code, each into its own `--out`; the after run names the before run with `--baseline`. The before run is needed: no judged graph-off run on prompt `a6` with every question complete exists (T-119's `a5` runs are not comparable with `a6`, SPEC-106 "Comparability").
+
+**The cost formula (USD).** Every figure has two parts, reported apart (the owner's rule of 2026-12-15): the **charge**, which the providers bill for search and the answer, and the **judge's estimate** at list price, which nobody is billed for because the judge runs on a subscription.
+
+Charge = s × (2 × 40 + 2 × 85 + 5) + 2 × n × (s + p)
+Judge's estimate = 2 × n × j
+
+- n: the questions in S, M1 included (1 to 40);
+- s: one search, its query embedding and its rerank call of at most 20 documents: 0.0016 typical (DEC-065; T-081's AC-17 run measured 0.0013), at most 0.006 for 20 long passages (SPEC-063 measured USD 0.0036 to 0.0057 a rerank call);
+- p: one graph-off answer with its meaning check: 0.0010 typical (T-118's full run: 0.080 for 80 answers, graph on and off, an older prompt); at most 0.002, since prompt `a6` can add one retry call;
+- j: the judge of one answer, traps included, at list price: 0.0281 (T-118's full run: 2.244 for 80 answers);
+- 2 × 40 + 2 × 85 + 5 = 255 searches: the changed-set searches before and after (40 each), recall before and after (about 85 each), and M1's five searches.
+
+Charge, typical: 0.41 + 0.0052 × n. Charge, upper (s = 0.006, p = 0.002): 1.53 + 0.0160 × n. Judge's estimate: 0.0562 × n.
+
+| n | Charge, typical | Charge, upper | Judge's estimate (list price) |
+|---|---|---|---|
+| 1 (M1 alone) | 0.41 | 1.55 | 0.06 |
+| 10 | 0.46 | 1.69 | 0.56 |
+| 20 | 0.51 | 1.85 | 1.12 |
+| 40 (the whole set) | 0.62 | 2.17 | 2.25 |
+
+Steps 1 to 3 are charge only (255 × s: 0.41 typical, 1.53 upper) and tell n before any judge runs. The runner's `--max-spend` counts the product's charge and the judge's estimate together, per run; each of the two runs of step 4 gets its own share, 1.5 × n × (0.002 + 0.0281) rounded up to the cent, and at least USD 0.25, so that with a small S one costly trap question cannot stop a run early (the runner stops when the sum spent plus its mean per question passes the share). The floor is part of the approved figure: with n of 5 or less it sets each run's share. The runner adds nothing for a call that has no cost figure (only the router's and the selection's calls are booked at their caps, and a graph-off run makes neither), so its spend line can read below the real charge; the charge reported is the providers' figure, and a call without one is counted and named. The figure covers one run of each step: a rerun (a run AC-15 or AC-16 does not report, or a repeat after a fix) needs a new approval.
+
+### Acceptance criteria of Amendment 1
+
+AC-2 and AC-4 stand unchanged. AC-1 and AC-9 stand with these readings, and their test changes with them (`apps/search/tests/test_rank_limit.py`, named in AC-20):
+- **AC-1.** The fixture condition "among the first 20 units of the capped fused order" reads "of the fused order" (step 5 above). The candidates no longer depend on `units_per_note`, so "every rerank request … carries the same documents in the same order whatever the limit" holds across both `units_per_note` too. On AC-1's fixture (`record_rank_answers.build`: 14 notes of 3 reached units each) the call sends 20 documents at `units_per_note` 1, where it sent 14 at `0c5ce62`, and the same 20 as at `units_per_note` 3. The note of the highest-scored passage is still first at every limit and both `units_per_note`.
+- **AC-9.** The candidate list from which the test recomputes the digests is the first 20 units by `rank` of the same query's answer at `limit` 50 with no rerank job and `units_per_note` 10; the scores are the `relevance` of those units in the same query's reranked answer at `limit` 50 and `units_per_note` 10. Both are exact when no note holds more than 9 of those 20 units (then no note's cap, nor its last-slot rule, touches them, and every candidate is returned); the test asserts that condition.
+
+AC-3 is replaced by AC-12. AC-5 to AC-8 are not repeated: they measured the property and its cost, which this amendment does not change in kind; AC-15 and AC-17 measure what changes. AC-10 is replaced by AC-20 for this change.
+
+### AC-11 · A passage beyond the per-note cap reaches the reranker and can lead its note
+
+- **Verified by:** the search module's test, on the stub provider with a fixed score per document text, over an invented index in which one note has at least 5 units reached by the query, the unit with the highest stub score being its fourth or later by fused score and among the first 20 units of the fused order; asked at `limit` 1, 8 and 20, `units_per_note` 3 and 1.
+- **Passes when:** that unit is the first unit of its note and holds `rank` 1 at every limit and both `units_per_note`; its note holds at most `units_per_note` units; the stub's rerank request holds that unit's document and at most 20 documents, the same at every limit and both `units_per_note`; the answer at `limit` 1 and 8 is the first notes of the answer at `limit` 20; `relevance` is on exactly the returned units that were candidates.
+- **Trace:** `QUERY_ANSWERED reranker=used rerank_documents=N` (N at most 20) with `beyond_cap` at least 1 and `rerank_notes` equal to the distinct notes among the request's documents.
+
+### AC-12 · The reranked answer changes only where the candidates change
+
+- **Verified by:** the module's test: (a) the records of AC-3 (`stub_scores` in `rank_5d67fce.json` and `rank_wide_5d67fce.json`), each recorded key asked again on its index with the same stub scores; (b) an invented index of at most 6 notes, each with at most 3 units the query reaches, with stub scores chosen so that the expected answer, written by hand in the test, differs from the fused order; asked at `limit` 2, 8 and 20 with `units_per_note` 3.
+- **Passes when:** (a) every recorded key whose first 20 units are the same in the fused order and in the capped fused order (the test decides it from the index it built and names the keys) gives the recorded answer, `engines`, `rank` and `relevance` included; every other key gives an answer with `beyond_cap` or a different candidate list in its `rerank_digest`, and the work log names these keys; the two fixture files and `record_rank_answers.py` are unchanged byte for byte. (b) The answers equal the hand-written one, `relevance` included.
+- **Trace:** `QUERY_ANSWERED` with `beyond_cap=0` in (b).
+
+### AC-13 · M1's search returns the term sheet's section 4 among the first 8 passages
+
+- **Verified by:** the Verifier, on the months stand under Part C's conditions: M1's question through the MCP `search` tool on the before code once at `limit` 8, and on the after code three times at `limit` 8 and once at `limit` 20, `unitsPerNote` 3, five searches in all, apart from AC-14's (Part C step 3). The section-4 unit is the term sheet's unit whose text holds "Liquidation preference", identified from the index.
+- **Passes when:** before, the unit is not returned (as recorded at T-119); after, in each of the four answers it is among the first 8 units by `rank`, so it is among the passages sent to an answer; every answer says `index.complete` true. Reported, with no threshold: its `rank` and `relevance` in each answer, and whether it is the term sheet's first unit (the cloud reranker's scores vary between calls, so its first place in the recorded query is not required).
+- **Trace:** `QUERY_ANSWERED reranker=used beyond_cap=N` (N at least 1) and `rerank_notes`, correlated by operation ID with `MCP_SEARCH_READ complete=true`.
+
+The criterion rests on f5's recorded place: 15th of 29 in the fused order of every reached unit ("Current state"). Had it been 21st or lower, option A would not have reached it, and M1 would have been a report here rather than a pass line.
+
+### AC-14 · The questions whose sent passages change are found from search alone
+
+- **Verified by:** `sent_passages.py` on the months stand, the 40 control questions, before and after, then `--compare`; its unit test with a fake server (two answers per question, one with a speech unit and one with a unit of a `media` note among the first 8, `--transcripts no`).
+- **Passes when:** the unit test's lists skip the speech unit and the `media` note's unit as `passages_of` does, and `--compare` lists exactly the questions whose sets differ; on the stand, every answer says `index.complete` true, and the report gives S (with M1 added when absent), n, whether each question's two answers are comparable, and for each question in S the passages that left and came. A passage that came is marked **beyond the cap** when its note was returned before and the unit was not among that note's units before; **unknown** when its note was not returned before. The after search's `beyond_cap` count is reported beside the marks. No answer is asked.
+- **Trace:** one `MCP_SEARCH_READ` or route search per question, with `QUERY_ANSWERED`.
+
+### AC-15 · Recall does not fall, and the candidates' notes are reported
+
+- **Verified by:** Part C step 1, before and after, with `--derive-limit 8`.
+- **Passes when:** at `limit` 50 after: on the indexable stand subset the MRR is at least 0.85 and @8 misses at most one question more than V14 on that subset, and `cross` is at least 0.70 (SPEC-063 AC-16's lines); no set's MRR is more than 0.05 below its before figure (T-085's margin: the embedding's variance between calls is not removed by holding it to one provider), and no set's @8 is lower by more than one question; at the derived `limit` 8, no set's @8 is lower than before by more than one question. Every answer says `index.complete` true and `engines.reranker` `used` (or `not_needed`). Reported, with no threshold: MRR, @1, @8 and @50 per set before and after, at both limits; the questions whose place changed, each marked comparable or not; per set the median and the minimum of `rerank_notes` before and after, and the questions with `rerank_notes` of 3 or fewer after; the count of answers with `beyond_cap` above 0.
+- **Trace:** `QUERY_ANSWERED` per question.
+
+### AC-16 · The judged answers on the changed questions are not worse, and M1 is answered whole
+
+- **Verified by:** Part C step 4: `graph_compare.py --mode off --only S`, before and after, prompt `a6`, check `c2`, the same judge.
+- **Passes when:** M1 after passes the judge with both items, the liquidation preference (1x, non-participating) and the option pool (10%), and its sent passages hold the section-4 unit; across S, after's pass count is at least before's minus one, and after's mean recall is at least before's minus 0.05; no record has `vectorsPending`. Every question that passes before and fails after is reported with its cause read from the records (a passage lost from the sent set, or the same passages and a different answer). The spend of each run is reported in two parts, the charge and the judge's estimate at list price, against the approved figures.
+- **Trace:** `ANSWER_WRITTEN` per answer, correlated with its search's `QUERY_ANSWERED`.
+
+### AC-17 · Cost and latency stay as they are
+
+- **Verified by:** the `QUERY_ANSWERED` lines of AC-15's before and after runs.
+- **Passes when:** every `rerank_documents` is at most 20; the median of the local part of each query (`elapsed_ms` − `embed_ms` − `rerank_ms`) after is at most 20 ms above before's; the median `elapsed_ms` after is at most 4.0 s and its 95th percentile at most 10.0 s (SPEC-063 AC-17's targets). Reported beside them: the median and 95th percentile of `elapsed_ms` and `rerank_ms`, and the median `cost` per query (a charge), before and after.
+- **Trace:** `QUERY_ANSWERED`, `PROVIDER_CALL job=rerank`.
+
+### AC-18 · The web page's answer says when the index was still being built
+
+- **Verified by:** the web unit tests of the words, of `WrittenAnswer` (with and without `index`) and of the block's lines per state; in Chrome on a stand whose answer and rerank jobs are on the stub provider and whose embed job runs on the local `sentence-transformers` runtime (no charge, no judge), right after a folder of many invented files is placed, so that `index.complete` is false for a while: a question ending with `?` while pending, a question that finds nothing while pending (`no_passages`), and both again after `VECTORS_FILLED` brings pending to 0.
+- **Passes when:** while pending, the answered question's block shows "Indexing wasn't finished (N notes, M passages waiting): this answer may miss something." with N and M equal to the written answer's `index.pendingNotes` and `index.pendingVectors`, after every other line of the block, and the results' own line is shown as before; the question that finds nothing shows the block's heading and, alone, "Indexing wasn't finished (N notes, M passages waiting): the search may have missed what isn't indexed yet."; after, the line is absent and the `no_passages` block shows nothing under its heading, as today. Unit tests: the first words are shown for `answered`, `not_found` and `rejected`, the `no_passages` words for `no_passages`, and never for `refused`, `not_configured`, `search_not_ready`, `timed_out`, `unavailable` or `failed`; for `rejected` with `wrong_language` the line comes before the "Try again" button, which stays last; a written answer without `index` decodes and shows no line.
+- **Trace:** `MCP_ANSWER_READ channel=http complete=false`, then `complete=true`.
+
+### AC-19 · The answer tool and the log say it to agents
+
+- **Verified by:** the server's tests of `McpAnswer.ts` for every path that writes `MCP_ANSWER_READ` (written, trashed, refused, search not ready); `tools/list` on a running stand; on the stand of AC-18, the MCP `answer` tool while pending and after.
+- **Passes when:** the `answer` tool's description holds the sentence of Part B and the `index.complete` annotation says the answer may miss what is not indexed; the tool's input and output schemas are unchanged in shape; every `MCP_ANSWER_READ` carries `complete`: the `index.complete` the call returned, or, on a path that ends in a tool error with no `index`, the server's `progress.complete` at that moment; on the stand the tool returns `index.complete` false with the counts while pending and true after, and the log lines agree. No line holds the question or a passage.
+- **Trace:** `MCP_ANSWER_READ complete=false`, then `complete=true`.
+
+### AC-20 · The tests and checks pass, and only the scope changed
+
+- **Verified by:** `uv run --locked pytest` in `apps/search`; `pnpm check` and `pnpm test` at the root, with the load average recorded beside the result; `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`; `git diff --stat` against `0c5ce62`.
+- **Passes when:** all pass; AC-2 and AC-4's tests pass unchanged; AC-1 and AC-9's test in `test_rank_limit.py` changes only as "Acceptance criteria of Amendment 1" reads them (the candidate list from the answers at `units_per_note` 10, 20 documents at `units_per_note` 1) and passes; AC-3's tests are replaced by AC-12's; the work log names each changed assertion; `QUERY_ANSWERED` carries `rerank_notes` and `beyond_cap` and the server relays a line with both (its test); `apps/search/pyproject.toml`, `apps/search/uv.lock`, `pnpm-lock.yaml`, the request and answer shapes of the tools, the routes and the child are unchanged; only the files of "Scope of change of Amendment 1" changed.
+
+### Scope of change of Amendment 1
+
+May change:
+- `apps/search/src/kos_search/rank.py`: `search()` from step 5 on, and the two log keys;
+- `apps/search/tests/`: new tests, invented text only; `test_rank_limit.py` (AC-1 and AC-9's test read as above; AC-3's two tests replaced by AC-12's); the counters of `test_review_fixes.py`;
+- `apps/search/scenarios/sent_passages.py` (new) and its test;
+- `apps/mdfy-pipeline/scenarios/check_search_recall.py` (`--derive-limit`, each answer's `index.complete`);
+- `apps/server/src/Search.ts` (`searchFields`: the two counters) and its test;
+- `apps/server/src/McpSearch.ts`: the description texts of `relevance` and `engines` only, and any test asserting them;
+- `apps/server/src/McpAnswer.ts`: the tool's description, the `index.complete` annotation, `complete` on `MCP_ANSWER_READ`; `McpAnswer.test.ts`;
+- `apps/web/src/search.ts` (`WrittenAnswer`'s optional `index`, the line's words, `showsBlock` for `no_passages` with an incomplete index), `apps/web/src/searchPage.tsx` (`AnswerBlock` and `WrittenText`), `apps/web/src/search.test.ts`;
+- docs that describe these: `docs/mcp-schema.md` (the `rank`/`relevance` paragraph, `not_needed`, the `answer` section's `index.complete`), `apps/search/docs/child-interface.md` (the `not_needed` line, and the order paragraph with its list of `QUERY_ANSWERED`'s keys, which gains `rerank_notes` and `beyond_cap`), `apps/search/AGENTS.md` (the summary line and the rerank sentence); the dated pointer lines that the Orchestrator writes (below);
+- the module's records of the task: `apps/mdfy-pipeline/docs/STATE.md`, T-128, its scenario in `apps/mdfy-pipeline/scenarios/`, and the pointer lines in SPEC-063, SPEC-091, SPEC-106, DEC-065 and DEC-068.
+
+Must not change: `apps/search/src/kos_search/answer.py` (`MAX_PASSAGES`, the byte budgets, `passages_of`); the engines, fusion (steps 1 to 4), tie rules and the last-slot rule; `RERANK_DEPTH`, the rerank call's body, deadlines, hedges and job states; the cut and index versions; `apps/search/src/kos_search/store.py` and its schema; the graph module and its extraction; the per-workspace process layout; `apps/search/scenarios/graph_compare.py`; `record_rank_answers.py` and the two `rank_*5d67fce.json` fixtures; anything in `apps/mdfy-pipeline/src`; the console's code.
+
+Must keep working: the prefix property (AC-1); answers without the reranker (AC-2); SPEC-063's AC-7 (the same order after a rebuild); SPEC-066's console and page; SPEC-091's answer block and SPEC-106's runner guard.
+
+### What Amendment 1 replaces
+
+The Orchestrator writes a dated pointer line to this amendment beside each:
+- In this specification: steps 5 to 10 of "What we build"; the second consequence of "The property"; "What the tool tells agents" for `relevance` and `not_needed`; AC-3; the Open question "Candidates beyond the per-note cap" (answered: option A).
+- SPEC-063: the glossary's **fused order** and "Ranking" steps 5 and 6 (already pointing here); "Reranking changes neither which notes nor which units the answer holds"; the Log table's `QUERY_ANSWERED` gains `rerank_notes` and `beyond_cap`.
+- SPEC-091, "The web page": the answer block gains the line of Part B, and a `no_passages` answer shows it alone while the index is incomplete; its log table's `MCP_ANSWER_READ` gains `complete`.
+- SPEC-106, Part R: "that task also decides how search or the answer tells the person that the index is still being built" is decided by Part B.
+- DEC-068 ("the 20 are now the first of the capped fused order") and DEC-065 ("Where the reranker cuts"; its open question on reranking before the cap): amended by DEC-094.
+
+### Open questions of Amendment 1
+
+- [non-blocking] Diversity of the candidates. Option A lets one long note fill the 20 candidates. AC-15 reports `rerank_notes`; if recall falls on that cause, the fallback is a per-note ceiling on candidates (option B) with a measured value, in a new amendment.
+- [non-blocking] A reused search's `index.complete` (Part B, "A reused search") can read true for passages found while notes waited. Fixing it would need the server to keep each search's `pendingNotes` until its answer; the results' line already says it on the page. Left as it is.
+- [non-blocking] One run per side cannot separate a one-question change from model variance (T-118's reading). AC-16 allows one question and reports each loss with its cause; a larger S is the owner's choice through the approved figure.
+- [non-blocking] The spend of Part C (charge typical USD 0.41 + 0.0052 × n, judge's estimate 0.0562 × n at list price) needs the product session's approval before any paid run; it falls outside the line's earlier spend cap (T-128's work log).
+- Read on 2026-12-15 by a Verifier (Opus): 3 blocking, 13 non-blocking. B1 (AC-9's candidate list is "the capped fused order"; on AC-1's fixture at `units_per_note` 1 the new candidates are 20 units of 14 notes against 14, so AC-1/AC-9's test fails on the documents count and `rerank_digest`: redefine AC-9's list, state AC-1 at `units_per_note` 1, put that test in scope and in AC-20 as changed), B2 (the web line for `no_passages`: `showsBlock` shows no block for it today; say whether the line shows alone, and its place beside Try again), B3 (f5's place in the fused order of every reached unit is not recorded, so AC-13 may fail after the paid run: record it before `ready`, at no spend or one search with the rerank job off; "the term sheet's first unit" reported, not required). Non-blocking: N1 (query vectors vary between calls, so S and AC-15's 0.03 margin mix variance with the change), N2 (option A's 0.848 is below the 0.85 line, DEC-065), N3 (`sent_passages.py` must also skip `media` notes, as `passages_of` does), N4 (the per-passage beyond-cap mark is not in `beyond_cap`), N5 (AC-13's before search: MCP or route), N6 (`--max-spend` is per run), N7 (cost caveats: upper raises only s, reruns not counted, 85 answers recorded at T-086, 0.0057 is SPEC-063's figure), N8 (module records and `child-interface.md`'s key list in scope), N9 (N is read at answer time), N10 (`complete` on refusal paths), N11 (the last-slot rule can bring a fourth unit in), N12 (AC-18's spend), N13 (step 9 can keep a swapped unit and its replacement). The prefix property holds; the cost arithmetic is right. Status stays `draft`.
+- Corrected on 2026-12-15 by the Architect: B1 (AC-1 and AC-9 read anew under "Acceptance criteria of Amendment 1": AC-9's candidate list and scores from the answers at `units_per_note` 10, exact when no note holds more than 9 of the 20, which the test asserts; AC-1 sends 20 documents at `units_per_note` 1, the same as at 3; `test_rank_limit.py` in scope and in AC-20 as changed), B2 (the line's place in every state: after every other line and before "Try again"; a `no_passages` answer shows it alone under the heading while the index is incomplete, nothing otherwise; AC-18 asks both), B3 (f5's place recorded in "Current state" from the planning session's search at `limit` 50 and `unitsPerNote` 10 on `0c5ce62`: 15th of 29 reached units, so a candidate under option A, and first by `relevance` in that query; AC-13's pass line is f5 among the first 8 passages sent to the answer, its rank and whether it leads its note reported; the case of a place past 20 kept as one sentence). Non-blocking, all applied as wording: N1 (the embedding's variance named in Part C's conditions, comparable pairs reported in AC-14 and AC-15, the margin kept at 0.05), N2 (0.848 is one question below 0.85, in the options table and the choice), N3 (`media` notes skipped as `passages_of` does, in step 2 and AC-14's unit test), N4 (the per-passage mark defined from the before answer, "unknown" otherwise), N5 (every M1 search through MCP, the before one counted), N6 (`--max-spend` per run, its share), N7 (85 recall searches, 255 in all; `p` up to 0.002 for `a6`'s retry; SPEC-063's 0.0057; reruns need a new approval; the figures split into the charge and the judge's list-price estimate by the owner's rule of 2026-12-15), N8 (module records and `child-interface.md`'s key list in scope; SPEC-063's log table pointer), N9 (the words name no moment; when N and M are read is stated), N10 (`complete` on error paths is `progress.complete`), N11 (the last-slot rule's swap named in "Current state"), N12 (AC-18's stand on the stub and a local embedding), N13 (keeping both the swapped unit and its replacement is intended, in step 9). None rejected. Status stays `draft`.
+- Second reading on 2026-12-15 by a Verifier (Opus) of the corrected lines: 0 blocking, 4 non-blocking. B1, B2, B3 and N1 to N13 are fixed; AC-9's list from the answers at `units_per_note` 10 is exact under its "at most 9 of the 20" condition, the cost table's arithmetic is right (charge 0.41 + 0.0052 × n, at most 1.53 + 0.0160 × n; judge's estimate 0.0562 × n), and the prefix property still holds. f5's place rests on the planning session's record outside the repository, not read here. Non-blocking: R1 (`graph_compare.py` adds nothing for a call with no cost figure, so its spend line can read below the charge, not above it; only the router's and selection's calls are booked at their caps, and graph-off makes none), R2 (with a small S, `--max-spend` of 1.5 × n × 0.0301 can stop a run early on one costly trap question, as the runner stops when the spent sum plus its mean passes the cap; give each run a floor), R3 ("Current state" counts 219 units over 30 notes where SPEC-106 Part R counts the stand's 216; say whether the stand grew), R4 (the line's "this answer" reads oddly where no answer was written, `no_passages`, and also shows when every given file is in the trash). Status set to `ready`.
+- Corrected on 2026-12-15 by the Architect, as wording: R1 (the runner adds nothing for a call with no cost figure, so its spend line can read below the charge), R2 (each judged run's `--max-spend` share has a floor of USD 0.25), R3 (219 units are today's index rows, the removed Spanish note's unlinked rows included; 216 are held and searchable; the stand did not grow), R4 (exact words per case: "this answer may miss something" where an answer was written; "the search may have missed what isn't indexed yet" for `no_passages`; the all-trashed case never reaches the page, which sends no `filters`, and would take the `no_passages` words). No behaviour beyond the words changes. Status stays `ready`.
