@@ -589,3 +589,28 @@ assignment may narrow it.
 - **Done after the answer:** SPEC-106 Amendment 2's retry is built in T-119. It runs only on `wrong_language`, inside
   the answer's cap and time, and is logged as `retried` or `retry_skipped` with no text. If it fails too, the page
   shows the refusal with "Try again".
+
+## Q-070 · decision · open · May a file's names go to the describing model with its text?
+
+- **Created:** 2026-12-15
+- **What is needed:** Whether the model that writes a note's summary may also see the names under which the person
+  keeps the file (its path within the watched folder, or an upload's name), so that a table whose cells never name its
+  subject, such as `invest/qadam/dataroom-metrics.csv`, gets a summary that says "Qadam" and "data room".
+- **Options:**
+  - (a) Yes, wherever the file's text already goes: a model allowed to read the file also sees its names. The summary
+    may then quote a name, and the note marks such a summary with a line `summary_from: name` (shown as it is in the
+    note panel for now; a friendlier label is a later change to the web app). Every other part of the description still
+    needs the file's own text.
+  - (b) No: nothing changes, and such tables keep summaries without their subject.
+  - (c) Yes, but only where the models file has a separate switch for the names, so a cloud model can be allowed the
+    text and not the names. Every models file would need that switch added.
+  - Under (a) or (c) the model is told nothing about how to read, only given one more input, as the owner asked on 7
+    and 9 December. One check widens: today the host keeps only quotes it finds in the file; then the summary's quote
+    may also be found in the names.
+- **Recommendation:** (a). A name is the person's own label for the file and usually names its subject, and the
+  summary reaches search, the graph and the note. The cost: folder names, which may name a client, a person or a
+  project the file never names, go to the describing model with the text; and a summary built from them goes wherever
+  the note goes, to search's and the graph's models and to every copy of the file in another folder.
+- **Blocks:** [T-144](tasks/backlog/T-144-the-describing-model-reads-the-files-names.md).
+- **Owner's answer:**
+- **Done after the answer:**
