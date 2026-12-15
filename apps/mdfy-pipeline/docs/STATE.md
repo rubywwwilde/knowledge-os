@@ -75,6 +75,7 @@ Models and search: one `models.toml` per instance names each job's model, key re
 - [T-116](../tasks/active/T-116-graph-objects-and-the-inbox-made-trustworthy.md): the graph keeps a Task only with its doer, asks about a spelling variant of a person, names no object by a hash, links a named file, and the inbox reads plainly (SPEC-103); built and accepted on invented data on its own branch, except the Harness task counts of
   AC-3 and AC-4 (model judgment), AC-11 live and AC-12 (waits for line 2's months graph).
 - [T-130](../tasks/active/T-130-forget-a-file.md): "Forget file" erases what was made of a file's bytes that no other file holds, on this machine (Q-067, Q-068, SPEC-112 ready, DEC-100); split into T-130 and T-133 to T-138, with T-139 for the graph's Lake objects; the build waits for two parallel lines of work, the graph broker's change and search's (T-128), to reach `main`.
+- [T-145](../tasks/active/T-145-enrich-again-from-the-stored-base.md): SPEC-114 ready; the build of the pipeline, server and web parts is under way.
 
 ## Next step
 
