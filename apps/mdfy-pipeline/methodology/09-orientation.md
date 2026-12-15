@@ -1,52 +1,41 @@
 # Orientation in the code
 
-An agent that enters a project asks which part of the code answers for what. The code does not
-say: it is a statement of intent. The answer is the **map**, `docs/architecture/MAP.md`, kept
-in the repository and read before any source file. The template is
-[templates/map.md](templates/map.md); `AGENTS.md` refers to the map.
+Read the [map](templates/map.md) at `docs/architecture/MAP.md` before any
+source file. It records which parts own which responsibilities. Link it
+from `AGENTS.md`.
 
 ## The map
 
-It fits on one screen — above 120 lines the check issues a note.
+Keep the map on one screen. List code folders in the `roots` header as
+comma-separated project-relative paths. Use `.` alone for the project
+folder. Leave the field empty until the first code.
 
-Header: `roots` — the folders that hold the project's code, separated by commas, as paths from
-the project folder. A single dot, and nothing else, means the project folder itself. The field
-stays empty while the project has no code; the check then issues a note.
+- **Parts** is one table with a row per part. Give its path as inline code
+  in the first column, one line of responsibility, the reading entry point
+  and dependencies.
+- **Data** names stored data, locations, writers and readers.
+- **Boundaries** lists each external system and the part that talks to it.
+- **Flows** traces two or three paths from input through several parts to output.
 
-Sections:
+Write “None” in any empty section.
 
-- **Parts** — one table, one row for each part: its path as inline code, what it is responsible
-  for in one line, where reading it starts, which other parts it depends on.
-- **Data** — what the system stores and where; which part writes it and which parts read it.
-- **Boundaries** — everything outside the code that it talks to, and the part that owns each
-  conversation.
-- **Flows** — two or three paths through several parts: what comes in, which parts it passes,
-  what comes out.
+Cover every direct child of each root in “Parts” except names starting
+with `.` or `__`. A row covers the named file or folder, its descendants
+and its containing folders. Build files outside the roots, such as lock
+files, may have their own rows. Every path must exist.
 
-A section with nothing to say holds the word "None".
+Maintain the map by hand in the same task that changes a part, including
+renames and removals. Describe only current responsibilities and locations.
+Keep reasons in decisions and add `docs/architecture/<part>.md` for internal
+details only when useful.
 
-Rules:
-
-- Every folder and file directly inside a root is named in "Parts" — itself, a path inside it,
-  or a folder that contains it. Names that begin with a dot or with two underscores do not
-  count. This is what makes a new part visible: the check fails until the map names it.
-- Every path in "Parts" exists. A part that was removed or renamed leaves the map in the same
-  change.
-- Files the build needs that lie under no root — the list of packages, the lock file — may
-  have rows of their own.
-- The map says what and where, as the code is now: no history, no plans. Why a part is built
-  this way is in the decisions. How a part works inside goes into a file of its own,
-  `docs/architecture/<part>.md`, written only when the part needs it.
-- The map is changed in the same task that changes what it describes.
-
-A project may also keep an index that a tool builds from the code — a graph of calls, a symbol
-table. `AGENTS.md` then names its commands. An index points to the code; it is not evidence of
-what the code does.
+Generated indexes are optional navigation aids. If a project keeps one,
+name its commands in `AGENTS.md`. Check claims against source and observations.
 
 ## What the check script checks
 
-`gm.py check` verifies that `AGENTS.md` refers to `docs/architecture/MAP.md`; that the map
-exists and has the four sections; that every root named in the header is a folder inside the
-project; that every row of "Parts" names a path as inline code in its first column and the
-path exists; and that every folder and file directly inside a root is named in "Parts". It
-issues a note when the map names no root and when the map is longer than 120 lines.
+`gm.py check` requires the map, its reference in `AGENTS.md` and all four
+sections. It checks that roots are project folders, each “Parts” row starts
+with a column naming an existing project path in inline code and root
+coverage follows the rules above. It issues a note for no roots or more
+than 120 lines.

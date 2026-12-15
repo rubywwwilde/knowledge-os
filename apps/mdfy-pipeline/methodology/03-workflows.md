@@ -1,95 +1,91 @@
 # Workflows
 
-Starting and ending a session are in [README.md](README.md). Here is the rest of the way of
-working. It says what has to be true at each step; how to get there is the agent's judgement.
+Follow the [session checks](README.md) and [role boundaries](04-roles.md).
+Within [owner checkpoints](05-owner.md), the agent environment chooses models,
+tools, launchers, task breakdown, scheduling, waits, search and coordination.
+Prefer native planning and delegation. Scale work to risk, uncertainty,
+reversibility and cost. Drop optional work that cannot inform a decision,
+address risk or supply missing proof. Routine delivery needs no process
+measurements or reader studies.
 
 ## From vision to tasks
 
-1. **Vision.** The owner tells what is wanted and why. The agent prepares a draft of
-   `docs/VISION.md` and sends it for approval with a request in `OWNER.md`.
-2. **Roadmap.** The Orchestrator breaks the vision into outcomes and proposes an order: Now,
-   Next, Later. The owner approves.
-3. **Specification.** For a change of behaviour in an item from "Now" the Architect writes a
-   short specification before the code: a draft, read once by a Verifier, then `ready`
-   ([08-specification.md](08-specification.md)). A change that alters no behaviour — a
-   rename, a document, a setting — goes without one.
-4. **Tasks.** The Orchestrator cuts the work into tasks. A task is suitable if it can be done
-   and accepted within one session.
-
-The owner's approval is needed at steps 1 and 2. Specifications and tasks are the agents' own
-within the approved roadmap; what goes beyond it is an owner request.
+1. The Orchestrator can draft the vision from the owner's words. For software,
+   include agents as users and what they need to do. Seek approval in `OWNER.md`.
+2. The Orchestrator proposes outcomes in Now, Next and Later, including agent
+   use through MCP from the first product outcome. The owner approves the roadmap.
+3. For a behaviour change in Now, the Architect [investigates](08-specification.md#before-writing)
+   and drafts a specification. A Verifier reviews it once and sets it `ready`
+   after blocking findings are resolved. Refer [reserved choices](08-specification.md#from-draft-to-ready)
+   and work beyond the approved scope to the owner.
+4. The Orchestrator divides ready work into tasks small enough to complete and
+   accept in one session. Behaviour-preserving work may omit a specification.
 
 ## Executing a task
 
-1. **Selection.** The Orchestrator takes a task that belongs to "Now" and moves it to
-   `tasks/active/`.
-2. **Implementation.** The Implementer builds what the task and its specification say, in the
-   paths it was given, and keeps the "Work log". Code that runs reports what it does
-   ([07-ldd.md](07-ldd.md)) and can be reached through the agent interface
-   ([10-verification.md](10-verification.md)). Useful regression tests guard against later
-   changes; they do not establish acceptance. In a task that has a specification the Implementer's entry in the
-   "Work log" ends with the line `Deviations:` — `none`, or what was built differently and
-   why. A task that touches code goes to an Implementer even when it changes no behaviour;
-   the Orchestrator writes only its own documents.
-3. **Acceptance.** After a feature or bug fix, a Verifier who did not write it follows the
-   declared user scenario on the actual application through its real interface. Actual LLM
-   requests are required when model behavior is involved. Answers, correlated logs and
-   independently read stored state must meet the requirements; the scenario and result
-   are retained ([10-verification.md](10-verification.md)).
-4. **Correction.** A rejected task goes back to the Implementer with the way to reproduce the
-   defect. Find the cause from the log, then rerun the actual failed scenario and affected
-   regressions ([07-ldd.md](07-ldd.md)); author tests alone cannot close it. A defect that
-   two rounds did not close goes to another Implementer.
-5. **Closing.** The Orchestrator sees that the map, the decisions and the lessons are up to
-   date and moves the task to `tasks/done/`.
+1. The Orchestrator moves authorised work in Now to `tasks/active/` and
+   [assigns it](04-roles.md#handing-out-work). Split oversized tasks.
+2. The Implementer handles all code changes within assigned paths, following
+   the task and any [ready specification](08-specification.md#from-specification-to-code).
+   [Log running code](07-ldd.md) and build, use and ship
+   [MCP access](10-verification.md#the-agent-interface) with each capability.
+3. The independent Verifier applies the [acceptance rules](10-verification.md)
+   to every criterion. For features and fixes exercise MCP and each affected
+   native interface separately.
+4. Return rejections with reproduction steps. The Implementer traces the
+   cause in the log and submits the fix for [retesting](10-verification.md#the-pass).
+   After two unsuccessful rounds assign another Implementer. Open and
+   log a separate task for causes outside scope.
+5. The Orchestrator groups nonblocking findings in one standing backlog task
+   per roadmap item until there is reason to act. After acceptance check
+   the map, decisions and lessons and move the task to `tasks/done/`.
 
-Rules of the cycle:
+Before dependent work or handoff, [record](02-artifacts.md) material changes
+to decisions, commitments, blockers or results. Identify who acts next and
+what they may do. Refresh STATE when the position or next step changes.
 
-- An error is fixed at its cause, not at its symptom. If the cause lies outside the task, a
-  separate task is created and the "Work log" says so.
-- A task that turns out larger than one session is cut up, not stretched.
-- What acceptance found beyond the criteria and did not reject starts no work by itself: the
-  Orchestrator adds the findings to one standing task in `tasks/backlog/` for the roadmap
-  item, where they wait for a reason to take them up.
+## Recovering after interruption
 
-The methodology does not prescribe what to launch agents with or which models to use.
+For actions costly to repeat, decide how to recognise the effect.
+Save any intent or operation identifier needed for recovery in the existing
+record **before dispatch**. After a lost reply, check a receipt or actual
+state attributable to that operation. If a receipt ties a creation request
+to a committed ID, inspect that record. Intent or a matching title alone
+cannot prove success.
+
+Preserve failures before retrying. Weigh the costs and risks of repetition,
+omission and delay. Avoid duplicating confirmed effects. Retry only when safe
+and authorised. If unresolved, record the unknown effect and how to recheck
+it. Refer choices beyond the current grant to the [owner](05-owner.md)
+and continue independent work.
 
 ## Acceptance by the owner
 
-Needed when a criterion cannot be checked without a human: the feel of an interface, a real
-device, an action involving money or other people's accounts.
-
-1. The agents close everything they can check themselves and record the evidence.
-2. The Orchestrator creates in `OWNER.md` a request of type `acceptance` with a step-by-step
-   scenario: what to open, what to do, what should result.
-3. The task stays in `tasks/active/` with the `blocked_by` field. Work goes on with other tasks.
-4. The owner's answer is recorded in the request. "Accepted" closes the criterion: the
-   Orchestrator ticks it and names the request in "Evidence". A remark turns into a defect or
-   into a new task.
+For criteria requiring human judgement, first verify and record everything
+agents can establish. The Verifier prepares a scenario. The Orchestrator
+[requests acceptance](05-owner.md) and marks the active task `blocked_by`.
+The owner runs the scenario. On “Accepted” the Orchestrator ticks the criterion
+and cites the request in Evidence. Track remarks as defects or new tasks.
 
 ## Deployment
 
-If the project is deployed anywhere, the steps and the rollback are described in
-`docs/runbooks/`. A deployment counts as done after a check on the target environment; its
-result is recorded in the task's "Evidence", and the new state of affairs in `docs/STATE.md`.
-A change that is deployed but switched off by a flag is listed in `STATE.md` with the flag's
-state on each environment.
+Keep deployment and rollback steps in `docs/runbooks/`. Completion requires a
+successful live check on the target, including ordinary MCP access for changed
+workflows within authority. Update task Evidence and STATE. For deployed changes
+held back by flags give each flag's state in every environment in STATE.
 
 ## Drift audit
 
-A check that the memory has not drifted from reality: after every five closed tasks (the check
-gives a reminder), before a new roadmap is approved, and when the start of a session revealed a
-serious discrepancy. It is done as the Orchestrator of a session of its own, best by an agent
-that did not run the last few sessions. It runs what `docs/STATE.md` says works, reads the map
-against the code, looks for roadmap items in "Now" without tasks, for tasks long untouched and
-for owner requests that lost their meaning; it corrects the documents that describe, creates a
-task for each breakage, and sets `audited` in the header of `STATE.md`.
+Audit after every five closed tasks, before approving a new roadmap and
+after a serious discrepancy at session start. Use a dedicated Orchestrator
+session, preferably with an agent new to recent work. Run what STATE says
+works, check the map against code and look for Now items without tasks,
+stale tasks and obsolete owner requests. Correct descriptions, open a task
+for each breakage and set `audited` in STATE.
 
 ## Lessons
 
-1. An agent hits a pitfall or finds a technique — an entry in `docs/LESSONS.md` in the same
-   session.
-2. A lesson about the methodology itself — a rule is missing, a rule gets in the way, a rule
-   costs more than the failure it prevents — also becomes a task in the methodology
-   repository.
-3. The methodology is changed only there. A project receives the change by updating its copy.
+Append pitfalls and useful techniques to `docs/LESSONS.md` in the same
+session. For missing, obstructive or disproportionately costly rules also
+open a task in the methodology repository. Change rules there and
+[update project copies](06-adoption.md).

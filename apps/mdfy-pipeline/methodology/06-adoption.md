@@ -1,90 +1,130 @@
 # Adoption and updating
 
-The methodology lives in one repository — `galaxica-m`. A project receives it as a verbatim copy in
-the `methodology/` folder together with a version number. The copy exists so that the rules are at
-hand for the agent; the source of truth is nevertheless single.
+The `galaxica-m` repository owns the rules. Each project carries an exact,
+versioned copy in `methodology/`, including `gm.py`. The tool needs only Python 3.
 
 ## Tool
 
-`gm.py` lies in `methodology/` and arrives in the project together with the copy. Only Python 3 is
-needed.
-
-| Command | What it does | Where it is run from |
+| Command | Purpose | Run from |
 |---|---|---|
-| `python3 methodology/gm.py check .` | Checks the project for conformance to the methodology | From the project |
-| `python3 <galaxica-m>/methodology/gm.py init <folder>` | Creates a project from the skeleton | From the methodology repository |
-| `python3 <galaxica-m>/methodology/gm.py sync <folder>` | Updates the methodology copy in the project | From the methodology repository |
-| `python3 methodology/gm.py snapshot <folder> <record file>` | Records the state of a tree: every file, link and folder, those git ignores too | From the project |
-| `python3 methodology/gm.py compare <before> <after> [<permitted path> ...]` | Lists what changed between two records and what lies outside the permitted paths | From the project |
+| `python3 methodology/gm.py check .` | Check project records | Project |
+| `python3 <galaxica-m>/methodology/gm.py init <folder>` | Create a project from the skeleton | Source repository |
+| `python3 <galaxica-m>/methodology/gm.py sync <folder>` | Replace the project's copy | Source repository |
+| `python3 methodology/gm.py snapshot <folder> <record file>` | Record files, links and folders, including ignored entries, excluding the top-level `.git` | Project |
+| `python3 methodology/gm.py compare <before> <after> [<permitted path> ...]` | List changes and flag those outside permitted paths | Project |
 
-`check` exits with code 1 if there are errors. Notes do not change the exit code, but they are worked
-through when starting a session.
+`check` exits 1 on errors. Review notes at session start even when it exits 0.
 
-`snapshot` and `compare` serve the Orchestrator when it hands out work
-([04-roles.md](04-roles.md), "Handing out work"). The record file lies outside the folder it
-records and is never overwritten. `compare` exits with 0 when no change lies outside the
-permitted paths, 1 when one does, and 2 when the two records cannot be compared.
+For [delegated work](04-roles.md#handing-out-work), write each snapshot to a
+new file outside the recorded folder. Give paths starting with `-` after `--`.
+A completed comparison exits 0 if all changes are permitted and 1 otherwise.
+A refusal exits 2. An unexpected exception also exits 1. Look for the completed
+`Result:` line on stdout and check stderr for `UNEXPECTED_FAILURE`.
+
+## Local MCP tools
+
+Configure a stdio client to launch the server from the project with
+Python 3.10 or newer. Substitute existing absolute directories without
+symlinks. For example, give read access to a project and write access to
+a separate folder for records and reports.
+
+```sh
+python3 -B methodology/gm_mcp.py --read /work/app --write /work/records
+```
+
+The launcher sets at least one grant. Repeat either flag as needed.
+Each grant covers a whole tree, including read access for `--write`.
+Isolate narrower assignments and restart when grants change. Trust the
+launcher, installation, local runtime, Git configuration and files under
+the account's control. Keep the filesystem stable during each call.
+
+Use MCP 2025-11-25. After initialization, `tools/list` gives schemas and
+defaults. Call `gm_check` with `{"path":"/work/app"}` or `gm_snapshot` with
+`{"path":"/work/app","record":"/work/records/before"}`. Use absolute
+paths except for `gm_compare`'s optional `permitted` list, relative to the
+recorded tree. `gm_inventory` scans Python without executing it. Its
+optional `md`, `json` and `mermaid` exports can replace files outside the
+package. If the repository extends beyond the grants, inventory may omit
+Git details. A snapshot can record Git state as unknown, which counts
+as an outside change in a comparison.
+
+Only from the source repository with its trusted `skeleton/`, launch
+`python3 -B methodology/gm_mcp.py --source --write /work/app` to add
+`gm_init` and `gm_sync`. Use an empty directory for creation or grant its
+parent if authorised to write that entire tree. Sync discards local edits
+as described under [Updating](#updating).
+
+Stdout carries UTF-8 JSON-RPC only. Match `structuredContent.run` with
+`run=` on stderr. For a separate native trace use
+`GM_LOG=1 python3 methodology/gm.py check .`. Read the outcome and report.
+Check errors and outside changes are completed findings even with exit 1.
+For `isError`, read the cause and recovery instructions. After a partial
+write or lost reply inspect the destinations before retrying.
 
 ## New project
 
-1. `gm.py init <folder>` — the skeleton of documents and a copy of the methodology appear.
-2. The owner tells the vision; the agent prepares `docs/VISION.md` and creates a request for
-   approval in `OWNER.md`.
-3. The Orchestrator fills in `AGENTS.md` (commands, stack; logs and the agent interface once
-   there is code that runs) and proposes `docs/ROADMAP.md`. The map
-   `docs/architecture/MAP.md` is filled in with the first code
-   ([09-orientation.md](09-orientation.md)).
-4. After approval — the first tasks in `tasks/backlog/`.
+1. Run `gm.py init <folder>` to install the skeleton and rules.
+2. The Orchestrator drafts `docs/VISION.md` from the owner's words and
+   requests approval in `OWNER.md`. Propose `docs/ROADMAP.md` with agent use
+   through MCP from the first [product outcome](03-workflows.md#from-vision-to-tasks).
+3. The Orchestrator records commands and stack in `AGENTS.md`. Add log and
+   MCP connection instructions as code arrives. Fill in the
+   [map](09-orientation.md) with the first code.
+4. After owner approval of vision and roadmap, create tasks in `tasks/backlog/`.
 
 ## Existing project
 
-1. `gm.py init` into an empty temporary folder, then transferring the skeleton and `methodology/`
-   into the project. Files that the project already has are not overwritten — they are merged with
-   the skeleton by hand.
-2. The existing documents are laid out in the places given in [02-artifacts.md](02-artifacts.md):
-   every fact keeps one home, duplicates are removed.
-3. `docs/STATE.md` and the map `docs/architecture/MAP.md` are written from scratch from the
-   results of checking against the code, and are not carried over from old notes.
-4. `gm.py check .` — until the result is clean.
+1. Run `gm.py init` in an empty temporary folder. Transfer the skeleton and
+   `methodology/`. Merge existing files by hand to avoid overwriting them.
+2. [Organise existing documents](02-artifacts.md), keeping each fact once.
+3. Rebuild `docs/STATE.md` and `docs/architecture/MAP.md` from checks against
+   current code. Leave old notes out of both.
+4. Resolve discrepancies until `gm.py check .` is clean.
 
 ## Updating
 
-1. A new version is released in the methodology repository.
-2. `gm.py sync <folder>` replaces `methodology/` in the project entirely. It writes the fresh
-   copy as `methodology.sync-new`, keeps the old copy as `methodology.sync-old` until the fresh
-   one is in place, then removes the old one; it creates, renames and removes nothing else in
-   the project. A run that finds either of those two names, in any form, or a `methodology`
-   that is a symbolic link, changes nothing and refuses; the refusal prints the step that puts
-   the project back: if `methodology/` is missing, rename `methodology.sync-old` to
-   `methodology`, remove what is left of `methodology.sync-new` and `methodology.sync-old`,
-   and run `sync` again. A run that fails by itself puts the old copy back where it can and
-   names what it left in the same way.
-3. `gm.py check .` shows what in the project's documents has stopped conforming to the rules.
-4. The discrepancies are fixed, and the update is committed as a separate commit. The
-   documents that are still rewritten — `AGENTS.md`, `docs/STATE.md`, the map, open tasks,
-   draft specifications — are brought to the new rules. Records keep their form: a closed
-   task, a decision, a specification already built.
+To compare the installed copy with the release, use
+`python3 <galaxica-m>/methodology/gm.py check <folder>`. Only the source
+can check the copy against the release. A newer or unreadable version or
+a modified copy at the same version gives an error. **An older copy gets
+only a note, even with local edits. Sync erases those edits.**
 
-The copy is compared with the source only by `check` run from the methodology repository:
-`python3 <galaxica-m>/methodology/gm.py check <folder>`. An outdated copy gives a note; a modified
-copy of the same version, a copy with a number newer than the source, and a copy without a
-readable number give an error. An edit in a copy with a number older than the source is not
-distinguished from staleness by the check; `sync` erases it. A run from the project itself does
-not see this: it has nothing to compare with.
+1. Run `gm.py sync <folder>` from the release. It stages the complete copy
+   as `methodology.sync-new`, keeps the previous one as `methodology.sync-old`
+   until installation succeeds, then removes the old one. No other project
+   paths change.
+2. Run `gm.py check .` in the project. Fix discrepancies in current documents
+   including `AGENTS.md`, state, map, open tasks and draft specifications.
+   Preserve the form of closed tasks, decisions and implemented specifications.
+   Commit the update separately.
+
+Sync refuses without changes if either temporary name exists in any form
+or `methodology` is a symlink. A failed installation restores the old copy
+where possible and reports leftovers. Inspect them before cleanup. If
+`methodology/` is missing, restore it by renaming `methodology.sync-old`.
+Remove only confirmed sync leftovers under the two temporary names before
+retrying. Sync requires a real `methodology/` directory.
+
+## MCP migration on adoption or update
+
+Check backend and frontend workflows against [MCP requirements](10-verification.md#the-agent-interface).
+Document checks and sync cannot establish compliance. Record gaps and
+unverified coverage in `docs/STATE.md`, plan migration in tasks and
+[amend open specifications](08-specification.md#changing-a-ready-specification).
+Apply the rules before accepting changes to each affected workflow. Preserve
+historical evidence.
 
 ## What is not done in a project
 
-- `methodology/` is not edited.
-- No local exceptions to the rules are made. If a rule gets in the way — a lesson and a task in
-  the methodology repository, then an update.
+Never edit the copy or make local exceptions. Record an obstructive rule
+as a lesson and a task in the source repository, then update the copy.
 
 ## Versions
 
-The number is `major.minor.patch`.
+Use `major.minor.patch`.
 
-- **Patch** — a clarification of the text, the meaning of the rules does not change.
-- **Minor** — a new rule or check; an existing project may get new notes and new errors.
-- **Major** — the folder structure or the document format changes; the update requires rework.
+- **Patch** clarifies wording without changing meaning.
+- **Minor** adds rules or checks. Existing projects may get new notes or errors.
+- **Major** changes layout or document formats and requires rework.
 
-Until version 1.0.0 the methodology is being broken in, and breaking changes are possible in minor
-versions.
+Before 1.0.0 minor versions may include breaking changes.

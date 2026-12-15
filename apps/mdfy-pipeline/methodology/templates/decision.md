@@ -16,9 +16,8 @@ decided_by: owner
 
 ## Options
 
-<!-- The criteria for choosing, taken from the requirements. Then at least two options that really
-     differ: what each costs, and why each one that lost, lost. Outside things named here: where
-     they were checked and on what date. -->
+<!-- Start with criteria from the requirements. Compare real options and costs.
+     Retain consequential reasons for rejection. Cite sources and dates for external facts. -->
 
 ## Decision
 
@@ -26,4 +25,5 @@ decided_by: owner
 
 ## Consequences
 
-<!-- What we now do differently and what has become impossible or more expensive. -->
+<!-- What changes or becomes impossible or more expensive. Include assumptions
+     and reasons to revisit only if they affect future choices. Link existing records. -->

@@ -20,12 +20,14 @@ updated: YYYY-MM-DD
 
 ## Evidence
 
-<!-- For each criterion: how it was checked and what came out (command and output). For code
-     that runs (methodology/10-verification.md): the scenario, the answer, the trace and the
-     state read back; which state of the code was checked; the findings; the verdict. -->
+<!-- Revision, findings and verdict. Give actions and results per criterion
+     and interface or cite precise local proof (methodology/10-verification.md).
+     Tie exact safe inputs and observed effects to each call where they
+     distinguish outcomes, including write counts. Omit secrets and flag limits.
+     Mark unobserved benefit unknown. -->
 
 ## Work log
 
-<!-- Dated entries, each naming the role of its writer: what was done, what remains, where work
-     stopped. With a specification, the Implementer's last entry is "Deviations: none" or what
-     was built differently and why. This section is the last of the file. -->
+<!-- Date and role. Log material changes to progress, commitments, owners or blockers.
+     At close give the stopping point without a recap. For specified work the
+     Implementer ends with "Deviations: none" or "Deviations:" with differences and reasons. -->

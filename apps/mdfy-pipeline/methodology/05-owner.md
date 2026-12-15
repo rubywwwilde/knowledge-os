@@ -1,73 +1,56 @@
 # Owner
 
-The owner is the human who owns the product. The owner does four things:
+The owner sets the vision and checkpoints, approves the roadmap and changes,
+provides access, keys, payment and actions in their name, and accepts results
+requiring human judgement. Within authority, agents settle routine questions
+from code, records or sensible defaults.
 
-1. Sets and changes the vision.
-2. Approves the roadmap and changes to it.
-3. Provides what an agent cannot obtain itself: access, keys, payment, actions in the owner's
-   name.
-4. Accepts the result where a human is needed.
+Use the latest applicable grant together with project instructions and the
+assignment. Preserve who may act, workspace, permitted effects, limits and
+stop conditions in `OWNER.md`, including later restrictions and revocations.
+A priority alone grants no permission. Honour existing approval within scope.
+Stop affected work when authority ends or is unclear.
 
-Everything else the agents decide themselves within what has been approved. Technical questions
-that can be answered from the code, the documents or a sensible default are not brought to the
-owner.
+Challenge a proposal only over concrete conflicts with goals or constraints,
+significant risks, unjustified complexity or a materially better alternative.
+Raise these before dependent work. Explain the consequence and recommend a
+course. Respect the owner's informed choice within the grant.
 
 ## OWNER.md
 
-The only file the owner is obliged to read. Each request is a section with the heading:
+This is the only file the owner must read. Give each request a heading
+of the form `## Q-NNN · type · status · short summary`.
 
-```
-## Q-NNN · type · status · short summary
-```
-
-**Type:**
-
-- `decision` — a choice or approval is needed;
-- `access` — access, a key, payment, an action in the owner's name is needed;
-- `acceptance` — acceptance by a human is needed.
-
-**Status:**
-
-- `open` — waiting for the owner;
-- `answered` — the owner has answered, the agent has not yet acted on it;
-- `closed` — acted on.
-
-The template for the body is [templates/owner-entry.md](templates/owner-entry.md).
+- `decision` asks for a choice or approval.
+- `access` requests access, a key, payment or action in the owner's name.
+- `acceptance` asks for human judgement.
 
 ## How to phrase a request
 
-A request must be readable without the session's context and closable with one short answer.
-
-A request has the fields of the template. For writing it:
+Use the [template](templates/owner-entry.md). Open one self-contained question
+per request with status `open`. Make a short answer sufficient.
 
 - **What is needed** — one sentence.
-- **Options** — for `decision`: two or three options and one line on the cost of each. For
-  `acceptance`: the scenario — what to open, what to do, what should result. For `access`: the
-  variable name and the place of storage, not the value.
-- **Recommendation** — which option the agent would choose itself and why.
-- **Blocks** — the identifiers of the tasks that are waiting for the answer, or
-  "nothing".
-
-One request is one question. Two decisions are two requests.
+- **Options** — viable choices and costs for a decision. For acceptance,
+  say what to open, do and expect. For access, give only the variable name
+  and storage location.
+- **Recommendation** — the agent's preferred option and why.
+- **Blocks** — waiting task identifiers or “nothing”.
 
 ## How the owner answers
 
-The owner writes the answer in the "Owner's answer" field and sets the status `answered`. If the
-owner answered in conversation with an agent, the Orchestrator transfers the answer into the
-request with the date: verbatim, or as a marked translation if the owner did not
-answer in English.
-
-When the answer has been acted on, the Orchestrator appends what was done and sets `closed`.
-Closed requests are not deleted: the vision, the roadmap and the decisions refer to them.
+The owner fills “Owner's answer” and marks the request `answered`.
+For a conversational answer the Orchestrator does this with the date,
+verbatim in English or as a marked English translation. After acting on
+the answer, append the result and mark it `closed`. Retain closed requests.
 
 ## While there is no answer
 
-Work does not stop. A task that is waiting for an answer gets `blocked_by` and stays in
-`tasks/active/`; the Orchestrator takes the next independent one. If no independent tasks remain,
-this is recorded in "Next step" in `docs/STATE.md`.
+Keep dependent tasks in `tasks/active/` with `blocked_by` naming the request.
+The Orchestrator continues independent work. If none remains, explain the
+wait in “Next step” in `docs/STATE.md`.
 
 ## Secrets
 
-The values of keys and passwords go neither into the repository, nor into `OWNER.md`, nor into
-task files. In the repository there are only variable names, `.env.example` and a description of
-the place of storage in `docs/runbooks/`.
+Keep keys and passwords out of all project records. Use only variable names,
+`.env.example` and storage locations in `docs/runbooks/`.

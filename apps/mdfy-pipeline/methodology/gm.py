@@ -28,6 +28,7 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
+from typing import Callable
 from urllib.parse import unquote
 
 log = logging.getLogger("gm")
@@ -363,9 +364,10 @@ def check_specs(root: Path, roadmap: set[str], rep: Report) -> dict[str, dict]:
             if BLOCKING_RE.search(section(body, "Open questions", hide_code=True) or ""):
                 rep.error(path, "a ready specification has a blocking open question")
         specs[sid] = {"path": path, "status": status, "criteria": order}
+        label = status if status in SPEC_STATUSES + DOC_STATUSES else ("invalid" if status else "none")
         log.info(
             "[IMP:9][check_specs][SPEC_CHECKED] run=%s spec=%s status=%s criteria=%d findings=%d",
-            rep.run, sid, status or "none", len(order), len(rep.errors) - before,
+            rep.run, sid, label, len(order), len(rep.errors) - before,
         )
     return specs
 
@@ -482,7 +484,7 @@ def inside(item: str) -> str | None:
     return rest
 
 
-def check_map(root: Path, rep: Report) -> None:
+def check_map(root: Path, rep: Report, guard: Callable[[Path], Path] = Path) -> None:
     """The map of the code: its reference, sections, roots, parts and the coverage of the roots."""
     before = len(rep.errors)
     if MAP_FILE not in read(root / "AGENTS.md"):
@@ -503,7 +505,7 @@ def check_map(root: Path, rep: Report) -> None:
     roots: list[str] = []
     for item in items:
         normal = "." if item == "." else inside(item)
-        if normal is None or (normal != "." and not (root / normal).is_dir()):
+        if normal is None or (normal != "." and not guard(root / normal).is_dir()):
             rep.error(path, f"root {item} is not a folder inside the project")
         elif normal not in roots:
             roots.append(normal)
@@ -528,7 +530,7 @@ def check_map(root: Path, rep: Report) -> None:
             normal = inside(written)
             if normal is None:
                 rep.error(path, f"part {written} is not a path inside the project")
-            elif not (root / normal).exists():
+            elif not guard(root / normal).exists():
                 rep.error(path, f"part {written} does not exist")
             else:
                 parts.append(normal)
@@ -609,7 +611,7 @@ def check_references(root: Path, known: set[str], rep: Report) -> None:
             rep.error(path, f"{ref} is mentioned but does not exist in the project")
 
 
-def check_links(root: Path, rep: Report) -> None:
+def check_links(root: Path, rep: Report, guard: Callable[[Path], Path] = Path) -> None:
     files = state_files(root) + md_files(root / "methodology")
     if (root / "README.md").is_file():
         files.append(root / "README.md")
@@ -619,11 +621,11 @@ def check_links(root: Path, rep: Report) -> None:
             if "://" in target or target.startswith(("#", "mailto:")):
                 continue
             clean = unquote(target.split("#", 1)[0])
-            if clean and not (path.parent / clean).exists():
+            if clean and not guard(path.parent / clean).exists():
                 rep.error(path, f"link leads nowhere: {target}")
 
 
-def run_check(root: Path, run: str = "") -> Report:
+def run_check(root: Path, run: str = "", guard: Callable[[Path], Path] = Path) -> Report:
     rep = Report(root, run)
     if not check_structure(root, rep):
         return rep
@@ -639,11 +641,11 @@ def run_check(root: Path, run: str = "") -> Report:
     decisions = check_decisions(root, rep)
     tasks = check_tasks(root, owner, roadmap, specs, rep)
     check_coverage(specs, tasks, rep)
-    check_map(root, rep)
+    check_map(root, rep, guard)
     check_state(root, tasks, rep)
     known = set(owner) | roadmap | set(specs) | decisions | {t["id"] for t in tasks}
     check_references(root, known, rep)
-    check_links(root, rep)
+    check_links(root, rep, guard)
     waiting = sorted(q for q, status in owner.items() if status == "open")
     if waiting:
         rep.note("OWNER.md", "waiting for the owner: " + ", ".join(waiting))
@@ -659,6 +661,10 @@ class Failure(SystemExit):
     def __init__(self, message: str, code: int):
         super().__init__(code)
         self.message = message
+
+
+class WriteFailure(SystemExit):
+    """Native failure after starting a write. Preserve the CLI's string exit."""
 
 
 def fail(message: str, code: int = 1) -> None:
@@ -688,17 +694,18 @@ def shown(text: str) -> str:
     return text if plain else quoted(text)
 
 
-def cmd_check(target: str, run: str = "") -> int:
+def cmd_check(target: str, run: str = "", guard: Callable[[Path], Path] = Path) -> int:
     root = Path(target).expanduser().resolve()
     if not root.is_dir():
         fail(f"no folder {root}")
-    rep = run_check(root, run)
+    rep = run_check(root, run, guard)
     print(f"gm check {root} — methodology {VERSION}")
     for line in rep.errors:
         print(f"ERROR      {line}")
     for line in rep.notes:
         print(f"NOTE       {line}")
     print(f"Result: errors — {len(rep.errors)}, notes — {len(rep.notes)}")
+    log.info("[IMP:9][cmd_check][CHECKED] run=%s errors=%d notes=%d", run, len(rep.errors), len(rep.notes))
     return 1 if rep.errors else 0
 
 
@@ -706,7 +713,7 @@ def copy_methodology(destination: Path, dirs_exist_ok: bool = False) -> None:
     shutil.copytree(HERE, destination, dirs_exist_ok=dirs_exist_ok, ignore=shutil.ignore_patterns(*IGNORED))
 
 
-def cmd_init(target: str) -> int:
+def cmd_init(target: str, run: str = "") -> int:
     if not SKELETON.is_dir():
         fail("init runs from the methodology repository: there is no skeleton/ next to methodology/")
     root = Path(target).expanduser().resolve()
@@ -717,11 +724,14 @@ def cmd_init(target: str) -> int:
     shutil.copytree(SKELETON, root, dirs_exist_ok=True, ignore=shutil.ignore_patterns(*IGNORED))
     copy_methodology(root / "methodology")
     today = dt.date.today().isoformat()
-    for path in [p for p in root.rglob("*.md") if "methodology" not in p.relative_to(root).parts]:
+    # Only fill templates we just installed. Existing .git contents belong to Git.
+    for template in SKELETON.rglob("*.md"):
+        path = root / template.relative_to(SKELETON)
         text = read(path)
         filled = text.replace("{{PROJECT}}", root.name).replace("{{DATE}}", today)
         if filled != text:
             path.write_text(filled, encoding="utf-8")
+    log.info("[IMP:9][cmd_init][CREATED] run=%s version=%s", run, VERSION)
     print(f"Project created: {root} (methodology {VERSION})")
     print("Next: the vision in the owner's words -> docs/VISION.md, an approval request -> OWNER.md")
     return 0
@@ -791,8 +801,8 @@ def cmd_sync(target: str, run: str = "") -> int:
         left = sync_leftovers(root)
         tail = f"left {', '.join(left)}; {RECOVERY}" if left else "nothing was changed"
         stopped = f"sync of {root} stopped at step {step} ({kind})"
-        fail(f"{stopped}: {tail}" if left else f"{stopped}; {tail}")
-    log.info("[IMP:9][cmd_sync][SYNCED] run=%s old=%s new=%s", run, old, VERSION)
+        raise WriteFailure(f"gm: {stopped}: {tail}" if left else f"gm: {stopped}; {tail}")
+    log.info("[IMP:9][cmd_sync][SYNCED] run=%s old=%s new=%s", run, old if VERSION_RE.fullmatch(old) else "?", VERSION)
     change = f"{old} -> {VERSION}" if old != VERSION else f"{VERSION}, copy restored from the source"
     print(f"methodology/ in {root}: {change}")
     print("Next: python3 methodology/gm.py check . and a separate commit")
@@ -869,9 +879,11 @@ def read_tree(root: Path) -> tuple[dict[str, dict], dict[str, str]]:
     return {path: entries[path] for path in sorted(entries)}, {path: unread[path] for path in sorted(unread) if path in entries}
 
 
-def git_state(root: Path) -> dict:
+def git_state(root: Path, environment: dict | None = None) -> dict:
     """The state of git for a folder, by running git (DEC-019); never raises for what git does."""
-    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
+    if environment == {}:
+        return {"state": "unknown", "reason": "git-scope"}
+    env = dict(os.environ if environment is None else environment, GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
 
     def git(*args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -908,7 +920,7 @@ def git_line(git: dict) -> str:
     return f"{commit}, {branch}"
 
 
-def cmd_snapshot(target: str, record: str, run: str = "") -> int:
+def cmd_snapshot(target: str, record: str, run: str = "", git_env: dict | None = None) -> int:
     root = Path(target).expanduser().resolve()
     if not root.is_dir():
         fail(f"no folder {root}")
@@ -923,13 +935,14 @@ def cmd_snapshot(target: str, record: str, run: str = "") -> int:
         fail(f"no folder {folder} for the record")
     entries, unread = read_tree(root)
     for path, kind in unread.items():
-        log.warning("[IMP:7][cmd_snapshot][ENTRY_UNREAD] run=%s path=%s kind=%s", run, quoted(path), kind)
+        item = quoted(path) if git_env is None else "omitted"
+        log.warning("[IMP:7][cmd_snapshot][ENTRY_UNREAD] run=%s path=%s kind=%s", run, item, kind)
     count = {k: sum(1 for e in entries.values() if e["kind"] == k) for k in ("file", "link", "folder", "other")}
     log.info(
         "[IMP:7][cmd_snapshot][TREE_READ] run=%s files=%d links=%d folders=%d other=%d unread=%d",
         run, count["file"], count["link"], count["folder"], count["other"], len(unread),
     )
-    git = git_state(root)
+    git = git_state(root, git_env)
     log.info("[IMP:7][cmd_snapshot][GIT_READ] run=%s state=%s commit=%s", run, git["state"], git.get("commit") or "none")
     data = {
         "format": RECORD_FORMAT,
@@ -944,7 +957,7 @@ def cmd_snapshot(target: str, record: str, run: str = "") -> int:
     try:
         handle = open(where, "xb")
     except OSError as exc:
-        fail(f"cannot write the record {where} ({kind_of(exc)}); nothing was written")
+        raise WriteFailure(f"gm: cannot write the record {where} ({kind_of(exc)}); nothing was written")
     try:
         handle.write(body)
         handle.close()
@@ -958,9 +971,9 @@ def cmd_snapshot(target: str, record: str, run: str = "") -> int:
             Path(where).unlink()
         except OSError as again:
             log.warning("[IMP:7][cmd_snapshot][REMOVE_FAILED] run=%s kind=%s", run, kind_of(again))
-            fail(f"cannot write the record {where} ({kind}); a part of it is left")
+            raise WriteFailure(f"gm: cannot write the record {where} ({kind}); a part of it is left")
         log.warning("[IMP:7][cmd_snapshot][RECORD_REMOVED] run=%s kind=%s", run, kind)
-        fail(f"cannot write the record {where} ({kind}); nothing was written")
+        raise WriteFailure(f"gm: cannot write the record {where} ({kind}); nothing was written")
     log.info("[IMP:7][cmd_snapshot][RECORD_WRITTEN] run=%s entries=%d bytes=%d", run, len(entries), len(body))
     log.info("[IMP:9][cmd_snapshot][SNAPSHOT_TAKEN] run=%s entries=%d unread=%d", run, len(entries), len(unread))
     print(
@@ -1219,7 +1232,7 @@ def main() -> int:
         elif command == "compare":
             code = cmd_compare(args.before, args.after, args.permitted, run)
         else:
-            code = {"init": cmd_init, "sync": lambda path: cmd_sync(path, run)}[command](args.path)
+            code = {"init": cmd_init, "sync": cmd_sync}[command](args.path, run)
     except SystemExit as exc:
         text = exc.code if isinstance(exc.code, str) else getattr(exc, "message", None)
         if text is not None:  # the program ended through fail()

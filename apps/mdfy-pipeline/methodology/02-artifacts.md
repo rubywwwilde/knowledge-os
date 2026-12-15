@@ -1,11 +1,26 @@
 # Project documents
 
-Who writes which document is in the table in [README.md](README.md). Here are the format and
-rules of each, and what `gm.py check` verifies.
+## Who writes what
+
+| Record | Purpose | Writer |
+|---|---|---|
+| `AGENTS.md` | Commands, logs, interfaces and constraints | Orchestrator |
+| `OWNER.md` | Requests, grants and answers | Orchestrator records requests and conversational answers. The owner may answer directly. |
+| `docs/VISION.md` | Purpose, users and limits | Owner, optionally drafted by Orchestrator |
+| `docs/ROADMAP.md` | Ordered outcomes | Orchestrator proposes, owner approves |
+| `docs/STATE.md` | Current position and next action | Orchestrator |
+| `docs/architecture/` | Current design and map | Whoever changes the code |
+| `docs/decisions/` | Reasons for lasting choices | Decision maker, including Architect for specification choices |
+| `docs/specs/` | Behaviour, acceptance and scope | Architect drafts before code, Verifier reviews and sets `ready` |
+| `docs/LESSONS.md` | Pitfalls and techniques | Any agent may append |
+| `docs/runbooks/` | Operational steps and access | Whoever sets them up |
+| `tasks/` | Goal, criteria, evidence and progress | Orchestrator creates and moves tasks. Each agent logs its work. See [acceptance below](#tasks). |
+| Scenarios where `AGENTS.md` specifies | Demonstrated behaviour | Verifier |
+| `methodology/` | Rules and [session procedure](README.md) | Update copies only by [sync](06-adoption.md) |
 
 ## Composition
 
-The mandatory minimum exists in every project from day one:
+Every project starts with these files and folders.
 
 ```
 AGENTS.md
@@ -20,20 +35,13 @@ tasks/backlog/  tasks/active/  tasks/done/
 methodology/
 ```
 
-The skeleton also places `CLAUDE.md` — for an execution environment that reads it instead of
-`AGENTS.md`.
-
-Extensions are created when their content appears, not in advance:
-
-```
-docs/specs/          specifications
-docs/architecture/   the design of single parts, next to the map
-docs/runbooks/       deployment, rollback, access
-```
+The skeleton includes `CLAUDE.md` for environments with another entry point.
+Create `docs/specs/`, individual design files alongside the map and
+`docs/runbooks/` only as content appears.
 
 ## Identifiers
 
-| Kind | Format | Where it lives |
+| Kind | Format | Location |
 |---|---|---|
 | Task | `T-NNN` | `tasks/<status>/T-NNN-slug.md` |
 | Decision | `DEC-NNN` | `docs/decisions/DEC-NNN-slug.md` |
@@ -41,203 +49,171 @@ docs/runbooks/       deployment, rollback, access
 | Roadmap item | `R-NN` | heading in `docs/ROADMAP.md` |
 | Owner request | `Q-NNN` | heading in `OWNER.md` |
 
-A number is issued once and is never reused. The `slug` in a file name is lowercase Latin letters,
-digits and hyphens. A document is referred to by its identifier. The check catches a repeated
-identifier, an `id` in a header that does not match the file name, and a mention, in the
-project's documents, of an identifier that does not exist. A
-commit message contains the identifiers of the tasks it relates to.
+Never reuse a number. Use lowercase Latin letters, digits and hyphens in
+slugs. Cite documents by identifier and include related task IDs in commits.
+`gm.py check` reports duplicate IDs, header IDs inconsistent with filenames
+and references to unknown IDs in project records.
 
 ## Document header
 
-Documents that carry state begin with a header: `key: value` lines between two `---` lines. The
-values are simple, with no nesting and no quotes. Dates are in the format `YYYY-MM-DD`.
+Start stateful documents with simple `key: value` lines between two `---`
+lines. Use unquoted values without nesting and dates in `YYYY-MM-DD` form.
 
 ## Links, encoding and placeholders
 
-The check reports three things that do not depend on the kind of document; each line names the
-files it covers:
+In `AGENTS.md`, `OWNER.md` and Markdown files under `docs/` and `tasks/`, the
+check requires UTF-8 and reports two consecutive opening braces anywhere,
+including code. Describe placeholders in words. `gm.py init` fills names
+between double braces in the skeleton.
 
-- **A link that leads nowhere.** A relative link to another file has to lead to a file that
-  exists. This covers `AGENTS.md`, `OWNER.md`, the root `README.md` and every file in `docs/`,
-  `tasks/` and `methodology/`. A link inside code is not read.
-- **A file that is not UTF-8** — in `AGENTS.md`, `OWNER.md`, `docs/` and `tasks/`.
-- **An unfilled placeholder.** The skeleton marks what `gm.py init` fills in with two opening
-  braces, a name and two closing braces. Two opening braces left anywhere in `AGENTS.md`,
-  `OWNER.md`, `docs/` or `tasks/` are an error — inside code as well, so a document that has to
-  speak of the placeholder describes it in words.
+The check reports broken relative file links outside code in those same
+files, the root `README.md` and Markdown under `methodology/`.
 
 ## Language
 
-Every file in the project is written in English: documents, templates, code comments and tool
-messages. The conversation between the owner and the agents may be in any language. The owner's
-words are quoted verbatim when they are in English, and otherwise as a faithful English
-translation, marked as a translation.
+Write all project files, comments and tool messages in English. Converse
+with the owner in any language. Quote English verbatim and mark faithful
+English translations of other languages.
 
 ## AGENTS.md
 
-The entry point. At the very beginning it sends the reader to `methodology/README.md`. After that,
-only what distinguishes this project: what the product is (one or two lines and a link to the
-vision), build, test and run commands, the stack, local constraints. No more than 150 lines: above
-that, the check issues a note.
+Start by directing readers to `methodology/README.md`. Limit the rest to
+project specifics. Give a one- or two-line product description with a vision
+link, the map link, stack, build, test and run commands and local constraints.
+Keep `AGENTS.md` to at most 150 lines. The check requires the entry reference
+and issues a note if the file exceeds this limit.
 
-A project with code that runs fills in the "Logs" section: the encoding of log events, the field
-that holds the operation identifier, where the log goes, how to switch on importance 1–3 if the
-code has such events, the lines that libraries write into the log, and the commands that show
-it for a test run and for the running application (see [07-ldd.md](07-ldd.md)). It also fills in the "Agent
-interface" section: how to start the application, how an agent connects to its interface, which
-tools exist only for checking, where the recorded scenarios lie and which command runs them
-(see [10-verification.md](10-verification.md)). Under "Trust" it says whom and what the
-product trusts and where input arrives from outside that trust; a project that says nothing
-takes the default of that chapter.
+For running code include these sections.
 
-If the execution environment reads another file (`CLAUDE.md` and the like), that file consists of
-links to `AGENTS.md` and `methodology/README.md` and has no content of its own.
+- **Logs** — [event encoding](07-ldd.md), operation ID field, destination,
+  how to enable importance 1–3 if present, lines from libraries and commands
+  showing logs for tests and the running application.
+- **Agent interface** — how to start, connect and authenticate over MCP,
+  select a client or workspace and discover operations. Name verification-only
+  tools, scenario locations and commands to run automated scenarios.
+- **Trust** — whom and what the product trusts and where outside input enters.
+  Silence invokes the [default trust boundary](10-verification.md#what-the-pass-is-bounded-by).
+
+Any alternate entry file such as `CLAUDE.md` contains only links to `AGENTS.md`
+and `methodology/README.md`.
 
 ## docs/VISION.md
 
-Header: `status` (`draft` or `approved`), `approved_in` (the identifier of the closed request
-`Q-NNN` in which the owner approved the text).
+Vision and roadmap headers contain `status` and `approved_in`. Keep `draft`
+until the owner approves the text in `OWNER.md`. The check notes drafts
+and requires `approved` documents to cite the closed request `Q-NNN` in
+`approved_in`. Changing an approved vision requires a new owner request.
 
-Sections: Problem, Audience, What the product does, Non-goals, Signs of success.
-
-An agent may prepare a draft from the owner's words, but the status `approved` is set only after
-the owner's answer in `OWNER.md`. While the status is `draft`, the check issues a note. Changing an approved vision is a new owner request.
+Use sections Problem, Audience, What the product does, Non-goals and Signs of success.
 
 ## docs/ROADMAP.md
 
-The header is the same as for the vision. Three sections: Now, Next, Later; a fourth, Done, is
-added after them when the first item is delivered. An item is a heading of the form
-`### R-NN · outcome`, with one to three lines under it: what will change for the user and how it
-will be visible.
+Use the vision header and sections Now, Next and Later. Add Done after them
+on first delivery. Each `### R-NN · outcome` gets one to three lines on what
+changes for users and how they will see it. Put work in linked tasks.
+Ask the owner before adding, removing or reprioritising items.
 
-An item describes an outcome, not work. The work is in the tasks that link to the item. Moving
-items between Now, Next and Later, adding them and removing them — all through an owner request.
-
-An item is delivered when its visible sign has been verified — by running it, or, where a person
-has to judge, by an acceptance recorded in `OWNER.md` — and every task that names it is done, or
-is the task that verifies the sign. The Orchestrator moves a delivered item
-to "Done" and names under it the tasks that hold the proof. The move states a fact and changes
-no priority, so it needs no owner request; sending an item back from "Done" does. A delivered
-item is not removed: tasks and documents name it, and the check reports a name that leads
-nowhere.
+Delivery requires proof of the visible outcome by running it or, for human
+judgement, acceptance recorded in `OWNER.md`. Every task naming the item must
+be done except the task verifying that outcome. The Orchestrator moves the
+item to Done without further approval and cites the tasks holding proof.
+Retain delivered items. Reopening one requires an owner request.
 
 ## docs/STATE.md
 
-Header: `updated` (the date of the last edit), `audited` (the date of the last drift audit, if
-there was one). When five tasks were closed after that date, the check issues a reminder.
+Set `updated` to the last edit date, at least as recent as every task.
+Set `audited` to the last [drift audit](03-workflows.md#drift-audit) date
+if any. The check reminds after five task closures since that date.
 
-Sections:
+- **What works** — include only results verified by running them. Cite the
+  task with evidence for each.
+- **What is broken or missing** — keep known gaps and breakages until closed.
+  For deferrals give the reason and the roadmap item or code change that
+  triggers reconsideration.
+- **In progress** — one line per active task with its ID.
+- **Next step** — one concrete permitted action for the next session.
 
-- **What works** — only what has been verified by running it, each with the identifier of the
-  task that has the evidence.
-- **What is broken or missing** — known breakages and gaps. A gap that was knowingly put off
-  stands here with its reason and the condition of its return — the roadmap item or the part
-  of the code that brings it back — and leaves the list only when it is closed.
-- **In progress** — the identifiers of the active tasks, one line for each.
-- **Next step** — one concrete action with which the next session will begin.
-
-The document is rewritten at the end of every session and fits on one screen: above 80
-lines the check issues a note. The check also requires all four sections, a non-empty "Next step",
-a mention of every active task in the "In progress" section, and an `updated` date that is not
-older than the `updated` of any task. There is no separate "handoff"
-document: handing over the work is a fresh `STATE.md` and the "Work log" in the task files.
+Keep STATE to one screen. Link to details. Rewrite at session close.
+STATE and task work logs together provide the handoff.
+The check requires all four sections, every active ID in “In progress”,
+a nonempty “Next step” and a current `updated` date. It notes over 80 lines.
 
 ## tasks/
 
-One task is one file following the template [templates/task.md](templates/task.md). A task's
-status is the folder the file lies in; the `status` field in the header repeats it, and the check
-watches that they match.
+Use one [file per task](templates/task.md). Include `id`, `title`, `status`
+(matching the folder), `roadmap` (item served), `created` and `updated`.
+Optional fields are `spec` and `blocked_by` (the required owner answer's
+`Q-NNN`). The check notes closed blockers and done tasks with blockers.
 
-Header: `id`, `title`, `status`, `roadmap` (the item the task serves), `created`, `updated`.
-Optional: `spec`, `blocked_by` (an owner request `Q-NNN`, without the answer to which the task
-does not move; the check issues a note when that request is closed, and when a done task
-still names one).
+- **Goal** — describe the change in two or three lines.
+- **Acceptance criteria** — one checkbox per criterion verifiable by command
+  or action. Refer to specification criteria as `- [ ] AC-N` without copying
+  them. Add task criteria as needed.
+- **Plan** — optional, before Evidence.
+- **Evidence** — verdict and [proof by criterion and interface](10-verification.md#what-stays-behind).
+- **Work log** — always last. Append dated entries by role for material
+  changes in progress, remaining commitments, owners or blockers. Skip
+  routine steps. At close the dated entry can point to current records.
+  For specified work the Implementer ends with `Deviations: none` or
+  `Deviations:` followed by differences and reasons.
 
-Sections:
+Keep only this or next session's work and tasks awaiting the owner with
+`blocked_by` in `tasks/active/`. The check requires a checkbox for active
+and done tasks, matching status and folder, and `updated` on or after `created`.
 
-- **Goal** — what will change when the task is done. Two or three lines.
-- **Acceptance criteria** — a list with checkboxes. Each criterion is verifiable by a command or
-  an action. A task cut from a specification does not copy its criteria: it refers to them as
-  `- [ ] AC-N` and may add criteria of its own.
-- **Evidence** — for each criterion: how it was checked and what the outcome was (command and
-  output). For a task that changes code that runs: the scenario run through the agent
-  interface, the answer, the trace and the state read back
-  ([10-verification.md](10-verification.md)). A defect and the verdict are recorded here too.
-- **Work log** — dated entries, each naming the role of its writer: what was done, what remains,
-  where work stopped. In a task with a specification the last entry of the Implementer is the
-  line `Deviations:` — `none`, or what was built differently from the specification and why.
-
-The "Work log" is the last section of the file, so that what an agent adds at the end of the
-file lands in it. An optional **Plan** section stands before "Evidence" when the task needs
-one. A criterion's checkbox is ticked by the agent that accepted it — for a criterion only
-the owner can judge, by the Orchestrator after the owner's "Accepted", with the request named
-in "Evidence" — and never by the author of the work.
-
-Rules:
-
-- `tasks/active/` holds only what is being worked on in this or the next session, and the
-  tasks that wait for the owner with `blocked_by`.
-- A task in `tasks/active/` or `tasks/done/` has at least one criterion with a checkbox. In
-  every folder, a task's `updated` is not earlier than its `created`. The check reports both.
-- A task goes to `tasks/done/` when all criteria are ticked, the evidence is filled in and
-  its acceptance did not end in a rejection ([10-verification.md](10-verification.md)).
-- A closed task is not edited. If an error is found, a new task is created with a link to the old
-  one.
+The independent Verifier ticks accepted criteria. The only exception is a
+criterion requiring [human judgement](03-workflows.md#acceptance-by-the-owner).
+The Orchestrator ticks it only after the owner's “Accepted” and cites the
+request in Evidence.
+Move to `tasks/done/` only after acceptance with all criteria ticked and
+evidence recorded. Never edit closed tasks. Open a linked task for errors.
 
 ## docs/decisions/
 
-One decision is one file following the template [templates/decision.md](templates/decision.md).
-Header: `id`, `title`, `status` (`accepted` or `superseded`), `date`, `decided_by` (`owner` or an
-agent role). A superseded decision gets `superseded_by` added; a decision that another one
-changes in part gets `amended_by`.
+Use one [file per decision](templates/decision.md) with `id`, `title`,
+`status` (`accepted` or `superseded`), `date` and `decided_by` (`owner`
+or agent role).
 
-An entry is made when a choice was made between options and the choice will affect further work;
-a repair that changes how the system is put together is such a choice.
+Record choices affecting future work, including repairs that change the
+architecture. Write selection criteria before comparing options. Preserve
+rationale, material assumptions, reasons for rejecting alternatives and
+conditions for reconsideration where future decisions depend on them.
+Link to existing records.
 
-A decision may be corrected until it is committed. From then on its text is not rewritten,
-and only its header changes, by the author of the new decision:
+Correct a decision freely until committed. Thereafter only the author of
+a new decision changes the old header. Preserve the original text.
 
-- **Replaced as a whole.** A new decision says which one it replaces; the old one gets the
-  status `superseded` and the field `superseded_by` with the identifier of the new one.
-- **Changed in part.** A new decision quotes the statements of the old one that it replaces and
-  leaves the rest standing; the old one stays `accepted` and gets the field `amended_by` with
-  the identifier of the new one, so that its reader is sent on.
-
-The criteria for choosing are written before the options are compared.
+- **Full replacement** — name the replaced decision in the new one. Mark
+  the old one `superseded` with the new ID in `superseded_by`.
+- **Partial replacement** — quote the statements being replaced in the new
+  decision. Leave the rest in force. Keep the old decision `accepted` with
+  the new ID in `amended_by`.
 
 ## docs/specs/
 
-One specification is one file following the template [templates/spec.md](templates/spec.md).
-Header: `id`, `title`, `roadmap`, `status` (`draft` or `ready`), `created`, `updated`. A
-specification says what is built and how it is accepted; how it is written and changed, and
-what the check verifies in it, is in [08-specification.md](08-specification.md). Its criteria are headings
-`### AC-N · statement`, referred to as `AC-N` inside the specification and in the tasks cut from
-it, and as `SPEC-NNN/AC-N` anywhere else.
+Use one [file per specification](templates/spec.md). Follow the
+[specification rules](08-specification.md) for headers, behaviour,
+acceptance, scope, review, changes and checks. Cite `### AC-N · statement`
+as `AC-N` within the specification and its tasks, `SPEC-NNN/AC-N` elsewhere.
 
 ## docs/architecture/
 
-A description of the system "as it is now": what it consists of, how the parts are connected,
-where the data is. It is changed in the same task that changes the design. Why it is built this
-way is in the decisions; here there is only a link.
-
-The entry file is the map, `docs/architecture/MAP.md`: which part answers for what and where it
-lies. It is required, `AGENTS.md` refers to it, and the check compares it with the folders of the
-code. Its form and its rules are in [09-orientation.md](09-orientation.md). Other files in the folder describe single parts and are
-written only when a part needs it.
+Describe current parts, connections and data locations. Update design
+in the task changing it. Link to decisions for reasons. The required
+[map](09-orientation.md) at `docs/architecture/MAP.md` locates each part
+and its responsibility. The check compares it with code folders.
 
 ## docs/runbooks/
 
-Step-by-step instructions: deployment, rollback, recovery, where the access credentials are and
-who grants them. There are no secrets in the repository: only variable names, `.env.example` and
-the place of storage.
+Give step-by-step deployment, rollback and recovery instructions, credential
+locations and who grants access. Follow the [secrets rule](05-owner.md#secrets).
 
 ## docs/LESSONS.md
 
-The pitfalls and techniques of this project. An entry: date, what happened, what it cost, what to
-do now. Entries are only appended. A lesson that is useful beyond the project additionally goes to
-the methodology repository (see [03-workflows.md](03-workflows.md)).
+Append the date, incident, cost and advice. Also take transferable lessons
+to the [methodology repository](03-workflows.md#lessons).
 
 ## OWNER.md
 
-The format and rules are in [05-owner.md](05-owner.md). The check lists in a note the
-requests that wait for the owner, and those the owner has answered and nobody has acted on.
+Follow the [owner rules](05-owner.md). The check notes open requests and
+answers awaiting action.

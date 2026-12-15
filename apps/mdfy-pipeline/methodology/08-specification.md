@@ -1,118 +1,118 @@
 # Specification
 
-A specification says what will be built and how it will be accepted, before the code is
-written. It is as short as the change allows: for a small change, half a page.
-
-Every change of behaviour has one. A change that alters no behaviour — a rename, a document, a
-setting — may go without. The template is [templates/spec.md](templates/spec.md).
+Before coding a behaviour change, [specify](templates/spec.md) its effects
+and how to accept them. Keep it as short as the change allows. Work that
+preserves behaviour may proceed without a specification.
 
 ## Before writing
 
-- **Find out what is there.** The Architect learns what the code is now, starting from the
-  map ([09-orientation.md](09-orientation.md)) and only for what the change touches: how the
-  behaviour is reached, who calls the code that will change, what it reads and writes, which
-  tests and recorded scenarios guard it today. In a large codebase other agents are sent to
-  look — by the Architect where it can launch them, otherwise by the Orchestrator for it —
-  and the Architect takes back their conclusions. What the specification says of the
-  existing code is what was checked; what was not checked is said to be so.
-- **Lay out the choices.** Where there is more than one real way to build it — a library, a
-  storage, a protocol, a structure of the data — the Architect writes down two or three
-  options and what each costs before choosing. A choice the code will have to live with is a
-  decision record in `docs/decisions/`; a choice that belongs to the owner is a request in
-  `OWNER.md` with the options and a recommendation ([05-owner.md](05-owner.md)).
+The Architect checks the intended outcome for people and agents against
+actual constraints. Where interpretations lead to different actions or
+consequences, find a case that separates them. Check what each user knows
+then. For example, choosing between two tasks with the same title may
+require an identifier. Resolve material differences with evidence or raise
+the remaining question before committing to the behaviour.
+
+Start at the [map](09-orientation.md). Trace affected MCP and native paths,
+callers, reads, writes, tests and recorded scenarios. Separate facts from
+assumptions. In a large codebase the Architect assigns relevant areas to
+other agents and uses their findings. The Orchestrator launches them if needed.
+
+Compare alternatives and record costs before choosing. Record
+[lasting choices](02-artifacts.md#docsdecisions) once. Refer reserved
+decisions to the owner through [OWNER.md](05-owner.md).
 
 ## What it holds
 
-Header: `id`, `title`, `roadmap`, `status` (`draft` or `ready`), `created`, `updated`.
+Use header fields `id`, `title`, `roadmap`, `status` (`draft` or `ready`),
+`created` and `updated`. Include these four sections.
 
-- **What we build** — the behaviour as seen from outside: inputs, outputs, errors, defaults.
-  What happens, not how the code does it.
-- **Acceptance criteria** — each a heading of the exact form `### AC-N · statement`, with:
-  - **Verified by** — the call through the agent interface of the application, or the real
-    command ([10-verification.md](10-verification.md));
-  - **Passes when** — what is observed, with numbers wherever there are numbers;
-  - **Trace** — for code that runs, the log events expected ([07-ldd.md](07-ldd.md)).
-- **Scope of change** — what may change, what must not be touched, and what has to keep
-  working.
-- **Open questions** — each question starts with `[blocking]` or `[non-blocking]`. A blocking
-  question is one whose answer could change the code. The dated line of the reading stands
-  here too ("From draft to ready").
+- **What we build** describes external behaviour including inputs, outputs,
+  errors and defaults.
+- **Acceptance criteria** gives each criterion a heading in the exact form
+  `### AC-N · statement`. Under each, give the real [calls or actions](10-verification.md)
+  under `**Verified by:**`, observable results with applicable numbers under
+  `**Passes when:**`, and expected [log events](07-ldd.md) under `**Trace:**` for
+  running code.
+- **Scope of change** identifies what may change, what must remain untouched
+  and what must keep working.
+- **Open questions** holds the dated review and questions, each prefixed
+  `[blocking]` if the answer could change code or `[non-blocking]` otherwise.
 
-Anything else — the current state of the code, the design, the data, what is out of scope, the
-assumptions — is written when the change needs it, not by default.
+Add details on current code, design, data, exclusions or assumptions only
+as needed.
 
-Rules for criteria:
+Each criterion must be true or false. Define observable behaviour, including
+failures and prohibited effects. Avoid subjective labels, test counts or
+test names. For human-readable text specify the meaning without prescribing
+wording. Use `SPEC-NNN/AC-N` externally and `AC-N` within the specification
+and its tasks. Never reuse a number.
 
-- A criterion is true or false. "Fast", "simple", "robust" are not criteria until they have a
-  number or an observable result.
-- A criterion states behaviour. It does not fix how many tests there are or what they are
-  called, and a text that only a person reads is stated by what it has to tell, not by its
-  wording.
-- Failures have criteria too, and so do the things that must not happen.
-- A criterion is identified as `SPEC-NNN/AC-N`; inside its own specification and in the tasks
-  cut from it, as `AC-N`. A number is never reused.
+For each affected workflow cover MCP discovery, inputs, results, identifiers,
+errors, access controls, confirmations and relevant client state. Describe
+separate checks of each affected native interface, including human actions
+in the actual UI, and an independent read of affected state.
 
-A change that touches stored data, who may call, money or other people's accounts, a new
-outside dependency, an action that cannot be undone, or an interface that others already
-depend on has a criterion for exactly that: what is stored is read back, the caller that is
-kept out is refused, what has to survive is still there.
+Give explicit criteria for changes involving stored data, permissions,
+money, other people's accounts, new external dependencies, irreversible
+actions or interfaces others rely on. Check effects directly, for example
+by reading data back, verifying refusals or checking what must survive.
 
-A protection says what it protects against: an accident, or a caller outside the trust the
-project states in `AGENTS.md`. A promise wider than that — "never", "under any conditions" —
-is not made.
+For each protection name the accident or untrusted caller it covers.
+Limit guarantees to the trust boundary in `AGENTS.md`.
 
 ## From draft to ready
 
-1. **A draft.** As first written, a specification is a `draft`. Nothing is built from it.
-2. **One independent reading.** A Verifier — or several, each on its own — reads it whole,
-   once, looking for what is missing, contradictory or cannot be built or checked: what an
-   Implementer would still have to ask, what a Verifier could not verify. It writes what it
-   found into "Open questions", marking `[blocking]` what could change the code.
-3. **Correction.** The Architect answers every blocking line in the text.
-4. **Ready.** The Verifier — one of them, when several read — looks at the corrected lines
-   only, removes the lines that are answered, leaves a dated line saying that the
-   specification was read and by how many findings it was corrected, and sets
-   `status: ready`. This is one reading and its confirmation, not rounds of review.
+1. Start with `status: draft`. Build nothing from a draft.
+2. One or more Verifiers independently read the whole draft once for gaps,
+   contradictions, unanswered implementation questions and anything that
+   cannot be built or checked. Record findings in “Open questions”. Mark
+   issues that could change code as `[blocking]`. Missing MCP coverage or
+   a missing way to verify it blocks readiness.
+3. The Architect resolves every blocking finding in the text.
+4. One of the reviewing Verifiers checks only corrected lines, removes
+   answered findings, records the review date and number of findings
+   corrected, then sets `status: ready`.
 
-Tasks are cut only from a `ready` specification; they refer to its criteria as `- [ ] AC-N`,
-and every criterion is in some task.
+Create tasks from a specification only once ready. Use `- [ ] AC-N` and
+cover every criterion across its tasks.
 
-The owner is not asked to approve a specification. The owner is asked when it would go beyond
-the roadmap item, or when a choice costs money, ties the project to a vendor, cannot be
-undone without losing data or users, or changes what the owner will see.
+Specifications need no routine owner approval. Ask the owner before going
+beyond the roadmap item or choosing an option that costs money, locks in a
+vendor, risks loss of data or users on reversal or changes what the owner sees.
 
 ## From specification to code
 
-The Implementer builds what is written. Where the specification is silent and the code or a
-stated rule gives one obvious reading, the Implementer takes it and writes it into the
-`Deviations:` line. Where the reading would decide what is stored, who may call or what a
-criterion speaks of, the work that depends on it stops and the gap is reported.
+The Implementer follows the specification. Report gaps and stop dependent
+work when an interpretation would decide what is stored, who may call or
+what a criterion covers. Elsewhere, if code or a rule gives one obvious
+reading of an omission, use it and record it.
 
-In a task that has a specification the Implementer's entry in the "Work log" ends with the
-line `Deviations:` — `none`, or what was built differently and why.
+For every specified task, end the Implementer's “Work log” entry with
+`Deviations:` followed by `none` or the interpretation or difference and why.
 
 ## Changing a ready specification
 
-- A correction after which nothing built has to change — a wording, a stale reference, a
-  reading that held — is made in place and named in the "Work log" of the task at hand.
-- Any other change: the Orchestrator sets `status: draft`, the Architect corrects the text, and
-  it becomes `ready` again by a reading of what changed. Open tasks cut from it wait
-  meanwhile — the check reports them — and only what the change touches is accepted again.
+Preserve the original criteria and the reason for any change in project
+history. A wording fix, stale reference or confirmed reading requiring no
+change to anything built can be corrected in place. Note it in the current
+task's “Work log”.
+
+For any other change, the Orchestrator restores `status: draft`. Open tasks
+from it wait and the check flags them. The Architect revises the text and
+a Verifier reviews the changes to restore readiness. Repeat acceptance only
+for what changed or was affected.
 
 ## What the check script checks
 
-`gm.py check` verifies, for every specification, the header — `id`, `title`, a `roadmap` item
-that exists, `status` that is `draft` or `ready`, `created`, `updated` — and the criterion
-headings: a heading that starts with `### AC` and is not of the form `### AC-N · statement`
-is an error, and so is a number used twice.
-
-For a `ready` specification it also verifies that the sections "What we build", "Acceptance
-criteria", "Scope of change" and "Open questions" are present, that there is at least one
-criterion, that every criterion has "Verified by" and "Passes when", and that "Open
-questions" has no `[blocking]` line.
-
-For tasks it verifies that a task in `tasks/backlog/` or `tasks/active/` names only a `ready`
-specification; that every `AC-N` a task refers to exists in the specification it names, and a
-task that refers to criteria names a specification; that once any task names a `ready`
-specification, every criterion of it is referred to by some task that names it; and that a
-done task that names a specification has its `Deviations:` line.
+- **Every specification.** `gm.py check` checks the header fields above,
+  matching ID, existing roadmap item, allowed status, format of headings
+  starting with `### AC` and duplicate criterion numbers.
+- **Ready specifications.** It requires all four sections, at least one
+  criterion, `**Verified by:**` and `**Passes when:**` in each criterion, and no
+  `[blocking]` line in “Open questions”.
+- **Tasks.** A task referencing criteria must name their specification.
+  Each reference must exist. Backlog and active tasks may name only ready
+  specifications. Once any task names a ready specification, the tasks naming
+  it must cover all its criteria. A done task with a specification must
+  have a `Deviations:` line in “Work log”.
