@@ -3,6 +3,7 @@ pictures of SPEC-014 and a loopback page-model stub."""
 
 import json
 import logging
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -11,6 +12,7 @@ import pytest
 import image_fixtures
 from host_vocabulary import EVENT, check_line, load, reasons_of
 from memory_os.model_roles import ModelRoles, Role
+from service_env import clean_environment
 
 
 class Collector(logging.Handler):
@@ -49,6 +51,21 @@ def host_vocabulary_collector():
         "tests/fixtures/host_vocabulary.json and the host's sets, or stop emitting them):\n"
         + "\n".join(map(str, unique[:40]))
     )
+
+
+@pytest.fixture(autouse=True)
+def clean_settings(monkeypatch):
+    """Every test starts without the developer's module settings, model keys and models file (T-155), as
+    `scenarios/service_env.py` already gives the services a test starts. The service reads its settings from the
+    environment, so an in-process door would otherwise take, for example, the Docling route from an acceptance
+    run's `MEMORY_OS_DOCLING_PYTHON`. A test that needs a setting sets it with `monkeypatch.setenv`; the tests that
+    use the pinned Docling runtime read `MEMORY_OS_T325_*` when their module is imported, before this runs.
+
+    It is function-scoped, so a module- or session-scoped fixture runs before it with the developer's environment:
+    such a fixture must not start a door or read a setting. The rule of what is removed is `clean_environment`'s."""
+    kept = clean_environment()
+    for name in [name for name in os.environ if name not in kept]:
+        monkeypatch.delenv(name)
 
 
 INVENTED_ENDPOINT = "unix:///invented/docker.sock"

@@ -32,6 +32,10 @@
    "pattern": "(?:speech_description_(?:authorization|base|discovery|synthesis|packaging|final_identity)|[A-Za-z][A-Za-z0-9_]{0,29}|-)",
    "sample": "speech_description_base"
   },
+  "route": {
+   "pattern": "(?:docling-comparison|[A-Za-z][A-Za-z0-9_]{0,29}|-)",
+   "sample": "docling-comparison"
+  },
   "flag": {
    "pattern": "(?:True|False)",
    "sample": "True"
@@ -598,7 +602,7 @@
   "reviewed_bytes": "counter",
   "reviewed_outcomes_candidates": "counter",
   "role": "code",
-  "route": "code",
+  "route": "route",
   "rows": "counter",
   "rows_cut": "counter",
   "note_format": "counter",

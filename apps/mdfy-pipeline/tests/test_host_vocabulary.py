@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from host_vocabulary import load
+from host_vocabulary import check_line, load
 
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "memory_os"
 TRACE_NAMES = {"trace", "_trace", "_trace_guide", "emit", "_emit", "picture_event", "event"}
@@ -131,6 +131,19 @@ def test_the_vocabulary_names_one_form_per_key_and_the_forms_exist():
     assert not set(data["reasons"]) & set(data["trace_only_reasons"])
     for entry in data["forms"].values():
         assert re.fullmatch(entry["pattern"], entry["sample"]), entry
+
+
+def test_the_docling_route_s_name_passes_the_route_form_as_the_host_relays_it():
+    """The Docling route names itself `docling-comparison` (`docling_comparison.READER`) on its `UNIT_FAILED` and
+    `CONVERT_ROUTE_*` lines; the host relays that one hyphenated `route` (`PipelineProcess.ts`), so the module's
+    collector must accept it too, and nothing else outside the code form (T-155)."""
+    from memory_os.converters import docling_comparison
+    data, forms = load()
+    line = (f"[IMP:10][convert][UNIT_FAILED] operation={'0' * 32} stage=runtime route={docling_comparison.READER} "
+            "reason=docling_unavailable")
+    assert check_line(line, data["keys"], forms) == []
+    assert check_line(line.replace("route=docling-comparison", "route=docling-other"), data["keys"], forms) == [
+        ("bad_value", "route", "docling-other")]
 
 
 def test_the_static_scan_finds_only_listed_trace_keys():
