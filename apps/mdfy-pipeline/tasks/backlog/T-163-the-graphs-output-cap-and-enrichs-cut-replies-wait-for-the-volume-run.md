@@ -21,6 +21,10 @@ options and the Enrich broker among its risks.
       here; the first such request opens its own task to hold back a cut reply and ask again, as the graph's broker does.
 - [ ] The graph passes that end `harness_repeat` with no cut in the pass are counted over the volume run, and the next
       step is decided from the count: leave them, or open a task to measure a sampling change against them.
+- [ ] The graph passes that end with no write (`harness_no_progress`, and a pass that ends on money or time with no new
+      answer state) are counted over the volume run, with their cost and share of each press, with and without the
+      cut-off requests booked at their reservation, and stage 1b's report brings a rough design of a better stall
+      signal to the decisions after the stage.
 
 ## Evidence
 
@@ -46,3 +50,15 @@ options and the Enrich broker among its risks.
     other passes still run, and the default sampling stays A by T-147's rule, which only the owner changes. Return
     trigger: the volume run's report, with the count of `harness_repeat` passes with no cut over all its notes and the
     notes that kept nothing because of them.
+- 2026-12-16, Orchestrator: a fourth finding, at the orchestrating session's word, from
+  [T-167](../done/T-167-a-stalled-pass-keeps-its-bound-and-its-cost-is-recorded.md).
+  - *A better signal for a pass that stalls.* A pass that makes only small `bash` and `read` turns and writes nothing
+    runs to the idle bound (120 requests on a note over 2,000 characters). A lower bound would also stop slow passes
+    that write late (one's first large reply came at request 82), so the request count alone cannot tell them apart; the
+    signal needs design. Why it can wait: the bound stops a stall with a named reason, and a lower bound risks a note
+    that would end empty. Return trigger: the volume run's count of passes that end with no write, if they exceed
+    about 1 in 20 notes or cost more than 5 % of a press. In stage 1b's first three presses: press 1 one in 14 note
+    runs, 11 % of the press (5 % without the cut-off request booked at its reservation, T-167); press 2 three in 23,
+    29 % (14 % without); press 3 none. The trigger is met: at the orchestrating session's word (2026-12-16) the signal
+    goes on the list of decisions after stage 1b, with both shares and a rough design sketch, and nothing is built
+    before then.
