@@ -1,5 +1,10 @@
 # Principles
 
+Compare the agreed goal with what works today. [Choose the next step](README.md#from-outcome-to-evidence)
+to close the gap that matters most. Within [the current grant](05-owner.md)
+and [role boundaries](04-roles.md), the [agent environment](03-workflows.md)
+chooses how to plan, search and coordinate the work.
+
 Change obstructive rules in the methodology repository. Projects follow
 the rules in their [installed copy](06-adoption.md).
 
@@ -36,8 +41,12 @@ decisions and closed tasks.
 
 Record or link [local proof](10-verification.md#what-stays-behind) per
 criterion and interface, including actions, results and the running code's logs.
-Claims and author tests alone cannot prove acceptance. User benefit needs its
-own evidence.
+Claims and author tests alone cannot prove acceptance. Keep technical
+acceptance within the [scope checked](10-verification.md#what-the-pass-is-bounded-by).
+[User benefit](10-verification.md#the-pass) needs its own evidence.
+
+In a summary, keep any limit that could change the next decision
+beside the claim it qualifies. Link to the details.
 
 ## 6. The author does not accept their own work
 
@@ -63,3 +72,10 @@ can settle. Continue independent work while waiting.
 Automate every scriptable check in `gm.py check`. For each new rule name
 the failure it prevents and the cost of following it. Remove rules that
 cost more than the failures they prevent.
+
+## 11. A delivered outcome can have open follow-ups
+
+The [roadmap](02-artifacts.md#docsroadmapmd) shows which agreed goals the
+team has achieved. The [backlog](03-workflows.md#deferred-work) keeps known
+opportunities for improvement. An open finding matters for delivery when
+it calls the agreed outcome or its proof into question.

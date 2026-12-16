@@ -13,6 +13,9 @@ then. For example, choosing between two tasks with the same title may
 require an identifier. Resolve material differences with evidence or raise
 the remaining question before committing to the behaviour.
 
+Where responsibility or order matters, preserve who acts and when
+in the acceptance case. Treat a different path as a separate claim.
+
 Start at the [map](09-orientation.md). Trace affected MCP and native paths,
 callers, reads, writes, tests and recorded scenarios. Separate facts from
 assumptions. In a large codebase the Architect assigns relevant areas to

@@ -111,13 +111,22 @@ Use sections Problem, Audience, What the product does, Non-goals and Signs of su
 Use the vision header and sections Now, Next and Later. Add Done after them
 on first delivery. Each `### R-NN · outcome` gets one to three lines on what
 changes for users and how they will see it. Put work in linked tasks.
-Ask the owner before adding, removing or reprioritising items.
+Keep the approved outcome and its conditions visible even in Done.
+Get [owner approval](05-owner.md) to change the commitment or to add,
+remove, reprioritise or reopen an item.
 
-Delivery requires proof of the visible outcome by running it or, for human
-judgement, acceptance recorded in `OWNER.md`. Every task naming the item must
-be done except the task verifying that outcome. The Orchestrator moves the
-item to Done without further approval and cites the tasks holding proof.
-Retain delivered items. Reopening one requires an owner request.
+Delivery requires [independent verification](10-verification.md) of the
+visible outcome. Run the product for claims about its behaviour. For human
+judgement require [owner acceptance](03-workflows.md#acceptance-by-the-owner)
+recorded in `OWNER.md`.
+The Orchestrator reviews outstanding work and contrary evidence with the
+Verifier. Keep the item open for any unmet condition, unfinished delivery
+work, missing or unreliable proof or unresolved impact. Task labels and
+a clean check cannot settle these questions.
+
+With proof and [justified deferrals](03-workflows.md#deferred-work), the
+Orchestrator moves the item to Done without further approval and cites the
+tasks holding proof. Retain delivered items.
 
 ## docs/STATE.md
 
@@ -128,8 +137,7 @@ if any. The check reminds after five task closures since that date.
 - **What works** — include only results verified by running them. Cite the
   task with evidence for each.
 - **What is broken or missing** — keep known gaps and breakages until closed.
-  For deferrals give the reason and the roadmap item or code change that
-  triggers reconsideration.
+  For deferrals give or link the [reason and return trigger](03-workflows.md#deferred-work).
 - **In progress** — one line per active task with its ID.
 - **Next step** — one concrete permitted action for the next session.
 

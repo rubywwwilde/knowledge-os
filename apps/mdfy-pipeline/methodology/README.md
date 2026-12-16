@@ -2,10 +2,10 @@
 
 Keep five answers recoverable from [project records](02-artifacts.md) without chat.
 
-- **Goal** — What matters now, to whom and why? See vision, roadmap, decisions and agreed criteria.
+- **Goal** — What matters now, to whom and why? See vision, [roadmap](02-artifacts.md#docsroadmapmd), decisions and agreed criteria.
 - **State** — What works where, and what is uncertain? Check STATE, the map and actual behaviour.
 - **Authority** — Who may do what, where and until when? Check the [latest grant](05-owner.md) in `OWNER.md`, project instructions and assignment.
-- **Work** — Who owns each open commitment, what blocks it and what comes next? See active tasks, specifications, work logs and STATE.
+- **Work** — Who owns each open commitment, what blocks it and what comes next? See active tasks, [deferred work](03-workflows.md#deferred-work), specifications, work logs and STATE.
 - **Evidence** — What did independent checks establish under which conditions? See task Evidence, scenarios and how to recheck.
 
 ## Starting a session

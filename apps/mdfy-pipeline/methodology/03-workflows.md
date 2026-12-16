@@ -36,13 +36,27 @@ measurements or reader studies.
    cause in the log and submits the fix for [retesting](10-verification.md#the-pass).
    After two unsuccessful rounds assign another Implementer. Open and
    log a separate task for causes outside scope.
-5. The Orchestrator groups nonblocking findings in one standing backlog task
-   per roadmap item until there is reason to act. After acceptance check
-   the map, decisions and lessons and move the task to `tasks/done/`.
+5. The Orchestrator keeps [nonblocking findings](#deferred-work) in their
+   existing backlog tasks and groups new ones in one standing backlog task
+   per roadmap item. After acceptance check the map, decisions and lessons
+   and move the accepted task to `tasks/done/`.
 
 Before dependent work or handoff, [record](02-artifacts.md) material changes
 to decisions, commitments, blockers or results. Identify who acts next and
 what they may do. Refresh STATE when the position or next step changes.
+
+## Deferred work
+
+In the backlog task, record or link why each finding can wait and which
+roadmap item or code change should prompt review. Deferring a finding
+leaves the backlog task open.
+
+At review, check what still matters and reconcile obsolete criteria with
+[current requirements](01-principles.md#3-a-document-is-checked-against-reality).
+Never mark unperformed work as passed. The trigger grants no authority.
+After [delivery](02-artifacts.md#docsroadmapmd), resume only under an
+authorised Now item with a link back to the original item, or obtain
+owner approval to reopen it and work within the [current grant](05-owner.md).
 
 ## Recovering after interruption
 

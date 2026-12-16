@@ -48,8 +48,12 @@ Internal components need no separate server.
    match events to the call and answer by identifier. Independently inspect
    affected state where it lives, including client state and expected
    non-changes, by means the change did not add. Startup or observation
-   helpers must never supply answers or decide acceptance. Preserve observations
-   including failures before a rerun or rebuild can overwrite them.
+   helpers must never supply answers or decide acceptance.
+   When the claim depends on who chose an action, distinguish the
+   decision from its execution and the observed effect. If a fixture
+   chose the branch, limit the verdict to what the run established.
+   Preserve observations including failures before a rerun or rebuild
+   can overwrite them.
 4. **Review the change.** Compare the change with the specification. Check
    scope, the accuracy of `Deviations:`, the map and `AGENTS.md`, and removal
    of debugging aids.
