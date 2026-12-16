@@ -244,6 +244,13 @@ const opened = (adapter: Adapter, options: Options) =>
     // A materializer that fails in this session marks the store shut down at once, and completes
     // `shutdown` a moment later; one that fails in the leader completes `shutdown` only.
     const isStopped = () => store[StoreInternalsSymbol].isShutdown === true || Deferred.isDoneUnsafe(shutdown)
+    // LiveStore 0.5 offers every sync state, with its pending events, to an unbounded queue that only the sync status
+    // stream reads (and devtools, which are off). Unread, a device that runs for long keeps the state of every write.
+    // This subscriber reads the queue off for the store's whole life: it runs in the store's own scope and ends with the
+    // store, and LiveStore's unsubscribe doesn't stop it. Readers of that queue split its updates (Lake.ts), so another
+    // subscriber to the sync status would now see only part of them. A store that stopped while it booted has nothing
+    // to read off, and subscribing to it would hide why it stopped.
+    if (!isStopped()) store.subscribeSyncStatus(() => {})
     // Each run reads afresh (Read.ts keeps what it reads for the length of one run).
     const run = <Args extends ReadonlyArray<Argument>, A>(query: Query<Args, A>, ...args: Args): A =>
       query.run(makeRead(store), ...args)
