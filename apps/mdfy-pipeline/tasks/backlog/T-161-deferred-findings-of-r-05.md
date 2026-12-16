@@ -4,7 +4,7 @@ title: Deferred findings of R-05
 status: backlog
 roadmap: R-05
 created: 2026-12-15
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 # T-161 · Deferred findings of R-05
@@ -56,6 +56,19 @@ leaves this list when its trigger fires and it becomes a task of its own, or whe
   own file `test_spec118_limits.py` patches the module the route imports now. **Reason:** the order of the full suite
   hides it, it lies outside T-159, and the owner has paused new work. **Returns when:** the suite's order changes, a
   test runner randomises it, or the pause lifts.
+- **A cause that is a whole Effect `Cause` gives the generic text** (found by T-164's review, left as is by the
+  product session on 2026-12-16). When a tab can't open the Lake, `whyFailed` (`apps/web/src/lake/stopped.ts`) follows
+  the error's `cause` chain to name a refused read of the saved copy or the first message. One LiveStore path stores a
+  whole Effect `Cause` as `cause`, which keeps its errors under `reasons`, not `cause`; the text then names only the
+  error's tag ("Can't open the Knowledge Lake in this browser (UnknownError). Reload the page to try again.") instead
+  of the exact reason. It is never empty. **Reason:** the measured failure (a refused read during a fill) doesn't take
+  that path, and T-164's patch to `@livestore/adapter-web` stops that failure. **Returns when:** the first report of a
+  generic text where the exact reason was known, or of an "(UnknownError)" alert.
+- **LiveStore's `note` below the top error is not read** (found by T-164's review, left as is by the product session
+  on 2026-12-16). `whyFailed` uses LiveStore's own hint, `note`, only from the top error; an `UnknownError` deeper in
+  the cause chain keeps its note unread, and the text names a message or the tag instead. **Reason:** no measured
+  failure carries a note at all, and the text is never empty. **Returns when:** the first report of a generic text in
+  place of the exact one where a deeper error carried a note.
 
 ## Evidence
 
@@ -63,3 +76,5 @@ leaves this list when its trigger fires and it becomes a task of its own, or whe
 
 - 2026-12-15 · Orchestrator (line 5) · Opened at the product session's word, with the first deferred finding.
   Stopping point: none; it stays open.
+- 2026-12-16 · Orchestrator (line 3) · At the product session's word, added the two paths T-164 left as is. Stopping
+  point: none; it stays open.

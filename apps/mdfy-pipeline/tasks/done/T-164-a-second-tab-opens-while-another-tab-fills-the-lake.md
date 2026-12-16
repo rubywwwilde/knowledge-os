@@ -27,7 +27,7 @@ What happens, measured on an invented stand (1,500 and 5,000 invented notes, ins
   tab dies with `~@livestore/common/UnknownError`, an empty message and the `NotReadableError` as its cause.
 - Our page then showed nothing: `runtime.ts` kept the empty message, and the page's failure branch treats an empty
   text as no failure.
-- Upstream fixed the dependency side on 2026-11-06 (commit 3a235960e, "fix(adapter-web): recover from invalidated OPFS
+- Upstream fixed the dependency side (livestorejs/livestore#1716, commit 3a235960e of 2026-11-06, merged 2026-11-19; "fix(adapter-web): recover from invalidated OPFS
   snapshot reads": both reads through `Effect.tryPromise`); release 0.5.1 contains it.
 
 | Build (1,500 notes) | Second tabs opened during the fill | Failed |
@@ -61,7 +61,8 @@ no dependency change.
 - 2026-12-16 · Reproduction and cause (Orchestrator): the table above; probe and logs in the session's scratch
   (`main-1500`, `fix-1500`, `nofast-1500`). The failing tab's error, read in the page: name
   `~@livestore/common/UnknownError`, message empty, cause a `DOMException` named `NotReadableError` ("The requested
-  file could not be read…"), 3 of 3 during a 5,000-note fill.
+  file could not be read…"), 3 of 3 during a 5,000-note fill (the run's output was read in the session, not kept);
+  every failed tab of both browser checks below showed the text that only this shape gives.
 
 - 2026-12-16 · Readable message (Verifiers): two reviewers, Opus and Sonnet, PASS in round 2 after round 1's notes
   (a reload during the fill meets the same refusal, so the text says to wait for that tab; the chain of causes is
@@ -73,12 +74,15 @@ no dependency change.
   exactly with the page around it; the failed tab reloaded after the fill opened with "Objects 5000", as did tab 1.
   The bare UnknownError stays in the console only.
 - 2026-12-16 · Patch (Verifiers): `patches/@livestore__adapter-web@0.5.0.patch`, the lock only in its hash lines.
-  Two reviewers, Opus and Sonnet, PASS in round 2 after round 1's three wording notes; the Opus reviewer ran the
+  Two reviewers, Opus and Sonnet, PASS in round 2 after the Opus reviewer's three wording notes of round 1 (the
+  Sonnet reviewer had none); the Opus reviewer ran the
   installed function with a refused header read and a refused snapshot read: the patched copy falls back in both,
-  the unpatched one dies. Suites: lake 153, server 1,135, web 377, `pnpm check` clean. Browser check (Sonnet, 5,000
+  the unpatched one dies. Suites on the patch alone: lake 153, server 1,135, web 377, `pnpm check` clean; the web
+  suite on `main` with both changes: 381. Browser check (Sonnet, 5,000
   notes, installed Chrome): 40 of 40 second tabs opened during the fill (867 to 12,093 of 15,027 events), no console
   error but the known favicon 404; after the fill a kept second tab, tab 1 and a late tab each held the server's
-  5,000 names exactly (missing 0, extra 0).
+  5,000 names exactly (missing 0, extra 0), read from each tab's store; the kept and the late tab showed
+  "Objects 5000" (tab 1 stayed on the folder page).
 
 ## Work log
 
@@ -86,4 +90,8 @@ no dependency change.
   `@livestore/adapter-web` 0.5.0 and sent the options. The readable message is built (`apps/web/src/lake/stopped.ts`
   `whyFailed`, used by `runtime.ts` and `Layout.tsx`) and is with two reviewers and a browser check.
 - 2026-12-16 · Orchestrator (line 3): the owner chose the patch; built, reviewed and checked as above. Two commits on
-  local `main`, the readable message first and the patch apart from it, then these records. Done; not pushed.
+  local `main`, the readable message first (1decc37) and the patch apart from it (aa4fd73), then these records.
+  Done; not pushed.
+- 2026-12-16 · Orchestrator (line 3): a review of these records found them true to their sources; its notes are
+  taken in (the upstream dates, which reviewer gave the wording notes, the web suite on `main`, tab 1's page, the
+  commit ids).
