@@ -99,7 +99,8 @@ with a dated pointer to it. The review notes, the live check's logs, screenshots
    (`test_known_limit_a_stop_between_the_rules_set_type_and_its_ledger_row_is_read_back_as_an_owner_row_and_held`). Between
    `retype undo`'s `set_type` and its store write the Lake is at the former type and the rule row is not undone; the next
    command reads the former type as an owner row, so it holds. The orchestrator found this one while building, from the code
-   only; no test covers it.
+   only; no test covers it. The two windows are deferred to
+   [T-169](../backlog/T-169-a-stop-between-a-lake-retype-and-its-ledger-row-is-not-read-as-the-owners.md) (backlog).
 
 ### Why the task was opened
 

@@ -356,7 +356,8 @@ model call.
   rule row; the next command reads it back as an owner row, and the type is held. The owner can change it in the app.
 - **A stop between `retype undo`'s `set_type` and its store write** (`ledger_commands.py`) leaves the Lake at the former type
   and the rule row not undone; the next command reads the former type back as an owner row, so the undo's type holds, as the
-  owner's. Found while building, from the code (2026-12-16).
+  owner's. Found while building, from the code (2026-12-16). Both stops (this one and the one above)
+  are deferred to [T-169](../../tasks/backlog/T-169-a-stop-between-a-lake-retype-and-its-ledger-row-is-not-read-as-the-owners.md).
 - **A Lake restored from a copy** whose types differ from the store's is read back as owner rows: the types are held for good and
   `retype list` and `history` show them as the owner's.
 - **A change undone before the next command** (the owner sets a type and back again in between) leaves no row; the trash judges
