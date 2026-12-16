@@ -110,3 +110,12 @@ An amendment to SPEC-115 was written by a script that cut the file from the firs
 
 Two reviewers of T-157 worked in one working tree at once. One checked the tests by mutating the code (removing a router host, removing a branch) and restoring it; the other ran the test file meanwhile and saw 2 failures in 7 runs, each in a different test: exactly the tests the mutations were meant to break, one of them a test of a pure function that cannot fail on timing. With no one mutating, the same file passed 8 runs of 8, so the "flake" was the shared tree. The cost: a review round
 reported false failures, and a fresh run of 8 was needed to rule them out. A reviewer that mutates code does so in a copy of its own (a throwaway worktree, or a temporary copy of the module on its own path), never in the tree another agent is reading or testing; and a test failure seen while another agent works in the same tree is first checked against what that agent was changing. [T-157](../tasks/done/T-157-the-same-query-gives-the-same-candidates.md)
+
+## 2026-12-16 · While a paid press runs, never rebase the working tree its stand runs from
+
+During stage 1b's fourth press, records were committed in the working tree the stand ran from and rebased onto `main`, which had
+gained another line's search change. The rebase rewrote source files under the running server and search children. Those had
+loaded their code at start, but the search children are editable installs, so a restart would have loaded the new code in the
+middle of a press. The recovery was to put the pre-rebase versions of the 7 changed source files back in the working tree, unstaged,
+until the press ended, then restore them to `HEAD` and start the next press on the new build after its dated addendum and dry run
+([T-167](../tasks/done/T-167-a-stalled-pass-keeps-its-bound-and-its-cost-is-recorded.md)). While a press runs, commit records from a separate checkout, or wait for the press to end.
