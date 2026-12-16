@@ -222,7 +222,9 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
   open: async ({ page }, use) => {
     await use(async (path, target = page) => {
       await target.goto(path)
-      await expect(target.getByText("Opening the Knowledge Lake…")).toHaveCount(0)
+      // On the two-core CI runner, beside the graph view's tests, the Lake took more than 5 seconds to open in two
+      // runs, as it did in 29 of 48 openings on a machine held to low processor priority; this precondition waits 15.
+      await expect(target.getByText("Opening the Knowledge Lake…")).toHaveCount(0, { timeout: 15_000 })
       // A hidden page runs timers about once a second, which would make the app look slow.
       expect(await target.evaluate(() => document.visibilityState)).toBe("visible")
     })

@@ -9,6 +9,8 @@
 import { schema } from "./schema.ts"
 import { makeWorker } from "@livestore/adapter-web/worker"
 import { makeWsSync } from "@livestore/sync-cf/client"
+import { Effect } from "effect"
+import { resumingBackend } from "./resume.ts"
 
 // The sync address for the payload the store was opened with: `{"workspace": "<id>"}` names a
 // workspace, no payload is the default workspace.
@@ -21,7 +23,8 @@ const syncUrl = (payload: unknown): string => {
 makeWorker({
   schema,
   sync: {
-    backend: (args) => makeWsSync({ url: syncUrl(args.payload) })(args),
+    // The pull and the push made to resume after the connection they run on is lost (resume.ts).
+    backend: (args) => makeWsSync({ url: syncUrl(args.payload) })(args).pipe(Effect.map(resumingBackend)),
     // When the server's history is replaced, LiveStore would otherwise delete this browser's
     // copy, with the changes it hasn't sent yet. Stopping keeps them.
     onBackendIdMismatch: "shutdown"

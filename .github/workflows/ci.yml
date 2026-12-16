@@ -11,7 +11,10 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # On the two-core runner the install, the check and the unit tests take about 13 minutes, and 25 stopped the
+    # job at the 76th of the 94 end-to-end tests. The graph view's three tests each fill a large history and may wait
+    # up to 4 minutes for a browser to take it in, so 40 leaves room for them on a slow runner.
+    timeout-minutes: 40
     # Services the tests need (Qdrant, from MAR-114) go here as `services:`.
     steps:
       - uses: actions/checkout@v7

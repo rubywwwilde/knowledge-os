@@ -36,14 +36,17 @@ const drawn = async (page: Page, nodes: number) => {
 }
 
 // Waits until the browser holds the whole history: "Refresh" reads the snapshot again until the page's model has
-// every individual of the world, the Assertions' texts included.
+// every individual of the world, the Assertions' texts included. A browser short of processor time, as on a CI runner
+// with two cores and a test beside it, took 70 to 100 seconds on its own to take in the world's 7,157 events, and its
+// pull may be cut once on the way and resume (src/lake/resume.ts), so the wait is 4 minutes. "Refresh" is clicked
+// every 5 seconds: each click lays the graph out again, which takes the processor the pull needs.
 const holdsAll = async (page: Page, world: World) => {
   const counts = worldCounts(world)
   const wanted = counts.objects + counts.texts
   await expect.poll(async () => {
     await page.getByRole("button", { name: "Refresh", exact: true }).click()
     return ((await marks(page, "kos-graph:model")).at(-1) as { candidates: number } | undefined)?.candidates
-  }, { timeout: 120_000, intervals: [1_000] }).toBe(wanted)
+  }, { timeout: 240_000, intervals: [5_000] }).toBe(wanted)
 }
 
 const clickNode = async (page: Page, id: string) => {
@@ -79,7 +82,7 @@ test("WebGL is there", async ({ page, open, lake }) => {
 })
 
 test("the view is reached from the sidebar, an object's page and the address, and it searches, shows History and opens pages", async ({ page, open, lake }) => {
-  test.setTimeout(300_000)
+  test.setTimeout(480_000)
   const { world, ids } = await seed(lake)
   const dauren = ids.get(world.planted.dauren)!
   const cyrillic = ids.get("o:person1")!
@@ -159,7 +162,7 @@ test("the view is reached from the sidebar, an object's page and the address, an
 })
 
 test("a click expands, filters and the date range narrow the view, and the layout works in its own worker", async ({ page, open, lake }) => {
-  test.setTimeout(300_000)
+  test.setTimeout(480_000)
   const { world, ids } = await seed(lake)
   const dauren = ids.get(world.planted.dauren)!
   const total = Object.values(world.expected.candidatesByType).reduce((a, b) => a + b, 0)
@@ -287,7 +290,7 @@ test("a click expands, filters and the date range narrow the view, and the layou
 })
 
 test("a change to the Lake shows without a reload, and the view writes nothing", async ({ page, open, lake }) => {
-  test.setTimeout(300_000)
+  test.setTimeout(480_000)
   const { world, ids } = await seed(lake)
   const total = Object.values(world.expected.candidatesByType).reduce((a, b) => a + b, 0)
   const dauren = ids.get(world.planted.dauren)!
