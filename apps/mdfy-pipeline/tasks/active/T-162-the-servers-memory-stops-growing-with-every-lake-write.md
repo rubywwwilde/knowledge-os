@@ -28,6 +28,11 @@ No LiveStore release (0.5.1, the snapshot of 2026-11-25, upstream `main`) fixes 
 `pnpm-workspace.yaml` and `pnpm-lock.yaml` and wait for the owner's word; the product session put them to him on
 2026-12-15. Writing to the app's author is a notice only (decision 304 of the product level).
 
+The owner's word, relayed by the product session on 2026-12-15: both patches, the one to `@livestore/common` only once
+its short specification passes one Opus reading; each may add its entry to `pnpm-workspace.yaml`, and `pnpm-lock.yaml`
+changes only through pnpm and only in that patch's hash lines; no other dependency change. Later the same day he added
+the patch to `@livestore/wa-sqlite` on the same terms, as a commit of its own.
+
 ## Acceptance criteria
 
 - [x] Step 1 · Test · A test fails while the Lake leaves LiveStore's sync-state queue unread and passes once it reads it.
@@ -117,3 +122,5 @@ needed.
   reading is under way.
 - 2026-12-15, Orchestrator: step 2b (the wa-sqlite patch) built in its own worktree on the owner's word; reviewers
   (Opus, Sonnet) passed it in two rounds; tests, measurement and the browser check done.
+- 2026-12-15, Orchestrator: SPEC-119 revised after reading 1 (not ready: a gap while a rebase deletes rows, and a
+  browser check that could not be forced); reading 2 (Opus) set it ready. Step 3 is built next.
