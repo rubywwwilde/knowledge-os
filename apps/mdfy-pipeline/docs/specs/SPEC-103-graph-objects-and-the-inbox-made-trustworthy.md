@@ -322,8 +322,8 @@ Code only; no model sees the files.
   for large notes is not known yet; F2 is built either way, and the bound is one constant.
 - **Versions.** `EXTRACTOR_VERSION` 2.11 → 2.12, `STAGED_EXTRACTOR_VERSION` 3.11 → 3.12 (the fill and the backfill take it),
   `ROUTE_VERSION_PART` `.7` → `.8`, so the Harness route is 3.12.8. The template digests, and so `passes_digest()`, change with A1, A2
-  and D(d). The bump makes every note run once more at its next update; in the owner's own workspace that is a paid rerun, started
-  only on his word.
+  and D(d). The bump makes every note run once more at its next update; in a workspace that already holds real notes that is a paid
+  rerun, the operator's choice.
 
 ## Acceptance criteria
 
