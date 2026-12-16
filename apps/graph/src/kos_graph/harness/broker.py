@@ -7,6 +7,11 @@ with no upstream pin), rebuilds every request (reasoning off, `temperature` 0, a
 SPEC-104 C7), refuses hosted tools and
 other models, and writes one JSON line per event to standard output: never a body, never the key.
 
+SPEC-104 C12 (T-151): a reply is held until its stop reason is known. A reply cut at the output cap (`max_tokens`) is never handed to the worker
+(a tool call cut in the middle of its input cannot run, and the worker exits on it, keeping nothing): the request is asked again once for the
+pass with B's sampling, and a second cut stops the pass with its reason `reply_cut`. While it holds a reply, or the retry waits, the broker keeps
+the worker's idle watchdog pulsed with a comment line (`: keepalive`) from a writer thread of its own; the chosen reply is written whole, once.
+
 A fourth refusal is the pass's own (SPEC-096 amendment (k)): a request whose conversation ends with `repeats` tool turns of the same
 calls with the same results is refused as `repeat` before its reservation, books 0 and writes no `request` row. Amendment (l) widens it to a
 periodic suffix of up to `repeat_periods` turns, `T(p) = max(repeats, repeat_cycles * p)` turns long.
@@ -62,6 +67,12 @@ CONTEXT_REFUSAL = "context_length_exceeded"     # R6: what the pinned adapter ma
 CONTEXT_WORDS = ("context_length_exceeded", "context length", "context window", "context_length")
 PROVIDERS = {"wafer", "deepinfra"}
 MAX_IO_SECONDS = 45
+CUT_RETRY_TEMPERATURE = 100         # SPEC-104 C12.2: B's sampling (hundredths), for the one request that asks a cut reply again
+CUT_RETRY_TOP_P = 95
+CUT_RETRIES = 1                     # per pass: the first cut is asked again, the next one stops the pass
+KEEPALIVE_SECONDS = 10              # SPEC-104 C12.1: the worker is written to at least this often while a reply is held (its idle watchdog is 45 s)
+WAIT_STEP = 1.0                     # SPEC-104 C12.9: every wait of the retry is in steps of at most this
+KEEPALIVE_LINE = b": keepalive\n\n"
 BYTES_PER_TOKEN = 2
 TEMPERATURE = 0
 THINKING = "disabled"
@@ -263,6 +274,20 @@ def _generation_request(body, recipient=None, sampling=None):
     return filtered
 
 
+def retry_payload(payload):
+    """The body of a cut request asked again (SPEC-104 C12.2): the same, byte for byte, but for B's `temperature` and `top_p`, which come
+    right after each other (`top_p` is added when the first body has none, as `_generation_request` adds it)."""
+    again = {}
+    for key, value in payload.items():
+        if key == "top_p":
+            continue
+        again[key] = value
+        if key == "temperature":
+            again[key] = CUT_RETRY_TEMPERATURE / 100
+            again["top_p"] = CUT_RETRY_TOP_P / 100
+    return again
+
+
 def _turn_signature(assistant, user, jobs=False):
     """The signature of one tool turn, or `None` when the two messages are not one (SPEC-096 amendment (k), k1): an assistant message holding
     `tool_use` blocks, none of them a job tool, and the user message's `tool_result` blocks answering exactly those ids, each once. The
@@ -407,6 +432,17 @@ class Budget:
         the body is read would reach a worker still sending as a reset, not as the 429)."""
         return self.reserve(size, 1, commit=False)
 
+    def admits(self, size, max_tokens):
+        """SPEC-104 C12.2: whether a request of `size` bytes and `max_tokens` could be reserved, without reserving, writing or counting: `now`
+        (it fits), `wait` (it fits once the requests in flight have settled) or `never` (a latch is set, or `requests`, `share` or the money
+        settled plus its reservation refuses it for good)."""
+        upper = 0. if self.free else self.upper_for(size, max_tokens)
+        with self.lock:
+            if (self.stopped or self.requests >= self.max_requests or (self.share is not None and self.settled >= self.share)
+                    or self.settled + upper > self.limit):
+                return "never"
+            return "wait" if self.charged + upper > self.limit else "now"
+
     def reserve(self, size, max_tokens, row=None, commit=True):
         """Reserves, or raises `Capped`. The `request` row (with the fields of `row`) is written under the lock, so that the rows of the
         log come in the order of the decisions."""
@@ -520,8 +556,10 @@ def _context_refusal(body):
 class Call:
     """Records only allowlisted response attributes and bounded counters; never a body."""
 
-    def __init__(self, key, payload, budget, deadline, recipient=None, session=None, repeats=0, period=0, turn=None, sampling=None, asked=None):
+    def __init__(self, key, payload, budget, deadline, recipient=None, session=None, repeats=0, period=0, turn=None, sampling=None, asked=None,
+                 retry_of=None):
         self.key = key
+        self.payload = payload       # the rebuilt request: a retry's body is made from it (SPEC-104 C12.2)
         self.recipient = recipient or OPENROUTER_RECIPIENT
         self.session = session
         self.skipped = False       # a latch set by another request ended this one before anything was sent: it settles at 0
@@ -535,7 +573,11 @@ class Call:
             "request_bytes": len(self.raw), "temperature": (sampling or DEFAULT_SAMPLING)["temperature"], "thinking": payload["thinking"]["type"],
             "top_p": _dash((sampling or DEFAULT_SAMPLING)["top_p"]), "thinking_budget": _dash((sampling or DEFAULT_SAMPLING)["thinking_budget"]),
             "max_output": payload["max_tokens"], "asked": asked if asked is not None else payload["max_tokens"],     # SPEC-104 C7.7
-            "repeats": repeats, "period": period, **(turn or {})})
+            "repeats": repeats, "period": period, "retry_of": _dash(retry_of), **(turn or {})})
+        self.finished = False      # `finish` runs once: the cut request's before its retry is reserved, not again at the handler's end
+        self.withheld = "-"        # SPEC-104 C12.5: `retry` (cut, withheld, asked again) or `stop` (cut, withheld, the pass stopped)
+        self.delivered = "-"       # `ok` or `closed` once the reply or the `error` event was written to the worker; `-` when nothing was to be written
+        self.held = None           # seconds from the upstream's 200 to the end of its stream
         self.status = None
         self.provider = None
         self.usage = {}
@@ -603,6 +645,9 @@ class Call:
         return cost
 
     def finish(self):
+        if self.finished:
+            return
+        self.finished = True
         cost = self.settled_cost()
         # Without the upstream pin, a request answered with a status other than 200 before any body settles at 0 (SPEC-099, E3).
         if self.skipped or (not self.recipient["upstream_pin"] and self.status is not None and self.status != 200):
@@ -613,16 +658,101 @@ class Call:
                 charged_upper_usd=(self.upper if cost is None else cost), reserved_usd=self.upper,
                 input_tokens=_count(self.usage.get("input_tokens")), output_tokens=_count(self.usage.get("output_tokens")),
                 quota=self.quota, finish=self.stop_reason or "-", text_blocks=self.blocks["text"], thinking_blocks=self.blocks["thinking"],
-                tool_blocks=self.blocks["tool_use"], tool=self.first_tool or "-", reasoning_tokens=_dash(_count(self.reasoning)))
+                tool_blocks=self.blocks["tool_use"], tool=self.first_tool or "-", reasoning_tokens=_dash(_count(self.reasoning)),
+                withheld=self.withheld, delivered=self.delivered, held_seconds=_dash(self.held))
+
+
+def _event_of(status, reason, kind):
+    """The in-stream `error` event (type, message) that stands for an HTTP answer once the worker has its 200 (SPEC-104 C12.2's table): the type
+    is what the pinned dsh reads its code from, and whether it retries."""
+    if status == 403:
+        return "permission_error", "upstream"                 # AUTH, not retried
+    if status == 402:
+        return "invalid_request_error", "insufficient_quota"   # QUOTA, not retried
+    if status == 429:
+        return "rate_limit_error", reason                     # RATE_LIMIT, retried
+    if status == 408:
+        return "invalid_request_error", reason                 # `timeout`: not retried
+    if status >= 500:
+        return "api_error", "upstream"                        # SERVER, retried
+    return kind, reason                                        # a cap's 400 (`invalid_request_error`), R6's context refusal
+
+
+class Wire:
+    """The worker's side of one request from its 200 on (SPEC-104 C12.1). Every write to the worker takes the one lock, so a comment line never
+    falls inside a line of the reply or of the `error` event. A writer thread of its own writes `: keepalive` at least every `KEEPALIVE_SECONDS`
+    since the last write, whatever the broker is blocked on (the upstream's read, the retry's reservation or status); `stop` ends and joins it
+    before the reply or the event is written. A write that fails sets `closed` (the worker's socket is gone) and ends the writer."""
+
+    def __init__(self, handler):
+        self.handler = handler
+        self.lock = threading.Lock()
+        self.closed = False
+        self.last = time.monotonic()
+        self.done = threading.Event()
+        self.thread = None
+
+    def open(self):
+        """The 200 and its headers, then the writer. False when the worker's socket is gone."""
+        with self.lock:
+            try:
+                self.handler.send_response(200)
+                self.handler.send_header("Content-Type", "text/event-stream")
+                self.handler.end_headers()
+            except OSError:
+                self.closed = True
+                return False
+            self.last = time.monotonic()
+        self.thread = threading.Thread(target=self._keep, daemon=True)
+        self.thread.start()
+        return True
+
+    def write(self, data):
+        with self.lock:
+            if self.closed:
+                return False
+            try:
+                self.handler.wfile.write(data)
+                self.handler.wfile.flush()
+            except OSError:
+                self.closed = True
+                return False
+            self.last = time.monotonic()
+            return True
+
+    def _keep(self):
+        while True:
+            step = min(1.0, KEEPALIVE_SECONDS / 4)
+            if self.done.wait(step):
+                return
+            if time.monotonic() - self.last >= KEEPALIVE_SECONDS - step and not self.write(KEEPALIVE_LINE):
+                return
+
+    def stop(self):
+        self.done.set()
+        if self.thread is not None and self.thread is not threading.current_thread():
+            self.thread.join()
 
 
 class Handler(BaseHTTPRequestHandler):
+    wire = None        # the worker's side once a 200 was sent: from then on an answer is an in-stream `error` event
+    current = None     # the request being served (the retry once it is made)
+
     def log_message(self, *args):
         pass
+
+    def _error_event(self, kind, message):
+        """SPEC-104 C12.2: the answer to the worker once its 200 is sent, one `error` event, after which the stream ends."""
+        self.wire.stop()
+        ok = self.wire.write(b"event: error\ndata: " + _json({"type": "error", "error": {"type": kind, "message": message}}) + b"\n\n")
+        if self.current is not None and not self.current.finished:
+            self.current.delivered = "ok" if ok else "closed"
 
     def _reply(self, status, reason, record=True, kind="api_error", retry_after=None):
         if record:
             _record("denied", reason=reason, status=status)
+        if self.wire is not None:
+            return self._error_event(*_event_of(status, reason, kind))
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         if retry_after is not None:
@@ -671,8 +801,10 @@ class Handler(BaseHTTPRequestHandler):
             seen, stop, tool, calls = write_repeat_run(payload["messages"], self.server.write_repeats)
             if stop and self.server.repeats is not None:    # SPEC-104 C9.1: beside the consecutive rule, which is checked first (both firing is `cycle`)
                 return self._capped("repeat", kind="write", repeats=seen, tool=tool, calls=calls)
+            turn = {**last_turn(payload["messages"]), "write_repeats_seen": seen}
+            asked = asking.get("max_tokens", MAX_OUTPUT)
             call = Call(self.server.key, payload, self.server.budget, self.server.deadline, self.server.recipient,
-                        self.server.session, repeats, period, {**last_turn(payload["messages"]), "write_repeats_seen": seen}, self.server.sampling, asking.get("max_tokens", MAX_OUTPUT))
+                        self.server.session, repeats, period, turn, self.server.sampling, asked)
         except Capped as cap:
             return self._capped(cap.reason, cap.permanent)
         except (ValueError, TypeError, RecursionError) as error:
@@ -684,50 +816,142 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(408, "timeout" if str(error) == "timeout" else "shape")
         except OSError:
             return
-        reply_started = False
+        self._forward(call, {"repeats": repeats, "period": period, "turn": turn, "asked": asked})
+
+    def _forward(self, call, again):
+        """The request upstream and the answer to the worker (SPEC-104 C12.1 to C12.3). The upstream's status comes first and is answered as
+        before; at its 200 the worker gets the 200 and its headers and is kept awake while the reply is held; a reply that ended `max_tokens` is
+        withheld (`_cut`); any other is written whole."""
+        calls = [call]
         connection = None
         try:
-            if self.server.latched() is not None:       # another request may have latched while this one was reserving
-                call.skipped = True
-                return self._latched()
-            connection, response = call.open()
-            while response.status in (403, 429) and not call.recipient["upstream_pin"]:
-                # Without the upstream pin a 403 and a 429 are told apart (SPEC-096 amendment (j), j3; SPEC-099's E4). The resend of a first
-                # exhaustion signal goes under the same reservation, and the answer to it is read the same way.
-                if not self._refusal(call, response):
-                    return
-                connection.close()
-                if self.server.latched() is not None:   # the wait was long: a request of another thread may have latched meanwhile
+            while True:
+                call = self.current = calls[-1]
+                if self.server.latched() is not None:       # another request may have latched while this one was reserving
                     call.skipped = True
                     return self._latched()
                 connection, response = call.open()
-            with response:
-                if response.status != 200:
-                    body = response.read(MAX_ERROR_BODY)        # read once, for the quota check and R6
-                    if response.status == 400 and _context_refusal(body):
-                        # R6: the provider says the conversation is too long. The pinned adapter reads a 400 whose message holds
-                        # `context_length_exceeded` as CONTEXT_WINDOW_EXCEEDED and compacts; the bare `upstream` it could not read.
-                        _record("denied", reason="context_length", status=400)     # no `permanent` field: it latches nothing
-                        return self._reply(400, CONTEXT_REFUSAL, record=False, kind="invalid_request_error")
-                    call.quota = response.status == 402 or (response.status == 429 and _quota(body))
-                    status = 402 if call.quota else (403 if response.status == 403 else 502)
-                    return self._reply(status, "upstream", record=False)
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.end_headers()
-                reply_started = True
-                self._stream(response, call)
-        except (OSError, ValueError, RuntimeError, http.client.HTTPException) as error:
-            if str(error) == "provider":
-                _record("denied", reason="provider", status=502)
-            if not reply_started:
-                return self._reply(502, "upstream", record=False)
-            # a stream past MAX_STREAM has its own reason, so that the log tells it from a broken stream (F12)
-            _record("denied", reason="response_size" if str(error) == "response_size" else "upstream_stream", status=502)
+                while response.status in (403, 429) and not call.recipient["upstream_pin"]:
+                    # Without the upstream pin a 403 and a 429 are told apart (SPEC-096 amendment (j), j3; SPEC-099's E4). The resend of a first
+                    # exhaustion signal goes under the same reservation, and the answer to it is read the same way.
+                    if not self._refusal(call, response):
+                        return
+                    connection.close()
+                    if self.server.latched() is not None:   # the wait was long: a request of another thread may have latched meanwhile
+                        call.skipped = True
+                        return self._latched()
+                    connection, response = call.open()
+                with response:
+                    if response.status != 200:
+                        body = response.read(MAX_ERROR_BODY)        # read once, for the quota check and R6
+                        if response.status == 400 and _context_refusal(body):
+                            # R6: the provider says the conversation is too long. The pinned adapter reads a 400 whose message holds
+                            # `context_length_exceeded` as CONTEXT_WINDOW_EXCEEDED and compacts; the bare `upstream` it could not read.
+                            _record("denied", reason="context_length", status=400)     # no `permanent` field: it latches nothing
+                            return self._reply(400, CONTEXT_REFUSAL, record=False, kind="invalid_request_error")
+                        call.quota = response.status == 402 or (response.status == 429 and _quota(body))
+                        status = 402 if call.quota else (403 if response.status == 403 else 502)
+                        return self._reply(status, "upstream", record=False)
+                    if self.wire is None:                     # SPEC-104 C12.1: the 200 and its headers now, then nothing of the reply until it is known
+                        self.wire = Wire(self)
+                        self.wire.open()
+                    began = time.monotonic()
+                    lines, failure = self._hold(response, call)
+                    call.held = round(time.monotonic() - began, 1)
+                connection.close()
+                connection = None
+                if call.stop_reason != "max_tokens":        # C12.1: a reply that ended `max_tokens` is never written, a broken stream too
+                    return self._deliver(call, lines, failure)
+                lines = None                                # the cut reply's lines are not kept through the retry's hold
+                if failure is not None and str(failure) == "provider":
+                    # a reply from a provider the pin denies is not asked again: today's rule for a denied provider is no second try. The reply
+                    # stays withheld, the breach is logged as it always was, and the worker reads an upstream failure (C12.1).
+                    _record("denied", reason="provider", status=502)
+                    call.withheld = "denied_provider"
+                    return self._reply(502, "upstream", record=False)
+                retry = self._cut(call, again)
+                if retry is None:
+                    return
+                calls.append(retry)
+        except (OSError, ValueError, RuntimeError, http.client.HTTPException):
+            return self._reply(502, "upstream", record=False)
         finally:
             if connection is not None:
                 connection.close()
+            if self.wire is not None:
+                self.wire.stop()
+            for each in calls:
+                each.finish()
+
+    def _deliver(self, call, lines, failure):
+        """The held reply, written whole to the worker, its own lines in their order. A stream that broke or passed its bound is written up to where
+        it ended and the connection closed, with its `denied` row, as before (F12)."""
+        wire = self.wire
+        wire.stop()
+        ok = not wire.closed
+        for line in lines:
+            ok = wire.write(line)
+            if not ok:
+                break
+        call.delivered = "ok" if ok else "closed"
+        if failure is not None:
+            if str(failure) == "provider":
+                _record("denied", reason="provider", status=502)
+            # a stream past MAX_STREAM has its own reason, so that the log tells it from a broken stream (F12)
+            _record("denied", reason="response_size" if str(failure) == "response_size" else "upstream_stream", status=502)
+
+    def _gone(self):
+        """Whether the worker's connection is gone, found by writing one comment line (a unix socket's write to a closed peer fails at once), not
+        by waiting for the writer thread's next write (SPEC-104 C12.2)."""
+        return self.wire.closed or not self.wire.write(KEEPALIVE_LINE)
+
+    def _cut(self, call, again):
+        """A reply that ended `max_tokens` is never written to the worker (SPEC-104 C12.2, C12.3). The cut request is finished first (settled
+        by its own cost, its `outcome` row written, once). The pass's first cut is asked again: the retry's call, or None when the worker was
+        answered instead (an `error` event). A cut when the pass has already asked once stops it with `reply_cut`."""
+        server = self.server
+        with LOCK:
+            server.cuts += 1
+            cuts = server.cuts
+        if cuts > CUT_RETRIES:
+            call.withheld = "stop"
+            with LOCK:
+                stopped = server.budget.stop("reply_cut")
+            self._error_event("invalid_request_error", stopped)
+            call.finish()                                        # the `outcome` row, then the pass's one `stop` row
+            with LOCK:
+                if not server.announced:
+                    server.announced = True
+                    _record("stop", reason=stopped, **({"request": call.request, "cuts": cuts} if stopped == "reply_cut" else {}))
+            return None
+        call.withheld = "retry"
+        if self._gone():                                         # the worker's connection is gone: a retry would pay for a reply nobody reads
+            call.delivered = "closed"
             call.finish()
+            return None
+        call.finish()
+        payload = retry_payload(call.payload)
+        size, max_tokens = len(_json(payload)), payload["max_tokens"]
+        try:
+            while True:                    # the worker is kept awake by the writer thread; every wait is a step of at most `WAIT_STEP`
+                if server.latched() is not None:
+                    self._latched()
+                    return None
+                if server.budget.admits(size, max_tokens) != "wait":
+                    break
+                left = server.deadline - time.monotonic()
+                if left <= 0:
+                    self._reply(408, "timeout", record=False)
+                    return None
+                time.sleep(min(WAIT_STEP, left))
+            if self._gone():                                     # the worker went while the retry waited: its outcome row is written already
+                return None
+            return Call(server.key, payload, server.budget, server.deadline, server.recipient, server.session, again["repeats"],
+                        again["period"], again["turn"], {**server.sampling, "temperature": CUT_RETRY_TEMPERATURE, "top_p": CUT_RETRY_TOP_P},
+                        again["asked"], retry_of=call.request)
+        except Capped as cap:
+            self._capped(cap.reason, cap.permanent)
+            return None
 
     def _latched(self):
         """A request after a latched refusal: refused as the latch says, before its reservation, with its own `denied` row."""
@@ -768,29 +992,35 @@ class Handler(BaseHTTPRequestHandler):
         self._reply(402, "upstream", record=False)
         return False
 
-    def _stream(self, response, call):
-        total = 0
+    def _hold(self, response, call):
+        """Reads the upstream stream to its end into memory, observing each event as the broker always has (`observe`, `shape`, the usage rewrite),
+        and returns `(lines, failure)`: the lines it would have written to the worker, in order, and the error that ended the stream early (a
+        broken stream or one past its bound), else None. Nothing is written to the worker here."""
+        lines, total = [], 0
         bound = max(MAX_STREAM, STREAM_BYTES_PER_TOKEN * self.server.sampling["max_output"])     # SPEC-104 C7.4: 8 MiB at a cap of 32,768
-        while total <= bound:
-            _remaining(call.deadline)
-            line = response.readline(min(65537, bound + 1 - total))
-            if not line:
-                return
-            total += len(line)
-            if total > bound or len(line) > 65536:     # the total and one line are the same bound, told from a broken stream (F12)
-                raise ValueError("response_size")
-            if line.startswith(b"data: ") and line.strip() != b"data: [DONE]":
-                event = json.loads(line[6:])
-                call.observe(event)
-                call.shape(event)
-                for holder in (event, _object(event.get("message"))):
-                    if isinstance(holder.get("usage"), dict):
-                        holder["usage"] = {key: item for key, item in holder["usage"].items() if item is not None}
-                line = b"data: " + _json(event) + b"\n"
-                if event.get("type") == "message_stop":
-                    call.complete = True
-            self.wfile.write(line)
-            self.wfile.flush()
+        try:
+            while total <= bound:
+                _remaining(call.deadline)
+                line = response.readline(min(65537, bound + 1 - total))
+                if not line:
+                    break
+                total += len(line)
+                if total > bound or len(line) > 65536:     # the total and one line are the same bound, told from a broken stream (F12)
+                    raise ValueError("response_size")
+                if line.startswith(b"data: ") and line.strip() != b"data: [DONE]":
+                    event = json.loads(line[6:])
+                    call.observe(event)
+                    call.shape(event)
+                    for holder in (event, _object(event.get("message"))):
+                        if isinstance(holder.get("usage"), dict):
+                            holder["usage"] = {key: item for key, item in holder["usage"].items() if item is not None}
+                    line = b"data: " + _json(event) + b"\n"
+                    if event.get("type") == "message_stop":
+                        call.complete = True
+                lines.append(line)
+        except (OSError, ValueError, RuntimeError, http.client.HTTPException) as error:
+            return lines, error
+        return lines, None
 
     def do_GET(self):
         return self._reply(404, "path")
@@ -814,6 +1044,7 @@ class UnixServer(ThreadingMixIn, HTTPServer):
         self.latch = None              # (reply status, reason, cause) of a refusal that ends every later request of the pass
         self.latch_lock = threading.Lock()   # set and read by request threads: one lock
         self.announced = False
+        self.cuts = 0                  # SPEC-104 C12.2: the pass's replies cut at the output cap (the lead's and every child's), under `LOCK`
         self._threads_available = threading.BoundedSemaphore(12)
         super().__init__(path or SOCKET, Handler)
 

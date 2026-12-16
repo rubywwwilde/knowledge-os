@@ -30,6 +30,11 @@ REVIEW_TWO_MAX_CHARS = 30_000     # SPEC-103 F2: over this many SOURCE.md charac
 REVIEW_TWO_MAX_REMARKS = 5        # ... when its check dropped at most this many items (rows of `kept: false`)
 
 
+def _one_decimal(value):
+    """A seconds figure with one decimal (`125.3`), or `-` when the runner found it missing or out of range."""
+    return "-" if value is None else f"{value:.1f}"
+
+
 def _dash(value):
     """A checked fact of a log line, or `-` when the runner found it missing or out of range."""
     return "-" if value is None else value
@@ -300,7 +305,7 @@ class HarnessRoute:
         # The reasons the passes ended with, as their `HARNESS_PASS_ENDED` lines say: a stopped draft whose collected export then failed the
         # host's check has `result.reason` None and its stop's reason in `bound_reason`, which the pass's record carries (SPEC-096 (k), k2).
         reasons = ended if ended is not None else [r.reason for r in results]
-        reason = next((name for name in ("harness_request_limit", "harness_repeat", runner_mod.NO_PROGRESS)
+        reason = next((name for name in ("harness_request_limit", "harness_repeat", runner_mod.NO_PROGRESS, "harness_reply_cut")
                        if reasons and all(r == name for r in reasons)), "harness_failed")
         return PassesResult(None, None, calls, failures, stats, reason, 0, "none_kept", [], count, cost)
 
@@ -338,7 +343,7 @@ class HarnessRoute:
             result = self._execute(run, stage, number, files, prompt, budget, seconds, keep_parts=not review,
                                    source_chars=base.source_chars)       # an `InfraError` goes to `run_passes`
         money = "pass_usd" if result.stop == "share" else term       # Amendment (h), h3: named by the broker's stop reason
-        result.bound = {"time": "time", "money": money, "budget_waits": "budget_waits", "repeat": "repeat",
+        result.bound = {"time": "time", "money": money, "budget_waits": "budget_waits", "repeat": "repeat", "reply_cut": "reply_cut",
                                                     "no_progress": "no_progress"}.get(result.stop_kind, "-")   # Amendment (g), g3
         checked = self._check(run, stage, number, task, kept, review, result)
         if result.bound != "-":
@@ -524,14 +529,16 @@ class HarnessRoute:
                       write_repeats_seen=_dash(f.get("write_repeats_seen")), bytes=f.get("bytes"),
                       tool=_dash(f.get("tool")), calls=_dash(f.get("calls")), sig=_dash(f.get("sig")), idle=_dash(f.get("idle")),
                       temperature=f.get("temperature"), thinking=f.get("thinking"), top_p=_dash(f.get("top_p")),
-                      thinking_budget=_dash(f.get("thinking_budget")), max_output=_dash(f.get("max_output")), asked=_dash(f.get("asked")))
+                      thinking_budget=_dash(f.get("thinking_budget")), max_output=_dash(f.get("max_output")), asked=_dash(f.get("asked")),
+                      retry_of=_dash(f.get("retry_of")))      # SPEC-104 C12.5
         elif event == "model_outcome":
             log.event(7, "harness", "HARNESS_MODEL_OUTCOME", **head, request=f.get("n"), status=f.get("status"),
                       provider=f.get("provider") or "-", tokens_in=f.get("tokens_in"), tokens_out=f.get("tokens_out"),
                       cost="-" if f.get("cost") is None else f"{f['cost']:.8f}",
                       allowance="-" if f.get("allowance") is None else f"{f['allowance']:.8f}", charged=f"{f.get('charged', 0.0):.8f}",
                       finish=_dash(f.get("finish")), text_blocks=_dash(f.get("text_blocks")), thinking_blocks=_dash(f.get("thinking_blocks")),
-                      tool_blocks=_dash(f.get("tool_blocks")), tool=_dash(f.get("tool")), reasoning_tokens=_dash(f.get("reasoning_tokens")))
+                      tool_blocks=_dash(f.get("tool_blocks")), tool=_dash(f.get("tool")), reasoning_tokens=_dash(f.get("reasoning_tokens")),
+                      withheld=_dash(f.get("withheld")), delivered=_dash(f.get("delivered")), held_seconds=_one_decimal(f.get("held_seconds")))      # SPEC-104 C12.5
         elif event == "cap" and f.get("reason") == "repeat":      # Amendment (k), k3: in place of HARNESS_CAP_REACHED; the runner has checked the fields
             log.event(8, "harness", "HARNESS_REPEAT_STOPPED", **head, kind=_dash(f.get("rule")), repeats=_dash(f.get("repeats")), period=_dash(f.get("period")), tool=_dash(f.get("tool")),
                       calls=_dash(f.get("calls")))
@@ -563,7 +570,8 @@ class HarnessRoute:
                   repeat_max=_dash(result.repeat_max), repeat_period=_dash(result.repeat_period),   # Amendment (g), g3
                   write_repeat_max=_dash(result.write_repeat_max),   # SPEC-104 C9.5
                   idle_max=_dash(result.idle_max), idle_bound=_dash(result.idle_bound), answer_states=_dash(result.answer_states),   # SPEC-104 C4
-                  checks=_dash(result.checks), checks_failed=_dash(result.checks_failed))
+                  checks=_dash(result.checks), checks_failed=_dash(result.checks_failed),
+                  replies_cut=result.replies_cut, retried=result.retried, undelivered=result.undelivered)     # SPEC-104 C12.5
 
     @staticmethod
     def _call_record(number, request, result, record) -> model_mod.CallRecord:

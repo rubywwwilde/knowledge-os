@@ -4,10 +4,10 @@ title: A recording the Harness described reaches the graph only by a transcripts
 roadmap: R-07
 status: ready
 created: 2026-12-14
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
-**Status: ready; the reading of DEC-091's update passed with no blocking finding, and its three wording notes are applied (what the owner can do with a new Publication of the wrong type, (a)'s other bars and its run that never read `publisher-plans.md`, and the lines still naming both options). B6 decided by AC-26: option (b) passes P1 to P6 and option (a) fails P2, so (b) is chosen ([DEC-091](../decisions/DEC-091-publication-takes-over-work-option-b-chosen-by-the-measurement.md)); B1, option (a), stays as history, not chosen. Before it: ready, round 19 (middle rule): read 2026-12-15, no blocking finding; the stricter rule implies the middle one, the
+**Status: ready; amendment C12 (a reply cut at the output cap is withheld from the worker, asked again once, and a second cut stops the pass with its reason; AC-41 to AC-44) added from T-151 at the product session's word; reading 1 found five blocking findings, applied in revision 2; round 2 found one (the server's relay of the new fields), applied in revision 3, and round 3 marked it ready (one correction carried in: `held_seconds` in `FORMS`). Before it: ready; the reading of DEC-091's update passed with no blocking finding, and its three wording notes are applied (what the owner can do with a new Publication of the wrong type, (a)'s other bars and its run that never read `publisher-plans.md`, and the lines still naming both options). B6 decided by AC-26: option (b) passes P1 to P6 and option (a) fails P2, so (b) is chosen ([DEC-091](../decisions/DEC-091-publication-takes-over-work-option-b-chosen-by-the-measurement.md)); B1, option (a), stays as history, not chosen. Before it: ready, round 19 (middle rule): read 2026-12-15, no blocking finding; the stricter rule implies the middle one, the
 re-measure's lantern backfill goes from 0/2 to 2/2 on its store, and no decoy on the stores ever had a publisher; its four notes
 applied as text (AC-40's cases where the rules differ, "Lamps on the Quay" by its publisher alone among them; three added notes
 in B9.7 and AC-26 at about USD 0.42, inside the cap; the known limit covers the owner's own plan with a named publisher;
@@ -1436,6 +1436,250 @@ from that run.
   item is an instance. A later pass receives it so: it no longer comes back to the review as an `unknown_type` remark, and later
   stages list it as a live item.
 
+**C12, a reply cut at the output cap is never handed to the worker: it is asked again once, and a second cut stops the pass with its
+reason (T-151, found in T-147, 2026-12-15).**
+
+*What happened.* In T-147, on variant A (today's defaults: temperature 0, thinking off, cap 16,384), two of sixteen short notes kept
+nothing. Each pass made four small requests (83 to 201 output tokens); the fifth reply was one `bash` tool call of exactly 16,384
+tokens, `finish=max_tokens`, streamed over 125 s and 133 s. The broker relayed it; dsh ended the turn `max-tokens`, exited 1 and
+exported nothing; the pass ended `no_output / harness_worker_exit` with `stderr_cause=empty`, the note `not_done harness_failed`. Only
+one `HARNESS_MODEL_OUTCOME` line among many says a reply was cut.
+
+*Why it is a runaway, not too much to say.* The notes have 3,575 and 2,537 eligible characters. A draft-writing reply is 1,500 to 3,500
+tokens everywhere else (A's largest on its 14 other notes 3,496, the 60,000-character note's 2,670; B's on these same two notes 1,481
+to 2,857). In T-140 the same chat note was cut at 16,384 in 1 of 3 runs of A, never under B, and at 32,768 in 2 of 2 runs of C:
+doubling the cap did not help. Greedy decoding is a known cause of replies that never end (C7). A cut reply is a tool call cut in the
+middle of its input: nothing in it can run. B's sampling (temperature 1.0, top_p 0.95) had 0 replies at the cap of 243 in T-147, but B
+as a default was rejected by T-147's rule (too many Tasks), so the default stays A. C12 removes the defect (a pass that keeps nothing
+with no reason in the log) and mitigates A's runaway; it does not remove the runaway itself.
+
+*Where the broker can act.* The broker relays the upstream stream to the worker line by line (`Handler._stream`) and learns how the reply
+ended only from its `message_delta` (`Call.shape`, C6), after every block has gone. So the broker must hold the reply until its stop
+reason is known.
+
+*What the pinned dsh allows* (rc.5, read from the image):
+- The graph's overlay sets `streamIdleTimeoutMs: 45000` (`runner.py:67`). dsh arms an idle watchdog at each wait for the next item of
+  the request (`dsh: dsh-llm-deepseek/lib/index.js:2219, 2225`; `dsh-timeout/lib/index.js:102-106`), and that wait includes the
+  `fetch` of the response headers (`dsh-llm-deepseek/lib/index.js:2295`). Only SSE frames and SSE comment lines pulse it
+  (`dsh-llm-deepseek/lib/index.js:1850-1853`, `EventSourceParserStream({ onComment: activity })`; `eventsource-parser`
+  `dist/index.js:105-108`: a line starting `:` is a comment); a pulse re-arms the 45 s (`dsh-timeout/lib/index.js:122-124`). Past
+  45 s with no pulse the request fails `TIMEOUT` (`dsh-llm-deepseek/lib/index.js:2230`).
+- `TIMEOUT`, `SERVER`, `RATE_LIMIT`, `TRANSPORT` and the empty-response code are retried by default, up to 5 times
+  (`dsh-llm/lib/index.js:296, 300-306`; `dsh-llm-retry/lib/index.js:169-180`), silently to the graph: each retry is a new request to
+  the broker, and a paid upstream call. A provider retry delay above 10 s is not retried (`dsh-llm-retry/lib/index.js:177`).
+- An in-stream `error` event (`data: {"type":"error",...}`, with an `event:` line, if any, equal to its type) fails the request with a
+  code from its `error.type` and text (`dsh-llm-deepseek/lib/index.js:1861-1862`, `providerError` 1819-1831): `permission_error` is
+  `AUTH`; text naming an exhausted quota (`insufficient_quota`, `dsh-llm/lib/index.js:230-231`) is `QUOTA`; `rate_limit_error` is
+  `RATE_LIMIT`; context-overflow text (`context_length_exceeded`, `dsh-llm/lib/index.js:209, 221-222`) is
+  `CONTEXT_WINDOW_EXCEEDED`; `invalid_request_error` is `INVALID_REQUEST`; `api_error` and `overloaded_error` are `SERVER`. Of these
+  only `RATE_LIMIT` and `SERVER` are retried.
+- Event types other than the five content events and `message_start` are skipped after the pulse (`ping` among them;
+  `dsh-llm-deepseek/lib/index.js:2012-2018`). A second `message_start` fails the request `MALFORMED_RESPONSE` ("duplicate
+  message_start", `dsh-llm-deepseek/lib/index.js:2006-2007`), which is not retried.
+
+So holding a reply silently for its whole length (revision 1) would time dsh out at 45 s on every cut, and dsh would ask again up to
+five times, each one paid. The hold below keeps dsh's watchdog pulsed with comment lines and writes the chosen reply whole, once.
+
+- **C12.1, a reply is held until its stop reason is known, with the worker kept awake.** For every request:
+  - the broker waits for the upstream's status as today. A status other than 200 is answered to the worker exactly as today (R6, the
+    quota check, `_refusal`'s 403 and 429 rules, `upstream`): nothing of C12 applies before an upstream 200. (A 200 that takes more than
+    45 s to come is a timeout in dsh today as well; C12 does not change it.)
+  - at the upstream's 200 the broker sends the worker the 200 and its headers (today's `send_response(200)` and `Content-Type`), and
+    from then on writes nothing of the reply until its stream has ended. While it waits for anything (the upstream's lines, the retry's
+    reservation, the retry's upstream status, the 30 s resend of j3) it writes the comment line `: keepalive` followed by an empty line
+    at least every 10 s since its last write to the worker. The comments come from a writer thread of their own, started with the 200
+    and stopped (and joined) before anything else is written to the worker: the upstream read (`readline`, up to `MAX_IO_SECONDS`, 45 s)
+    and the retry's waits block their own thread, never the keepalive. Every write to the worker, the writer's and the handler's, takes
+    one lock of the request, so a comment never falls inside a line of the reply or of the `error` event. A write that fails sets
+    `delivered=closed` and ends the writer;
+  - it reads the upstream stream to its end into memory, observing each event as today (`observe`, `shape`, the usage rewrite);
+  - a reply whose `finish` is not `max_tokens` (including `-`: a stream that ended before a stop reason, broke, or passed its bound)
+    is then written to the worker whole, its own lines in their order, its `message_start` included, exactly the lines today's broker
+    would have written. A stream that broke (`upstream_stream`) or passed its bound (`response_size`) is written up to where it ended and
+    the connection closed, with its `denied` row, as today;
+  - a reply whose `finish` is `max_tokens` is *cut*: none of its lines is written to the worker. C12.2 and C12.3 say what follows.
+
+  So the worker reads one reply per request, with one `message_start`, preceded by comment lines it ignores. The hold is bounded as the
+  stream is today, `max(MAX_STREAM, STREAM_BYTES_PER_TOKEN × cap)` bytes (4 MiB at 16,384, 8 MiB at 32,768); the broker serves at
+  most 12 requests at once, so at most 96 MiB is held, inside the broker container's 1 GiB (a cut reply's lines are released before its
+  retry is held, so one request holds one reply at a time). A reply that ended `max_tokens` is cut also when its stream then broke or passed
+  its bound: the cut is judged first, and the broken stream's `denied` row is not written for it; the one exception is a provider the pin denies: its `denied` `provider` row is still written and the reply is withheld but not asked again (today's rule gives a denied provider no second try; its `outcome` row reads `withheld=denied_provider`), and the worker reads an upstream failure (`api_error`, `upstream`).
+- **C12.2, the first cut of a pass is asked again once, with B's sampling.** The broker keeps one count per pass, `cuts`, under its lock
+  (one broker serves one pass; the lead's and every child's requests count together). At a cut:
+  - the cut request is finished first: settled by its own cost and its `outcome` row written (`finish=max_tokens`, its tokens and cost,
+    `withheld=retry` when this is the pass's first cut, `withheld=stop` otherwise). Its `finish()` runs here, once, not again in the
+    handler's `finally`; so its reservation is released before the retry is reserved and is never counted twice;
+  - on the first cut the broker sends the same rebuilt request again, once: the same body byte for byte except `temperature` 1.0 and
+    `top_p` 0.95 (B's, set as `_generation_request` sets them: `top_p` right after `temperature`, added when absent). `max_tokens`,
+    `thinking` and its budget, the messages, the tools and the recipient's fields are the first request's. The retry is a new request of
+    the broker: it is reserved by `Budget.reserve` at `upper_for(its size, its max_tokens)` before it is sent, counts toward the control's
+    `requests`, writes its own `request` row (with `retry_of`, C12.5) and settles by its own `outcome` row. Its upstream answer and its
+    reply are held and judged by C12.1: written to the worker when it is not cut, the pass's second cut when it is;
+  - the retry is sent only while the worker's connection is open. The broker finds out by writing one comment line (`: keepalive`) to the
+    worker just before it decides, at the cut and again once the retry's reservation is granted (a write to a closed unix socket fails at
+    once; the writer thread's next keepalive may be seconds away): when the worker is gone nothing is sent, since it would pay for a
+    reply nobody reads. The cut request's `outcome` row is then `withheld=retry delivered=closed` (C12.5 says what that reads); the
+    pass ends as it does for any worker that is gone, and a request dsh sends again after its own abort is a new request, the pass's
+    second cut if it is cut (a spec clarification of the build session, 2026-12-15);
+  - the retry is not a request of the worker: the repeat rules (`repeat_run`, `write_repeat_run`) are not run again, since its
+    conversation already passed them, and its row copies the first request's `repeats`, `period`, `tool`, `calls`, `sig`,
+    `write_repeats_seen` and `asked`. So `sig` keeps saying only whether two turns were the same, and a retry's `sig` equals the cut
+    request's;
+  - *its reservation* uses a new check of the budget, `Budget.admits(size, max_tokens)`, which reserves and writes nothing and answers
+    one of three: `now` (it fits), `wait` (it fits once the requests in flight have settled: `settled + upper ≤ limit` but
+    `charged + upper > limit`) or `never` (a permanent refusal: `requests`, `share`, or `settled + upper > limit`, or a latch already
+    set, or the budget already stopped). On `now` the retry is reserved by `reserve` (which writes its `request` row); on `wait` the
+    broker checks again once a second, writing keepalives and no row, until `now`, `never`, or the pass's deadline; on `never` the
+    reason is the cap's, handled as the last bullet says. `reserve` and `check` keep their present behaviour for the worker's own
+    requests;
+  - the latches (`provider_refused`, `provider_allowance`) end the retry before it is sent, as any request (`_latched`);
+  - *what the worker is told when the retry does not give a reply.* The worker already has its 200, so each answer today's broker gives
+    as an HTTP status is given as one in-stream event, `event: error` and `data: {"type":"error","error":{"type":T,"message":M}}`, after
+    which the stream ends. The broker's rows are those of today's path (`stop`, `denied`, latches, `quota` on the `outcome` row),
+    unchanged. `T` and `M` follow what dsh does with them:
+
+    | the retry ended by | rows as today | T | M | dsh reads it as |
+    |---|---|---|---|---|
+    | a permanent cap (`requests`, `share`, `budget`, `size`) | `stop`, `denied` `permanent` | `invalid_request_error` | the reason | `INVALID_REQUEST`, not retried |
+    | a second cut (C12.3) | `stop` `reply_cut` | `invalid_request_error` | `reply_cut` | `INVALID_REQUEST`, not retried |
+    | the provider's 403, or the latch `provider_refused` | `denied` `provider_refused` | `permission_error` | `upstream` | `AUTH`, not retried |
+    | a quota or `provider_allowance` | `outcome` `quota`, `denied` | `invalid_request_error` | `insufficient_quota` | `QUOTA`, not retried |
+    | R6's context refusal | `denied` `context_length` | `invalid_request_error` | `context_length_exceeded` | `CONTEXT_WINDOW_EXCEEDED`, compacts |
+    | a short 429 (`rate_limited`) | `denied` `rate_limited` | `rate_limit_error` | `rate_limited` | `RATE_LIMIT`, retried |
+    | an upstream failure, `provider`, a broken connect | `denied` as today | `api_error` | `upstream` | `SERVER`, retried |
+    | the pass's deadline while waiting | none | `invalid_request_error` | `timeout` | `INVALID_REQUEST`, not retried |
+
+    A request dsh sends again after a retried code is a new worker request: by then `cuts` is 1, so a cut of it is the pass's second.
+- **C12.3, a second cut stops the pass at once, with its reason.** A cut when the pass's `cuts` is already 1 (the retry's own cut, or
+  any later request's) ends the pass as a permanent refusal does: the broker latches `reply_cut` (`Budget.stop`), writes the pass's one
+  `stop` row, `{"event": "stop", "reason": "reply_cut", "request": n, "cuts": 2}`, writes the `error` event of C12.2's table to the
+  worker and ends the stream (the event is written first, so that the cut request's `outcome` row, written next, says whether it was
+  delivered; then the `outcome` row and the one `stop` row); every later request of the pass is refused `reply_cut` (HTTP 400, as `_capped`) without being forwarded.
+  The runner reads `reply_cut` as a cap reason (`CAP_REASONS["reply_cut"] = "harness_reply_cut"`) and ends the attempt at once, as it
+  does for `repeat`:
+  - in a draft (`keep_parts`), the agent is stopped and its export collected, as at a repeat, money or time stop (Amendment (g)):
+    `stop_kind` and the pass's `bound` are `reply_cut`, the collected parts go to the host's check with `bound_reason`
+    `harness_reply_cut` and the `answer_cut` remark, and C10.1 applies (a part with no live object or link is not kept). So a long
+    note's draft that had written parts before its second cut keeps them;
+  - in a review, nothing of the pass is kept and the earlier kept answer stands, as at any stopped review;
+  - the note's passes go on (the next pass starts at today's settings with `cuts` 0), within the note's time and money.
+
+  The retry is once per pass: the recorded cuts each ended their pass, so no record shows a pass with two independent runaways, and
+  once per pass bounds the extra cost to one cut (about USD 0.010 and 130 s).
+- **C12.4, the note names the reason.** A pass stopped so ends `HARNESS_PASS_ENDED outcome=no_output reason=harness_reply_cut` (or
+  `described` with `bound=reply_cut` when its collected parts were kept). When no pass of the note kept an answer and every pass ended
+  `harness_reply_cut`, the note run ends `not_done` with reason `harness_reply_cut` (`route._none_kept` adds it beside
+  `harness_request_limit`, `harness_repeat` and `harness_no_progress`); with mixed reasons it stays `harness_failed`, each pass's line
+  naming its own. `types apply --route harness` runs its backfills through the same route, runner and broker, so a backfill's pass and
+  run behave and report the same way. The app's run status counts not-done notes by their reason as given and shows a code it has no
+  words for as the code itself (`graphRunWords.ts` `endedWords`, `GraphRun.ts` per-reason counts), so it reads
+  "harness_reply_cut: 1", as it shows `harness_no_progress` today; the app does not change.
+- **C12.5, the log.** No new event; fields and values:
+  - the broker's `request` row and `HARNESS_MODEL_REQUEST` gain `retry_of`: the number of the cut request this one asks again, `-`
+    otherwise. The retry's `temperature` (100), `top_p` (95), `thinking`, `thinking_budget` and `max_output` are what it sent (C7.7);
+  - the broker's `outcome` row and `HARNESS_MODEL_OUTCOME` gain three fields:
+    - `withheld`: `-` (the reply was written to the worker, or there was no 200 reply), `retry` (cut, withheld, and the retry was due: it was sent, unless `delivered=closed` says the worker was gone and nothing was
+      asked), `stop`
+      (cut, withheld, the pass stopped) or `denied_provider` (a cut reply from a provider the pin denies: withheld and not asked again, its
+      `denied` `provider` row written before this outcome row, no stop row and no cut counted; the pass goes on as today's provider rule
+      leaves it). (`cut` is taken: it is Amendment (b)'s integer on `HARNESS_PASS_ENDED`.) A row without it reads
+      `-`;
+    - `delivered`: `ok` when every write to the worker for this request succeeded and the reply or the `error` event was written to its
+      end, `closed` when a write failed because the worker's socket was gone (a dsh timeout, a worker removed), `-` when nothing was to be
+      written (a withheld reply that was retried: the retry's row says how its answer went);
+    - `held_seconds`: the seconds from the upstream's 200 to the end of the upstream stream, one decimal, `-` with no 200;
+  - the stop is logged `HARNESS_CAP_REACHED reason=reply_cut`, as the other caps are;
+  - `HARNESS_PASS_ENDED` gains `replies_cut` (the pass's outcome rows with `finish=max_tokens`), `retried` (0 or 1) and
+    `undelivered` (outcome rows with `delivered=closed`), and reads `bound=reply_cut` for a stopped draft;
+  - `harness_reply_cut` is a value of `NOTE_RUN_FINISHED reason` and of the pass lines' `reason`.
+
+  The forms join `test_graph_run_lines.py`: `withheld` (`-`, `retry`, `stop`, `denied_provider`), `delivered` (`ok`, `closed`, `-`), `reply_cut` and
+  `harness_reply_cut` in `reason`; `retry_of`, `replies_cut`, `retried` and `undelivered` are integers (or `-`), and `held_seconds` is a
+  decimal in `FORMS` (as `seconds` is, not in `GENERAL`: only `FORMS` reaches the server's fixture, so only there is its decimal tested); `reply_cut` joins the forms of `bound`. Nothing of a held or withheld reply's content is read past C6's types
+  and first tool name, kept, logged or written anywhere.
+
+  *The server's relay.* The server relays a line of the module's log only when it accepts every field by its key and the value's form
+  (`apps/server/src/GraphRun.ts`, `graphFields`), and one field it does not accept drops the whole line (`PipelineProcess.ts:327`). An
+  integer and `-` pass under any key, so `retry_of`, `replies_cut`, `retried` and `undelivered` need nothing, and `reply_cut` and
+  `harness_reply_cut` are values of keys already listed (`reason`, `bound`). The two new code keys, `withheld` and `delivered`, join
+  `codeKeys`, and `held_seconds` joins `decimalKeys`; without them every `HARNESS_MODEL_OUTCOME` line would be dropped from the server's
+  log. The server's fixture of the module's field forms, `apps/server/src/fixtures/graph-fields.jsonl`, is written again from the
+  module's own test (`test_graph_run_lines.py` with `KOS_GRAPH_SAMPLE_OUT` set; its `fields.jsonl`), so that the server's test
+  "accepts every key's value in each form the module writes" (`GraphRun.test.ts:409-413`) covers the new forms;
+  `fixtures/graph-runs.jsonl` is written again the same way (`runs.jsonl`) if its sample runs now carry the new fields. The app shows
+  nothing new: no page, no words.
+- **C12.6, the runner's judgment of a cut answer (also a fix of today's code).** Today `_reason` decides Amendment (b)'s `answer_cut`
+  (a failed worker with an export after a reply at the cap) by `tokens_out_max >= pins.MAX_OUTPUT_TOKENS`, a fixed 16,384
+  (`runner.py:894`). That is wrong under C7's settings today: at a cap of 32,768, a reply of 16,384 to 32,767 tokens that ended
+  `tool_use` makes a later unrelated failure `answer_cut`; at a cap below 16,384 a real cut is missed. It becomes: the pass has an
+  outcome row with `finish=max_tokens` and `withheld` `-` (a cut reply the worker received). With C12 the graph's broker writes no such
+  reply, so `answer_cut` arises only from rows that say so (scripted rows: the stub broker writes no `finish`), and C12.3's collect does Amendment (b)'s
+  work in practice; a worker that fails after a withheld cut and a relayed retry is judged by its own failure. `Result.tokens_out_max`
+  stays a log figure. The `keep_parts` collect condition in `run_attempt` and the bound list of `AttemptState.result` add `reply_cut`
+  beside `repeat`.
+- **C12.7, under other settings.** The rule is the same whatever the pass's sampling:
+  - *B* (temperature 1.0, top_p 0.95): the retry's body equals the first byte for byte; it is a fresh sample of the same request;
+  - *C* (thinking on, budget 8,192, cap 32,768): the retry keeps thinking on with its budget and the cap; only temperature and top_p are
+    set, and C's are B's already, so the body is the same. A reply that thinks to the cap with no tool call is cut like any other
+    (`reasoning_tokens` shows it). C was cut in 2 of 2 runs of T-140: under C a second cut is likely, and the pass then ends
+    `harness_reply_cut`, named, after about twice a cut's time (two cuts at 32,768 take about 500 s, inside the pass's 600 s; dsh's
+    watchdog stays pulsed throughout by C12.1's comments);
+  - *a cap set with `--harness-max-output`*: a cut is a reply that reached the cap the pass runs with, whatever it is; the retry never
+    raises it. With a cap set low on purpose a real reply can be cut twice and end the pass `harness_reply_cut`: the user chose the cap,
+    and the log names it (`max_output` on both request rows);
+  - *any other temperature or top_p* the user set: the retry uses B's values for that one request; its row shows them.
+- **C12.8, what stays byte for byte, and the pins.**
+  - The body of every worker request: `_generation_request` does not change, so the body pins of `tests/test_provider_wire_j.py`
+    pass unchanged at the defaults and under every setting.
+  - The reply's lines a worker reads, for a reply that is not cut: the same data lines in the same order, the same status line and
+    headers (but `Date`, which `send_response` sets per response); only comment lines are added before them.
+  - `ACCEPTED_BROKER_SHA256` stays, on the precedent of C1, C6 and C7: each changed the broker without changing the body of any request
+    a worker sends at the defaults, and each kept the accepted broker, because what changed was what happens after a fault and what is
+    recorded. C12 is the same kind: every worker request's body is unchanged, and the one new body, the retry, is sent only after a
+    cut, a fault. Answers kept from passes that met a cut before C12 (Amendment (b) keeps an export made before a cut) are not read
+    again: their recipe has not changed. `passes_digest` stays at the defaults and under every setting and gains no line: the retry is
+    not a setting. The control line is unchanged: the retry's values are the broker's constants (`CUT_RETRY_TEMPERATURE = 100`,
+    `CUT_RETRY_TOP_P = 95`, `CUT_RETRIES = 1`, `KEEPALIVE_SECONDS = 10`), so a control line `_bootstrap` accepted before is accepted now
+    and means the same.
+  - Every prompt, the input files, the caps (`PASS_USD`, `NOTE_USD`, `MIN_PASS_USD`, `PASS_SECONDS`, `requests`), the repeat and idle
+    rules, the overlay (`streamIdleTimeoutMs` stays 45,000) and C7's options.
+- **C12.9, cancel (C8).** A cancel while a reply is held, or while the retry waits for its reservation or its upstream, is handled as
+  C8 handles a request in flight: the cleanup removes both containers within its 12 s, the pass ends `harness_cancelled`, a request with
+  no `outcome` row stays booked at its reservation, and the cut request, already settled, keeps its cost. Every wait of C12.2 is in
+  steps of at most a second, so the broker never holds its own exit past the cleanup's `rm --force`.
+- **C12.10, what C12 costs.** A cut at 16,384 charged USD 0.0101 to 0.0103 on Go and took about 125 s; a successful retry is a normal
+  reply (about 1,500 to 3,500 tokens, 20 to 40 s, under USD 0.003). A pass with a second cut spends about twice a cut's money and time
+  before it stops, inside its share (USD 0.17) and its 600 s. The retry's reservation at 16,384 is about USD 0.032 for a 78 KB request,
+  held only until it settles. The idle bound (C3) counts the retry as a forwarded request, one more of 60 or 120. A comment line is
+  14 bytes every 10 s.
+
+*Not chosen.*
+- *Raising the cap, or splitting the note:* T-140's C was cut at 32,768 too; the runaway fills any cap.
+- *B as the default:* rejected by T-147's rule (Tasks matched 17.0 against 26.3); C12 uses B for one request only.
+- *Holding the reply with nothing written to the worker* (revision 1): dsh times out at 45 s and asks again up to five times, paid.
+- *Relaying the first reply's `message_start` at once and holding the rest:* the retry's own `message_start` would then be a second one,
+  which dsh refuses (`MALFORMED_RESPONSE`); writing the chosen reply whole avoids it.
+- *`ping` events instead of comment lines:* both pulse dsh's watchdog; a comment is no protocol event, so no client of the `messages`
+  protocol can take it for part of a reply.
+- *Relaying live and cutting the stream at a cut*, so that dsh asks again: dsh would read a broken stream as `TRANSPORT` and resend with
+  the same sampling, which is the runaway's.
+- *Raising `streamIdleTimeoutMs`:* it changes the overlay, the image's input, and would only move the bound.
+- *A lower default cap (for example 8,192, above every real reply measured)*: it would end a runaway in half the time and money, but it
+  changes `max_tokens` in every body, so the body pins and `ACCEPTED_BROKER_SHA256`, and every note would be read again. It can follow
+  C12 as its own decision once C12's live figures are in.
+
+*Risks.*
+- B's sampling for one request, inside a conversation A made, is not measured: T-140 and T-147 measured B over whole passes. The retry
+  may cut too; then the pass ends `harness_reply_cut` with its reason, which removes the defect but recovers no graph. AC-44 reports
+  how many were recovered and claims recovery only if one was.
+- A real reply above the cap (a very large note's single write) is now cut twice before the pass stops, at about twice today's cost
+  for that pass; its earlier parts are still collected (C12.3). None was measured: the largest reply recorded is 3,496 tokens.
+- The hold delays when a reply reaches the worker, not when dsh can act on it (dsh runs a reply's tool calls after its last event); a
+  pass's time is unchanged but for the retry.
+- Memory: up to 96 MiB held at once inside the broker's 1 GiB, against today's streaming.
+- The pipeline's Enrich broker (`harness_broker.py`, the shared-pipeline session's) has the same relay and the same exposure; C12 does
+  not touch it. The Enrich side's record of cut replies decides whether it needs the same change.
+
 ### Common to all parts
 
 **The relay.** Every new field is an integer or a code under a key `codeKeys` already has:
@@ -1450,7 +1694,7 @@ from that run.
   values `MATERIAL_RELABEL_FAILED` writes, `LakeUnreachable`, `LakeProtocolError` and `LakeServerFault` (A4), each added to its key's
   forms in the same test; the new events are named where the test names the module's events.
 
-`apps/server/src/GraphRun.ts` is not changed: a failed relabel reaches it as exit 5 with a `reason` it already reads, and the output
+`apps/server/src/GraphRun.ts` is not changed by parts A to C11 (C12.5 adds three keys to its lists): a failed relabel reaches it as exit 5 with a `reason` it already reads, and the output
 line's new key `material_relabel` is one it does not name.
 
 **Versions.** None is bumped by this specification: part A changes the material a run records and the egress question it asks, not
@@ -1460,7 +1704,7 @@ owner's workspace is started only on his word.
 
 **Out of scope, for the record.** A note of a scanned or picture-only file that the Harness described from verified page readings is
 still read as `text`, not as the material `pages`; that is not changed here. In AC-6 of SPEC-103, six passes ended
-`harness_worker_exit` with `tokens_out_max=16384` (one reply hit the output ceiling); that is another defect. Enrich's own Harness
+`harness_worker_exit` with `tokens_out_max=16384` (one reply hit the output ceiling); that is another defect, which C12 (T-151) takes up. Enrich's own Harness
 passes (`apps/mdfy-pipeline`) have their own broker and runner and are not changed. B8's inbox entry is the next task's.
 
 ## Acceptance criteria
@@ -2061,6 +2305,111 @@ Kept as history: option (a) was not chosen (DEC-091), so this criterion is not p
   - a held `published_by` (`dropped: publication_held`) counts at the fill as B11.3 says.
 - **Trace:** `OBJECT_RETYPED`, `PUBLICATION_HELD kind=… reason=publication_unsupported`.
 
+### AC-41 · A reply cut at the cap is never handed to the worker; the request is asked again once with B's sampling, the retry's reply is written whole, and the worker is kept awake
+
+- **Verified by:** broker tests on the in-process fake upstream (`test_harness_broker.Stand`, its upstream given a list of replies, and
+  a delay between lines), failing on the code at `5e231a3`. The cut reply has the shape recorded in T-147 (request 5 of both notes):
+  `message_start`, one `tool_use` block named `bash` with its input in `input_json_delta` events, a `message_delta` with `stop_reason`
+  `max_tokens` and `output_tokens` 16,384, `message_stop`. The second reply is a short `write` call ending `tool_use`. Cases: (a) the
+  defaults; (b) a declared recipient (Go's form, no upstream pin, `settled_cost` `opencode.list_cost`); (c) a reply that is not cut;
+  (d) a cut at a cap of 32,768 set on the control line, and one with thinking on (budget 8,192); (e) the cut reply's upstream taking
+  25 s between two lines, the retry's upstream taking 25 s to answer its status, and the retry's reply 25 s more between two lines, with
+  `KEEPALIVE_SECONDS` left at 10 (or the test's clock scaled, the ratio kept).
+- **Passes when:**
+  - (a), (b): the upstream received two requests; the second body equals the first byte for byte except `"temperature":1.0` and
+    `"top_p":0.95` placed right after it; the worker read HTTP 200, then only comment lines and the second reply's lines, with exactly
+    one `message_start` (the second reply's), and nothing of the first (no `max_tokens` stop reason, no byte of its tool input); the
+    rows are, in order, `request` 1, `outcome` 1 (`finish=max_tokens`, `withheld=retry`, `delivered=-`), `request` 2 (`retry_of=1`,
+    `temperature=100`, `top_p=95`, `tool`, `calls`, `sig`, `asked` equal to request 1's), `outcome` 2 (`withheld=-`, `delivered=ok`);
+    `outcome` 1 is written before `request` 2; each settled by its own cost; the budget's `settled` is their sum;
+  - (c): the worker's data lines equal, line for line, what the broker at `5e231a3` relays for the same upstream reply; the status line
+    and the headers equal but for `Date`; only comment lines are added; one upstream request; `withheld=-`;
+  - (d): the retry's `max_tokens` is 32,768, its `thinking` the first's; only temperature and top_p differ;
+  - (e): no gap between two writes to the worker exceeds 10 s (plus 1 s of scheduling), from its 200 to its last line, during the
+    blocked line reads and the retry's wait for its status alike; no comment line falls inside a line of the reply; `held_seconds` of
+    each outcome row is at least 25.
+- **Trace:** the broker's `request` and `outcome` rows as above; no row holds a byte of either reply's text or tool input.
+
+### AC-42 · A second cut stops the pass at once with `reply_cut`; the retry's refusals reach dsh as named error events; a draft's written parts are collected; the note names the reason
+
+- **Verified by:** (1) broker tests on the fake upstream: replies cut twice (the first and its retry); cut, then not cut, then cut (a
+  later request's cut); a child's request in flight when the first cut settles; the retry's budget answering `wait` and then `now`, and
+  `never` (`share`); the retry's upstream answering 403, a quota 402, R6's context 400, a short 429 and 502. (2) A test that parses
+  what the worker read with dsh's rules as cited in C12 (an `error` event's type and text to its code, comments ignored, one
+  `message_start`), on a fixture of those rules, not on dsh itself. (3) Runner tests on `AttemptState` and the real runner with a
+  fake agent fed the broker rows of (1), in a draft with two part files written before the second cut, in a review, and with a cancel
+  while a reply is held and while the retry waits (the C8 seam). (4) Route tests with the fake runner (`test_harness_cut.Steps`): a
+  note whose every pass stops `harness_reply_cut`, one whose first pass so stops and second describes, and a backfill of `types apply
+  --route harness` whose pass so stops. (5) Runner tests of C12.6: rows of a pass at a cap of 32,768 with a 20,000-token reply ending
+  `tool_use`, then a failed worker with an export; rows at a cap of 8,192 with a relayed (scripted, `withheld` absent) reply ending
+  `max_tokens`, then a failed worker with an export. Each of (1), (3), (4) and (5) has a case that fails on the code at `5e231a3`.
+- **Passes when:**
+  - (1) the second cut writes `outcome` `withheld=stop`, then one `stop` row `reason=reply_cut` `cuts=2`; the worker reads its 200,
+    comments and one `error` event of type `invalid_request_error` and message `reply_cut`, and none of either cut reply; a later
+    request gets HTTP 400 `reply_cut` and is not forwarded; in the later-request case the retry happened once, after the first cut only;
+    the `wait` case writes no `denied budget` row while it waits and sends the retry once `now`; the `never` case ends the pass by
+    `share` with an `invalid_request_error` event `share`; the 403, 402, 400, 429 and 502 cases write today's rows and the event of
+    C12.2's table for each;
+  - (2) the events of (1) read as `INVALID_REQUEST` for the caps and `reply_cut`, `AUTH` for 403, `QUOTA` for the quota,
+    `CONTEXT_WINDOW_EXCEEDED` for R6, `RATE_LIMIT` for 429 and `SERVER` for 502, and no stream holds two `message_start` events;
+  - (3) the attempt ends at the `stop` row: `Result.reason` `harness_reply_cut` (the draft: `bound_reason` `harness_reply_cut`,
+    `stop_kind` `reply_cut`, the two parts collected and checked with the `answer_cut` remark; the review: nothing kept); each cancel
+    case ends `harness_cancelled` with the cleanup inside C8's bounds, the settled cut request at its cost and the unsettled request at
+    its reservation;
+  - (4) the note whose every pass stopped so ends `not_done` with `reason=harness_reply_cut`; the other ends `done` from its second
+    pass; the backfill's run ends the same way as the note run; no pass line reads `harness_worker_exit`;
+  - (5) the cap-32,768 pass is judged by its failure (`harness_worker_exit`), not `answer_cut` (today: `answer_cut`); the cap-8,192 pass
+    is `answer_cut` (today: missed).
+- **Trace:** `HARNESS_MODEL_OUTCOME withheld=retry delivered=-`, `HARNESS_MODEL_REQUEST retry_of=<n>`, `HARNESS_MODEL_OUTCOME
+  withheld=stop delivered=ok`, `HARNESS_CAP_REACHED reason=reply_cut`, `HARNESS_PASS_ENDED reason=harness_reply_cut bound=reply_cut
+  replies_cut=2 retried=1 undelivered=0`, `HARNESS_PASSES_DECIDED reason=none_kept`, `NOTE_RUN_FINISHED result=not_done
+  reason=harness_reply_cut`; every field in the forms of `test_graph_run_lines.py`.
+
+### AC-43 · With no cut, nothing sent or fingerprinted changes, and the worker reads the same data lines
+
+- **Verified by:** the existing pin tests, unchanged: the two body digests of `tests/test_provider_wire_j.py`,
+  `test_the_passes_digest_of_the_run_fingerprint_is_unchanged`, and the tests that pin `ACCEPTED_BROKER_SHA256` to `5cf97e93…`; one
+  new test that replays a recorded non-cut stream through the broker at the defaults and under each of C7's variants B and C; the
+  server's tests (`pnpm test` in `apps/server`, `GraphRun.test.ts`) on the fixtures written again from the module.
+- **Passes when:** every pin test passes with no expected value edited; the server's test of the module's field forms accepts every
+  form of `withheld`, `delivered`, `held_seconds`, `retry_of`, `replies_cut`, `retried`, `undelivered` and the new `reason` and `bound`
+  values, and the server's replay of the sample runs drops no line (`RELAY_DROPPED` absent); the replayed stream reaches the worker as the same data lines in
+  the same order as through the broker at `5e231a3`, with the same status line and headers but `Date`, only comment lines added;
+  `passes_digest()` at the defaults is `184c5e2c…` and under each setting equals its value at `5e231a3`; the control line of a pass is
+  byte for byte what `control_of` wrote at `5e231a3`; the upstream received exactly one request per worker request.
+- **Trace:** request rows with `retry_of=-`, outcome rows with `withheld=-` and `delivered=ok`; `HARNESS_PASS_ENDED replies_cut=0
+  retried=0 undelivered=0`.
+
+### AC-44 · Live: on the two notes T-147 lost, no pass keeps nothing without a named reason, dsh is never timed out by a hold, within USD 0.30
+
+- **Verified by:** the planning session, on a fresh copy of T-147's stand (after its shared Enrich, before either variant ran), with
+  this build, on Go's `deepseek-v4.1-flash` (version unconfirmed), at the defaults: `process --again --route harness` on
+  the two notes T-147 lost (named in T-147's record), alternating, three runs each, each with `--spend-cap 0.10` as in T-147 (one
+  pass a run). *Spend stop:* a run starts only while the spend so far, the sum of `NOTE_RUN_FINISHED harness_cost` of the runs made,
+  plus 0.10 is at most USD 0.30. If the six runs held no reply longer than 45 s (`held_seconds`), runs go on, alternating, under the
+  same stop, until one did.
+- **Passes when:**
+  - no `HARNESS_PASS_ENDED` reads `reason=harness_worker_exit` after a reply with `finish=max_tokens`, and every pass that kept nothing
+    has a reason other than `harness_worker_exit` and `harness_failed`;
+  - every `HARNESS_MODEL_OUTCOME` with `finish=max_tokens` reads `withheld=retry` and is followed by a request with its `retry_of` (or
+    reads `delivered=closed`: the worker was gone and no retry was sent, a correct ending), or reads `withheld=stop` and is followed by `HARNESS_CAP_REACHED reason=reply_cut`, or reads `withheld=denied_provider` and is preceded
+    by its `denied` `provider` row;
+  - every outcome row of a 200 reply reads `delivered=ok` (or `-` for a withheld one), and no pass holds two `request` rows with equal
+    `request_bytes` and `sig` other than a cut request and its retry, or a request dsh sent again after an answer it retries: an
+    earlier outcome whose status was not 200, or an earlier request answered with a retried in-stream event (`rate_limit_error`,
+    `api_error`, C12.2's table). A dsh timeout is caught by `delivered=closed`;
+  - at least one reply was held longer than 45 s (`held_seconds`) and was `delivered=ok` or withheld and retried; if the spend stop came
+    first, the criterion is not met and is reported so;
+  - reported, not judged: n, the passes with a first cut, and k, those whose retry was written to the worker and whose pass then
+    described, as "recovered k of n"; T-151 claims recovery only if k ≥ 1; each note's result beside T-147's A (0 and 0) and B (75 and 100).
+- **Trace:** the lines of AC-42 for a cut pass; for the others, `HARNESS_PASS_ENDED replies_cut=0 undelivered=0`.
+- **Result (2026-12-16):** passed, USD 0.098 over six runs (the stop after six: replies were held 92.5 s and 49.3 s). Every
+  run done and every pass described; no `harness_worker_exit` or `harness_failed`. One first cut (the plan note's second run,
+  16,384 tokens, `withheld=retry`), its retry delivered and the pass described: recovered 1 of 1. Per note, in percent of the
+  reachable items found:
+  grok-homelab 100, 100, 100 (T-147: A 0, B 75); potok-4-plan 82.4, 100, 100 (A 0, B 100). Record:
+  [T-151](../../tasks/done/T-151-a-cut-reply-loses-the-whole-graph.md).
+
 ## Scope of change
 
 - **May change:**
@@ -2100,6 +2449,32 @@ Kept as history: option (a) was not chosen (DEC-091), so this criterion is not p
   - Part C: `harness/broker.py` (the `request` and `outcome` rows' fields only), `harness/runner.py` (the answer-state check, `AttemptState`, the
     loop, the stop), `harness/route.py` (the bound per pass, the log fields, the note-level reason), `harness/pins.py` (`IDLE_MIN`,
     `IDLE_CHARS`, `ANSWER_CHECK_SECONDS`, `ANSWER_CHECK_TIMEOUT`).
+  - C12, `apps/graph/src/kos_graph/harness/broker.py`: the hold and the keepalive (C12.1) in `Handler._stream` and `do_POST`, the
+    open-and-stream part of `do_POST` made one helper used for a request and its retry; the pass's `cuts` on `UnixServer` under `LOCK`;
+    the keepalive writer thread and the request's one write lock; the retry's body from the rebuilt payload; `Budget.admits` (`now`, `wait`, `never`); the in-stream `error` events of C12.2's table;
+    `retry_of` on the `request` row and `withheld`, `delivered`, `held_seconds` on the `outcome` row (`Call`); the cut request's
+    `finish()` before the retry, once; the `reply_cut` stop through the latch and `stop` row of `_capped`; the constants
+    `CUT_RETRY_TEMPERATURE`, `CUT_RETRY_TOP_P`, `CUT_RETRIES`, `KEEPALIVE_SECONDS`. `_generation_request`, `_bootstrap`, `reserve`,
+    `check` and the control line do not change.
+  - C12, `apps/graph/src/kos_graph/harness/runner.py`: `CAP_REASONS["reply_cut"]`; the `request` and `outcome` rows' new fields, checked;
+    `replies_cut`, `retried` and `undelivered` on `Result`; `reply_cut` in the `keep_parts` collect condition, in `stop_kind` and in the
+    bound list of `result`; the `answer_cut` judgment of C12.6. The overlay does not change.
+  - C12, `apps/graph/src/kos_graph/harness/route.py`: `bound` `reply_cut` (and in the `bound` forms of `test_graph_run_lines.py`); `harness_reply_cut` in `_none_kept`'s list; the new fields on
+    `HARNESS_MODEL_REQUEST`, `HARNESS_MODEL_OUTCOME` and `HARNESS_PASS_ENDED`.
+  - C12, `apps/graph/src/kos_graph/harness/stub_broker.py`: unchanged (it writes the old rows, which read `withheld=-`).
+  - C12, tests: new broker, runner and route tests (AC-41 to AC-43); `test_graph_run_lines.py` gains the forms; a scripted upstream whose
+    reply must now end for the worker to read it is changed only for that, each change named in the work log; the existing
+    Amendment (b) tests of `test_harness_cut.py` keep their expected results (their rows carry no `withheld`, so they read `-`), except a
+    case whose result rested on `tokens_out_max` at a cap other than 16,384, named in the work log.
+  - C12, `apps/graph/AGENTS.md`: a C12 entry beside C10 and C11.
+  - C12, `apps/server/src/GraphRun.ts`: `withheld` and `delivered` in `codeKeys`, `held_seconds` in `decimalKeys` (C12.5, "The server's
+    relay"); nothing else of the server changes.
+  - C12, `apps/server/src/fixtures/graph-fields.jsonl`, written again from `test_graph_run_lines.py`'s `fields.jsonl`, and
+    `apps/server/src/fixtures/graph-runs.jsonl` from its `runs.jsonl` when its sample runs changed; `apps/server/src/GraphRun.test.ts`
+    unchanged, run on them.
+  - C12 leaves untouched: `apps/web` (the run status shows the code `harness_reply_cut` as given), the rest of `apps/server`, the pipeline's Enrich
+    broker and runner, `model_config.py`, the prompts, the overlay, the pins, the digests. The app shows nothing new, so no browser check
+    is needed; the server's tests cover its relay, and AC-44's run covers the module on the stand.
   - All: the module's tests, `apps/graph/AGENTS.md` (where it says the Harness route refuses a speech note, what Publication narrows, and
     the new command, tables and events), and `scenarios/concept-release.md` where it says what Publication narrows.
 - **Tests that change by design:** the assertions of the schema version (`test_amendment34.py` and any other that reads 7) read 8. The
@@ -2112,7 +2487,7 @@ Kept as history: option (a) was not chosen (DEC-091), so this criterion is not p
   backfills a Publication item with no link and asserts the retype; under B9 that item is held, so the test gives the item an
   `authored_by` link to keep testing the bare-form match, and a held case joins AC-21's tests. Every other changed test is named in the
   work log with its reason.
-- **Must not change:** `apps/server/src/GraphRun.ts` and its test; for B10, `apps/server` and `apps/web` as a whole; `apps/mdfy-pipeline/src/memory_os/model_config.py` and every other file
+- **Must not change:** `apps/server/src/GraphRun.ts` and its test, but for C12's `codeKeys` and `decimalKeys` entries (its tests are run on the fixtures written again); for B10, `apps/server` and `apps/web` as a whole; `apps/mdfy-pipeline/src/memory_os/model_config.py` and every other file
   of the pipeline; `registry/base.toml`; `packages/lake/`; every prompt template and `passes_digest()`; the version constants;
   `ACCEPTED_BROKER_SHA256`; the consecutive repeat rule of SPEC-096 (k) and (l) and its constants (C9 adds a rule beside it); `harness/probe.py`; `PASS_SECONDS`, `PASS_USD`, `NOTE_USD`; any object,
   claim, stored key, status or type in a Lake; Enrich's Harness code; the dependency set.
@@ -2137,6 +2512,8 @@ spend recorded so far leaves room for its cap; the task's whole spend stays unde
 approved for C7 on its own ("Yes, cap $1.50") on top of the task's USD 3; it runs on a day with no other live check, inside USD 2 a
 day.
 
+C12's live criterion (AC-44): one-pass runs on the two notes at the defaults, a run started only while the spend so far plus USD 0.10 is at most 0.30 (AC-44); expected about USD 0.10 to 0.20 for six runs.
+
 ## Open questions
 
 - [non-blocking] Q1, answered by the orchestrating session on 2026-12-14 (B8): in a workspace where Publication is already released,
@@ -2159,3 +2536,11 @@ day.
   and model. Should the models file let a rule name the jobs it applies to, so the two can differ? Until the owner answers, such a
   workspace withholds transcripts from the graph only by moving search's `answer` job to another model or provider. This specification
   changes nothing of the models file.
+- [non-blocking] Q-C12-1 (2026-12-15, Architect, revision 2): answered from rc.5 read out of the pinned image (C12's *What the pinned
+  dsh allows*): dsh's 45 s idle watchdog covers the wait for the response headers and is pulsed by SSE comments; `TIMEOUT` is retried
+  up to five times; an in-stream `error` event maps to a code by its type and text; a second `message_start` is refused. The design
+  follows these. Kept as a record.
+- [non-blocking] Q-C12-2: once per pass, by the build session's choice and reading 1's note. A pass with two independent runaways
+  stops at the second; AC-44's figures can reopen it.
+- [non-blocking] Q-C12-3: the web app's words for `harness_reply_cut`: closed by the product session's ruling, no new words; the status
+  shows the code as given, which is true.

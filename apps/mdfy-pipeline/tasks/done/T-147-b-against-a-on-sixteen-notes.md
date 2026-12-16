@@ -79,7 +79,7 @@ they were not counted, as the plan says.
 **The rule: keep A.** Bars 1, 3 and 4 hold; bar 2 fails on G3 (17.0 against 26.3 less 5 = 21.3). Both variants ran all 16
 notes, so the rule is read over all of them; leaving A's two empty notes out would fail bar 1 as well (A 39 of 43 = 90.7, B 36
 of 43 = 83.7). For the volume run: it goes on A, and A's loss of a whole note to a cut reply is the defect to fix first
-([T-151](../active/T-151-a-cut-reply-loses-the-whole-graph.md) is opened for it).
+([T-151](T-151-a-cut-reply-loses-the-whole-graph.md) is opened for it).
 
 
 ## Work log

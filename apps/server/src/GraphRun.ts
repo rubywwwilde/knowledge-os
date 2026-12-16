@@ -244,8 +244,9 @@ const hostName = /^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[?::1\]?)
 // `ceiling_usd` (the spend of a pass's requests booked at their reservation) is its Amendment (g)'s; `share_usd` (a pass's own share, held on
 // settled spend) its Amendment (h)'s.
 // `allowance` and `allowance_usd` are the USD a provider's subscription allowance was drawn (SPEC-096 amendment (j), j6).
+// `held_seconds` (the seconds a reply was held before it was written to the worker, `HARNESS_MODEL_OUTCOME`) is SPEC-104 C12's.
 const decimalKeys = new Set(["cost", "cost_usd", "minutes", "charged", "seconds", "spend_cap", "harness_cost",
-  "budget_usd", "note_left_usd", "command_left_usd", "note_cap", "ceiling_usd", "share_usd", "allowance", "allowance_usd"])
+  "budget_usd", "note_left_usd", "command_left_usd", "note_cap", "ceiling_usd", "share_usd", "allowance", "allowance_usd", "held_seconds"])
 // A version is dotted numbers (`0.1.0`, `2.8`), which a code, starting with a letter, is not.
 const versionKeys = new Set(["version", "extractor_version", "registry_version", "files_version"])
 const version = /^\d{1,6}(?:\.\d{1,6}){0,3}$/
@@ -296,7 +297,9 @@ const codeKeys = new Set([
   // SPEC-096 Amendment (g): what bound a pass, and the collection after the host stopped a draft's agent (`kept_parts` is a count).
   "bound", "collect",
   // SPEC-096 amendment (j), j6: the provider's error code of a refusal (`cause`).
-  "cause"
+  "cause",
+  // SPEC-104 C12.5: what became of a reply cut at the output cap (`-`, `retry`, `stop`, `denied_provider`) and whether the worker's socket took the reply (`ok`, `closed`, `-`).
+  "withheld", "delivered"
 ])
 
 /**

@@ -33,9 +33,10 @@ MAX_LINE = 2 * 1024 * 1024        # the export's line carries the answer (at mos
 MAX_PASS_LINES = 40_000                 # worker lines a pass may send (Enrich's `PASSES_MAX_STEPS`): a guard, time and money come first
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 CAP_REASONS = {"requests": "harness_attempt_requests", "share": "harness_budget", "budget": "harness_budget", "size": "harness_request_limit",
-               "repeat": "harness_repeat"}
+               "repeat": "harness_repeat", "reply_cut": "harness_reply_cut"}      # SPEC-104 C12.3: a second reply cut at the output cap stops the pass
 NO_PROGRESS = "harness_no_progress"       # SPEC-104 C4: the host's own stop, from the answer files; not a broker row, so not in CAP_REASONS
 MONEY_STOPS = ("share", "budget")         # Amendment (h): the pass's share (on settled spend) and the caps (on reservations); both are (g)'s (m1)
+COLLECT_STOPS = (*MONEY_STOPS, "repeat", "reply_cut")   # the broker's stops after which a draft's agent is stopped and its export collected (Amendment (g); SPEC-104 C12.3)
 INFRASTRUCTURE = ("harness_runtime_unavailable", "harness_sandbox_setup", "harness_broker_unavailable")
 
 OVERLAY = """\
@@ -442,6 +443,9 @@ class Result:
     broker_rows: list = field(default_factory=list)
     limit: float = 0.0                # the broker's money the pass was given: a pass whose rows were lost counts at all of it
     cut: bool = False                 # the worker failed after a reply reached the reply cap, and some answer file was exported (Amendment (b))
+    replies_cut: int = 0              # SPEC-104 C12.5: the pass's outcome rows with `finish=max_tokens`
+    retried: int = 0                  # of them withheld and asked again (`withheld=retry`)
+    undelivered: int = 0              # outcome rows whose worker socket was gone (`delivered=closed`)
     parts_read: int = 0               # the answer files the host read (`answer.json` counts as one); set by the check
     parts_dropped: int = 0            # part files the check dropped (`part_invalid`); set by the check
     carry: list = field(default_factory=list)   # answer remarks of an incomplete review that the next review is told of (set by the check)
@@ -449,7 +453,7 @@ class Result:
     exit_stage: str = "-"             # setup | dsh | export, or `-` when the worker's exit row did not come
     final_kind: str = "none"          # the `final` row's `reason.kind`, or `none`
     stderr_cause: str = "unread"      # the closed cause of the worker's exit (`EXIT_CAUSES`), or `unread`
-    stop_kind: str | None = None      # Amendment (g): `time` (t), `money` (m1) or `budget_waits` (m2) when time or money ended the pass; (k): `repeat`
+    stop_kind: str | None = None      # Amendment (g): `time` (t), `money` (m1) or `budget_waits` (m2) when time or money ended the pass; (k): `repeat`; C12.3: `reply_cut`
     repeat_max: int | None = 0        # Amendment (l), l2: the stop row's `repeats`, else the `repeats` of the request closest to its threshold; None is `-`
     repeat_period: int | None = 0     # its `period`
     write_repeat_max: int | None = None  # SPEC-104 C9.5: the most times one write or edit turn's record was seen in a conversation (the largest `write_repeats_seen`, and a `kind=write` stop row's `repeats`); None is `-`
@@ -714,12 +718,13 @@ class AttemptState:
                      "temperature": row.get("temperature"), "thinking": row.get("thinking"),
                      "top_p": _int(row.get("top_p"), 100), "thinking_budget": _int(row.get("thinking_budget"), 32768),     # SPEC-104 C7.7: each checked, `-` when it fails
                      "max_output": _int(row.get("max_output"), 32768), "asked": _int(row.get("asked"), 2_000_000_000),
+                     "retry_of": _int(row.get("retry_of"), 100_000),      # SPEC-104 C12.5: the request this one asks again; `-` (None) otherwise or when it fails its check
                      "status": None, "provider": None,
                      "tokens_in": None, "tokens_out": None, "cost": None, "allowance": None,
                      "charged": _number(row.get("charged_upper_usd"), 10) or 0.0}
             self.requests[n] = entry
             self.emit("model_request", **{k: entry[k] for k in ("n", "repeats", "period", "write_repeats_seen", "bytes", "tool", "calls", "sig", "idle", "temperature", "thinking",
-                                                                  "top_p", "thinking_budget", "max_output", "asked")})
+                                                                  "top_p", "thinking_budget", "max_output", "asked", "retry_of")})
             self._watch()
         elif kind == "outcome" and n in self.requests:
             entry = self.requests[n]
@@ -733,12 +738,17 @@ class AttemptState:
             self.broken = False
             self.quota = bool(row.get("quota")) and entry["status"] != 200
             finish, tool = row.get("finish"), row.get("tool")                    # SPEC-104 C6: each checked, `-` when it fails
-            entry.update(finish=finish if isinstance(finish, str) and re.fullmatch(r"[a-z][a-z_]{0,31}", finish) else None,
+            withheld, delivered = row.get("withheld"), row.get("delivered")      # SPEC-104 C12.5: a row of an older broker or the stub has neither (None)
+            entry.update(withheld_bad=withheld is not None and withheld not in ("-", "retry", "stop", "denied_provider"))     # a malformed value never reads as delivered
+            entry.update(withheld=withheld if withheld in ("-", "retry", "stop", "denied_provider") else None, delivered=delivered if delivered in ("-", "ok", "closed") else None,
+                         held_seconds=_number(row.get("held_seconds"), 100_000),
+                         finish=finish if isinstance(finish, str) and re.fullmatch(r"[a-z][a-z_]{0,31}", finish) else None,
                          text_blocks=_int(row.get("text_blocks"), 100_000), thinking_blocks=_int(row.get("thinking_blocks"), 100_000),
                          tool_blocks=_int(row.get("tool_blocks"), 100_000), reasoning_tokens=_int(row.get("reasoning_tokens"), 2_000_000),
                          reply_tool=None if not isinstance(tool, str) or tool == "-" else (tool if TOOL_NAME.match(tool) else "other"))
             self.emit("model_outcome", **{k: entry[k] for k in ("n", "status", "provider", "tokens_in", "tokens_out", "cost", "allowance", "charged",
-                                                                 "finish", "text_blocks", "thinking_blocks", "tool_blocks", "reasoning_tokens")}, tool=entry["reply_tool"])
+                                                                 "finish", "text_blocks", "thinking_blocks", "tool_blocks", "reasoning_tokens", "withheld", "delivered", "held_seconds")},
+                      tool=entry["reply_tool"])
         elif kind == "stop":
             reason = row.get("reason")
             if reason in CAP_REASONS and self.stop is None:
@@ -832,8 +842,13 @@ class AttemptState:
             out.stop_kind = "money"
         elif self.stop == "repeat":
             out.stop_kind = "repeat"
+        elif self.stop == "reply_cut":
+            out.stop_kind = "reply_cut"
         elif self.no_progress:
             out.stop_kind = "no_progress"
+        out.replies_cut = sum(1 for r in out.requests if r.get("finish") == "max_tokens")           # SPEC-104 C12.5
+        out.retried = sum(1 for r in out.requests if r.get("retry_of") is not None)
+        out.undelivered = sum(1 for r in out.requests if r.get("delivered") == "closed")
         out.idle_max, out.idle_bound, out.answer_states = self.idle_max, self.idle_bound, len(self.seen)
         out.checks, out.checks_failed = self.checks, self.checks_failed
         # Amendment (l), l2: a pass the rule stopped takes both from its `stop` row (`-` for both when either failed its check); any other
@@ -848,7 +863,7 @@ class AttemptState:
             out.stop_kind = "budget_waits"
         if out.reason == "answer_cut":                       # a cut pass with an export goes on to the host's check like any other answer
             out.cut, out.reason = True, None
-        elif out.reason in ("harness_timeout", "harness_budget", "harness_repeat", NO_PROGRESS) and keep_parts and out.stop_kind is not None \
+        elif out.reason in ("harness_timeout", "harness_budget", "harness_repeat", "harness_reply_cut", NO_PROGRESS) and keep_parts and out.stop_kind is not None \
                 and len(self.answers) == 1 and self.answers[0][0] is not None:    # Amendment (g): a stopped draft's export goes on to the check
             if self.answers[0][1] != (self.expected, self.answers[0][1][1]):
                 out.reason = "harness_attestation"
@@ -891,7 +906,9 @@ class AttemptState:
         if broker_unavailable:
             return "harness_broker_unavailable"
         if failed:
-            if exported and out.tokens_out_max >= pins.MAX_OUTPUT_TOKENS:
+            # SPEC-104 C12.6: a cut answer is judged by how a reply ended, not by a token count: a reply the worker received that ended
+            # `max_tokens` (a withheld one never reached it, and its retry is judged by the worker's own failure)
+            if exported and any(r.get("finish") == "max_tokens" and r.get("withheld") in (None, "-") and not r.get("withheld_bad") for r in out.requests):
                 if self.answers[0][1] != (self.expected, self.answers[0][1][1]):
                     return "harness_attestation"
                 return "answer_cut"
@@ -1244,7 +1261,7 @@ def run_attempt(spec: Spec) -> Result:
             state.receive_broker(row)
             if spec.on_broker_row:
                 spec.on_broker_row(row)
-        if spec.keep_parts and (timed_out or state.stop in MONEY_STOPS or state.stop == "repeat" or state.no_progress):    # Amendment (g), g1: (t), (m1) or, (k), (r), SPEC-104 (no progress) in a draft
+        if spec.keep_parts and (timed_out or state.stop in COLLECT_STOPS or state.no_progress):    # Amendment (g), g1: (t), (m1) or, (k), (r), SPEC-104 (no progress, C12.3's reply cut) in a draft
             collect = _stop_and_collect(docker, identity, worker_pipe, broker, state, spec)
             host_stopped = True
             if collect == "cancelled":                        # SPEC-104 C8: a signal during the collect goes straight to the cleanup; nothing collected is kept

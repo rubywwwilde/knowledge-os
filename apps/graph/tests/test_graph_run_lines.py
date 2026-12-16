@@ -252,17 +252,23 @@ FORMS = {
     "host": ["api.openai.com", "openrouter.ai", "127.0.0.1"],
     # SPEC-096 Amendment (f): why a broker refused (`HARNESS_BROKER_REFUSED reason=`), whether the refusal is permanent (`-` when it is no cap's),
     # and the pass's count of refusals for now
-    "reason": ["allowance_signal", "allowance_exhausted", "provider_allowance", "provider_refused", "response_size", "context_length", "upstream_stream", "budget", "harness_budget", "command_cap", "material_check_failed", "harness_no_progress", "publication_unsupported"],
+    "reason": ["allowance_signal", "allowance_exhausted", "provider_allowance", "provider_refused", "response_size", "context_length", "upstream_stream", "budget", "harness_budget", "command_cap", "material_check_failed", "harness_no_progress", "publication_unsupported",
+               "reply_cut", "harness_reply_cut"],      # SPEC-104 C12: the stop of a second cut, and the note's and the passes' reason
     "permanent": ["true", "false", "-"],
     "budget_waits": ["0", "1", "1000"],
     # SPEC-096 Amendment (g): what bound a pass, the collection after the host stopped a draft's agent, and the spend booked at reservations.
     # The server's `graphFields` has no key for these three yet (`bound` and `collect` are codes, `ceiling_usd` a decimal): until it names
     # them its relay drops a `HARNESS_PASS_ENDED` line whole.
-    "bound": ["-", "time", "pass_usd", "note_cap", "command_cap", "budget_waits", "repeat", "no_progress"],
+    "bound": ["-", "time", "pass_usd", "note_cap", "command_cap", "budget_waits", "repeat", "no_progress", "reply_cut"],
     "collect": ["-", "ok", "empty", "failed", "cancelled"],      # SPEC-104 C8: a signal during a draft's collect
     "ceiling_usd": ["0.00000000", "0.02016000"],
     # SPEC-096 Amendment (h): a pass's own share, on `HARNESS_PASS_STARTED` (a decimal key of the server's `graphFields`)
     "share_usd": ["0.17000000"],
+    # SPEC-104 C12: what became of a cut reply (`withheld`), whether the worker's socket took the reply or the error event (`delivered`), and the
+    # seconds a reply was held (a decimal key of the server's `graphFields`, so only here does the server's fixture test it)
+    "withheld": ["-", "retry", "stop", "denied_provider"],
+    "delivered": ["ok", "closed", "-"],
+    "held_seconds": ["125.3", "0.0", "-"],
 }
 # The names whose values are counts, flags, `-`, digests, UUIDs, durations or codes of the relay's general forms.
 GENERAL = {
@@ -320,6 +326,7 @@ GENERAL = {
     "by_entities",                         # SPEC-104 A6
     "text_blocks", "thinking_blocks", "tool_blocks",      # SPEC-104 C6
     "top_p", "thinking_budget", "max_output", "asked", "reasoning_tokens",      # SPEC-104 C7 (hundredths, tokens; `-` when none)
+    "retry_of", "replies_cut", "retried", "undelivered",      # SPEC-104 C12.5: the request a retry asks again (`-` otherwise), and the pass's counts
     "sources", "again", "sources_read", "sources_transcripts", "sources_text", "sources_unknown", "sources_unsettled", "runs_relabelled",
 }
 
