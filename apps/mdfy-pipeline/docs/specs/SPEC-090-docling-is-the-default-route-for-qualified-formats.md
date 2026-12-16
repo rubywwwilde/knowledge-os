@@ -1116,3 +1116,18 @@ nothing else to the criteria above.
   which items leave, given figures inside a scan) and 7 non-blocking (the `lang` statement, unstated effects, the
   `LAYOUT_OCR` value, the install command, the observables of A2-3, the page job of A2-5). The text above answers all of
   them; none remains open.
+
+## Amendment 3 · 2026-12-15 · The image route's guard and its time cap are read with SPEC-118
+
+[SPEC-118](SPEC-118-a-picture-over-the-raster-limit-is-read-at-a-lower-ocr-scale.md) changes two things this specification describes for the image route; this amendment only names
+them, and SPEC-118 is the text of record.
+- The raster guard charges a picture's frame at scales 1, 2 and its OCR scale (the largest up to 3 that fits and keeps
+  every box inside the frame), and each frame on its own instead of the file's sum: a phone photo, a screenshot or an
+  ordinary scan is read, not held `comparison_image_raster_limit` or `comparison_image_aggregate_limit`.
+- `docling_timeout`'s "whole-attempt cap of the web or image route": for the image route the cap now ends the reading
+  20 s before it, and a file of which at least one frame was read is published with the frames not read named (the
+  `jobs_not_run` reasons `frame_limit`, `frame_bytes_limit`, `frame_time_limit`). A file of which nothing was read
+  still ends `comparison_image_timeout` or `comparison_worker_timeout` without the profile, and falls back as here;
+  under the profile it gets a note that says no text could be read from picture 1 for the time limit.
+- Under the profile, a picture the inspection refuses as a whole, one of which the normalizer refused every unit, or
+  one over the source limit, keeps its own reason instead of `docling_failed` or `docling_held` (SPEC-118 part 7).

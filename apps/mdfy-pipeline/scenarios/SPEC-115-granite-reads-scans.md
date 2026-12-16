@@ -8,7 +8,7 @@ in `docling/` and the relayed host log, and judges them.
 
 ## The corpus
 
-Files named as the measurement's part 8 set (`tests/measure/granite_scans/`): `multi.pdf`, `photo.jpg` (full size, the expected held case), `photo-1100.jpg` (the photo scaled to 1100 x 1556 by
+Files named as the measurement's part 8 set (`tests/measure/granite_scans/`): `multi.pdf`, `photo.jpg` (full size, read at a lower OCR scale since SPEC-118), `photo-1100.jpg` (the photo scaled to 1100 x 1556 by
 `tests/measure/granite_scans/scripts/make_photo_1100.py SOURCE OUTPUT`, Lanczos, JPEG quality 90), `no-text.png`,
 `kk.pdf`, `ru-kk-mix.pdf`, `ru-kk-lines.pdf`, `ru-kk-names.pdf`, `dense.pdf` (image-only) and `ru-plain.jpg`. `freeze`
 writes their SHA-256 into `manifest.json` before the first run; `check` refuses a file whose digest differs.
@@ -41,14 +41,13 @@ does not name are not judged.
 
 - **A**: no later `GRANITE_RUNTIME_CHECKED` line (Granite stays on). Every scanned page of `multi.pdf` the page model
   did not read has Granite items (`origin` `granite`) and a `GRANITE_PAGE_READ outcome=read`; `photo-1100.jpg` is read by
-  Granite (`GRANITE_PAGE_READ outcome=read scaled=0`). The full-size `photo.jpg` and `no-text.png` (1200 x 1600) are above
-  the raster limit and are held: `DOCLING_FALLBACK stage=scope reason=docling_held
-  docling_reason=comparison_image_raster_limit`, a note of the earlier route (its converter is not
-  `docling-comparison`), no `GRANITE_*` line. `ru-plain.jpg` is read by Granite or, if above the raster limit, held the
-  same way. The Kazakh-bearing files (`kk`, `ru-kk-mix`, `ru-kk-lines`, `dense`) keep their OCR (AC-8's trace:
+  Granite (`GRANITE_PAGE_READ outcome=read scaled=0`). The full-size `photo.jpg` (frame 1448 x 2048) is read at the OCR
+  scale 2.322 (`PICTURE_OCR_SCALED smallest_scale=2.322`, SPEC-118) and by Granite (`GRANITE_PAGE_READ outcome=read
+  scaled=1`), with no `DOCLING_FALLBACK`; `no-text.png` (1200 x 1600) is read and its note says "No text could be read
+  from picture 1.", with no `GRANITE_*` line (SPEC-115 Amendment 4). `ru-plain.jpg` is read by Granite. The Kazakh-bearing files (`kk`, `ru-kk-mix`, `ru-kk-lines`, `dense`) keep their OCR (AC-8's trace:
   `GRANITE_READ_STARTED pages=0 kept_ocr=N`, no `GRANITE_PAGE_READ`, no `GRANITE_READ_FINISHED`,
   `DOCLING_SCAN_OCR_DROPPED unread=1 local=0`, no Granite item); `ru-kk-names` is not Kazakh-bearing and is read by
-  Granite. Every judged item is `done` with fallback `none` (a held one takes the earlier route by its own line); no log
+  Granite. Every judged item is `done` with fallback `none`; no log
   line of the new blocks holds a path, a key or document text; the receipt's markdown digest is the note's conversion
   base.
 - **B**: `multi.pdf` only: the pages the page model read (the receipt's `office.slots` with `outcome` `read`) have no Granite

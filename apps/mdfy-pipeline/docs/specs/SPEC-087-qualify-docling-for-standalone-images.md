@@ -58,3 +58,11 @@ None.
 2026-12-06 · Ready for implementation. The Verifier checked host aliases, decoder frame selection and displayed dimensions against the ordinary reader, and verified the frozen IMAGE probe digest and its OCR and picture coordinates. All four findings from draft review are resolved. Restricted and page-limited inputs bypass the candidate. The external visual role uses the ordinary full-frame payload and same-unit transcription rules, with identity checks at dispatch and publication. The worker preflight includes resized buffers at the actual IMAGE scales and a multi-unit allocation budget.
 
 An independent local replay used identical text for two original units. The assembler and strict output checker accepted their distinct boundaries and the checker rejected an output spanning both units. AC-3 repeats this check on the implemented worker's actual handoff. No model calls were made in this review. Format and live visual qualification still require the specified service evidence.
+
+## Amendment 1 · 2026-12-15 · The guard is read with SPEC-118
+
+The trace criterion's "OCR scale 3 allocations" and "per-attempt aggregate bytes" are read with
+[SPEC-118](SPEC-118-a-picture-over-the-raster-limit-is-read-at-a-lower-ocr-scale.md) parts 1 and 6: a frame's OCR allocation is charged at its OCR scale (the largest up to 3 that fits
+the edge and area caps and keeps every box inside the frame, at least 2 for any normalized frame), and the per-attempt
+aggregate is no longer a cap, since each frame is read by its own worker process; each frame's own charge stays within
+the byte cap. The staged-bytes, unit and time caps stay, and a file past one is read up to it with the rest named.

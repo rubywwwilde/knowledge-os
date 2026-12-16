@@ -1176,6 +1176,10 @@ def test_a_picture_that_nothing_read_reaches_the_ledger_of_the_image_route():
     with not_run.collecting() as noted:
         docling_image_trial.note_unread_pictures(frames, readings, ledger)
     assert dict(noted) == {"egress_not_allowed": 1}
+    # SPEC-118 part 4: a frame with no text is counted `no_ocr`, whatever the page job said of it.
+    with not_run.collecting() as noted:
+        docling_image_trial.note_unread_pictures(frames, readings, ledger, no_text={1})
+    assert dict(noted) == {"no_ocr": 1}
 
 
 # --- the scenario driver ------------------------------------------------------------------------------------------
@@ -1292,8 +1296,14 @@ def test_every_line_of_a_default_route_conversion_passes_the_hosts_vocabulary(ru
     import trace_support
 
     kind, name, data, held = _cases(tmp_path)[index]
+    if kind == "image":
+        monkeypatch.setenv("MEMORY_OS_DSH_PROFILE", "synthetic")   # under it no earlier reader runs (SPEC-118 part 6.5)
     lines = _door_lines(monkeypatch, tmp_path, kind, name, data, held=held)
     assert any("[CONVERT_ROUTE_SELECTED]" in line for line in lines), lines
+    if kind == "image":
+        # SPEC-118 AC-7: the stubbed worker times out, the note is published and the unread frame is named
+        assert any("[PICTURE_FRAMES_NOT_READ]" in line and "reason=frame_time_limit" in line for line in lines), lines
+        assert any("[CONVERT_ROUTE_FINISHED]" in line and "outcome=done" in line for line in lines), lines
     for line in lines:
         block = re.search(r"\[IMP:\d+\]\[\w+\]\[([A-Za-z_0-9]+)\]", line).group(1)
         assert re.fullmatch(r"[A-Z_0-9]{1,32}", block), block

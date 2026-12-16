@@ -415,6 +415,25 @@ def _table_cell_items(item, note, provenance):
     return count if type(count) is int and count >= 0 else None
 
 
+# The refusals of the picture route's inspection (and the route's own `empty_source`) and the earlier image reader's
+# outcome for each (`routes._UNSUPPORTED["image"]`); a picture over the source limit ends `failed / source_limit`.
+_PICTURE_REFUSALS = {"picture_malformed": "failed", "picture_limit": "failed", "picture_unsupported": "unsupported",
+                     "empty_source": "unsupported"}
+
+
+def _picture_refusal(kind, failure, stage, code):
+    """SPEC-118 part 7: the outcome a picture refused as a whole ends with under the profile, else None. Only the
+    picture route: `docling_route.classify` serves every route and keeps `docling_held` for a source over the limit."""
+    if kind != "image":
+        return None
+    if isinstance(failure, SourceError) and code == "source_limit":
+        return "failed"
+    if (isinstance(failure, docling_comparison.ComparisonError) and stage in {"inspect", "unsupported"}
+            and failure.reason == code):
+        return _PICTURE_REFUSALS.get(code)
+    return None
+
+
 def _default_docling(item, roles, trace, deadline, unit, cancelled, confirm_attempt, flow):
     """Convert on the default Docling route (SPEC-090). A StepResult ends the unit; None means the attempt fell
     back, and the caller runs the earlier reader once in the same unit."""
@@ -455,6 +474,11 @@ def _default_docling(item, roles, trace, deadline, unit, cancelled, confirm_atte
     docling_route.remove_attempt(digest, item["epoch"])
     if os.environ.get("MEMORY_OS_DSH_PROFILE") is not None:
         # Only Docling (SPEC-081 amendment 10, part 7): no earlier reader under the profile.
+        refusal = _picture_refusal(kind, failure, stage, code)
+        if refusal is not None:
+            # SPEC-118 part 7: a picture refused as a whole keeps the reason and outcome the earlier image reader stores.
+            trace(10, "UNIT_FAILED", stage=stage, route=route, reason=code, docling_reason=code)
+            return StepResult(refusal, code, route=route)
         trace(10, "UNIT_FAILED", stage=stage, route=route, reason="docling_" + fallback, docling_reason=code)
         if fallback == "unavailable" and docling_route.mark_unavailable():
             trace(9, "DOCLING_RUNTIME_CHECKED", outcome="unavailable", reason="runtime_unavailable")

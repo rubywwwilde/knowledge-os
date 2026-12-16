@@ -46,8 +46,11 @@ def worker_reply(png, text="Independent local OCR"):
     item = {"id": "#/texts/0", "kind": "paragraph", "text": text,
             "location": {"page": 1, "bbox": {"l": 1.2, "r": 5.8, "t": h - 1.2, "b": h - 5.8,
                                               "coord_origin": "BOTTOMLEFT"}}}
+    # SPEC-118: the worker echoes the OCR scale it used, in thousandths (3000 for a frame it set nothing for).
+    milli = trial.ocr_scale_milli(w, h)
     return {"items": [item], "chunks": [[item["id"]]], "versions": dict(trial.PINS),
-            "metrics": {"dimensions": [w, h], "ocr_cells": 1, "transport_sha256": trial.sha(png)}}
+            "metrics": {"dimensions": [w, h], "ocr_cells": 1, "transport_sha256": trial.sha(png),
+                        "ocr_scale_milli": milli}}
 
 
 def run(tmp_path, data, roles=None, *, confirm=lambda: None, trace=lambda *a, **k: None):
@@ -85,7 +88,7 @@ def test_repeated_content_keeps_each_unit_and_empty_neighbor(tmp_path, monkeypat
     assert report["reason"] is None
     header, body = split_note(note)
     assert [u["picture"] for u in header["pictures"]] == [1, 2, 3]
-    assert body.count("Independent local OCR") == 2 and "Picture 2 not read" in body
+    assert body.count("Independent local OCR") == 2 and "No text could be read from picture 2." in body
     chunks = report["chunks"]
     assert [c["headings"] for c in chunks] == [["Picture 1"], ["Picture 2"], ["Picture 3"]]
     b = body.encode()
@@ -116,7 +119,7 @@ def test_repeated_content_keeps_each_unit_and_empty_neighbor(tmp_path, monkeypat
     target.write_bytes(original)
 
 
-def test_scale_edge_and_summed_preflight_before_any_worker(tmp_path, monkeypatch):
+def test_scale_edge_and_per_frame_preflight_before_any_worker(tmp_path, monkeypatch):
     calls = []
     def worker(cfg, kind, png, **kwargs):
         calls.append(1)
@@ -124,12 +127,18 @@ def test_scale_edge_and_summed_preflight_before_any_worker(tmp_path, monkeypatch
     monkeypatch.setattr(common, "read_worker", worker)
     run(tmp_path, source_image(size=(1733, 15)))
     assert calls == [1]
-    with pytest.raises(common.ComparisonError, match="raster_limit"):
-        run(tmp_path, source_image(size=(1734, 15)))
-    # Each frame fits, their conservative full-frame allocations sum above the cap.
-    with pytest.raises(common.ComparisonError, match="aggregate_limit"):
-        run(tmp_path, source_image(2, size=(1300, 1100)))
-    assert calls == [1]
+    # SPEC-118: a strip over the old limit is read, at the largest scale whose boxes stay inside it (2.966).
+    (tmp_path / "strip").mkdir()
+    note, report, _ = run(tmp_path / "strip", source_image(size=(1734, 15)))
+    assert calls == [1, 1] and report["image"]["pixels"]["1"]["ocr_scale"] == 2.966 and report["status"] == "ready"
+    # Each frame fits and each is read by its own worker one after another: their sum is no longer a bound (part 6).
+    (tmp_path / "two").mkdir()
+    note, report, _ = run(tmp_path / "two", source_image(2, size=(1300, 1100)))
+    assert calls == [1, 1, 1, 1] and "limits" not in report["image"]
+    assert [header["picture"] for header in split_note(note)[0]["pictures"]] == [1, 2]
+    # A frame that does not fit at scale 2 is refused whatever its file (none that `normalize_picture` makes).
+    with pytest.raises(ValueError, match="raster_limit"):
+        trial.raster_bytes(2600, 2600)
 
 
 def test_visual_uses_the_exact_frame_and_only_its_prior_accepted_scan(tmp_path, monkeypatch):
@@ -216,7 +225,13 @@ def test_corrupt_headers_and_pixels_keep_distinct_outcomes(tmp_path, monkeypatch
     image = Image.new("RGB", (800, 600), (15, 25, 30))
     encoded = io.BytesIO()
     image.save(encoded, format="JPEG")
-    note, report, _ = run(tmp_path, encoded.getvalue()[:2500])
+    # SPEC-118 part 7.4: under the profile a file of which the normalizer refused every unit is refused as a whole.
+    monkeypatch.setenv("MEMORY_OS_DSH_PROFILE", "synthetic")
+    with pytest.raises(common.ComparisonError, match="picture_malformed"):
+        run(tmp_path, encoded.getvalue()[:2500])
+    monkeypatch.delenv("MEMORY_OS_DSH_PROFILE")
+    (tmp_path / "plain").mkdir()
+    note, report, _ = run(tmp_path / "plain", encoded.getvalue()[:2500])
     assert r"picture\_malformed" in note and report["image"]["unread"] == {"1": "picture_malformed"}
     assert report["metrics"]["worker_starts"] == 0
 
@@ -228,7 +243,7 @@ def test_denied_source_and_ordinal_exhaustion_and_abstention_have_no_context(mon
     key = (trial.sha(data), 1, "stable")
     roles = recorded_roles()
     session = visual_input.open_visual_session(roles, key[0])
-    info, frames, _ = trial.stage_frames(data, key, session, lambda *a, **k: None, monotonic()+30)
+    info, frames, _, _ = trial.stage_frames(data, key, session, lambda *a, **k: None, monotonic()+30)
     assert len(info.units) == 2
     sent = []
 
@@ -381,7 +396,7 @@ def test_a_picture_the_ocr_found_nothing_in_is_not_sent_and_writes_no_granite_li
     events = []
     note, report, _ = run_default(tmp_path, source_image(), events=events)
     assert calls == [] and not any(name.startswith("GRANITE") for name, _ in events)
-    assert "Picture 1 not read" in note and "granite" not in report["image"]
+    assert "No text could be read from picture 1." in note and "granite" not in report["image"]
 
 
 def test_the_page_models_readings_stay_beside_granites(tmp_path, monkeypatch):

@@ -7,6 +7,7 @@ from the service package are confined to parent-side functions.
 import hashlib
 import json
 import math
+import os
 import re
 import struct
 import tempfile
@@ -18,7 +19,8 @@ from urllib.parse import urlsplit
 
 MODE = "local-image"
 UNIT_LIMIT = 16
-STAGING_LIMIT = 16 * 1024**2
+STAGING_MIB = 16
+STAGING_LIMIT = STAGING_MIB * 1024**2
 RASTER_EDGE = 5200
 RASTER_AREA = 16_000_000
 RASTER_BYTES = 300_000_000
@@ -34,20 +36,53 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _render(side, milli):
+    """The pixels of a side rendered at a scale of `milli` thousandths, rounded up, in whole numbers."""
+    return (side * milli + 999) // 1000
+
+
+def _fits(width, height, milli):
+    w, h = _render(width, milli), _render(height, milli)
+    return max(w, h) <= RASTER_EDGE and w * h <= RASTER_AREA
+
+
+def _inside(width, height, milli):
+    """No box can pass the frame's edge (SPEC-118 part 1.1): Docling's image backend renders `round(side * s)` pixels,
+    RapidOCR clips its boxes to that render and Docling divides them by `s`, in floating point as the worker does."""
+    scale = milli / 1000
+    return all(round(side * scale) / scale <= side for side in (width, height))
+
+
+def ocr_scale_milli(width, height):
+    """SPEC-118 part 1: the scale of the frame's OCR render in thousandths. 3000 when its render at 3 fits the raster
+    limit, else the largest below 3000 whose render fits and keeps every box inside the frame; at least 2000, or the
+    frame is refused (`comparison_image_raster_limit`). The host and the worker both run this function."""
+    if not all(type(n) is int and n > 0 for n in (width, height)):
+        raise ValueError("comparison_image_raster_limit")
+    if _fits(width, height, 3000):
+        return 3000
+    milli = min(2999, RASTER_EDGE * 1000 // max(width, height),
+                int(1000 * math.sqrt(RASTER_AREA / (width * height))) + 2)
+    while milli >= 2000:
+        if _fits(width, height, milli) and _inside(width, height, milli):
+            return milli
+        milli -= 1
+    raise ValueError("comparison_image_raster_limit")
+
+
 def raster_bytes(width, height):
     """Bound one serial worker's full-frame and crop/copy buffers in four-byte pixels.
 
-    Each scale budgets both its backing image and one simultaneous full-sized copy.
-    Every submitted unit is charged in full against the per-attempt sum.
+    Each scale budgets both its backing image and one simultaneous full-sized copy: the layout model's (1), the
+    picture crops' (2) and the OCR's (`ocr_scale_milli`). The charge is one frame's: the frames of a file are read by
+    one worker process each, one after another (SPEC-118 part 6.1).
     """
-    if not all(type(n) is int and n > 0 for n in (width, height)):
-        raise ValueError("comparison_image_raster_limit")
+    milli = ocr_scale_milli(width, height)   # refuses a frame that does not fit at scale 2
     size = 0
-    for scale in (1, 2, 3):
-        w, h = math.ceil(width * scale), math.ceil(height * scale)
-        if max(w, h) > RASTER_EDGE or w * h > RASTER_AREA:
+    for scale in (1000, 2000, milli):
+        if not _fits(width, height, scale):
             raise ValueError("comparison_image_raster_limit")
-        size += w * h * 4 * 2
+        size += _render(width, scale) * _render(height, scale) * 4 * 2
     if size > RASTER_BYTES:
         raise ValueError("comparison_image_raster_limit")
     return size
@@ -71,6 +106,24 @@ def pixel_box(box, normalized, displayed):
     return {"normalized_box": edges(w, h), "displayed_box": edges(*displayed)}
 
 
+def set_ocr_scale(converter, worker, scale):
+    """SPEC-118 part 2.1: Docling's RapidOCR model renders the whole frame at a scale it sets to 3 in its constructor
+    (no option reaches it) and divides its boxes by the same scale. Build the image pipeline, check that it is the one
+    the pinned runtime builds, and set that attribute. Anything else ends the worker before it converts."""
+    from docling.datamodel.base_models import InputFormat
+    from docling.models.stages.ocr.rapid_ocr_model import RapidOcrModel
+    from docling.pipeline.standard_pdf_pipeline import StandardPdfPipeline
+
+    converter.initialize_pipeline(InputFormat.IMAGE)
+    pipelines = list(converter.initialized_pipelines.values())
+    if len(pipelines) != 1 or type(pipelines[0]) is not StandardPdfPipeline:
+        raise worker.WorkerError("image-ocr-scale-unavailable")
+    model = getattr(pipelines[0], "ocr_model", None)
+    if type(model) is not RapidOcrModel or getattr(model, "scale", None) != 3:
+        raise worker.WorkerError("image-ocr-scale-unavailable")
+    model.scale = scale
+
+
 def extract_png(source, worker):
     """Run only in the structured, network-denied child. No model role is available."""
     from docling.datamodel.base_models import InputFormat
@@ -81,6 +134,7 @@ def extract_png(source, worker):
         raise worker.WorkerError("image-input-invalid")
     width, height = struct.unpack(">II", source[16:24])
     raster_bytes(width, height)
+    milli = ocr_scale_milli(width, height)
     tokenizer, versions = worker.worker_versions()
     with tempfile.TemporaryDirectory() as assets:
         pins = {}
@@ -91,6 +145,8 @@ def extract_png(source, worker):
         versions.update(pins)
         converter = DocumentConverter(allowed_formats=[InputFormat.IMAGE], format_options={
             InputFormat.IMAGE: ImageFormatOption(pipeline_options=options)})
+        if milli < 3000:
+            set_ocr_scale(converter, worker, milli / 1000)
         result = worker.convert_document(converter, "png", source)
         if len(result.pages) != 1:
             raise worker.WorkerError("image-page-invalid")
@@ -123,7 +179,7 @@ def extract_png(source, worker):
             raise worker.WorkerError("chunk-limit")
         return {"items": items, "chunks": chunks, "versions": versions,
                 "metrics": {"transport_sha256": sha(source), "dimensions": [width, height],
-                            "ocr_cells": sum(c.from_ocr for c in page.cells)}}
+                            "ocr_cells": sum(c.from_ocr for c in page.cells), "ocr_scale_milli": milli}}
 
 
 @dataclass(frozen=True)
@@ -179,7 +235,56 @@ def check_recipient(role):
         raise ComparisonError("configure", "comparison_image_recipient_invalid")
 
 
-def stage_frames(source, key, session, trace, deadline):
+def limit_words(reason):
+    """What a note says of the limit that left frames unread (SPEC-118 part 6.4); the time names no seconds."""
+    return {"frame_limit": f"frame limit {UNIT_LIMIT}",
+            "frame_bytes_limit": f"the file's pages are too large to read together ({STAGING_MIB} MiB)",
+            "frame_time_limit": "time limit"}[reason]
+
+
+def limit_line(numbers, reason):
+    """"Pictures 17\u201320 not read: frame limit 16." for the frames a limit left unread (one frame: "Picture 20 ...")."""
+    head = f"Pictures {min(numbers)}\u2013{max(numbers)}" if len(numbers) > 1 else f"Picture {numbers[0]}"
+    return f"{head} not read: {limit_words(reason)}."
+
+
+class Limits:
+    """What kept frames of a file out of the reading (SPEC-118 part 6): `left_out` maps a frame's number to the limit that
+    left it unread (`frame_limit`, `frame_bytes_limit` or `frame_time_limit`), `raster` holds the frames whose own raster
+    charge did not fit (shown unread, `picture_limit`)."""
+
+    def __init__(self):
+        self.left_out, self.raster = {}, set()
+
+    def group(self):
+        """`[(reason, [numbers])]` in the order of each reason's first frame."""
+        groups = {}
+        for number in sorted(self.left_out):
+            groups.setdefault(self.left_out[number], []).append(number)
+        return sorted(groups.items(), key=lambda entry: entry[1][0])
+
+    def runs(self):
+        """`[(reason, [numbers])]` with each reason's numbers split where a frame between them is not left out by it (a
+        frame the normalizer refused has its own section): a line or a receipt range never names such a frame."""
+        found = []
+        for reason, numbers in self.group():
+            run = [numbers[0]]
+            for number in numbers[1:]:
+                if number == run[-1] + 1:
+                    run.append(number)
+                else:
+                    found.append((reason, run))
+                    run = [number]
+            found.append((reason, run))
+        return found
+
+
+def stage_frames(source, key, session, trace, reading_end):
+    """Inspect the file and normalize its frames in order, up to the frame limit, the size limit and the reading end.
+
+    Returns `(info, frames, unread, limits)`: the staged frames by number, the units a size limit or the normalizer
+    refused with their reasons, and the frames left out by a limit (`Limits`). Each frame's raster charge is its own
+    (part 6.1); a frame that does not fit is shown unread. Raises only for a file refused as a whole."""
     from .. import visual_input as visual
     from .docling_comparison import ComparisonError
     if not source:
@@ -190,46 +295,72 @@ def stage_frames(source, key, session, trace, deadline):
         raise ComparisonError("unsupported" if info.reason == "picture_unsupported" else "inspect", info.reason)
     trace(8, "PICTURE_INSPECTED", format=info.picture_format, units=len(info.units),
           frames_ignored=info.frames_ignored, captured=int(bool(info.captured_at)))
-    if len(info.units) > UNIT_LIMIT:
-        raise ComparisonError("scope", "comparison_image_unit_limit")
-    frames, unread = {}, {}
+    frames, unread, limits = {}, {}, Limits()
     size = staged = 0
-    for unit in info.units:
-        if monotonic() >= deadline:
-            raise ComparisonError("scope", "comparison_image_timeout")
+    units = list(info.units)
+    stopped = None
+    for index, unit in enumerate(units[:UNIT_LIMIT]):
+        if monotonic() >= reading_end:
+            stopped = index, "frame_time_limit"
+            break
         png = visual.normalize_picture(source, unit=unit.ordinal, session=session)
         if isinstance(png, visual.PictureRefusal):
             unread[unit.ordinal] = png.reason
             trace(9, "PICTURE_REFUSED", stage="normalize", picture=unit.ordinal, reason=png.reason)
             continue
         try:
-            size += raster_bytes(png.width, png.height)
-        except ValueError as error:
-            raise ComparisonError("scope", str(error)) from None
+            charge = raster_bytes(png.width, png.height)
+        except ValueError:
+            unread[unit.ordinal] = "picture_limit"
+            limits.raster.add(unit.ordinal)
+            trace(9, "PICTURE_REFUSED", stage="raster", picture=unit.ordinal, reason="picture_limit")
+            continue
+        if staged + len(png.data) > STAGING_LIMIT:
+            stopped = index, "frame_bytes_limit"
+            break
+        size += charge
         staged += len(png.data)
-        if size > RASTER_BYTES or staged > STAGING_LIMIT:
-            raise ComparisonError("scope", "comparison_image_aggregate_limit")
         frame = Frame(*key, unit.ordinal, sha(png.data), png)
         verified_frame(frame, key, unit.ordinal)
         frames[unit.ordinal] = frame
         trace(8, "PICTURE_NORMALIZED", picture=unit.ordinal, width=png.width, height=png.height,
               bytes_count=len(png.data), pixel_sha256=frame.pixel_sha)
+    if stopped is not None:
+        index, reason = stopped
+        left = units[index:UNIT_LIMIT]
+        limits.left_out.update(dict.fromkeys((u.ordinal for u in left), reason))
+        if reason == "frame_bytes_limit":   # the time limit is told once, by `prepare`, with the frames its workers meet
+            trace(9, "PICTURE_FRAMES_NOT_READ", first_picture=left[0].ordinal, pictures=len(left), reason=reason)
+    if len(units) > UNIT_LIMIT:
+        limits.left_out.update(dict.fromkeys((u.ordinal for u in units[UNIT_LIMIT:]), "frame_limit"))
+        trace(9, "PICTURE_FRAMES_NOT_READ", first_picture=units[UNIT_LIMIT].ordinal, pictures=len(units) - UNIT_LIMIT,
+              reason="frame_limit")
     trace(8, "DOCLING_IMAGE_PREFLIGHT", workers_at_once=1, units=len(frames),
           raster_bytes=size, staged_bytes=staged)
-    return info, frames, unread
+    scaled = [f.normalized for f in frames.values() if ocr_scale_milli(f.normalized.width, f.normalized.height) < 3000]
+    if scaled:
+        smallest = min(ocr_scale_milli(png.width, png.height) for png in scaled)
+        trace(8, "PICTURE_OCR_SCALED", pictures=len(scaled), smallest_scale=f"{smallest / 1000:.3f}",
+              largest_side_px=max(max(png.width, png.height) for png in scaled))
+    return info, frames, unread, limits
 
 
-def note_unread_pictures(frames, readings, ledger):
-    """Count a picture that nothing read, by the reason of its scan, as the earlier reader does (SPEC-090)."""
+def note_unread_pictures(frames, readings, ledger, no_text=()):
+    """Count a picture that nothing read, as the earlier reader does (SPEC-090): by the reason of its scan, or, for a
+    frame with no text (SPEC-118 part 4), `no_ocr`, whatever the page job said. One call, after the last render."""
     from ..not_run import note_not_run
     refused = {entry["picture"]: entry["outcome"] for entry in ledger if entry["mode"] == "scan"}
     for ordinal in frames:
-        if (ordinal, "scan") not in readings and (ordinal, "describe") not in readings:
+        if ordinal in no_text:
+            note_not_run("no_ocr")
+        elif (ordinal, "scan") not in readings and (ordinal, "describe") not in readings:
             note_not_run(refused.get(ordinal, "no_ocr"))
 
 
-def read_units(frames, key, roles, session, confirm, trace):
-    """One session owns scan memory. Both modes receive the original unit's full PNG."""
+def read_units(frames, key, roles, session, confirm, trace, reading_end=None):
+    """One session owns scan memory. Both modes receive the original unit's full PNG.
+
+    No request is sent after `reading_end` (SPEC-118 part 6.3): a frame not reached is recorded `model_budget`."""
     from .. import visual_input as visual
     from ..language import language_hint
     readings, ledger = {}, []
@@ -259,6 +390,10 @@ def read_units(frames, key, roles, session, confirm, trace):
             if refusal:
                 ledger.append({"picture": ordinal, "mode": mode, "outcome": refusal.reason})
                 continue
+            if reading_end is not None and monotonic() >= reading_end:
+                session.record("model_budget", ordinal, mode)
+                ledger.append({"picture": ordinal, "mode": mode, "outcome": "model_budget"})
+                continue
             confirm()
             png = verified_frame(frame, key, ordinal)
             # The transport remembers its own scan response. Attach it only when
@@ -278,7 +413,6 @@ def read_units(frames, key, roles, session, confirm, trace):
                            "pixel_sha256": frame.pixel_sha, "dimensions": [png.width, png.height],
                            "media_type": png.media_type, "context_sha256": sha(context.encode()) if context else None,
                            "requests": session.requests - calls})
-    note_unread_pictures(frames, readings, ledger)
     session.summarize(trace)
     return readings, ledger
 
@@ -296,7 +430,8 @@ def unit_items(unit, frame, reply):
     png = frame.normalized
     norm, display = (png.width, png.height), (unit.width, unit.height)
     metrics = reply["metrics"]
-    if metrics.get("transport_sha256") != frame.pixel_sha or metrics.get("dimensions") != list(norm):
+    if (metrics.get("transport_sha256") != frame.pixel_sha or metrics.get("dimensions") != list(norm)
+            or type(metrics.get("ocr_scale_milli")) is not int or metrics["ocr_scale_milli"] != ocr_scale_milli(*norm)):
         raise ComparisonError("worker", "comparison_image_binding_invalid")
     identifiers = set()
     for row in reply["items"]:
@@ -370,10 +505,15 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
     from . import docling_route  # parent side only: the worker runs this file by path, so no relative import at the top
 
     deadline = min(deadline if deadline is not None else float("inf"), monotonic() + docling_route.timeout_seconds())
+    # SPEC-118 part 6.2: the reading stops 20 s before the attempt's deadline, the margin Granite keeps, for composing
+    # and writing the note. No frame is staged, no worker started and no page-model request sent after it.
+    reading_end = deadline - granite_route.GRANITE_DEADLINE_MARGIN
+    profile = os.environ.get("MEMORY_OS_DSH_PROFILE") is not None
     source, identity = read_verified_input(path, digest, MAX_SOURCE_BYTES, limit_reason="source_limit")
+
     def confirm():
-        if monotonic() >= deadline:
-            raise common.ComparisonError("scope", "comparison_image_timeout")
+        # Identity only: the time is the reading end's business, so a file whose frames were read is never turned into a
+        # timeout by composing it (part 6.3).
         try:
             confirm_attempt()
         except RuntimeError:
@@ -382,39 +522,82 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
 
     confirm()
     session = visual.open_visual_session(roles, digest)
-    info, frames, unread = stage_frames(source, key, session, trace, deadline)
-    sections, proposals, pixels, versions = {}, [], {}, {}
-    worker_ms = 0
-    missing_proposals = False
-    missing_ordinals = set()
-    workers_read = 0
+    info, frames, unread, limits = stage_frames(source, key, session, trace, reading_end)
+    left_out = limits.left_out
+    if profile and not frames and unread and not left_out and not limits.raster:
+        # Part 7.4, under the profile only (without it the note is published as before, with each frame's line): every
+        # unit was refused by the normalizer, so nothing can be read: a refusal of the whole file, with the first
+        # refused unit's reason.
+        raise common.ComparisonError("inspect", unread[min(unread)])
+    first = info.units[0].ordinal
+    replies, read_frames, pixels, versions = {}, {}, {}, {}
+    worker_ms = starts = 0
+    killed = None
+    stopped = False
     for original in info.units:
         ordinal = original.ordinal
         confirm()
         frame = frames.get(ordinal)
-        reply = None
-        if frame is not None:
-            png = verified_frame(frame, key, ordinal)
-            started = monotonic()
-            trace(8, "DOCLING_COMPARISON_IMAGE_WORKER", picture=ordinal, pixel_sha256=frame.pixel_sha)
-            reply = common.read_worker(trial, "image", png.data, deadline=deadline)
+        if frame is None:
+            continue
+        if stopped or monotonic() >= reading_end:
+            stopped = True
+            left_out[ordinal] = "frame_time_limit"
+            continue
+        png = verified_frame(frame, key, ordinal)
+        started = monotonic()
+        trace(8, "DOCLING_COMPARISON_IMAGE_WORKER", picture=ordinal, pixel_sha256=frame.pixel_sha)
+        starts += 1
+        try:
+            reply = common.read_worker(trial, "image", png.data, deadline=reading_end)
+        except common.ComparisonError as error:
+            if error.reason != "comparison_worker_timeout":
+                raise
+            # A worker killed at its limit or at the reading end: this frame and every later one are left out (6.2).
+            killed, stopped = error, True
+            left_out[ordinal] = "frame_time_limit"
             worker_ms += int((monotonic() - started) * 1000)
-            workers_read += 1
-            if (any(reply["versions"].get(k) != v for k, v in PINS.items())
-                    or versions and reply["versions"] != versions):
-                raise common.ComparisonError("worker", "comparison_image_version_mismatch")
-            versions = reply["versions"]
-            pixels[str(ordinal)] = {"sha256": frame.pixel_sha, "normalized": [png.width, png.height],
-                                    "displayed": [original.width, original.height],
-                                    "space": "top-left-displayed-after-exif", "steps": png.steps,
-                                    "ocr_cells": reply["metrics"]["ocr_cells"]}
-        blocks, groups = unit_items(original, frame, reply)
+            continue
+        worker_ms += int((monotonic() - started) * 1000)
+        if (any(reply["versions"].get(k) != v for k, v in PINS.items())
+                or versions and reply["versions"] != versions):
+            raise common.ComparisonError("worker", "comparison_image_version_mismatch")
+        versions = reply["versions"]
+        replies[ordinal] = reply
+        read_frames[ordinal] = frame
+        pixels[str(ordinal)] = {"sha256": frame.pixel_sha, "normalized": [png.width, png.height],
+                                "displayed": [original.width, original.height],
+                                "space": "top-left-displayed-after-exif", "steps": png.steps,
+                                "ocr_cells": reply["metrics"]["ocr_cells"]}
+        milli = ocr_scale_milli(png.width, png.height)
+        if milli < 3000:
+            pixels[str(ordinal)]["ocr_scale"] = milli / 1000
+    time_left = [n for n, why in left_out.items() if why == "frame_time_limit"]
+    if time_left:
+        trace(9, "PICTURE_FRAMES_NOT_READ", first_picture=min(time_left), pictures=len(time_left),
+              reason="frame_time_limit")
+    # SPEC-090's rule for a file of which nothing was read: the first frame stopped by the time or its own charge.
+    nothing_read = not read_frames and (first in limits.raster or "frame_time_limit" in left_out.values())
+    if nothing_read and not profile:
+        if first in limits.raster:
+            raise common.ComparisonError("scope", "comparison_image_raster_limit")
+        raise killed or common.ComparisonError("scope", "comparison_image_timeout")
+    stopped_first = nothing_read and left_out.get(first) == "frame_time_limit"
+    sections, proposals = {}, []
+    missing_proposals = False
+    missing_ordinals = set()
+    for original in info.units:
+        ordinal = original.ordinal
+        if ordinal in left_out and not (ordinal == first and stopped_first):
+            continue   # a frame a limit left out has no section of its own: the note names it in a line (part 6.4)
+        blocks, groups = unit_items(original, read_frames.get(ordinal), replies.get(ordinal))
+        reply = replies.get(ordinal)
         if reply and reply["items"] and not groups:
             missing_proposals = True
             missing_ordinals.add(ordinal)
         sections[ordinal] = blocks
         proposals.extend(groups)
-    trace(8, "DOCLING_COMPARISON_EXTRACTED", items=workers_read, duration_ms=worker_ms)
+    trace(8, "DOCLING_COMPARISON_EXTRACTED", items=len(read_frames), duration_ms=worker_ms)
     confirm()
     name = f"{digest}.{epoch}"
     def render(sections):
@@ -422,14 +605,14 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
 
     local_body, _ = render(sections)
     reserved = "mdfy-v3-0-" in local_body or bool(common.TEXT_MARKER.search(local_body))
-    readings, ledger = ({}, []) if reserved else read_units(frames, key, roles, session, confirm, trace)
-    refusals = {(entry["picture"], entry["mode"]): entry["outcome"] for entry in ledger}
+    readings, ledger = (({}, []) if reserved
+                        else read_units(read_frames, key, roles, session, confirm, trace, reading_end))
     # SPEC-115: Granite reads the pictures in which the OCR found text, after the page model, before the last render.
     granite, local = None, {}
     if not reserved and trial.default and granite_route.active() is not None:
         displayed = {u.ordinal: (u.width, u.height) for u in info.units}
         candidates, admitted = [], 0
-        for ordinal, frame in frames.items():
+        for ordinal, frame in read_frames.items():
             if pixels.get(str(ordinal), {}).get("ocr_cells", 0) < 1:
                 continue
             admitted += 1
@@ -443,9 +626,11 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
         granite = granite_route.read("image", digest, candidates, admitted, deadline, trace)
         local = granite.read() if granite is not None else {}
     base = {ordinal: list(blocks) for ordinal, blocks in sections.items()}
+    no_text = set()
 
     def compose(local):
         composed = {}
+        no_text.clear()
         for ordinal, blocks in base.items():
             blocks = list(blocks)
             reading = local.get(ordinal)
@@ -465,11 +650,29 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
                 blocks.append({"id": f"picture-{ordinal}/{mode}", "kind": "paragraph", "text": reading.text,
                                "location": {"picture": ordinal, "origin": "page_model", "mode": mode,
                                             "pixel_sha256": frames[ordinal].pixel_sha}, "supplement": True})
-            if len(blocks) == 1:
-                reason = unread.get(ordinal) or refusals.get((ordinal, "scan"), "no_ocr")
+            text = (ordinal, "scan") in readings or (ordinal, "describe") in readings or any(
+                row["location"].get("origin") in {"ocr", "granite", "page_model"} for row in blocks)
+            line = None
+            if ordinal in read_frames:
+                if not text:   # part 4: a frame the worker read, with no text from any reader
+                    no_text.add(ordinal)
+                    line = f"No text could be read from picture {ordinal}."
+            elif ordinal in unread:
+                line = f"Picture {ordinal} not read: {unread[ordinal]}."
+            elif ordinal in left_out:   # the first frame, when the time stopped the reading before any (part 6.5)
+                line = f"No text could be read from picture {ordinal}: {limit_words('frame_time_limit')}."
+            if line is not None:
                 blocks.append({"id": f"picture-{ordinal}/unread", "kind": "paragraph", "supplement": True,
-                               "location": location, "text": f"Picture {ordinal} not read: {reason}."})
+                               "location": location, "text": line})
             composed[ordinal] = blocks
+        # Part 6.4: one line per limit that stopped the reading, after the last section.
+        last = next(reversed(composed), None)
+        for reason, numbers in limits.runs():
+            numbers = [n for n in numbers if not (n == first and stopped_first)]
+            if numbers and last is not None:
+                composed[last].append({"id": f"picture-{last}/{reason}-{numbers[0]}", "kind": "paragraph", "supplement": True,
+                                       "location": {"picture": last, "origin": "generated"},
+                                       "text": limit_line(numbers, reason)})
         return composed
 
     try:
@@ -494,6 +697,12 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
     finally:
         if granite is not None:
             granite.finish(trace)
+    # Part 4.3 and 6.6: the count is made once, from the final sections.
+    from ..not_run import note_not_run
+    if not reserved:   # a note with a reserved marker fails: as before, its pictures are not counted
+        note_unread_pictures(read_frames, readings, ledger, no_text)
+    for reason, numbers in limits.group():
+        note_not_run(reason, len(numbers))
     reason = None
     try:
         if reserved or "mdfy-v3-0-" in body or common.TEXT_MARKER.search(body):
@@ -518,7 +727,10 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
               "chunks": chunks, "status": "failed" if reason else "ready", "reason": reason,
               "image": {"pixels": pixels, "unread": unread, "frames_ignored": info.frames_ignored,
                         "visual": ledger}, "versions": versions, "metrics": {"worker_egress": common.EGRESS,
-                        "worker_ms": worker_ms, "worker_starts": len(frames), "docling_proposals": raw_proposals}}
+                        "worker_ms": worker_ms, "worker_starts": starts, "docling_proposals": raw_proposals}}
+    if limits.left_out:
+        report["image"]["limits"] = [{"first": min(numbers), "last": max(numbers), "reason": reason}
+                                     for reason, numbers in limits.runs()]
     if granite is not None and (granite.pages or granite.kept_ocr or granite.worked):
         report["image"]["granite"] = granite.receipt("pictures")
     encoded = json.dumps(report, ensure_ascii=False, allow_nan=False).encode()

@@ -94,6 +94,11 @@ change the guard. Typical phone photos are such pictures.
   earlier route: the picture model where one is configured. It is not lost.
 - Letting phone photos reach Granite is a candidate for the owner after the volume run. It would be a new path under
   the current freeze.
+- **Update, 2026-12-15.** This limit ends with [SPEC-118](../specs/SPEC-118-a-picture-over-the-raster-limit-is-read-at-a-lower-ocr-scale.md): the guard held such pictures for an OCR
+  render at scale 3 that the OCR never reads, and the route now reads them at a lower OCR scale, so phone photos
+  reach Granite under this decision's rule, unchanged (the product session's decision). Measured: on small print in a
+  photo Granite reads 0.949 of the words against 0.995 from the OCR alone, on a screenshot 0.999 against 0.990.
+  Whether to route photos to the OCR and screenshots to Granite stays the owner's question after the volume run.
 
 **What it costs.**
 - About 1.0 GB for the installed runtime.

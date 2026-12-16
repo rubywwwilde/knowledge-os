@@ -1425,3 +1425,26 @@ for what changed: part 3's image-route paragraph, parts 1 and 4, part 10, "Out o
 
 The scenario file `scenarios/SPEC-115-granite-reads-scans.md` and its driver follow part 10 as amended. They are not
 part of this record, and their writer updates them.
+
+## Amendment 4 · 2026-12-15
+
+**Why.** Amendment 3's known limit ("larger pictures never reach Granite") ends: [SPEC-118](SPEC-118-a-picture-over-the-raster-limit-is-read-at-a-lower-ocr-scale.md) reads a picture's
+frame at a lower OCR scale where the image route's raster guard needs it, so a picture of any normalized size, a phone
+photo included, is read by Docling and reaches Granite under this specification's rule, which does not change (the
+product session's decision of 2026-12-15, recorded in SPEC-118 part 5 with its figures: on small print in a photo
+Granite 0.949 of the words against the OCR's 0.995, on a screenshot 0.999 against 0.990; routing photos to the OCR is
+the owner's question after the volume run, DEC-102). Nothing of this specification's code changes; this amendment
+corrects the text that SPEC-118 made untrue.
+
+1. Part 3's paragraph "A known limit: larger pictures never reach Granite" and its line in "Out of scope" no longer
+   hold.
+2. AC-5's "Passes when", its Trace and Amendment 3's item 2 read, for the full-size `photo` (frame 1448 × 2048): it is
+   read by Docling at the OCR scale 2.322 (`PICTURE_OCR_SCALED smallest_scale=2.322`) and by Granite
+   (`GRANITE_PAGE_READ picture=1 outcome=read scaled=1`, since 2.97 megapixels is over `GRANITE_MAX_PIXELS`), with no
+   `DOCLING_FALLBACK` line, and no longer "held by the raster guard". `no-text` (1200 × 1600, also over the old limit)
+   is read too and ends with SPEC-118 part 4's line "No text could be read from picture 1."; it still has no
+   `GRANITE_*` line, since the OCR found no text in it. `ru-plain` is read, not held. `photo-1100` stays in the
+   corpus and on instance E, whose timeout was measured on it; instance E's remark that the full-size photo "would be
+   held by the raster guard before Docling" no longer holds, and E keeps `photo-1100` for its measured time.
+3. SPEC-118's change is accepted by its own task, T-159, whose live check reads a phone photo through Granite. The
+   scenario file `scenarios/SPEC-115-granite-reads-scans.md` and its driver follow these readings.

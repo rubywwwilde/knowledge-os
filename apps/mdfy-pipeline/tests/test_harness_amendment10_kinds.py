@@ -129,7 +129,8 @@ def image_worker(trial, kind, source, **_options):
     return {"items": [{"id": "#/texts/0", "label": "text", "kind": "paragraph", "text": "HARBOUR OFFICE",
                        "location": {"page": 1, "bbox": {"l": 10, "t": 10, "r": 200, "b": 40, "coord_origin": "TOPLEFT"}}}],
             "chunks": [["#/texts/0"]], "versions": dict(image_trial.PINS),
-            "metrics": {"transport_sha256": hashlib.sha256(source).hexdigest(), "dimensions": [360, 240], "ocr_cells": 1}}
+            "metrics": {"transport_sha256": hashlib.sha256(source).hexdigest(), "dimensions": [360, 240], "ocr_cells": 1,
+                                "ocr_scale_milli": 3000}}
 
 
 def image_base(tmp_path, monkeypatch, data=None):

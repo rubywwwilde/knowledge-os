@@ -26,8 +26,8 @@ except ModuleNotFoundError as error:
 
 CONVERTER = "docling-comparison"
 FILES = {   # name: what stand A must do with it
-    "multi.pdf": "pdf", "photo.jpg": "held", "photo-1100.jpg": "granite", "ru-plain.jpg": "granite_or_held",
-    "no-text.png": "held",
+    "multi.pdf": "pdf", "photo.jpg": "granite", "photo-1100.jpg": "granite", "ru-plain.jpg": "granite",
+    "no-text.png": "blank",
     "kk.pdf": "kazakh", "ru-kk-mix.pdf": "kazakh", "ru-kk-lines.pdf": "kazakh", "ru-kk-names.pdf": "pdf",
     "dense.pdf": "kazakh"}   # ru-kk-names is not Kazakh-bearing (read by Granite); dense.pdf is (kept on OCR)
 GRANITE_BLOCKS = ("GRANITE_RUNTIME_CHECKED", "GRANITE_READ_STARTED", "GRANITE_PAGE_READ", "GRANITE_READ_FINISHED")
@@ -135,6 +135,8 @@ def judge(stand_name, manifest, stand, events, problems, figures):
         held = [e for e in mine(digest, "DOCLING_FALLBACK", "UNIT_FAILED")
                 if e.get("reason") == "docling_held" or e.get("docling_reason") == "comparison_image_raster_limit"]
         figures[name] = {"granite_items": len(granite_items), "pages_read": len(read), "held": bool(held)}
+        if any(e.get("docling_reason") == "comparison_image_raster_limit" for e in held):
+            problems.append(f"{name}: held for the raster limit (SPEC-118: no picture is)")
 
         if stand_name in ("C", "D"):
             # AC-7: the file multi.pdf goes first. A file whose processing starts after the fault fired (C) or after
@@ -149,19 +151,15 @@ def judge(stand_name, manifest, stand, events, problems, figures):
                 problems.append(f"{name}: converter {header.get('converter')!r}")
             continue
 
-        if expect == "held" or (expect == "granite_or_held" and held):
-            if not any(e.get("stage") == "scope" and e.get("reason") == "docling_held"
-                       and e.get("docling_reason") == "comparison_image_raster_limit" for e in held):
-                problems.append(f"{name}: expected DOCLING_FALLBACK stage=scope docling_held comparison_image_raster_limit")
-            if mine(digest, *GRANITE_BLOCKS):
-                problems.append(f"{name}: a held picture has a GRANITE_* line")
-            if not header or header.get("converter") == CONVERTER:
-                problems.append(f"{name}: a held picture needs a note of the earlier route, got converter {header.get('converter')!r}")
-            continue
-        if expect == "granite_or_held":
-            expect = "granite"
         if header.get("converter") != CONVERTER:
             problems.append(f"{name}: converter {header.get('converter')!r}")
+            continue
+        if expect == "blank":
+            # SPEC-118 part 4: a picture the OCR found nothing in is not held: its note says so, Granite is not asked.
+            if mine(digest, *GRANITE_BLOCKS):
+                problems.append(f"{name}: a picture with no text has a GRANITE_* line")
+            if "No text could be read from picture 1." not in markdown:
+                problems.append(f"{name}: expected the line 'No text could be read from picture 1.'")
             continue
 
         if stand_name == "B":

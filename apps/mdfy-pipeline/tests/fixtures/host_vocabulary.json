@@ -171,6 +171,10 @@
   "copy_reason": {
    "pattern": "(?:unbuilt|over_limit|over_input)",
    "sample": "unbuilt"
+  },
+  "ocr_scale": {
+   "pattern": "[12]\\.\\d{3}",
+   "sample": "2.254"
   }
  },
  "keys": {
@@ -812,7 +816,9 @@
   "failed": "counter",
   "smallest_factor": "scale_factor",
   "largest_side_pt": "counter",
-  "copy": "copy_reason"
+  "copy": "copy_reason",
+  "smallest_scale": "ocr_scale",
+  "largest_side_px": "counter"
  },
  "reasons": [
   "answer_cap_invalid",
@@ -1000,6 +1006,10 @@
   "model_key_refused"
  ],
  "trace_only_reasons": [
+  "frame_limit",
+  "frame_bytes_limit",
+  "frame_time_limit",
+  "comparison_chunks_missing",
   "granite_metal_unavailable",
   "granite_weights_unavailable",
   "granite_weights_mismatch",

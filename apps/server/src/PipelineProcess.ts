@@ -162,7 +162,9 @@ const counters = new Set([
   // The Granite reading of scans and pictures (SPEC-115): counts only, never a word of a page.
   "kept_ocr", "budget_ms", "tokens", "disagreed", "scaled", "peak_mib", "local", "unaligned", "swept",
   // A PDF page read at a reduced size (SPEC-117): how far the largest side of the scaled pages reached, in points.
-  "largest_side_pt"
+  "largest_side_pt",
+  // A picture's frame read at a lower OCR scale (SPEC-118): how far the largest side of those frames reached, in pixels.
+  "largest_side_px"
 ])
 const codes = new Set(["harness_phase", "changed", "address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient", "hint", "map",
   // The guard's reason and the two languages of the check (SPEC-095 part I): codes only.
@@ -215,6 +217,8 @@ const keyForms: Readonly<Record<string, RegExp>> = {
   // copy was not admitted.
   smallest_factor: /^0\.\d{1,3}$/,
   copy: /^(?:unbuilt|over_limit|over_input)$/,
+  // A picture's frame read at a lower OCR scale (SPEC-118): the smallest scale, three decimals, from 1 up to below 3.
+  smallest_scale: /^[12]\.\d{3}$/,
   first_reason: /^[a-z0-9_.-]{1,72}$/,
   second_reason: /^[a-z0-9_.-]{1,72}$/,
   third_reason: /^[a-z0-9_.-]{1,72}$/,

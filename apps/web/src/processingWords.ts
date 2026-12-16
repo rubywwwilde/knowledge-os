@@ -198,13 +198,23 @@ const pageWords: Readonly<Record<string, string>> = {
   model_timeout: "it took too long",
   model_unreachable: "the model couldn't be reached",
   no_ocr: "no text was recognised",
+  frame_limit: "the file has more than 16 pages",
+  frame_bytes_limit: "the file's pages are too large to read together",
+  frame_time_limit: "the time for reading the file ran out",
   region_geometry_unsupported: "its place on the page could not be read"
 }
 
 type NotRead = NonNullable<Processing["notRead"]>[number]
 
 // A loss is text or a picture that was left out of the note.
-const losses: ReadonlyArray<string> = ["text_incomplete", "picture_beside"]
+// The frames of a file that a limit left out are a loss too (SPEC-118 part 6).
+const losses: ReadonlyArray<string> = [
+  "text_incomplete",
+  "picture_beside",
+  "frame_limit",
+  "frame_bytes_limit",
+  "frame_time_limit"
+]
 const isLoss = (entry: NotRead): boolean => losses.includes(entry.reason)
 
 const sentenceOf = (entry: NotRead): string => {
@@ -226,12 +236,16 @@ const sentenceOf = (entry: NotRead): string => {
   return `${entry.job}: ${n} not run (${entry.reason}).`
 }
 
-// One sentence per entry: the losses first (text_incomplete, then picture_beside), then the others in the service's order.
+// One sentence per entry: the losses first (text_incomplete, picture_beside, then the frame limits), then the others in
+// the service's order.
 const notReadSentences = (list: Processing["notRead"]): string | undefined => {
   if (list === undefined || list.length === 0) return undefined
   const ordered = [
     ...list.filter((entry) => entry.reason === "text_incomplete"),
     ...list.filter((entry) => entry.reason === "picture_beside"),
+    ...list.filter((entry) => entry.reason === "frame_limit"),
+    ...list.filter((entry) => entry.reason === "frame_bytes_limit"),
+    ...list.filter((entry) => entry.reason === "frame_time_limit"),
     ...list.filter((entry) => !isLoss(entry))
   ]
   return ordered.map(sentenceOf).join(" ")

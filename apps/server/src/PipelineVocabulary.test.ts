@@ -116,6 +116,30 @@ describe("the module's vocabulary of trace keys", () => {
     }
   })
 
+  it("relays the lines of a picture read at a lower OCR scale and of frames a limit left unread, and refuses another form (SPEC-118 part 3 and 6)", () => {
+    const lines = [
+      "pictures=1 smallest_scale=2.254 largest_side_px=2048",
+      "pictures=3 smallest_scale=2.000 largest_side_px=2000",
+      "first_picture=17 pictures=4 reason=frame_limit",
+      "first_picture=3 pictures=4 reason=frame_bytes_limit",
+      "first_picture=3 pictures=3 reason=frame_time_limit"
+    ]
+    for (const facts of lines) {
+      const { relayed, dropped } = relay(`operation_id=${operation} ${facts}`)
+      expect(dropped, facts).toEqual([])
+      expect(relayed, facts).toHaveLength(1)
+    }
+    expect(relay(`operation_id=${operation} ${lines[0]}`).relayed[0]!.fields).toMatchObject({
+      pictures: 1, smallest_scale: "2.254", largest_side_px: 2048
+    })
+    expect(relay(`operation_id=${operation} ${lines[2]}`).relayed[0]!.fields).toMatchObject({
+      first_picture: 17, pictures: 4, reason: "frame_limit"
+    })
+    for (const bad of ["smallest_scale=3.000", "smallest_scale=0.900", "smallest_scale=2.25", "smallest_scale=wide", "largest_side_px=wide"]) {
+      expect(relay(`operation_id=${operation} ${bad}`).dropped, bad).toHaveLength(1)
+    }
+  })
+
   it("drops a line whole for a value outside its key's form, and counts it", () => {
     for (const [key, form] of Object.entries(vocabulary.keys)) {
       if (key === "operation_id" || key === "operation" || form === "model") continue

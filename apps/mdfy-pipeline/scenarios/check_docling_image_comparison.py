@@ -77,9 +77,7 @@ def make_cases(args):
         if visible != name:
             path = path.rename(fixtures / visible)
         key = name if name != "pair.mpo" else "pair-as-jpg"
-        if name == "rotated.jpg":
-            facts["candidate_reason"] = "comparison_image_raster_limit"
-        elif name in {"noise.jpg", "wide.png", "diagram_ru.png"}:
+        if name in {"noise.jpg", "wide.png", "diagram_ru.png"}:
             # These fixture types can be tested independently of borderline normalized shapes.
             continue
         elif name == "pages_17.tif":
@@ -118,13 +116,13 @@ def make_cases(args):
         units=[[1550, 1900]], media_type="image/png", picture_format="PNG", frames_ignored=0,
         captured_at="2026-05-14T10:22:31+05:00")
     for key, width in (("edge-in", 1733), ("edge-out", 1734)):
-        add(key, f"{key}.PNG", raw_png(width, 15), units=[[width, 15]], picture_format="PNG", media_type="image/png",
-            **({"candidate_reason": "comparison_image_raster_limit"} if key == "edge-out" else {}))
+        # SPEC-118: the strip past the old scale-3 edge is read, at a lower OCR scale, not held.
+        add(key, f"{key}.PNG", raw_png(width, 15), units=[[width, 15]], picture_format="PNG", media_type="image/png")
     page = Image.new("L", (1300, 1100), 250)
     ImageDraw.Draw(page).rectangle((120, 700, 400, 900), fill=35)
+    # SPEC-118: each frame is bounded on its own, so two such pages are both read.
     add("aggregate", "aggregate.TIFF", encode(page, "TIFF", save_all=True, append_images=[page]),
-        units=[[1300, 1100]] * 2, picture_format="TIFF", media_type="image/tiff",
-        candidate_reason="comparison_image_aggregate_limit")
+        units=[[1300, 1100]] * 2, picture_format="TIFF", media_type="image/tiff")
     write_json(args.work / "manifest.json", {key: {"fixture_name": case.path.name, **case.facts} for key, case in cases.items()})
     return cases
 
@@ -201,6 +199,24 @@ def trace_private(trace, api, blob):
             and not any(marker in trace for marker in PLANTED.values()), "trace_leaked_original_metadata_or_credentials")
 
 
+def independent_charge(width, height):
+    """SPEC-118 part 1, reckoned again here: the OCR scale is the largest in thousandths below 3 whose render fits
+    (edge 5200, area 16 Mpx) and keeps every box inside the frame, at least 2; the charge is scales 1, 2 and that one,
+    each a backing image and one copy of four-byte pixels."""
+    def side(n, k):
+        return -(-n * k // 1000)
+    def fits(k):
+        return max(side(width, k), side(height, k)) <= 5200 and side(width, k) * side(height, k) <= 16_000_000
+    def inside(k):
+        scale = k / 1000   # as Docling computes it: the render is round(side * scale), the boxes are divided by scale
+        return all(round(n * scale) / scale <= n for n in (width, height))
+    k = 3000
+    while not (fits(k) and (k == 3000 or inside(k))):
+        k -= 1
+        require(k >= 2000, "independent_ocr_scale_below_two")
+    return sum(side(width, s) * side(height, s) * 8 for s in (1000, 2000, k))
+
+
 def read_pixels(case, report, directory):
     reconstructed = {}
     for ordinal, entry in report["image"]["pixels"].items():
@@ -229,8 +245,8 @@ def read_pixels(case, report, directory):
         reconstructed[int(ordinal)] = png
     write_json(directory / "original-pixel-check.json", {
         "outputs": report["image"]["pixels"], "independent_pngs": len(reconstructed),
-        "independent_raster_bytes": sum(112 * a * b for a, b in
-                                        [fact["normalized"] for fact in report["image"]["pixels"].values()]),
+        "independent_raster_bytes": sum(independent_charge(*fact["normalized"])
+                                        for fact in report["image"]["pixels"].values()),
     })
     return reconstructed
 
@@ -612,16 +628,17 @@ def verify_attempt(args, api, case, directory, blob, backing, previous, arm, con
             worker_controls = {"unavailable-worker", "replace-after-worker", "bad-box", "bad-pixel-binding"}
             require((len(starts) == 1) if control in worker_controls else not starts, "failed_image_boundary_worker_count_changed")
             result["disposition"] = "held" if expected.startswith("comparison_image_") and control not in worker_controls else "refused"
-            if expected in {"comparison_image_raster_limit", "comparison_image_aggregate_limit"}:
+            if expected == "comparison_image_raster_limit":
                 sizes = [original_png(case, ordinal)[1].size for ordinal in range(1, len(case.facts["units"]) + 1)]
-                required_bytes = [112 * w * h for w,h in sizes]
-                per_unit = [(max(w,h)*3 > 5200 or w*h*9 > 16_000_000 or cost > FRAME_LIMIT)
-                            for (w,h),cost in zip(sizes, required_bytes, strict=True)]
-                require(any(per_unit) if expected.endswith("raster_limit") else not any(per_unit) and sum(required_bytes) > FRAME_LIMIT,
+                charges = []
+                for size in sizes:
+                    try:
+                        charges.append(independent_charge(*size))
+                    except SystemExit:
+                        charges.append(None)
+                require(any(c is None or c > 300_000_000 for c in charges),
                         "candidate_image_preflight_differs_from_independent_allocation")
-                result["guard"] = {"normalized_dimensions": sizes, "required_bytes": required_bytes,
-                                   "per_unit": per_unit, "serial_full_trial_bytes": sum(required_bytes),
-                                   "worker_starts": 0}
+                result["guard"] = {"normalized_dimensions": sizes, "charges": charges, "worker_starts": 0}
 
         else:
             require(note and facts["committed_convert"] == "done", f"unreadable_image_base_{result['reason']}")

@@ -137,6 +137,66 @@ describe("what was not read, and a refused key", () => {
     assert.strictEqual(two.title, "Converted and enriched. 2 pictures were not read: they are separate files beside the page.")
   })
 
+  // SPEC-118 part 6.7 (AC-9): the frames of a file that a limit left out are a loss, and say why.
+  it("reads Partly read, in the warning tone, for each limit that left frames of a file out (SPEC-118 AC-9)", () => {
+    const sentences: ReadonlyArray<readonly [string, string]> = [
+      ["frame_limit", "the file has more than 16 pages"],
+      ["frame_bytes_limit", "the file's pages are too large to read together"],
+      ["frame_time_limit", "the time for reading the file ran out"]
+    ]
+    for (const [reason, words] of sentences) {
+      const got = row("ready", undefined, [{ job: "read_pages", reason, units: 4 }])
+      assert.strictEqual(got.label, "Partly read", reason)
+      assert.strictEqual(got.tone, "warn", reason)
+      assert.strictEqual(got.title, `Converted and enriched. 4 pictures or pages were not read (${words}).`, reason)
+      assert.strictEqual(got.notRead, `4 pictures or pages were not read (${words}).`, reason)
+    }
+    const one = row("ready", undefined, [{ job: "read_pages", reason: "frame_limit", units: 1 }])
+    assert.strictEqual(one.title, "Converted and enriched. 1 picture or page was not read (the file has more than 16 pages).")
+  })
+
+  it("puts the frame limits' sentences after the other losses and before the rest, and leaves model_budget not a loss", () => {
+    const got = row("ready", undefined, [
+      { job: "read_pages", reason: "model_budget", units: 2 },
+      { job: "read_pages", reason: "frame_time_limit", units: 3 },
+      { job: "read_pages", reason: "frame_limit", units: 4 },
+      { job: "read_pages", reason: "picture_beside", units: 1 },
+      text(1)
+    ])
+    assert.strictEqual(got.label, "Partly read")
+    assert.strictEqual(
+      got.title,
+      `Converted and enriched. ${lossOne} 1 picture was not read: it is a separate file beside the page. ` +
+        "4 pictures or pages were not read (the file has more than 16 pages). " +
+        "3 pictures or pages were not read (the time for reading the file ran out). " +
+        "2 pictures or pages were not read (the page-reading budget was used up)."
+    )
+    const alone = row("ready", undefined, [{ job: "read_pages", reason: "model_budget", units: 2 }])
+    assert.strictEqual(alone.label, "Ready")
+    assert.strictEqual(alone.tone, "done")
+  })
+
+  it("says that no text was recognised for a picture with no text (SPEC-118 AC-5)", () => {
+    const got = row("ready", undefined, [{ job: "read_pages", reason: "no_ocr", units: 1 }])
+    assert.strictEqual(got.label, "Ready")
+    assert.strictEqual(got.title, "Converted and enriched. 1 picture or page was not read (no text was recognised).")
+  })
+
+  it("names the picture refusals' own reasons in the row of a picture the route refused as a whole (SPEC-118 AC-10)", () => {
+    const words: ReadonlyArray<readonly [string, string]> = [
+      ["picture_malformed", "the picture file is damaged"],
+      ["picture_limit", "the picture is too large to decode"],
+      ["picture_unsupported", "the picture's format is not one Knowledge OS decodes"],
+      ["empty_source", "the file is empty"],
+      ["source_limit", "the file is too large"]
+    ]
+    for (const [why, sentence] of words) {
+      const got = describeProcessing({ ...base, state: "not_read", final: true, why })
+      assert.strictEqual(got.label, "Not read", why)
+      assert.strictEqual(got.title, `Not read: ${sentence}.`, why)
+    }
+  })
+
   it("keeps Ready for units not read that are not a loss, and says so in the tooltip", () => {
     const got = row("ready", undefined, [{ job: "read_pages", reason: "model_not_configured", units: 1 }])
     assert.strictEqual(got.label, "Ready")
