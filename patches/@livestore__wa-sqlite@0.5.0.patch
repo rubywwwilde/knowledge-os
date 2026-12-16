@@ -1,0 +1,26 @@
+diff --git a/src/sqlite-api.js b/src/sqlite-api.js
+index df07facd8113ca7b15de1a04509145fdaf28a438..5314012f703546e6f9fbfd108ef2ee9c9f1896c0 100644
+--- a/src/sqlite-api.js
++++ b/src/sqlite-api.js
+@@ -806,6 +806,11 @@ export function Factory(Module) {
+ 
+     // Loop over statements.
+     Module.setValue(pzTail, pzHead, '*')
++    // Knowledge OS patch (patches/@livestore__wa-sqlite@0.5.0.patch): the buffer of the SQL text is
++    // freed once the loop ends, however it ends. Each prepared statement keeps its own copy of the
++    // SQL, and the `finally` that would free it is commented out below, so every prepare left the
++    // SQL's length in WASM memory, which never shrinks (livestorejs/livestore#1712, its second leak).
++    try {
+     do {
+       // Reclaim resources for the previous iteration.
+       maybeFinalize()
+@@ -826,6 +831,9 @@ export function Factory(Module) {
+         stmts.push(stmt)
+       }
+     } while (stmt)
++    } finally {
++      Module._sqlite3_free(pzHead)
++    }
+     // } finally {
+     //   while (onFinally.length) {
+     //     onFinally.pop()();

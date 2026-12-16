@@ -50,8 +50,9 @@ minimumReleaseAgeExclude:
   - '@effect/tsgo-win32-x64@0.52.0'
   - '@effect/tsgo@0.52.0'
 
-# Changes to dependencies until their own releases have them. Each patch changes the built files
-# the package runs (`dist/`), not its sources, and says why in a comment beside what it changes;
+# Changes to dependencies until their own releases have them. Each patch changes the files the
+# package runs: its built files (`dist/`), or for @livestore/wa-sqlite its `src/sqlite-api.js`,
+# which it ships unbuilt. It says why in a comment beside what it changes;
 # check that it still applies, and whether it is still needed, when the dependency is upgraded.
 # - @livestore/common: a browser whose saved backend head got ahead of its eventlog, because a pull
 #   was stopped between saving the two, starts again instead of failing on every start
@@ -61,6 +62,11 @@ minimumReleaseAgeExclude:
 # - @livestore/sqlite-wasm: a statement that was finalized is let go, instead of being kept for as long
 #   as its database lives; every write left about 23 KiB on the server's heap until it restarted
 #   (livestorejs/livestore#1712).
+# - @livestore/wa-sqlite: the buffer that holds a statement's SQL text while it is prepared is freed
+#   afterwards; every prepare left the SQL's length in WASM memory, which never shrinks, so the
+#   server's memory grew with every write until it restarted (livestorejs/livestore#1712, its
+#   second leak).
 patchedDependencies:
   '@livestore/common@0.5.0': patches/@livestore__common@0.5.0.patch
   '@livestore/sqlite-wasm@0.5.0': patches/@livestore__sqlite-wasm@0.5.0.patch
+  '@livestore/wa-sqlite@0.5.0': patches/@livestore__wa-sqlite@0.5.0.patch

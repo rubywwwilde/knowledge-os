@@ -78,6 +78,7 @@ overrides:
 patchedDependencies:
   '@livestore/common@0.5.0': d9ab75e1eefd65b4f46deace8ff9afda12745cdf6ca8d2df90795261a4285b06
   '@livestore/sqlite-wasm@0.5.0': 3bd1b12a0714bd31a6afea69052740341bf5bd94b9934e6b513c46598e9a83c9
+  '@livestore/wa-sqlite@0.5.0': d8930ea235a961134315ac34581ea0fe0f833bb4a3b5bb08cbb9b993a423cf3d
 
 importers:
 
@@ -161,7 +162,7 @@ importers:
         version: 0.5.0(@effect/opentelemetry@4.0.4(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.0.4))(@effect/platform-browser@4.0.4(effect@4.0.4))(@effect/platform-bun@4.0.4(effect@4.0.4))(@effect/platform-node-shared@4.0.4(effect@4.0.4))(@effect/platform-node@4.0.4(effect@4.0.4)(redis@6.3.0(@opentelemetry/api@1.9.0)))(@effect/vitest@4.0.4(effect@4.0.4)(vitest@5.0.4(@opentelemetry/api@1.9.0)(@types/node@24.19.2)(vite@8.3.4(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.8.2))))(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@standard-schema/spec@1.1.0)(effect@4.0.4)
       '@livestore/wa-sqlite':
         specifier: 'catalog:'
-        version: 0.5.0
+        version: 0.5.0(patch_hash=d8930ea235a961134315ac34581ea0fe0f833bb4a3b5bb08cbb9b993a423cf3d)
       '@solidjs/router':
         specifier: 1.0.0
         version: 1.0.0(solid-js@1.9.17)
@@ -2149,7 +2150,7 @@ snapshots:
       '@livestore/common': 0.5.0(patch_hash=d9ab75e1eefd65b4f46deace8ff9afda12745cdf6ca8d2df90795261a4285b06)(@effect/opentelemetry@4.0.4(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.0.4))(@effect/platform-browser@4.0.4(effect@4.0.4))(@effect/platform-bun@4.0.4(effect@4.0.4))(@effect/platform-node-shared@4.0.4(effect@4.0.4))(@effect/platform-node@4.0.4(effect@4.0.4)(redis@6.3.0(@opentelemetry/api@1.9.0)))(@effect/vitest@4.0.4(effect@4.0.4)(vitest@5.0.4(@opentelemetry/api@1.9.0)(@types/node@24.19.2)(vite@8.3.4(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.8.2))))(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@standard-schema/spec@1.1.0)(effect@4.0.4)
       '@livestore/common-cf': 0.5.0(@effect/opentelemetry@4.0.4(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.0.4))(@effect/platform-browser@4.0.4(effect@4.0.4))(@effect/platform-bun@4.0.4(effect@4.0.4))(@effect/platform-node-shared@4.0.4(effect@4.0.4))(@effect/platform-node@4.0.4(effect@4.0.4)(redis@6.3.0(@opentelemetry/api@1.9.0)))(@effect/vitest@4.0.4(effect@4.0.4)(vitest@5.0.4(@opentelemetry/api@1.9.0)(@types/node@24.19.2)(vite@8.3.4(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.8.2))))(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@standard-schema/spec@1.1.0)(effect@4.0.4)
       '@livestore/utils': 0.5.0(@effect/opentelemetry@4.0.4(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.0.4))(@effect/platform-browser@4.0.4(effect@4.0.4))(@effect/platform-bun@4.0.4(effect@4.0.4))(@effect/platform-node-shared@4.0.4(effect@4.0.4))(@effect/platform-node@4.0.4(effect@4.0.4)(redis@6.3.0(@opentelemetry/api@1.9.0)))(@effect/vitest@4.0.4(effect@4.0.4)(vitest@5.0.4(@opentelemetry/api@1.9.0)(@types/node@24.19.2)(vite@8.3.4(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.8.2))))(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@standard-schema/spec@1.1.0)(effect@4.0.4)
-      '@livestore/wa-sqlite': 0.5.0
+      '@livestore/wa-sqlite': 0.5.0(patch_hash=d8930ea235a961134315ac34581ea0fe0f833bb4a3b5bb08cbb9b993a423cf3d)
       '@opentelemetry/api': 1.9.0
       '@opentelemetry/resources': 2.12.0(@opentelemetry/api@1.9.0)
       '@standard-schema/spec': 1.1.0
@@ -2188,7 +2189,7 @@ snapshots:
       pretty-bytes: 7.0.1
       qrcode-generator: 2.0.4
 
-  '@livestore/wa-sqlite@0.5.0': {}
+  '@livestore/wa-sqlite@0.5.0(patch_hash=d8930ea235a961134315ac34581ea0fe0f833bb4a3b5bb08cbb9b993a423cf3d)': {}
 
   '@livestore/webmesh@0.5.0(@effect/opentelemetry@4.0.4(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.0.4))(@effect/platform-browser@4.0.4(effect@4.0.4))(@effect/platform-bun@4.0.4(effect@4.0.4))(@effect/platform-node-shared@4.0.4(effect@4.0.4))(@effect/platform-node@4.0.4(effect@4.0.4)(redis@6.3.0(@opentelemetry/api@1.9.0)))(@effect/vitest@4.0.4(effect@4.0.4)(vitest@5.0.4(@opentelemetry/api@1.9.0)(@types/node@24.19.2)(vite@8.3.4(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.8.2))))(@opentelemetry/api@1.9.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.0))(@standard-schema/spec@1.1.0)(effect@4.0.4)':
     dependencies:

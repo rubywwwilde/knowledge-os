@@ -36,6 +36,10 @@ No LiveStore release (0.5.1, the snapshot of 2026-11-25, upstream `main`) fixes 
 - [x] Step 2 · Patch · `@livestore/sqlite-wasm` lets a finalized statement go; the lock changes only in its hashes.
 - [x] Step 2 · Live · Measured on an install from the regenerated lock, and looked at in a real browser on an invented
       stand, a tab opened late after many writes included.
+- [x] Step 2b · Patch · `@livestore/wa-sqlite` frees the buffer of a statement's SQL text once it is prepared; the lock
+      changes only in its hashes. A commit of its own, so either patch can be reverted alone.
+- [x] Step 2b · Live · Measured on an install from the regenerated lock, and looked at in a real browser on an invented
+      stand, a tab opened late after many writes included.
 - [ ] Step 3 · The leader's payload cache is bounded by [SPEC-119](../../docs/specs/SPEC-119-the-leader-keeps-a-window-of-payloads-and-reads-older-ones-from-its-eventlog.md), once it is ready, with its own criteria.
 
 ## Evidence
@@ -73,19 +77,33 @@ No LiveStore release (0.5.1, the snapshot of 2026-11-25, upstream `main`) fixes 
     heap per 1,000 writes 3.98 MiB (4.08 KiB per write, against 30.3 before step 1), RSS 12.81 MiB.
   - Live, in a real browser on an invented stand: a watched folder of 1,500 invented files made 4,527 events; a tab
     open during the fill and a tab opened afterwards on a fresh copy both showed all 1,500 files, with no console error.
-- A fourth holder, outside the owner's word: `@livestore/wa-sqlite` 0.5.0 never frees the buffer of a statement's SQL
-  text (`sqlite3.statements()`, the freeing code is commented out; the second leak livestorejs/livestore#1712
-  describes). About the SQL's length plus 48 bytes per statement, in the WASM memory, which never shrinks: about
-  3.6 KiB of RSS per write. Put to the product session for a decision.
+- Step 2b, 2026-12-15, the fourth holder, on the owner's word: `@livestore/wa-sqlite` 0.5.0 never freed the buffer of
+  a statement's SQL text (`sqlite3.statements()` in `src/sqlite-api.js`, which the package runs unbuilt; the freeing
+  code is commented out upstream; the second leak livestorejs/livestore#1712 describes). WASM memory never shrinks, so
+  every prepare kept the SQL's length. `patches/@livestore__wa-sqlite@0.5.0.patch` (made with `pnpm patch`) frees the
+  buffer in a `finally` around the prepare loop, so on the error path too; one entry in `pnpm-workspace.yaml`, whose
+  comment now says this patch changes `src/`; four lines of `pnpm-lock.yaml`.
+  - Review: two reviewers (Opus, Sonnet), PASS. One free on each path and no reader of the buffer after it; every
+    build in `dist/` exports `_sqlite3_free`; a statement kept across 5,000 later prepares and a schema change still
+    steps and returns its SQL; `close()` succeeds. Per prepare, before and after: 40 and 0 bytes for SQL of 13 bytes,
+    1,040 and 0 for 1,013 bytes, 248 and 0 for a failing prepare; 200,000 one-shot queries through
+    `@livestore/sqlite-wasm` with SQL of 1.5 KiB grew WASM memory by 292.8 MiB before and by 0 after. Round 1's
+    remarks (the shared comment said every patch changes `dist/`; two long lines) were made and passed a second round.
+  - Tests on the patched install: lake 144 passed; server 1,134 passed; web 373 passed; `pnpm check` clean.
+  - Live, the server's copy over its sync history, 10,000 invented writes, with steps 1 and 2: RSS per 1,000 writes
+    4.95 MiB, against 12.81 without this patch; heap unchanged, 3.98 MiB.
+  - Live, in a real browser on an invented stand: the same 1,500 files made 4,527 events; the tab open during the fill
+    and a tab opened afterwards both showed all 1,500 files, with no console error.
 
 ## Notice to the app author
 
 Written as a notice; nothing waits for an answer. LiveStore 0.5.0, the version Knowledge OS pins, keeps memory for
-every Lake write in three places, and the server's memory grew by about 30 KiB a write until it restarted. This task
+every Lake write in four places, and the server's memory grew by about 30 KiB a write until it restarted. This task
 patches two of them, in `@livestore/sqlite-wasm` (livestorejs/livestore#1712) and `@livestore/common`'s leader
-(livestorejs/livestore#1423), and reads off the third in our own code. The patches change `dist/` and say why beside
-each change; when LiveStore is upgraded, check whether each is still needed. A fourth, the SQL buffers of
-`@livestore/wa-sqlite`, is described above and is not patched.
+(livestorejs/livestore#1423), and reads off the third in our own code. A fourth, the SQL text buffers of
+`@livestore/wa-sqlite` (the second leak #1712 describes), is patched too, in that package's `src/sqlite-api.js`, which
+it runs unbuilt. Each patch says why beside each change; when LiveStore is upgraded, check whether each is still
+needed.
 
 ## Work log
 
@@ -97,3 +115,5 @@ each change; when LiveStore is upgraded, check whether each is still needed. A f
 - 2026-12-15, Orchestrator: step 2 built in its own worktree with `pnpm patch`; reviewers (Opus, Sonnet) passed it in
   two rounds; tests, measurement and the browser check done. The Architect (Opus) drafted SPEC-119 for step 3; its
   reading is under way.
+- 2026-12-15, Orchestrator: step 2b (the wa-sqlite patch) built in its own worktree on the owner's word; reviewers
+  (Opus, Sonnet) passed it in two rounds; tests, measurement and the browser check done.
