@@ -387,6 +387,8 @@ what was measured: B6 chose (b), and nothing of B1 is committed.
 
 **B2, option (b), chosen by B6 (DEC-091): Publication takes over objects of exactly the types it narrows, Work among them.**
 
+*[2026-12-16]* [SPEC-122](SPEC-122-the-graph-reads-the-owners-type-change-back-into-its-store.md) (T-131) changes B2 in part: an object whose type the owner changed in the app gets an owner row in the retype ledger, read from the Lake at command start; it is held at the owner's type, so a narrowing type joins it but never retypes it, and an item of its former type joins it as an undone row's does.
+
 - **Exactness.** `narrowing_pair(item_type, known_type)` is true when the two are not compatible and `known_type` *itself* is a key in
   `narrows(item_type)`; a subtype of a narrowed root is never narrowed. The same rule holds in `may_be_mark` (a known object's line gets
   " | may be: X" only when its own type is narrowed by X) and in `preview.narrowing_counts` (the `retype_pool` counts objects whose own
@@ -419,6 +421,8 @@ batch builds it as it builds any link to a label. An item with `match: new`, or 
 nothing as today. The item itself stays dropped: the backfill still makes no object of a type that is not missing.
 
 **B4, the inverse fit reads the type an object has now (independent of the option).**
+
+*[2026-12-16]* [SPEC-122](SPEC-122-the-graph-reads-the-owners-type-change-back-into-its-store.md) (T-131) changes B4 in part: the type an object has now includes the owner's change, which a graph command reads from the Lake at its start into an owner row of the retype ledger; the inverse fit sees it once a command has read it back.
 
 In `_instance_endpoint_types`, an endpoint that is an object item of the draft with an `object_id` the index holds is typed by the
 index's `type_key` after `retype.reconcile_index`; an item without one (dropped, never written) keeps its draft type; root-level

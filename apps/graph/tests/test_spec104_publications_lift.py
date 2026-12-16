@@ -329,6 +329,9 @@ def test_36_an_undone_retype_keeps_a_held_object_held_at_the_fill():
     class Store:
         schema_version = 8
 
+        def one(self, sql, args=()):
+            return None
+
         def q(self, sql, args=()):
             held = {"items": [{"id": "b1", "key": "b1", "kind": "object", "type": "publication", "name": "One", "quote": "q", "object_id": "o1",
                                "decision": "enriched", "retype_held": "unsupported", "held_type": "publication", "held_as": "product"}],
@@ -452,7 +455,7 @@ def _held_store(content_id, oid="o1", more=(), version=None):
     held = {"items": [{"id": "b1", "key": "b1", "kind": "object", "type": "publication", "name": "One", "quote": "q", "object_id": oid,
                        "decision": "enriched", "retype_held": "unsupported", "held_type": "publication", "held_as": "product"}, *more],
             "given": {"labels": {"K-9": "p1"}}, "source": {"content_id": content_id, "note_content_id": version or content_id}}
-    return SimpleNamespace(schema_version=8, q=lambda sql, args=(): [{"draft_json": json.dumps(held)}])
+    return SimpleNamespace(schema_version=8, one=lambda sql, args=(): None, q=lambda sql, args=(): [{"draft_json": json.dumps(held)}])
 
 
 def _plan(cands, links):

@@ -8,7 +8,7 @@ import os
 import signal
 from pathlib import Path
 
-from kos_graph import log, registry as registry_mod
+from kos_graph import log, registry as registry_mod, retype as retype_mod
 from kos_graph.errors import GraphError, InputRefused, UsageError
 from kos_graph.extraction import EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, extractor_version, draft as draft_mod, model as model_mod, persist, prompt as prompt_mod
 from kos_graph.extraction import material as material_mod, reference as reference_mod, run as run_mod, source as source_mod
@@ -281,6 +281,7 @@ def _process(run) -> int:
     registry_mod.precheck(registry, store)                     # every refusal the store alone can give, then
     registry_mod.record_files(store, composed, run.run_id)     # the first write of the registry: after the composition passed
     registry_mod.ensure(registry, run.client, writer, store)
+    retype_mod.read_back(store, run.client, registry, run.run_id)      # SPEC-122: the owner's type change in the Lake, read once before any note
     run.lake_writer = writer
     session = Session(store, writer, registry, today)
     run.S = session

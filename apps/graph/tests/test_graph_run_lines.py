@@ -295,6 +295,7 @@ GENERAL = {
     "parties_unresolved", "passages_shown", "passages_withheld", "possibly_same", "prompt_digest", "proposals", "proposed",
     "provider", "quote_not_found", "quote_too_long", "reason", "recorded", "records_meeting", "refs", "refused", "release",
     "no_instance",      # SPEC-104 C10.4: the proposals no item uses
+    "unlisted",         # SPEC-122: `LAKE_TYPES_READ`, the index objects the Lake's `list_objects` did not list
     "removed", "repeats", "replaced", "request_sha256", "requests", "result", "retry", "root", "rule_hits", "run", "same",
     "schema_version", "scope", "second_look_asked", "second_look_refused", "second_look_same", "skipped", "stage", "state",
     "status", "step", "steps", "suppressed", "to", "tokens_in", "tokens_out", "tokens_reasoning", "tools", "trigger",

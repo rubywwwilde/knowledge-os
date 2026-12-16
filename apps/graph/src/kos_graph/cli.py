@@ -215,6 +215,8 @@ class Run:
             run_project(S)
             return 0
         from kos_graph.enter import enter_batches
+        from kos_graph import retype as retype_mod
+        retype_mod.read_back(self.store, self.client, reg, self.run_id)           # SPEC-122: the owner's type change in the Lake, read before the first batch
         res = enter_batches(self.store, writer, reg, batches, today, run=None)
         self.S_counts = res["summary"]
         S.counts.update({k: v for k, v in res["summary"].items() if k in S.counts})

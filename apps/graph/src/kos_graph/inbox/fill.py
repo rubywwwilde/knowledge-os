@@ -206,6 +206,9 @@ def _endpoint(token, key, plan_ctx) -> dict | None:
         return {"tok": M_REC, "type": "meeting"} if recorded else None
     if item.get("decision") in WRITTEN and item.get("object_id") and item["object_id"] in mem.objs:
         oid = item["object_id"]
+        st = mem.retypes.get(oid)
+        if st is not None and st[2] == "owner":                          # SPEC-122: the owner set its type; the item stands for it, not for the draft's type
+            return {"tok": key, "type": mem.type_of(oid), "label": (key, oid)}
         held = retype_mod.candidate_type(cands, oid, mem.type_of(oid)) if oid in cands else None      # SPEC-104 B11.3: only a held object is looked up
         return {"tok": key, "type": held or item["type"], "label": (key, item["object_id"])}
     return None

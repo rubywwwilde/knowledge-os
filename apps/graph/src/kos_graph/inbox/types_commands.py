@@ -168,6 +168,9 @@ def _apply(run) -> int:
     store.start_run(run.run_id, "types apply")
     relabelled = material_mod.ensure(store, run.client)    # SPEC-104 A4: right after the guard, when the store's runs are not yet relabelled
     # (it writes the runs' material labels and check rows, derived data that a refusal below leaves in place)
+    if retype_mod.read_back(store, run.client, composed.registry, run.run_id)["changed"]:      # SPEC-122: the owner's type change, read before the release is written
+        if preview_mod.compute(store, composed, route=a.route).digest != a.preview.strip().lower():
+            refuse("preview_stale")                       # the plan changed with it: the owner previews again (the owner rows stay)
     registry_mod.precheck(composed.registry, store)       # every refusal the store alone can give, then the first write of the registry:
     registry_mod.record_files(store, composed, run.run_id)
     persist.close_stopped(store)

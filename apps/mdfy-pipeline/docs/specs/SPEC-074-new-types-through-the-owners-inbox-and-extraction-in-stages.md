@@ -13,6 +13,8 @@ Changed in part by [SPEC-096](SPEC-096-object-extraction-is-a-harness-draft-from
 
 *[2026-12-11]* [SPEC-101 Amendment (a)](SPEC-101-the-inbox-of-proposed-types-is-a-page-of-the-app-and-tools-of-its-mcp.md#amendment-a-2026-12-11) changes "Do not propose" (the app's built-in types lead the object levels' block; "Types proposed earlier" leaves out entries of their names), step 8R and "Proposals reach the inbox" (a proposal of a built-in name is `builtin`, not placed, and its items are dropped as `reserved_type`), and adds `notes_ever`, `instances_ever`, `builtin` to a listed entry.
 
+*[2026-12-16]* [SPEC-122](SPEC-122-the-graph-reads-the-owners-type-change-back-into-its-store.md) (T-131) changes Amendment 6's retype ledger in part: each graph command that reads the Lake reads the objects' types back at its start, and an owner's change becomes an owner row in the ledger (`decided_by: owner`) that holds the type as an undone row does, so the index follows it and no rule retypes the object again; `retype undo` refuses such a row (`owner_set`).
+
 Product task `T-317` (roadmap item `R-63` of the product records), product decision `DEC-339` (the owner's, 2026-12-03).
 It builds on [SPEC-069](SPEC-069-the-graph-module-extracts-matches-and-writes-objects-into-a-test-lake.md) (with its
 amendments 1 to 26 *[amendments 25–26, reading]*) and [SPEC-070](SPEC-070-assertions-and-the-projection-of-current-links-and-values.md) (with its

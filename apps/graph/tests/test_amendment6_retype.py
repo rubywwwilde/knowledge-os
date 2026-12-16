@@ -286,7 +286,9 @@ def test_ac26_iii_an_undo_after_the_app_changed_the_type_is_refused(retyped, cap
     assert code == 6 and "reason=type_changed" in err and len(set_type_writes(lake)) == writes
 
 
-def test_ac25_viii_an_object_the_app_retyped_is_skipped_and_its_claims_entered(tmp_path, capsys, monkeypatch):
+def test_ac25_viii_an_object_the_app_retyped_is_read_back_as_the_owners_and_the_publication_item_does_not_join_it(tmp_path, capsys, monkeypatch):
+    """SPEC-122 (AC-11): the app's type is read back as an owner row (Product to Organization) by the first apply, so the Publication item no longer
+    reaches the entry's retype check (`RETYPE_SKIPPED`): it does not join the Organization and is dropped as a type conflict; nothing sets a type."""
     monkeypatch.setenv("KOS_GRAPH_CHECKING", "1")
     lake, data, tmp = stand(tmp_path, capsys)
     lid = lake_id_of(data, TITLE)
@@ -294,8 +296,10 @@ def test_ac25_viii_an_object_the_app_retyped_is_skipped_and_its_claims_entered(t
     lake.objs[lid]["typeIds"] = [org]
     names, _ = labels(tmp, lake, data, capsys, monkeypatch)
     out, err = backfill(lake, data, tmp, capsys, obj("b1", "publication", TITLE, TITLE), link("b2", "authored_by", "b1", names[AUTHOR], f"By {AUTHOR}"), link("b3", "published_by", "b1", names[ORG], ORG))      # SPEC-104 B9: supported, so it would retype
-    assert not set_type_writes(lake) and "RETYPE_SKIPPED" in err and "reason=type_changed" in err
-    assert not rows(data, "SELECT * FROM asrt_retypes")
+    assert not set_type_writes(lake) and "RETYPE_SKIPPED" not in err and "type_conflict=1" in err
+    (row,) = rows(data, "SELECT * FROM asrt_retypes")
+    assert (row["lake_id"], row["decided_by"], row["from_type"], row["to_type"]) == (lid, "owner", "product", "organization")
+    assert type_of(data, TITLE) == "organization" and lake_types(lake, lid) == ["Organization"]
 
 
 def test_ac25_ix_the_owner_is_never_retyped(tmp_path, capsys, monkeypatch):

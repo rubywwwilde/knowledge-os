@@ -2936,6 +2936,7 @@ below and the text further down differ, this paragraph wins and the lines it nam
         takes it as touched when any of these holds:
         - its Lake name differs from the index's name for it (`idx_objects.name`, where the index has it);
         - its Lake types differ from the type the store holds;
+          *[2026-12-16, [SPEC-122](SPEC-122-the-graph-reads-the-owners-type-change-back-into-its-store.md) (T-131)]* The store now reads the owner's type change from the Lake at each command's start into an owner row of the retype ledger, so an object with an owner row counts as touched too.
         - after the projection, a property holds a value other than an alias or the partner side of an assertion's Subject
           or Object, that is, a link, value or text no withdrawn assertion of this module accounts for;
         - it has an alias the index does not hold for it (where the index has it).

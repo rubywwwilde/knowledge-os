@@ -188,7 +188,7 @@ def test_40_a_held_published_by_the_hold_dropped_counts_at_the_fill_as_support_f
                       {"id": "b2", "key": "b2", "kind": "link", "type": "published_by", "from": "b1", "to": "K-9", "quote": "q", "from_key": "b1",
                        "to_key": "K-9", "dropped": "publication_held"}],
             "given": {"labels": {"K-9": "press"}}, "source": {"content_id": "c1", "note_content_id": "c1"}}
-    store = SimpleNamespace(schema_version=8, q=lambda sql, args=(): [{"draft_json": json.dumps(held)}])
+    store = SimpleNamespace(schema_version=8, one=lambda sql, args=(): None, q=lambda sql, args=(): [{"draft_json": json.dumps(held)}])
     cands = retype.held_candidates(store).of_note("c1")
     plan = SimpleNamespace(content_id="c1", cands=cands)
     fill_link = {"type": "authored_by", "from_key": "L1", "to_key": "L2"}              # the link the fill writes touches the held book

@@ -119,3 +119,11 @@ loaded their code at start, but the search children are editable installs, so a 
 middle of a press. The recovery was to put the pre-rebase versions of the 7 changed source files back in the working tree, unstaged,
 until the press ended, then restore them to `HEAD` and start the next press on the new build after its dated addendum and dry run
 ([T-167](../tasks/done/T-167-a-stalled-pass-keeps-its-bound-and-its-cost-is-recorded.md)). While a press runs, commit records from a separate checkout, or wait for the press to end.
+
+## 2026-12-16 · Agents that share a scratch folder name their scripts uniquely
+
+While T-131 was built and reviewed, the Implementer and the reviewers worked in the same scratch folder. The Implementer's mutation script overwrote the Opus reviewer's script of the same name, and the reviewer once ran the Implementer's script by mistake (it ran pytest with the worktree as its working directory). The result was not used, and the reviewer's own run had to be redone. Each agent writes its scratch files under its own uniquely named folder, names a script for what it does, and reads a script from a shared folder before running it. [T-131](../tasks/done/T-131-the-graph-reads-the-owners-type-change-back-into-its-store.md)
+
+## 2026-12-16 · Measure failing-first in a full checkout of the old commit, not in a copy of the source folder
+
+The closing records of T-131 said that none of the 33 new tests passes on the old code (29 fail, 4 error). The figure came from a copy of `apps/graph/src` alone: the graph refused its setup run there, so tests broke before their assertions, and two controls that hold on the old code by design were counted as failing. In a throwaway full checkout of the old commit with the new test module copied in, 31 of 33 fail and the two controls pass. The false figure cost one review round. Measure failing-first in a full checkout of the old commit, and count a test that errors in its setup as not run, never as failing. [T-131](../tasks/done/T-131-the-graph-reads-the-owners-type-change-back-into-its-store.md)

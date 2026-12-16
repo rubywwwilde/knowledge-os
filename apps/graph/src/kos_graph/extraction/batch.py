@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 import datetime as dt
 import re
 
-from kos_graph import dates as dates_mod, log
+from kos_graph import dates as dates_mod, log, retype
 from kos_graph.extraction import normalize, quotes, reference as reference_mod
 from kos_graph.extraction.draft import C_NOTE, M_REC, OWNER_LABEL, ikey
 from kos_graph.extraction.registry_view import RESERVED_LINK_TYPES
@@ -455,7 +455,8 @@ def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, 
 
 
 def _retyped_by_file(index, facts) -> dict:
-    """`{lake_id: to_type}` of the objects a run of this file retyped, by a ledger row not undone (SPEC-074 Amendment 6, item 6)."""
+    """`{lake_id: to_type}` of the objects a run of this file retyped, by a ledger row not undone (SPEC-074 Amendment 6, item 6); an object whose
+    latest row is an owner row (SPEC-122) is not among them."""
     store = getattr(index, "store", None)
     if store is None or not store.one("SELECT name FROM sqlite_master WHERE type='table' AND name='asrt_retypes'"):
         return {}
@@ -466,7 +467,8 @@ def _retyped_by_file(index, facts) -> dict:
             out.pop(r["lake_id"], None)
         else:
             out[r["lake_id"]] = r["to_type"]
-    return out
+    latest = retype.latest_rows(store)
+    return {lake_id: to for lake_id, to in out.items() if not retype.is_owner_row(latest.get(lake_id))}      # SPEC-122: the owner's row ends it
 
 
 def _party_person(value: str, written: list, index):
@@ -564,8 +566,9 @@ def hold_publications(items: list, index, registry, mem=None, labels: dict | Non
     from kos_graph.widening import _admits
 
     def kept_type_of(side):
-        """The type an end is judged by when it is an item the owner's undo holds (`retype_held: undone`): `keep_links` judges its links by it."""
-        if side is not None and side[0] == "item" and side[1].get("retype_held") == "undone" and side[1].get("object_id"):
+        """The type an end is judged by when it is an item the owner's undo or the owner's own type change holds (`retype_held: undone` or `owner`):
+        `keep_links` judges its links by it."""
+        if side is not None and side[0] == "item" and side[1].get("retype_held") in ("undone", "owner") and side[1].get("object_id"):
             return type_of(side[1]["object_id"])
         return None
 

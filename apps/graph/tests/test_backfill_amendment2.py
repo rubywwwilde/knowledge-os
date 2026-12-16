@@ -44,10 +44,15 @@ def test_a_new_subtype_that_names_a_known_object_of_a_sibling_subtype_is_unsure_
         assert code == 0, out
         code, out, _ = run(["inbox", "accept", "--data", data, "--entry", f"P-000{n}", *BY], lake, capsys)
         assert code == 0, out
+    apply(lake, data, capsys, preview(lake, data, capsys)["digest"], "--no-backfill")      # the subtypes are in the Lake before Brightwater is one of them
     from kos_graph.store import Store
     s = Store.open(data)
-    with s.tx():                                        # Brightwater is a known Partner: a sibling of the new subtype Vendor
+    with s.tx():                                        # Brightwater is a known Partner: a sibling of the new subtype Vendor (in the Lake too, SPEC-122)
         s.conn.execute("UPDATE idx_objects SET type_key='partner' WHERE name='Brightwater Ltd'")
+        lid = s.one("SELECT lake_id FROM idx_objects WHERE name='Brightwater Ltd'")["lake_id"]
+        pid = s.one("SELECT lake_id FROM asrt_registry_ids WHERE kind='object_type' AND key='partner'")["lake_id"]
+        s.conn.execute("UPDATE asrt_refs SET type_key='partner' WHERE lake_id=?", (lid,))
+    lake.objs[lid]["typeIds"] = [pid]
     s.close()
     text = answer(obj("a", "vendor", "Kestrel Shelving Ltd", QUOTE, match="K-0001"),
                   obj("b", "vendor", "Brightwater Ltd", CLIENT, match="K-0002"))

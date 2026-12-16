@@ -77,6 +77,7 @@ def execute(run, command: str) -> int:
             store.close()
         _print(a, {"run_id": run.run_id, "retypes": rows},
                "\n".join(f"{r['object']} {r['name'] or '-'}: {r['from']} -> {r['to']}"
+                         f"{' (set by the owner in the app)' if r['decided_by'] == 'owner' else ''}"
                          f"{' (undone ' + r['undone_at'] + ')' if r['undone_at'] else ''} | {r['quote'] or '-'}" for r in rows)
                or "No retypes.")
         return 0
@@ -102,6 +103,8 @@ def execute(run, command: str) -> int:
         row = store.one("SELECT * FROM asrt_retypes WHERE lake_marker=? AND lake_id=? ORDER BY retype_id DESC LIMIT 1", (marker, a.object))
         if row["undone_at"]:
             _refuse("already_undone")
+        if retype.is_owner_row(row):
+            _refuse("owner_set")                      # SPEC-122: the owner set this type in the app; the owner changes it there
     else:
         row = emptied.in_trash(store, marker, a.object) if marker else None
         if row is None:

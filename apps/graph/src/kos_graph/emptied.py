@@ -119,6 +119,8 @@ def notice_app_restores(store, client, marker: str) -> int:
 # ---- judging
 
 def _touched(S, lake_id: str, ref: dict) -> bool:
+    if S.store.one("SELECT 1 FROM asrt_retypes WHERE lake_marker=? AND lake_id=? AND decided_by='owner'", (S.marker, lake_id)):
+        return True                                   # SPEC-122: the owner set its type in the app, and the store has read it
     try:
         view = S.client.get_object(lake_id)
     except LakeRefused:
