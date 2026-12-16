@@ -58,7 +58,9 @@ minimumReleaseAgeExclude:
 #   was stopped between saving the two, starts again instead of failing on every start
 #   (livestorejs/livestore#1532); and a pull's pending events are lined up with the pulled ones
 #   correctly when client-only events are among them (docs/architecture.md, "Starting after a pull
-#   stopped halfway").
+#   stopped halfway"); and the leader keeps a window of the newest payloads it offers to sessions, and
+#   reads what an older cursor needs from its eventlog, instead of keeping every payload for as long
+#   as it lives (livestorejs/livestore#1423).
 # - @livestore/sqlite-wasm: a statement that was finalized is let go, instead of being kept for as long
 #   as its database lives; every write left about 23 KiB on the server's heap until it restarted
 #   (livestorejs/livestore#1712).

@@ -1,3 +1,146 @@
+diff --git a/dist/leader-thread/LeaderSyncProcessor.js b/dist/leader-thread/LeaderSyncProcessor.js
+index bbe8080febb642b894fe6001ce8e73b0c8f215d3..35187d100fb8b50f5e7cd032352c93f5cceb8cb4 100644
+--- a/dist/leader-thread/LeaderSyncProcessor.js
++++ b/dist/leader-thread/LeaderSyncProcessor.js
+@@ -52,7 +52,13 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+     const backendPushBatchSize = params.backendPushBatchSize ?? 50;
+     const syncStateSref = yield* SubscriptionRef.make(undefined);
+     const isClientOnlyEvent = (eventEncoded) => schema.eventsDefsMap.get(eventEncoded.name)?.options.clientOnly ?? false;
+-    const connectedClientSessionPullQueues = yield* makePullQueueSet;
++    // Knowledge OS patch (patches/@livestore__common@0.5.0.patch, see `makePullQueueSet`): it is given the
++    // eventlog to read from, and the head this leader started at (livestorejs/livestore#1423).
++    const connectedClientSessionPullQueues = yield* makePullQueueSet({
++        dbState,
++        dbEventlog,
++        initialHead: initialSyncState.localHead,
++    });
+     const materializeEventsBatch = makeMaterializeEventsBatch({ dbState, dbEventlog, materializeEvent });
+     const localPushesQueue = yield* TxQueue.unbounded();
+     // Reservations cover admitted pushes from validation until they are applied or rejected. The Set's
+@@ -573,10 +579,32 @@ const trimChangesetRows = (db, newHead) => {
+     // we're keeping at least one row for the current head, and thus are using `<` instead of `<=`
+     db.execute(sql `DELETE FROM ${SystemTables.SESSION_CHANGESET_META_TABLE} WHERE seqNumGlobal < ${newHead.global}`);
+ };
+-const makePullQueueSet = Effect.gen(function* () {
++// Knowledge OS patch (patches/@livestore__common@0.5.0.patch). The leader kept every payload it offered to
++// sessions, for as long as it lived: the cache only serves a session that pulls after its snapshot was
++// taken, and the one session of a server pulls once, at boot, so on a server every write left its payload
++// in memory for good (livestorejs/livestore#1423). The cache now keeps a window of the newest payloads
++// (KEPT_PAYLOAD_EVENTS events). A pull whose cursor is older than the window reads the events of the dropped
++// payloads from the eventlog, which holds the same events in the same order, and checks what it read. The
++// eventlog holds one line of history, so a pull the eventlog can't serve whole, because a rebase came after
++// its cursor or rows are gone, is refused instead of being served with a gap, which a session wouldn't notice.
++// The window's size is the cost of memory (about 5 MiB at 1,000 events); a smaller one only moves more pulls
++// to the eventlog.
++const KEPT_PAYLOAD_EVENTS = 1000;
++const makePullQueueSet = ({ dbState, dbEventlog, initialHead }) => Effect.gen(function* () {
+     const set = new Set();
+-    // NOTE this could grow unbounded for long running sessions
+     const cachedPayloads = new Map();
++    // How many events each cached entry holds, and their total.
++    const cachedSizes = new Map();
++    let cachedSize = 0;
++    // Everything at or below the floor has been dropped from the cache. The newest rebase's head is kept for
++    // the leader's life, even after its payload is dropped: a rebase is the one change the eventlog can't replay.
++    let floor;
++    let newestRebaseHead;
++    const refuse = (reason, cursor, rebase, last) => {
++        const message = `[@livestore/common] PULL_REFUSED reason=${reason} cursor=${EventSequenceNumber.Client.toString(cursor)} floor=${EventSequenceNumber.Client.toString(floor)} rebase=${rebase === undefined ? '-' : EventSequenceNumber.Client.toString(rebase)} last=${last === undefined ? '-' : EventSequenceNumber.Client.toString(last)}`;
++        console.error(message);
++        return Effect.die(new Error(message));
++    };
+     yield* Effect.addFinalizer(() => Effect.gen(function* () {
+         for (const queue of set) {
+             yield* Queue.shutdown(queue);
+@@ -586,6 +614,34 @@ const makePullQueueSet = Effect.gen(function* () {
+     const makeQueue = (cursor) => Effect.gen(function* () {
+         const queue = yield* Effect.acquireRelease(Queue.unbounded(), Queue.shutdown);
+         yield* Effect.addFinalizer(() => Effect.sync(() => set.delete(queue)));
++        // The reads below, the seeding and `set.add(queue)` are one synchronous step: no `yield*` is between them
++        // (a `yield*` is where Effect's scheduler can give way to another fiber, whatever the code around it does),
++        // and `offer` caches and sends in one synchronous step as well. So a payload offered before this step is in
++        // the seed and one offered after it goes to this queue directly: exactly once, never neither or both. The
++        // queues are unbounded, so the unsafe offers can't wait.
++        let eventlogSeed = [];
++        if (floor !== undefined && EventSequenceNumber.Client.isGreaterThan(floor, cursor)) {
++            // The cursor is older than the window.
++            if (newestRebaseHead !== undefined && EventSequenceNumber.Client.isGreaterThan(newestRebaseHead, cursor)) {
++                return yield* refuse('rebased', cursor, newestRebaseHead, undefined);
++            }
++            // Never before this leader started: the cache never held those events either.
++            const lower = EventSequenceNumber.Client.isGreaterThanOrEqual(cursor, initialHead) ? cursor : initialHead;
++            const rows = Eventlog.getEventsSince({ dbEventlog, dbState, since: lower }).filter((event) => EventSequenceNumber.Client.isGreaterThan(event.seqNum, lower) &&
++                EventSequenceNumber.Client.isGreaterThanOrEqual(floor, event.seqNum));
++            const last = rows.at(-1)?.seqNum;
++            // What was read must end at the floor's own row, and the rows of global events must follow each
++            // other from the lower bound: a rebase's rollback, or a cleared database, that no offer has told
++            // the cache about yet leaves one of the two broken.
++            const globalNums = rows.filter((event) => event.seqNum.client === 0).map((event) => event.seqNum.global);
++            const endsAtFloor = last !== undefined && EventSequenceNumber.Client.isEqual(last, floor);
++            const consecutive = globalNums.every((global, i) => global === lower.global + 1 + i);
++            if (endsAtFloor === false || consecutive === false) {
++                return yield* refuse('eventlog_gap', cursor, undefined, last);
++            }
++            console.info(`[@livestore/common] PULL_FROM_EVENTLOG cursor=${EventSequenceNumber.Client.toString(cursor)} floor=${EventSequenceNumber.Client.toString(floor)} events=${rows.length}`);
++            eventlogSeed = [{ payload: { _tag: 'upstream-advance', newEvents: rows } }];
++        }
+         const payloadsSinceCursor = Array.from(cachedPayloads.entries())
+             .flatMap(([seqNumStr, payloads]) => payloads.map((payload) => ({ payload, seqNum: EventSequenceNumber.Client.fromString(seqNumStr) })))
+             .filter(({ seqNum }) => EventSequenceNumber.Client.isGreaterThan(seqNum, cursor))
+@@ -630,11 +686,18 @@ const makePullQueueSet = Effect.gen(function* () {
+         //     ...(payload._tag === 'upstream-rebase' ? payload.rollbackEvents.map((_) => _.toJSON()) : []),
+         //   ]),
+         // )
+-        yield* Queue.offerAll(queue, payloadsSinceCursor);
++        Queue.offerAllUnsafe(queue, [...eventlogSeed, ...payloadsSinceCursor]);
+         set.add(queue);
+         return queue;
+     });
+     const offer = (item) => Effect.gen(function* () {
++        // Short-circuit if the payload is an empty upstream advance: it is sent to no session, and a session's
++        // merge of it changes nothing, so a new session loses nothing by not getting it. Not cached either, and
++        // the floor's check of the generation relies on that: an empty advance's leader head can carry generation
++        // 0 for a row that reads `rN`, so caching it could make a floor that no row equals.
++        if (item.payload._tag === 'upstream-advance' && item.payload.newEvents.length === 0) {
++            return;
++        }
+         const seqNumStr = EventSequenceNumber.Client.toString(item.leaderHead);
+         if (cachedPayloads.has(seqNumStr) === true) {
+             cachedPayloads.get(seqNumStr).push(item.payload);
+@@ -642,13 +705,28 @@ const makePullQueueSet = Effect.gen(function* () {
+         else {
+             cachedPayloads.set(seqNumStr, [item.payload]);
+         }
+-        // console.debug(`offering to ${set.size} queues`, item.leaderHead, JSON.stringify(item.payload, null, 2))
+-        // Short-circuit if the payload is an empty upstream advance
+-        if (item.payload._tag === 'upstream-advance' && item.payload.newEvents.length === 0) {
+-            return;
++        const size = Math.max(1, item.payload.newEvents.length + (item.payload._tag === 'upstream-rebase' ? item.payload.rollbackEvents.length : 0));
++        cachedSizes.set(seqNumStr, (cachedSizes.get(seqNumStr) ?? 0) + size);
++        cachedSize += size;
++        if (item.payload._tag === 'upstream-rebase') {
++            newestRebaseHead = item.leaderHead;
++        }
++        // Drop the oldest entries whole while the window is over its size, never the one just written to: its
++        // events may not be committed yet, so a pull must still find it in the cache.
++        while (cachedSize > KEPT_PAYLOAD_EVENTS) {
++            const oldest = cachedPayloads.keys().next().value;
++            if (oldest === seqNumStr)
++                break;
++            cachedSize -= cachedSizes.get(oldest);
++            cachedSizes.delete(oldest);
++            cachedPayloads.delete(oldest);
++            floor = EventSequenceNumber.Client.fromString(oldest);
+         }
++        // console.debug(`offering to ${set.size} queues`, item.leaderHead, JSON.stringify(item.payload, null, 2))
++        // No `yield*` from the cache write to here (see `makeQueue`): a queue added meanwhile would be both seeded
++        // with this payload and sent it, or neither.
+         for (const queue of set) {
+-            yield* Queue.offer(queue, item);
++            Queue.offerUnsafe(queue, item);
+         }
+     });
+     return {
 diff --git a/dist/leader-thread/make-leader-thread-layer.js b/dist/leader-thread/make-leader-thread-layer.js
 index 3daf9ec656481470e45dcbda60404d0f5ae3a116..6f87c7118da3e259e79b8e945169b6ea696be54e 100644
 --- a/dist/leader-thread/make-leader-thread-layer.js

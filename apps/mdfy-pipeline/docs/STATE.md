@@ -62,7 +62,7 @@ Models and search: one `models.toml` per instance names each job's model, key re
 
 ## In progress
 
-- [T-162](../tasks/active/T-162-the-servers-memory-stops-growing-with-every-lake-write.md): steps 1, 2 and 2b (the sync-state queue read off, the sqlite-wasm and wa-sqlite patches) are on main; step 3 (the leader's payload cache) waits for SPEC-119's reading.
+- [T-162](../tasks/done/T-162-the-servers-memory-stops-growing-with-every-lake-write.md), done 2026-12-16: the server's memory no longer grows with Lake writes (heap about 0.4 KiB a write, from 30; RSS flat): the sync-state queue is read off, and three LiveStore patches (sqlite-wasm, wa-sqlite, the leader's payload window of SPEC-119) are on main. A second tab opened during a large fill can fail on an OPFS read; that predates T-162 and has no task yet.
 - [T-009](../tasks/active/T-009-fragments-topics-and-synthesis.md): its one open criterion is the private transcript.
 - [T-011](../tasks/active/T-011-watched-speech-to-timed-markdown.md): the scripted WhatsApp criterion and the review of seam audio context remain.
 - [T-012](../tasks/active/T-012-improve-timed-note-reading.md): AC-2's long-reading clause and AC-7 are open; AC-1 waits for Q-010.

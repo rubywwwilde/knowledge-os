@@ -7,7 +7,7 @@ created: 2026-12-15
 updated: 2026-12-15
 ---
 
-Task [T-162](../../tasks/active/T-162-the-servers-memory-stops-growing-with-every-lake-write.md), step 3. The owner chose
+Task [T-162](../../tasks/done/T-162-the-servers-memory-stops-growing-with-every-lake-write.md), step 3. The owner chose
 to fix the third holder of memory by a change to the existing `@livestore/common` patch, once this specification passes
 one reading. He allowed the lock change for this patch's new hash. The product session asked for proof in a real
 browser that a tab opened late, after many writes, misses no event.
@@ -84,6 +84,11 @@ beside each changed part that says why and cites livestorejs/livestore#1423, as 
    instead of `makePullQueueSet` (`:55`). Nothing else in `make` changes.
 2. **What `offer` keeps.**
    - An empty `upstream-advance` is neither cached nor sent: the existing short-circuit moves before the caching.
+     The floor's first check relies on this (amendment 1). An empty advance's leader head can be the backend's
+     generation-0 number for a row the eventlog holds as `rN`: `syncstate.js` sets
+     `localHead = max(localHead, newUpstreamHead)`, and `max` returns its second argument on a tie that ignores the
+     generation (`client.js:108-110`). Cached, such a head could become a floor that no row equals, and a whole read
+     would be refused `eventlog_gap`.
    - Any other payload is cached as today. Its size is its `newEvents` plus its `rollbackEvents` (for a rebase),
      counted as at least 1.
    - When the payload is an `upstream-rebase`, `offer` records its leader head as the newest rebase head. That one
@@ -93,7 +98,13 @@ beside each changed part that says why and cites livestorejs/livestore#1423, as 
      and its key becomes the **floor**: everything at or below the floor has been dropped. The newest payload is never
      dropped by its own offer, so a payload whose events a pull has not yet committed is always in the cache. One payload
      larger than the window is kept alone.
-   - Delivery to registered sessions is unchanged.
+   - **Delivery to registered sessions does not yield** (amendment 1). From writing the payload to the cache to
+     handing it to the last registered queue, `offer` takes no `yield*`. It hands each queue the payload with
+     `Queue.offerUnsafe`: the queues are unbounded, so only a queue that is shutting down can refuse it, and that
+     queue's finalizer removes it from the set anyway. Today's `for (const queue of set) yield* Queue.offer(...)`
+     (`:650-651`) can give way to another fiber inside the loop. A `makeQueue` run then would seed the payload and
+     add its queue to the set, and the loop, which also visits entries added while it runs, would hand that queue the
+     payload a second time: the session stops on `Incoming events must be greater than upstream head`.
 3. **What `makeQueue(cursor)` gives.** Comparisons with the floor and the rebase head use `isGreaterThan` and
    `isGreaterThanOrEqual`, which ignore the rebase generation, as `makeQueue` already does.
    - **Within the window** (no floor yet, or the cursor at or above the floor): as today, the cached payloads after the
@@ -110,8 +121,17 @@ beside each changed part that says why and cites livestorejs/livestore#1423, as 
      writes the line `PULL_FROM_EVENTLOG` (point 5). If either fails, the pull is refused with reason `eventlog_gap`.
      The lower bound `initialHead` keeps a cursor below the leader's start served as today: today's cache never held
      events from before this leader started.
-   - `makeQueue` stays free of asynchronous steps between reading the cache or the eventlog and registering the queue,
-     as today.
+   - **Seeding and registering are one synchronous step** (amendment 1). From its first read (the floor, the rebase
+     head, the eventlog, the cache) to `set.add(queue)`, `makeQueue` takes no `yield*`. It puts the seed into the new
+     queue with `Queue.offerAllUnsafe` and adds the queue to the set right after. Creating the queue and registering
+     its finalizer stay before the first read. Today's `yield* Queue.offerAll(...)` (`:633`) can give way to another
+     fiber after the seed is computed. Effect yields when a fiber has used its budget of operations
+     (`effect` `Scheduler.MaxOpsBeforeYield`, default 2,048). An `offer` run then caches its payload after the read
+     and hands it to every queue in the set, but not to the new one, which is not in the set yet: a gap no one notices.
+   - **Why the two steps make the join exact.** JavaScript runs one of them at a time, and neither yields inside. So
+     every payload is either cached before a `makeQueue` reads, and then is in its seed if its head is above the cursor,
+     and was handed only to queues registered earlier; or it is offered after `set.add`, and then is handed to the new
+     queue live and is not in its seed. Never both, never neither.
 4. **Why this is exactly once.**
    - The dropped payloads all had heads in `(initialHead, floor]` and, in order, carried the events the eventlog held in
      that range when they were offered; each was committed before the next offer.
@@ -122,7 +142,8 @@ beside each changed part that says why and cites livestorejs/livestore#1423, as 
      rows above the floor, the read is whole; the cached payloads above the floor still carry the rolled-back events, and
      the rebase that follows live rolls them back, as today.
    - The second check guards the same claim without relying on the suffix argument for global events.
-   - So a served seed is the events today's unbounded cache would give, in the same order, each once.
+   - So a served seed is the events today's unbounded cache would give, in the same order, each once. The seam
+     between the seed and the live payloads is exact by point 3's two synchronous steps.
 5. **What is observable.** Two lines, each written by the patch with `console` in the leader's context, as the
    existing patch writes its `console.warn`. Sequence numbers are written as LiveStore's `toString` gives them
    (`e12`, `e12.1r1`); nothing else is written.
@@ -289,6 +310,25 @@ a spy on `console.info`, of a probe pull with the root cursor.
 - **Trace:** cases 1 and 3, `PULL_REFUSED reason=eventlog_gap`, with the cursor, the floor, `rebase=-` and the last
   row read. Case 2, one `PULL_FROM_EVENTLOG` line.
 
+### AC-8 · A pull that joins while payloads are being offered misses none and receives none twice, even when fibers give way at every few operations
+
+- **Verified by:** a Lake test in memory whose whole effect, the store's layer included, runs with Effect's
+  `Scheduler.MaxOpsBeforeYield` provided at 3, so the leader's and the test's fibers give way every few operations.
+  - One fiber writes continuously, at least 1,500 events in all, so that the window fills and the floor rises.
+  - Meanwhile the test starts at least 100 pulls while the writes run. Their cursors are the leader's head at the
+    moment, a head inside the window and a head below the floor, in turn.
+  - Each pull is read until its session's upstream head reaches the leader's final head.
+  - The same test is run 5 times with this amendment's two changes, and 5 times against the patch without them (the
+    `yield*` forms of `:633` and `:650-651` restored, for example by the T-162 load hook).
+- **Passes when:**
+  - With the changes, in every run, every pull receives exactly the eventlog's rows after `max(cursor, initialHead)`,
+    in order, each once, as AC-2 states it. Feeding them to `SyncState.merge` from a sync state at the cursor raises
+    no error.
+  - Without them, at least one of the 5 runs shows a gap or a duplicate. This shows that the test reaches the race.
+  - Both sets of results are recorded.
+- **Trace:** one `PULL_FROM_EVENTLOG` line for each pull whose cursor was below the floor, matched to it by cursor.
+  No `PULL_REFUSED` line: the test makes no rebase.
+
 ## Scope of change
 
 - **Changes:**
@@ -298,7 +338,7 @@ a spy on `console.info`, of a probe pull with the root cursor.
     window of payloads and reads older ones from its eventlog (livestorejs/livestore#1423).
   - `pnpm-lock.yaml`: only the lines that carry the common patch's hash, which `patch-commit` rewrites. Before this
     change there are nine: the `patchedDependencies` line and eight `@livestore/common` references with `patch_hash=`.
-  - New test file(s) in `packages/lake/src` for AC-1, AC-2, AC-3 and AC-7.
+  - New test file(s) in `packages/lake/src` for AC-1, AC-2, AC-3, AC-7 and AC-8.
 - **Untouched:** every other `dist/` file of `@livestore/common`; the `.d.ts` files (`makePullQueueSet` is internal);
   every other dependency, its version and its patch, including the `@livestore/sqlite-wasm` and `@livestore/wa-sqlite`
   patches of T-162; the server's and the web app's own code.
@@ -332,7 +372,6 @@ a spy on `console.info`, of a probe pull with the root cursor.
     yet taken the old leader's last payloads pulls again with its older cursor and misses them
     (`make-shared-worker.js:35-49`). This change keeps that behaviour: its lower bound `initialHead` serves no event from
     before the new leader started.
-  - `makeQueue` reads and registers without an asynchronous step, as today, under the same fiber scheduling as today.
 - **LiveStore's ordering assumption** (the leader head after a non-empty payload is its last event, and never
   decreases) is inherited.
 
@@ -365,3 +404,42 @@ Reading 2 (Opus, 2026-12-15): ready. Its notes bind the build and the checks as 
   leader head has stopped changing.
 - AC-7: say in the test how case 1 runs with the checks removed.
 - AC-4: the `arrayBuffers` drop carries the intent; RSS only must not grow past the baseline plus 1.0 MiB.
+
+**Amendment 1, 2026-12-15 (draft, for a Verifier to read).**
+- **Why.** The Opus review of the build (finding MED-1) showed the join between `makeQueue` and `offer` is not exact.
+  It was inherited from LiveStore 0.5.0 (`:633-634`, `:650-651`), and the specification had accepted it under "Known
+  limits". `makeQueue` yields at `Queue.offerAll` after computing its seed and before `set.add`, so a payload offered
+  then is missed: a gap. `offer` yields inside its loop over the registered queues, so a queue registered then gets a
+  payload twice: a duplicate, and the session stops. The review's probes of the same shape, with
+  `MaxOpsBeforeYield` at 3, gave a gap in 20 of 20 runs and a duplicate in 50 of 50. At the default budget of 2,048
+  neither appeared in 6,700 runs. It is rare, but it is in the code this patch changes, and the owner's rule is to fix
+  a bug at its root.
+- **What changed.**
+  - Point 2: delivery does not yield.
+  - Point 3: seeding and registering are one synchronous step, and a new bullet explains why the join is exact.
+  - Point 4 refers to point 3.
+  - AC-8 is added, with its scope line.
+  - The "Known limits" bullet on the same fiber scheduling as today is removed.
+  - One sentence at the empty-advance rule records that the floor check relies on it (the review's LOW-1).
+  - AC-1 to AC-7 and their results stand unchanged. Only AC-8 is new acceptance.
+- **Status.** This changes what is built, so by `methodology/08-specification.md` ("Changing a ready
+  specification") the specification is `draft` again. T-162 step 3 waits until a Verifier has read the amended lines
+  and set `ready`.
+
+Reading 3 (Opus, 2026-12-15), of Amendment 1: ready. Its notes bind the build and AC-8 as written here:
+- Point 3's exactly-once argument assumes the cursor is a head the leader has already offered. A local push commits,
+  sets the leader's sync state, then offers (`LeaderSyncProcessor.js:187-189`); a cursor read from the sync state in
+  that gap could get the payload live with events at or below it. This is inherited from 0.5.0, cannot happen on the
+  server, and is out of reach in a browser. AC-8 takes its current-head cursor from a head already offered (the last
+  payload an observer pull received), and a failure with that signature ("Incoming events must be greater than
+  upstream head") is recorded as the inherited push seam, not as a failure of the amendment.
+- AC-8's negative bar: when 5 runs without the changes show neither a gap nor a duplicate, rerun them with
+  `MaxOpsBeforeYield` at 1, up to 20 runs (corrected by the build's review: Effect 4.0.4 makes no progress at 1 or 2,
+  so 3, the test's own setting, is the lowest that runs; the fallback is the shape probe below); if the race is still not reached, AC-8 is recorded as not proven on the real
+  store, not as passed, and the reviewer's shape probes are run against the installed file through a load hook and
+  recorded instead. Each failing run says which race it showed (gap or duplicate).
+- Point 2: finalizers run in reverse order, so `set.delete` runs before `Queue.shutdown`; a queue still in the set is
+  open except while the leader's own scope closes (`Queue.js:347, 420-437, 526-536` for the unbounded queue and the
+  unsafe offers).
+- AC-8's pulls are raw leader pulls with no session: a pull is done when the last payload it received has the
+  leader's final head. The suite keeps one run; the 5 + 5 runs are evidence runs.

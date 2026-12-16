@@ -1,9 +1,9 @@
 ---
 id: T-162
 title: The server's memory stops growing with every Lake write
-status: active
+status: done
 created: 2026-12-15
-updated: 2026-12-15
+updated: 2026-12-16
 roadmap: R-05
 ---
 
@@ -45,7 +45,7 @@ the patch to `@livestore/wa-sqlite` on the same terms, as a commit of its own.
       changes only in its hashes. A commit of its own, so either patch can be reverted alone.
 - [x] Step 2b · Live · Measured on an install from the regenerated lock, and looked at in a real browser on an invented
       stand, a tab opened late after many writes included.
-- [ ] Step 3 · The leader's payload cache is bounded by [SPEC-119](../../docs/specs/SPEC-119-the-leader-keeps-a-window-of-payloads-and-reads-older-ones-from-its-eventlog.md), once it is ready, with its own criteria.
+- [x] Step 3 · The leader's payload cache is bounded by [SPEC-119](../../docs/specs/SPEC-119-the-leader-keeps-a-window-of-payloads-and-reads-older-ones-from-its-eventlog.md), with its amendment 1, and meets its criteria AC-1 to AC-8.
 
 ## Evidence
 
@@ -100,12 +100,43 @@ the patch to `@livestore/wa-sqlite` on the same terms, as a commit of its own.
   - Live, in a real browser on an invented stand: the same 1,500 files made 4,527 events; the tab open during the fill
     and a tab opened afterwards both showed all 1,500 files, with no console error.
 
+- Step 3, 2026-12-16, the leader's payload cache, by SPEC-119 (ready after reading 2; amendment 1 after the build's
+  review, ready after reading 3). The `@livestore/common` patch gains a hunk in `LeaderSyncProcessor.js`: the leader
+  keeps the last 1,000 events of payloads; a pull whose cursor is older reads the rest from the eventlog, only when no
+  row up to the floor is missing, and is refused with its own log line when a rebase or a hole is in the way. A
+  joining pull is seeded and registered in one step, and a payload is handed to every live pull without a yield, so
+  a pull that joins at any moment gets each payload exactly once (an interleaving upstream 0.5.0 already had). Made
+  with `pnpm patch`; the earlier two hunks are unchanged; the lock changes in the nine lines of the patch's hash.
+  - Tests: 9 new in the lake package (AC-1, AC-2 in memory and on disk, AC-3, AC-7's three cases, a payload larger
+    than the window, and AC-8's race). Each fails on the earlier patch. AC-8, under a scheduler budget of 3 with 1,600
+    writes and over 100 pulls joining: 5 of 5 runs pass with the change, 5 of 5 fail without it, each with a
+    duplicate; it does not reach the other half of that race (a gap), which the review's probe on the installed file
+    shows instead: 0 of 2,970 joining queues wrong as built, 1,380 of 2,760 with a gap when that half is undone.
+  - Review: two reviewers (Opus, Sonnet), two rounds. Round 1 passed with one finding, the join race above, fixed at
+    its root; round 2 passed both. Left as written: one comment says "or neither" where only "both" happens.
+  - Suites on the patched install: lake 19 files, 153 passed, three times; server 1,134 passed; web 373 passed;
+    `pnpm check` clean.
+  - Live, 10,000 invented writes, against the same install without step 3, two rounds each: heap per 1,000 writes
+    0.35 MiB against 3.98; ArrayBuffers 0.00 against 0.66; RSS -0.38 and -0.71 against 4.67 to 5.80. Time 51.7 and
+    53.5 s against 47.3 and 49.1 s on a quiet machine (and 62.3 s in a third, loaded round): within 10 %.
+  - Live, in Chrome driven by Playwright, an invented stand of 5,000 files (15,027 events). Run A, a check build with
+    a window of one payload: a tab opened during the fill under CPU throttling booted with cursor e12177 and the
+    leader wrote `PULL_FROM_EVENTLOG cursor=e12177 floor=e12180 events=3`; it, the first tab and a tab opened after
+    the fill each held exactly the server's 5,000 names, once each; no refusal, no console error from the Lake. Run
+    B, the real build: the first tab, a late tab and a late tab in a fresh profile each held exactly the 5,000 names;
+    no refusal.
+- Found by the browser check, older than this task: a second tab opened while a large fill runs often fails to open
+  with LiveStore's `UnknownError` ("the requested file could not be read"), reading OPFS before any pull; the same
+  probe on the build without step 3 failed the same way 2 of 2 times. Opened when the fill is idle, a tab opens. Put to
+  the product session for its own task.
+
 ## Notice to the app author
 
 Written as a notice; nothing waits for an answer. LiveStore 0.5.0, the version Knowledge OS pins, keeps memory for
-every Lake write in four places, and the server's memory grew by about 30 KiB a write until it restarted. This task
-patches two of them, in `@livestore/sqlite-wasm` (livestorejs/livestore#1712) and `@livestore/common`'s leader
-(livestorejs/livestore#1423), and reads off the third in our own code. A fourth, the SQL text buffers of
+every Lake write in four places, and the server's memory grew by about 30 KiB a write until it restarted; now it grows
+by about 0.4 KiB of heap and no RSS. This task patches two of them, in `@livestore/sqlite-wasm`
+(livestorejs/livestore#1712) and `@livestore/common`'s leader (livestorejs/livestore#1423; the leader keeps a window of
+payloads and serves an older cursor from its eventlog, SPEC-119), and reads off the third in our own code. A fourth, the SQL text buffers of
 `@livestore/wa-sqlite` (the second leak #1712 describes), is patched too, in that package's `src/sqlite-api.js`, which
 it runs unbuilt. Each patch says why beside each change; when LiveStore is upgraded, check whether each is still
 needed.
@@ -124,3 +155,5 @@ needed.
   (Opus, Sonnet) passed it in two rounds; tests, measurement and the browser check done.
 - 2026-12-15, Orchestrator: SPEC-119 revised after reading 1 (not ready: a gap while a rebase deletes rows, and a
   browser check that could not be forced); reading 2 (Opus) set it ready. Step 3 is built next.
+- 2026-12-16, Orchestrator: step 3 built (Implementer Sonnet), reviewed in two rounds (Opus, Sonnet), its race fixed
+  with SPEC-119's amendment 1 read by Opus, measured, and checked in Chrome. Every criterion is met; the task is done.
