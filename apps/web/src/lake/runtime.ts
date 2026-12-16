@@ -19,7 +19,7 @@ import { createSignal } from "solid-js"
 import { makePace } from "./pace.ts"
 import { schema } from "./schema.ts"
 import { claimSession } from "./session.ts"
-import { whyStopped } from "./stopped.ts"
+import { whyFailed, whyStopped } from "./stopped.ts"
 import { workspace } from "../workspace.ts"
 import { render, rendering } from "./updates.ts"
 import LakeWorker from "./worker.ts?worker"
@@ -137,7 +137,7 @@ export const openLake = (): void => {
     },
     (error: unknown) => {
       console.error(error)
-      setState({ state: "failed", message: error instanceof Error ? error.message : String(error) })
+      setState({ state: "failed", message: whyFailed(error) })
     }
   )
 }

@@ -2,7 +2,7 @@
 // edits made after the stop show on the page and are gone after a reload.
 import { assert, describe, it } from "@effect/vitest"
 import type * as LakeStore from "@knowledge-os/lake/LakeStore"
-import { whyStopped } from "./stopped.ts"
+import { whyFailed, whyStopped } from "./stopped.ts"
 
 // The store's stop reasons are tagged errors; the text reads only `_tag` and `message`.
 const stopped = (fields: Record<string, unknown>) => fields as unknown as LakeStore.Stopped
@@ -36,5 +36,58 @@ describe("whyStopped", () => {
       whyStopped(stopped({})),
       "This browser stopped saving the Knowledge Lake. Changes made from now on aren't saved; reload the page."
     )
+  })
+})
+
+// The text a tab shows when the Lake didn't open. It is never empty: an empty one left the page
+// blank (T-164).
+describe("whyFailed", () => {
+  // As LiveStore 0.5.0 gave it in Chrome: an UnknownError with no message, caused by a DOMException.
+  const unreadable = Object.assign(new Error(""), {
+    name: "~@livestore/common/UnknownError",
+    _tag: "UnknownError",
+    cause: new DOMException("The requested file could not be read.", "NotReadableError")
+  })
+
+  const READ_REFUSED =
+    "Can't open the Knowledge Lake in this browser: it couldn't read the Lake's saved copy, which another tab of this site was probably writing at that moment. Wait until that tab has finished, then reload this page, or keep working in that tab."
+
+  it("says that the saved copy couldn't be read while another tab wrote it, and to wait for that tab", () => {
+    assert.strictEqual(whyFailed(unreadable), READ_REFUSED)
+  })
+
+  it("finds the refused read deeper in the chain of causes", () => {
+    assert.strictEqual(whyFailed(Object.assign(new Error(""), { cause: unreadable })), READ_REFUSED)
+  })
+
+  it("uses the first message down the chain of causes, then LiveStore's note, then the tag, and says to reload", () => {
+    assert.strictEqual(
+      whyFailed(new Error("OPFS is not available")),
+      "Can't open the Knowledge Lake in this browser (OPFS is not available). Reload the page to try again."
+    )
+    assert.strictEqual(
+      whyFailed(Object.assign(new Error(""), { cause: new Error("lock lost") })),
+      "Can't open the Knowledge Lake in this browser (lock lost). Reload the page to try again."
+    )
+    assert.strictEqual(
+      whyFailed(Object.assign(new Error(""), { cause: Object.assign(new Error(""), { cause: new Error("quota") }) })),
+      "Can't open the Knowledge Lake in this browser (quota). Reload the page to try again."
+    )
+    assert.strictEqual(
+      whyFailed(Object.assign(new Error(""), { _tag: "UnknownError", note: "the store's schema changed" })),
+      "Can't open the Knowledge Lake in this browser (the store's schema changed). Reload the page to try again."
+    )
+    assert.strictEqual(
+      whyFailed(Object.assign(new Error(" "), { _tag: "UnknownError" })),
+      "Can't open the Knowledge Lake in this browser (UnknownError). Reload the page to try again."
+    )
+  })
+
+  it("is never empty", () => {
+    const loop: { cause?: unknown } = {}
+    loop.cause = loop
+    for (const error of [new Error(""), "", undefined, null, {}, 0, loop]) {
+      assert.isTrue(whyFailed(error).startsWith("Can't open the Knowledge Lake in this browser"))
+    }
   })
 })

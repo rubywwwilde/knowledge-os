@@ -285,7 +285,8 @@ export function Layout(props: RouteSectionProps) {
 
 // The pages read the Lake synchronously, so they are drawn only once this browser's copy is
 // open. Opening it can fail where the browser lacks what LiveStore needs (OPFS, Web Locks,
-// WebAssembly). In a private window it opens in memory, and a reload loses everything, so the
+// WebAssembly), or when it can't read the saved copy (src/lake/stopped.ts, `whyFailed`, says
+// which in words). In a private window it opens in memory, and a reload loses everything, so the
 // page says so above every page. Above them too, the tab's alert: a refusal that no field could
 // show, such as a value that couldn't be removed, or a bug (src/screen/CommandBus.ts).
 function LakeGate(props: { readonly children: JSX.Element }) {
@@ -302,7 +303,7 @@ function LakeGate(props: { readonly children: JSX.Element }) {
       <Match when={lakeFailure()}>
         {(message) => (
           <div role="alert" class="kos-alert">
-            <p>Can't open the Knowledge Lake in this browser. {message()}</p>
+            <p>{message()}</p>
           </div>
         )}
       </Match>
