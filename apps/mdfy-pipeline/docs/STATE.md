@@ -62,7 +62,8 @@ Models and search: one `models.toml` per instance names each job's model, key re
 
 ## In progress
 
-- [T-162](../tasks/done/T-162-the-servers-memory-stops-growing-with-every-lake-write.md), done 2026-12-16: the server's memory no longer grows with Lake writes (heap about 0.4 KiB a write, from 30; RSS flat): the sync-state queue is read off, and three LiveStore patches (sqlite-wasm, wa-sqlite, the leader's payload window of SPEC-119) are on main. A second tab opened during a large fill can fail on an OPFS read; that predates T-162 and has no task yet.
+- [T-162](../tasks/done/T-162-the-servers-memory-stops-growing-with-every-lake-write.md), done 2026-12-16: the server's memory no longer grows with Lake writes (heap about 0.4 KiB a write, from 30; RSS flat): the sync-state queue is read off, and three LiveStore patches (sqlite-wasm, wa-sqlite, the leader's payload window of SPEC-119) are on main. A second tab opened during a large fill failed on an OPFS read, which predated T-162.
+- [T-164](../tasks/done/T-164-a-second-tab-opens-while-another-tab-fills-the-lake.md), done 2026-12-16: a tab opened while another tab fills the Lake opens (40 of 40 during a 5,000-note fill), by a fourth LiveStore patch, `@livestore/adapter-web`, upstream's fix, dropped at 0.5.1; a tab whose Lake does not open shows why in words, never an empty page.
 - [T-009](../tasks/active/T-009-fragments-topics-and-synthesis.md): its one open criterion is the private transcript.
 - [T-011](../tasks/active/T-011-watched-speech-to-timed-markdown.md): the scripted WhatsApp criterion and the review of seam audio context remain.
 - [T-012](../tasks/active/T-012-improve-timed-note-reading.md): AC-2's long-reading clause and AC-7 are open; AC-1 waits for Q-010.
