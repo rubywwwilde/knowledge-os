@@ -34,6 +34,7 @@ Run from `apps/search` with `uv run --locked --no-sync --no-env-file kos-search 
   - At start the child logs `JOBS_CONFIGURED` (`models_config` `given` or `absent`; `router` as `configured`, `not_configured`, `refused`, `malformed_job` or `model_config_unloadable` (SPEC-106); `embed` and `rerank` as `configured`, `not_configured`, `refused`, `malformed_job`, `job_not_run`, `override_provider_mismatch` or `model_config_unloadable`; `embed_origin` and `rerank_origin` `file`, `env`, `none` or `-`; the providers, models and localities; `embed_key` and `rerank_key` `found`, a refusal's code or `-`; `offline_flags`), and for each job one of two events, once:
     - when the job is `not_configured`: `MODEL_NOT_CONFIGURED` or `RERANKER_NOT_CONFIGURED`, with `reason=model_not_configured`;
     - when the job is `failed` by its description: `MODEL_FAILED` or `RERANKER_FAILED`, with its `reason` and `purpose=config`.
+- For a cloud embed job that is configured, once, after the index is opened and before `SERVICE_READY` (SPEC-120; level 9, function `embed_upstream`): `EMBED_UNPINNED` (`operation_id`, `provider`, `model`, `routing`: `none`, `several_upstreams`, `fallbacks_allowed` or `reserved_name`) when its `request.provider` is not an `order` of one name with `allow_fallbacks = false`, and `EMBED_UPSTREAM_MISMATCH` (`operation_id`, `provider`, `model`, `configured_upstream`, `index_upstream`, `index_vectors`) when the index holds vectors and `meta.embed_upstream` (`unknown` when absent, compared as `unpinned`) differs from the configured upstream word. The child keeps serving. `QUERY_ANSWERED` carries `vectors_upstream` (`pinned`, `unpinned`, `mismatch`, or `-` for a local or absent job). The pin rule applies to a router only: a cloud job whose `base_url` host is `openrouter.ai`, `127.0.0.1` or `::1` (a forwarding proxy is read as a router). Any other cloud embed job is held to its provider: its upstream word (the status's `upstream`, `meta.embed_upstream`) is the provider's name under the word rule, it never logs `EMBED_UNPINNED` unless its name is a reserved word, and its `request.provider`, if any, is sent but not read. `unpinned` and `unknown` are never an upstream word: a name that would give either is `routing=reserved_name`, word `unpinned`. In the index `meta.embed_upstream=unpinned` means the vectors do not come from one upstream: before the cloud filler sends a batch under an upstream other than the index's (an absent key included) the child sets it to `unpinned` (a plain write, no event), so a later pin logs `EMBED_UPSTREAM_MISMATCH index_upstream=unpinned`.
 - Logs go to stderr, one event per line, in the pipeline's text form, which the server's relay already parses:
   `YYYY-MM-DD HH:MM:SS,mmm [IMP:n][function][BLOCK] key=value key=value` — `function` matches `[a-z_]{1,32}`, `BLOCK` `[A-Z_]{1,32}`, values have no spaces (counts, identifiers, reason codes, booleans). The operation ID field is `operation_id`.
 
@@ -58,6 +59,8 @@ Content IDs and note content IDs are the app's form, `sha256:` and 64 lowercase 
                          | "model_unreadable" | "model_load_failed",
                 "provider"?: string, "model"?: string, "locality"?: "cloud" | "local",
                 "dims"?: int, "retry_after_ms"?: int,
+                "upstream"?: string, "index_upstream"?: string,           // a cloud embed job only (SPEC-120): the configured upstream word
+                "upstream_check"?: "pinned" | "unpinned" | "mismatch",    //   and the index's recorded one (`unknown` when absent)
                 "model_id"?: string, "device"?: "mps" | "cpu" },          // the last two for the local provider only
   "reranker": { "state": "not_configured" | "loading" | "ready" | "unavailable" | "failed",
                 "reason"?: as above, without the two local ones,
@@ -109,7 +112,7 @@ Body, already validated by the server (the child checks shape again and answers 
 The child applies every filter and `versions` to the set of contents before ranking, and leaves out every content marked `in_trash` (`PUT /v1/holders`). The server drops the file IDs of files in the trash from `file_ids` first, and never sends an empty `file_ids`, which the child reads as no filter. `POST /v1/answer` does not reuse a cached search when any of its notes is marked `in_trash` now. The answer carries the MCP tool's `engines`, `notes` (camelCase, exactly the shape of the tool's answer in SPEC-063) and the index counts; the server adds `operationId`, `search` and `index.pendingNotes` / `index.complete`, which only it knows:
 
 ```
-{ "engines": { "words", "exact", "vectors", "reranker" },   // vectors: used | pending | loading | not_configured | timed_out | unavailable | failed
+{ "engines": { "words", "exact", "vectors", "reranker", "vectorsUpstream"? },   // vectorsUpstream (SPEC-120, a cloud embed job only): pinned | unpinned | mismatch   // vectors: used | pending | loading | not_configured | timed_out | unavailable | failed
   "index": { "notes": int, "units": int, "pendingVectors": int },
   "notes": [ … ] }
 ```

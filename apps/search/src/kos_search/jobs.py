@@ -309,6 +309,47 @@ def rotated_routing(routing) -> dict | None:
     return {**routing, "order": order[1:] + order[:1]}
 
 
+ROUTER_HOSTS = ("openrouter.ai", "127.0.0.1", "::1")      # a cloud job on one of these hosts goes through a router (SPEC-120 Amendment 1)
+RESERVED_WORDS = ("unpinned", "unknown")                   # never an upstream word
+
+
+def _word(name: str) -> str:
+    return re.sub(r"[^a-z0-9_]", "_", name.lower())[:32] or "_"
+
+
+def unpinned_routing(routing) -> str | None:
+    """Why a job's routing is not a pin (SPEC-120): `none` (no routing or no `order`), `several_upstreams` (an `order` of two
+    or more entries; checked first), `fallbacks_allowed` (one entry, `allow_fallbacks` absent or not false) or `reserved_name`
+    (the pinned name would be `unpinned` or `unknown`); None when the routing is pinned: an `order` of exactly one entry and
+    `allow_fallbacks = false`."""
+    order = routing.get("order") if isinstance(routing, dict) else None
+    if not isinstance(order, list) or not order or not isinstance(order[0], str):
+        return "none"
+    if len(order) >= 2:
+        return "several_upstreams"
+    if routing.get("allow_fallbacks") is not False:
+        return "fallbacks_allowed"
+    return "reserved_name" if _word(order[0]) in RESERVED_WORDS else None
+
+
+def upstream_word(routing) -> str:
+    """How an upstream is written in the index, the log and the status: the pinned `order` entry lower-cased, each character
+    outside `a-z`, `0-9` and `_` replaced by `_`, cut to 32 characters; `unpinned` for a job that is not pinned."""
+    if unpinned_routing(routing) is not None:
+        return "unpinned"
+    return _word(routing["order"][0])
+
+
+def job_upstream(job) -> tuple[str, str | None]:
+    """(the job's upstream word, why it is unpinned or None) for a cloud embed job (SPEC-120, Amendment 1). A job through a
+    router (`ROUTER_HOSTS`) is held by its `order`; any other cloud job is held to its provider, whose name is the word."""
+    if job.host in ROUTER_HOSTS:
+        why = unpinned_routing(job.routing)
+        return ("unpinned", why) if why else (upstream_word(job.routing), None)
+    word = _word(job.provider)
+    return ("unpinned", "reserved_name") if word in RESERVED_WORDS else (word, None)
+
+
 class CloudJob:
     """One cloud job: its state machine, its calls and its recovery."""
 

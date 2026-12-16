@@ -207,7 +207,9 @@ export const SearchAnswer = Schema.Struct({
   engines: Schema.optionalKey(Engines.annotate({
     description: "Which engines took part. vectors (meaning) and reranker say used, or why not: not_configured, loading, " +
       "timed_out (this query only), unavailable, failed; reranker also not_needed (fewer than 2 candidate passages in the whole ranking, not when the answer holds fewer than 2), vectors also pending. " +
-      "Words and exact terms answer whatever the others say. Absent when the module did not answer."
+      "Words and exact terms answer whatever the others say. vectorsUpstream says whether meaning search uses one fixed upstream (pinned), " +
+      "lets the provider choose one per call so the same query can rank differently (unpinned), or uses another upstream than the one that " +
+      "built the index (mismatch), which the operator fixes by reindexing; the results answer either way. Absent when the module did not answer."
   })),
   notes: Schema.Array(NoteHit).annotate({ description: "Best first." })
 })

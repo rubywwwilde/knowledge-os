@@ -18,7 +18,7 @@ from typing import Callable
 import numpy as np
 
 from kos_search import log
-from kos_search.jobs import INSTRUCTION, CloudJob, Job, embeddings_validator, format_cost
+from kos_search.jobs import INSTRUCTION, CloudJob, Job, embeddings_validator, format_cost, job_upstream
 from kos_search.store import Index
 
 BATCH = 8            # the most documents encoded at once
@@ -108,6 +108,9 @@ class VectorEngine:
         self.cache_count = 0
         self.thread: threading.Thread | None = None
         self.filler_stopped = threading.Event()   # set when the cloud filler has ended, however it ended
+        self.upstream_word, self.unpinned_why = job_upstream(cloud.job) if cloud else ("unpinned", None)
+        self.upstream_check: str | None = None    # SPEC-120: `pinned`, `unpinned` or `mismatch`; None for a local job or before the start check
+        self.index_upstream: str | None = None    # the index's recorded upstream word, `unknown` when absent
 
     @property
     def state(self) -> str:
@@ -156,7 +159,11 @@ class VectorEngine:
 
     def status(self) -> dict:
         if self.cloud:
-            return self.cloud.status()
+            out = self.cloud.status()
+            if self.upstream_check:
+                out.update(upstream=self.upstream_word, index_upstream=self.index_upstream,
+                           upstream_check=self.upstream_check)
+            return out
         out: dict = {"state": self.state}
         if self.reason:
             out["reason"] = self.reason
@@ -290,6 +297,44 @@ class VectorEngine:
 
     # -- the cloud job -------------------------------------------------------------------------------------------
 
+    def check_upstream(self, operation_id: str) -> None:
+        """SPEC-120, at start, for a cloud embed job: record the configured upstream when the index holds no vector, then
+        compare it with the index's and log `EMBED_UNPINNED` and `EMBED_UPSTREAM_MISMATCH`. It never refuses to serve; a local
+        job (and an absent one) is left alone. It is safe without a lock because `serve` calls it before `start()`: no probe
+        and no filler exists yet to store a vector between the count and the write."""
+        if not self.cloud:
+            return
+        job = self.cloud.job
+        configured = self.upstream_word
+        held = self.index.reader().execute("SELECT count(*) FROM vectors").fetchone()[0]
+        if held == 0:
+            self.index.set_meta("embed_upstream", configured)
+        recorded = self.index.meta("embed_upstream") or "unknown"
+        self._set_check(configured, recorded)
+        if self.unpinned_why:
+            log.event(9, "embed_upstream", "EMBED_UNPINNED", operation_id=operation_id, provider=job.provider, model=job.model,
+                      routing=self.unpinned_why)
+        if self.upstream_check == "mismatch":
+            log.event(9, "embed_upstream", "EMBED_UPSTREAM_MISMATCH", operation_id=operation_id, provider=job.provider,
+                      model=job.model, configured_upstream=configured, index_upstream=recorded, index_vectors=held)
+
+    def _set_check(self, configured: str, recorded: str) -> None:
+        """The one rule of a mismatch: the index's upstream (`unknown` read as `unpinned`) is not the configured one."""
+        mismatch = (recorded if recorded != "unknown" else "unpinned") != configured
+        self.index_upstream = recorded
+        self.upstream_check = "mismatch" if mismatch else "unpinned" if configured == "unpinned" else "pinned"
+
+    def _mark_mixed(self) -> None:
+        """SPEC-120 Amendment 1: before the filler sends a batch under an upstream other than the index's, record `unpinned`
+        ("not one upstream"), so the index never reads as pinned over vectors of two upstreams. A plain write: a batch that
+        fails leaves the index marked mixed, the safe direction."""
+        with self.adopt_lock:
+            recorded = self.index.meta("embed_upstream")
+            if recorded != self.upstream_word and recorded != "unpinned":      # an absent key included
+                self.index.set_meta("embed_upstream", "unpinned")
+                recorded = "unpinned"
+            self._set_check(self.upstream_word, recorded or "unknown")
+
     def _start_cloud(self) -> None:
         job = self.cloud
         self.filler_stopped = threading.Event()
@@ -320,7 +365,9 @@ class VectorEngine:
             if self.index.meta("model_id") != identity or self.index.meta("dims") != str(dims):
                 # One transaction; the new width is in place before any vector is stored, so a late batch of the old width is
                 # refused by the store.
-                self.index.adopt_model(identity, dims)
+                configured = self.upstream_word
+                self.index.adopt_model(identity, dims, configured)
+                self._set_check(configured, configured)      # the vectors are gone: the index now says the configured upstream
             self.cloud.dims = dims
             self.dims, self.model_id = dims, identity
 
@@ -366,6 +413,7 @@ class VectorEngine:
                         continue
                 if run["started"] is None:
                     run["started"], run["reported"], run["op"] = time.monotonic(), time.monotonic(), log.new_operation_id()
+                self._mark_mixed()      # before the first batch under another upstream than the index's (Amendment 1)
                 chunks = [batch[k:k + CLOUD_BATCH] for k in range(0, len(batch), CLOUD_BATCH)]
                 futures = [pool.submit(self._fill_batch, chunk, run["op"]) for chunk in chunks]
                 for chunk, future in zip(chunks, futures):

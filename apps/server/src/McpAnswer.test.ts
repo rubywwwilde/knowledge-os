@@ -9,7 +9,7 @@ import { vi } from "vitest"
 import { AnswerAnswer, AnswerBody, AnswerTools, AnswerGraph, AnswerParameters, AnswerPassage, AnswerRequestBody, AnswerStatement, GraphFact, makeAnswer, MeaningCheck } from "./McpAnswer.ts"
 import { SearchParameters } from "./McpSearch.ts"
 import {
-  type AnswerRequest, type IndexProgress, Search, type SearchApi, SearchQueryFailed, SearchUnavailable
+  Engines, type AnswerRequest, type IndexProgress, Search, type SearchApi, SearchQueryFailed, SearchUnavailable
 } from "./Search.ts"
 import { freshHistory, serverCopy } from "./testing.ts"
 
@@ -60,6 +60,24 @@ describe("the tool's input", () => {
     assert.deepStrictEqual(decode(AnswerRequestBody, { query: "x", graph: false, searchOperationId: id }), { query: "x", graph: false, searchOperationId: id })
     for (const bad of ["yes", null]) refuses(AnswerRequestBody, { query: "x", graph: bad })
     refuses(AnswerRequestBody, { query: "x", searchOperationId: "not an id" })
+  })
+})
+
+describe("the answer's engines (SPEC-120)", () => {
+  const engines = { words: "used", exact: "used", vectors: "used", reranker: "used" }
+  const envelope = {
+    operationId: "11111111-2222-3333-4444-555555555555", searchOperationId: "11111111-2222-3333-4444-555555555556", searchReused: false,
+    search: { state: "ready" }, index: { notes: 1, units: 1, pendingNotes: 0, pendingVectors: 0, complete: true }, answer: body
+  }
+  it("decode the child's `vectorsUpstream` strictly, in the answer's body too, and an answer without it still decodes", () => {
+    for (const vectorsUpstream of ["pinned", "unpinned", "mismatch"]) {
+      assert.deepStrictEqual(decode(Engines, { ...engines, vectorsUpstream }), { ...engines, vectorsUpstream })
+      assert.deepStrictEqual(decode(AnswerAnswer, { ...envelope, engines: { ...engines, vectorsUpstream } }).engines, { ...engines, vectorsUpstream })
+    }
+    assert.deepStrictEqual(decode(Engines, engines), engines)
+    assert.isUndefined(decode(AnswerAnswer, envelope).engines)
+    refuses(Engines, { ...engines, vectorsUpstream: "other" })
+    refuses(Engines, { ...engines, upstream: "pinned" })
   })
 })
 

@@ -165,3 +165,20 @@ def test_the_answer_job_carries_the_providers_three_keys_into_the_childs_parser(
     assert kind == "configured", answer
     assert (spec.job.session_header, spec.job.settled_cost, spec.job.drawn_allowance) == (
         "x-opencode-session", "usage.opencode.list_cost", "usage.opencode.allowance")
+
+
+def test_the_example_models_file_pins_the_embed_job_to_one_upstream(config, tmp_path):
+    """SPEC-120 Part 1: `docs/models.example.toml`'s `[jobs.embed]` resolves to a pinned request."""
+    from support import PIPELINE
+
+    example = (PIPELINE.parent.parent / "docs" / "models.example.toml").read_text()
+    secret = tmp_path / "keys.env"
+    secret.write_text("INVENTED_KEY=invented-value\n")
+    secret.chmod(0o600)
+    text = example.replace("USER", "invented")
+    path = tmp_path / "example.toml"
+    path.write_text(text)
+    path.chmod(0o600)
+    answer = config.embed_job({"KOS_MODELS_CONFIG": str(path)})
+    request = answer.get("request") or {}
+    assert request.get("provider") == {"order": ["DeepInfra"], "allow_fallbacks": False}, answer

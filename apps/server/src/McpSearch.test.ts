@@ -194,6 +194,10 @@ describe("search is listed", () => {
       // SPEC-068 Amendment 4: what the reranker scored, as an agent reads it
       assert.include(JSON.stringify(tool.outputSchema), "the reranker scored: up to 30 passages of the whole ranking, chosen before each note is cut to unitsPerNote")
       assert.include(JSON.stringify(tool.outputSchema), "the first 20 passages by score, whatever their place in their note, and the best passage of each other note among the first 20 passages once each note is cut to unitsPerNote, at most 10 more")
+      // SPEC-120: what `vectorsUpstream` says, as an agent reads it
+      assert.include(JSON.stringify(tool.outputSchema), "vectorsUpstream")
+      for (const word of ["pinned", "unpinned", "mismatch"]) assert.include(JSON.stringify(tool.outputSchema), `\"${word}\"`)
+      assert.include(JSON.stringify(tool.outputSchema), "whether meaning search uses one fixed upstream (pinned), lets the provider choose one per call so the same query can rank differently (unpinned), or uses another upstream than the one that built the index (mismatch), which the operator fixes by reindexing; the results answer either way")
       assert.deepStrictEqual(tool.inputSchema.required, ["query"])
       const properties = tool.inputSchema.properties
       assert.deepStrictEqual(Object.keys(properties).sort(), ["filters", "limit", "query", "unitsPerNote", "versions"])
@@ -343,6 +347,15 @@ describe("a search", () => {
       }
       const lines = h.lines.filter((line) => line.block === "MCP_SEARCH_READ").map((line) => line.reranker)
       assert.deepStrictEqual(lines, states.map(([, reranker]) => reranker))
+      // SPEC-120: the child's `vectorsUpstream` reaches the agent in `engines`, whatever its value
+      for (const vectorsUpstream of ["pinned", "unpinned", "mismatch"] as const) {
+        search.query = () => Effect.succeed({
+          engines: { words: "used", exact: "used", vectors: "used", reranker: "used", vectorsUpstream },
+          index: { notes: 1, units: 1, pendingVectors: 0 }, notes: [unscored]
+        })
+        assert.deepStrictEqual((yield* h.answer({ query: "x" })).engines,
+          { words: "used", exact: "used", vectors: "used", reranker: "used", vectorsUpstream })
+      }
     })), 60_000)
 
   it.live("logs one line that counts the call and holds no text", () =>

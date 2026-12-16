@@ -379,12 +379,14 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
                           "units": units})
     out_notes.sort(key=lambda note: note["units"][0]["rank"])
     unit_count = sum(len(n["units"]) for n in out_notes)
+    vectors_upstream = getattr(vectors, "upstream_check", None)       # SPEC-120: a cloud embed job only
     semantic_ids = [unit["unitId"] for note in out_notes for unit in note["units"] if "fragment" in unit]
     semantic_trace = {"semantic_units": ",".join(semantic_ids)} if semantic_ids else {}
     log.event(9, "search", "QUERY_ANSWERED", operation_id=operation_id, query_chars=len(query), query_terms=len(stems),
               allowed_contents=allowed_contents, words=len(rankings.get("words", [])), exact=len(rankings.get("exact", [])),
               vector=len(rankings.get("vector", [])), notes=len(out_notes), units=unit_count,
-              elapsed_ms=int((time.monotonic() - started) * 1000), vectors=vector_status, vector_ms=vector_ms,
+              elapsed_ms=int((time.monotonic() - started) * 1000), vectors=vector_status, vectors_upstream=vectors_upstream or "-",
+              vector_ms=vector_ms,
               embed_ms=embed_ms, embed_requests=embed_requests, reranker=reranker_status, reranked=len(relevance),
               rerank_ms=rerank_ms, rerank_requests=rerank_requests, rerank_documents=rerank_documents,
               rerank_digest=rerank_digest, rerank_score_digest=rerank_score_digest, rerank_notes=rerank_notes, rerank_reserved=rerank_reserved,
@@ -396,7 +398,10 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
     for part in range(parts):
         log.event(9, "search", "QUERY_UNITS", operation_id=operation_id, part=part + 1, parts=parts,
                   result_units=",".join(entries[part * UNITS_LINE_ENTRIES:(part + 1) * UNITS_LINE_ENTRIES]))
-    return {"engines": {"words": status["words"], "exact": status["exact"], "vectors": vector_status, "reranker": reranker_status},
+    engines = {"words": status["words"], "exact": status["exact"], "vectors": vector_status, "reranker": reranker_status}
+    if vectors_upstream:
+        engines["vectorsUpstream"] = vectors_upstream
+    return {"engines": engines,
             "index": {"notes": db_counts["notes"], "units": db_counts["units"], "pendingVectors": db_counts["pending_vectors"]},
             "notes": out_notes}
 

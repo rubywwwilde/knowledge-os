@@ -239,3 +239,7 @@ This refines option D of "When a cloud job cannot answer". Pinning one upstream 
 ## Amended by DEC-068 (2026-12-01)
 
 The Orchestrator's pointer: [DEC-068](DEC-068-search-reranks-a-pool-fixed-before-the-limit-and-cuts-the-notes-after.md) moves where the reranker cuts. The 20 candidates are taken from the capped fused order of every reached note before the notes are cut to `limit`, and the notes are chosen after reranking, so a smaller `limit` gives the first notes of a larger one ([SPEC-068](../specs/SPEC-068-a-smaller-limit-gives-the-top-of-the-larger-answer.md)).
+
+## Refined by SPEC-120 (2026-12-16)
+
+The Architect's pointer, task [T-157](../../tasks/done/T-157-the-same-query-gives-the-same-candidates.md): the embed job above stays `qwen/qwen3-embedding-8b` on OpenRouter, now held to one upstream, DeepInfra, in the shipped models files (`order` of one entry, `allow_fallbacks = false`), because OpenRouter's choice of upstream per call made the same query give different candidates. The index records the upstream of its vectors, the module says when the job is unpinned or the query's upstream is not the index's, and a reindex stays the operator's step ([SPEC-120](../specs/SPEC-120-the-embed-job-is-held-to-one-upstream-and-the-index-says-which.md)). This refines the choice of provider; a Verifier may ask for a decision of its own.

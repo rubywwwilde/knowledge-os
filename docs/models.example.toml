@@ -129,6 +129,10 @@ use = ["openrouter:qwen/qwen3-embedding-8b"]
 
 [jobs.embed.request]
 dimensions = 1024
+# One upstream makes the query and the index come from the same upstream (OpenRouter otherwise picks one per call, and the
+# same query can rank differently). With fallbacks off, an outage of that upstream turns meaning search `unavailable`; words
+# still answer. Changing the upstream later needs the reindex in docs/deployment.md, "The search module".
+provider = { order = ["DeepInfra"], allow_fallbacks = false }
 
 [jobs.rerank]
 use = ["openrouter:qwen/qwen3-reranker-8b"]

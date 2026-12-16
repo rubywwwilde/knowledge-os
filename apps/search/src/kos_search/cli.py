@@ -164,6 +164,7 @@ def serve(directory: Path, port: int) -> int:
     if index.action == "emptied":
         log.event(8, "serve", "INDEX_PREPARED", operation_id=operation, action="emptied", reason=index.reason)
     vectors, reranker = configure_jobs(index, os.environ)
+    vectors.check_upstream(operation)        # SPEC-120: record the upstream before any probe can store a vector, and say what is off
     from kos_search.answer import Answerer
     from kos_search.models import Models
 

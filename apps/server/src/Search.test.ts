@@ -1505,6 +1505,29 @@ describe("the child's lines", () => {
     assert.deepInclude(kept[1]!.fields, { rerank_notes: 0, rerank_reserved: 0, beyond_cap: 0 })
   })
 
+  it("relays the embed job's pin check and the query's upstream (SPEC-120), and drops a malformed field of them", () => {
+    const answered = (fields: string) =>
+      `[search][QUERY_ANSWERED] ${op} query_chars=21 query_terms=3 allowed_contents=3 words=4 exact=0 vector=0 notes=2 units=2 ` +
+      `elapsed_ms=15 vectors=used vectors_upstream=${fields} vector_ms=4 embed_ms=7 embed_requests=1 reranker=used reranked=1 rerank_ms=8 rerank_requests=1 cost=-`
+    const { kept, dropped } = relay(
+      `[embed_upstream][EMBED_UNPINNED] ${op} provider=openrouter model=qwen/qwen3-embedding-8b routing=several_upstreams`,
+      `[embed_upstream][EMBED_UPSTREAM_MISMATCH] ${op} provider=openrouter model=qwen/qwen3-embedding-8b configured_upstream=deepinfra_us index_upstream=unknown index_vectors=1311`,
+      `[embed_upstream][EMBED_UPSTREAM_MISMATCH] ${op} provider=openrouter model=qwen/qwen3-embedding-8b configured_upstream=unpinned index_upstream=deepinfra index_vectors=2`,
+      answered("mismatch"),
+      answered("-"),
+      `[embed_upstream][EMBED_UPSTREAM_MISMATCH] ${op} provider=openrouter model=qwen/qwen3-embedding-8b configured_upstream=deepinfra/us index_upstream=unknown index_vectors=1`,
+      `[embed_upstream][EMBED_UPSTREAM_MISMATCH] ${op} provider=openrouter model=qwen/qwen3-embedding-8b configured_upstream=deepinfra index_upstream=unknown index_vectors=many`,
+      `[embed_upstream][EMBED_UNPINNED] ${op} provider=openrouter model=qwen/qwen3-embedding-8b routing=a_reason_that_is_much_too_long_to_be_one_of_the_three_words_of_the_pin_check_x_y_z`
+    )
+    assert.strictEqual(kept.length, 5)
+    assert.strictEqual(dropped.length, 3)
+    assert.deepInclude(kept[0]!.fields, { routing: "several_upstreams", provider: "openrouter" })
+    assert.deepInclude(kept[1]!.fields, { configured_upstream: "deepinfra_us", index_upstream: "unknown", index_vectors: 1311 })
+    assert.deepInclude(kept[2]!.fields, { configured_upstream: "unpinned", index_upstream: "deepinfra", index_vectors: 2 })
+    assert.deepInclude(kept[3]!.fields, { vectors_upstream: "mismatch" })
+    assert.deepInclude(kept[4]!.fields, { vectors_upstream: "-" })
+  })
+
   it("keeps a query's answer with a long summed cost, and a vectors fill with its cost", () => {
     const { kept, dropped } = relay(
       `[search][QUERY_ANSWERED] ${op} query_chars=21 query_terms=3 allowed_contents=0 words=4 exact=0 vector=20 notes=5 units=9 ` +

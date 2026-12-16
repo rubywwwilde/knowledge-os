@@ -277,7 +277,7 @@ provider = { order = ["Wafer", "DeepInfra"], allow_fallbacks = true }
 use = ["openrouter:qwen/qwen3-embedding-8b"]
 
 [jobs.embed.request]
-provider = { order = ["Nebius", "DeepInfra"], allow_fallbacks = false }
+provider = { order = ["DeepInfra"], allow_fallbacks = false }
 
 [jobs.rerank]
 use = ["openrouter:qwen/qwen3-reranker-8b"]
@@ -345,6 +345,8 @@ models = ["deepseek/deepseek-v4.1-flash"]
 sources = "all"
 recorded = "<where the owner's consent for answers is written>"
 ```
+
+The `embed` job is pinned to one upstream (`order` of one name, `allow_fallbacks = false`), so every query vector and every vector of the index come from the same upstream. An index built before the pin holds vectors of mixed upstreams and the search module says so in its log; to rebuild it under the pinned upstream follow [deployment.md](deployment.md), "The search module", "Reindexing under one upstream".
 
 - **A stage the human didn't consent to**: delete its job, or write `use = []`, and its rule. The log names each job that is off (`MODEL_JOB_NOT_CONFIGURED`).
 - **On invented material**: `layer = "synthetic"`, `layers = ["synthetic"]` in each rule, and no `recorded`.

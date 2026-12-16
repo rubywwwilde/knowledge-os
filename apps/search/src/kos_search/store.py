@@ -537,15 +537,21 @@ class Index:
 
     # -- vectors ------------------------------------------------------------------------------------------------
 
-    def adopt_model(self, model_id: str, dims: int) -> None:
+    def adopt_model(self, model_id: str, dims: int, upstream: str | None = None) -> None:
         """Name a new model and width and empty the vectors in one transaction, so a child that dies half way never leaves
-        vectors of one width under the name of another."""
+        vectors of one width under the name of another. `upstream` is the configured upstream word of a cloud embed job
+        (SPEC-120), recorded in the same transaction; None (a local job) removes the key: its vectors have no upstream."""
         with self.wlock:
             self.w.execute("BEGIN IMMEDIATE")
             try:
                 for key, value in (("model_id", model_id), ("dims", str(dims))):
                     self.w.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                                    (key, value))
+                if upstream is None:
+                    self.w.execute("DELETE FROM meta WHERE key = 'embed_upstream'")
+                else:
+                    self.w.execute("INSERT INTO meta(key, value) VALUES ('embed_upstream', ?) "
+                                   "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (upstream,))
                 self.w.execute("DELETE FROM vectors")
                 self.w.execute("UPDATE docs SET vec = 0")
                 self.w.execute("COMMIT")

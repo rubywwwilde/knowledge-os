@@ -77,7 +77,9 @@ export const Engines = Schema.Struct({
   words: Schema.Literals(["used", "no_terms"]),
   exact: Schema.Literals(["used", "no_terms"]),
   vectors: Schema.Literals(["used", "pending", "loading", "not_configured", "timed_out", "unavailable", "failed"]),
-  reranker: Schema.Literals(["used", "not_needed", "loading", "not_configured", "timed_out", "unavailable", "failed"])
+  reranker: Schema.Literals(["used", "not_needed", "loading", "not_configured", "timed_out", "unavailable", "failed"]),
+  // SPEC-120: only with a cloud embed job. A child that does not say it still decodes.
+  vectorsUpstream: Schema.optionalKey(Schema.Literals(["pinned", "unpinned", "mismatch"]))
 })
 
 const ChildAnswer = Schema.Struct({
@@ -209,6 +211,8 @@ const searchCounters = new Set([
   // what the check made of `missing` (counts only).
   "out_tokens", "passage_bytes", "passages_cut", "passages_stale", "passages_over_budget", "missing_parts", "parts_covered",
   "parts_foreign",
+  // SPEC-120: how many vectors the index held when its upstream differed from the configured one.
+  "index_vectors",
   // SPEC-105: what the graph read found, joined and sent (counts only), and what the meaning check judged. None of these names
   // is a reserved key of the relay, nor was one of these sets before.
   "assertions", "objects", "seeds_named", "seeds_passage", "objects_visited", "depth", "facts_found", "facts_sent",
@@ -250,7 +254,10 @@ const searchCodes = new Set([
   // SPEC-106 Amendment 7: the code of the validator's last refusal of the answer's reply (`-` for none).
   "reply_error",
   // Amendment 4: why a held job refused an answer (the job's own reason), and how an answer's reply ended.
-  "held_by", "finish_reason"
+  "held_by", "finish_reason",
+  // SPEC-120: why an embed job is not pinned (`none`, `several_upstreams`, `fallbacks_allowed`), and the query's upstream check
+  // (`pinned`, `unpinned`, `mismatch`, `-`).
+  "routing", "vectors_upstream"
 ])
 // `reply_answerable` is SPEC-106 Amendment 7's: the reply's own `answerable`.
 const searchFlags = new Set([
@@ -296,7 +303,7 @@ export const searchFields: FieldClassifier = (key, value) => {
   if (searchCodes.has(key) && /^(?:[A-Za-z][A-Za-z0-9_-]{0,63}|-)$/.test(value)) return value
   if ((key === "model" || key === "embed_model" || key === "rerank_model") && modelName.test(value)) return value
   if (key === "host" && hostName.test(value)) return value
-  if (key === "upstream" && /^(?:[A-Za-z0-9_]{1,32}|-)$/.test(value)) return value
+  if ((key === "upstream" || key === "configured_upstream" || key === "index_upstream") && /^(?:[A-Za-z0-9_]{1,32}|-)$/.test(value)) return value
   if ((key === "cost" || key === "route_cost" || key === "select_cost" || key === "day_cost" || key === "cap_answer" || key === "cap_day" || key === "allowance") && costForm.test(value)) return value
   // The HTTP status of a provider call, or what stands for none (`timeout`, `unreachable`, `abandoned`).
   if (key === "status" && /^(?:\d{3}|[a-z_]{1,32}|-)$/.test(value)) return value
