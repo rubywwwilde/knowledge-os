@@ -54,6 +54,10 @@ minimumReleaseAgeExclude:
 # package runs: its built files (`dist/`), or for @livestore/wa-sqlite its `src/sqlite-api.js`,
 # which it ships unbuilt. It says why in a comment beside what it changes;
 # check that it still applies, and whether it is still needed, when the dependency is upgraded.
+# - @livestore/adapter-web: a tab opened while another tab of the site writes the Lake falls back to
+#   a snapshot from that tab's leader when the browser refuses to read one of the saved files,
+#   instead of failing to start; upstream's fix (livestorejs/livestore#1716, commit 3a235960e),
+#   released in 0.5.1, where this patch is dropped.
 # - @livestore/common: a browser whose saved backend head got ahead of its eventlog, because a pull
 #   was stopped between saving the two, starts again instead of failing on every start
 #   (livestorejs/livestore#1532); and a pull's pending events are lined up with the pulled ones
@@ -69,6 +73,7 @@ minimumReleaseAgeExclude:
 #   server's memory grew with every write until it restarted (livestorejs/livestore#1712, its
 #   second leak).
 patchedDependencies:
+  '@livestore/adapter-web@0.5.0': patches/@livestore__adapter-web@0.5.0.patch
   '@livestore/common@0.5.0': patches/@livestore__common@0.5.0.patch
   '@livestore/sqlite-wasm@0.5.0': patches/@livestore__sqlite-wasm@0.5.0.patch
   '@livestore/wa-sqlite@0.5.0': patches/@livestore__wa-sqlite@0.5.0.patch
