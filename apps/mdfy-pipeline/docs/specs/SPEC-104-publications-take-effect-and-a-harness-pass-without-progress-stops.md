@@ -515,7 +515,7 @@ result did not need: (b) was chosen as the only option that passed (DEC-091).
 **B8, books a released Publication does not yet reach: decided, built in the next task.** The orchestrating session decided on
 2026-12-14 that in a workspace where Publication is already released and earlier runs typed books Work, the default is to **offer the
 inbox entry** "Publication also takes over Work", not to leave them: a Work beside a Publication for the same book is the duplicate this
-line exists to remove; the owner keeps his say through the inbox; the paid rereads that retype each book happen only on his word. This
+line exists to remove; the person keeps a say through the inbox; the paid rereads that retype each book are the operator's choice. This
 task builds none of it and changes no released store (AC-17). The entry is built in the next task of this line, on top of option (b), which B6
 chose (DEC-091) and which already makes narrowing exact (B2), so the entry's narrowing of Work cannot reach Tasks, Projects or
 Meetings.
@@ -537,10 +537,10 @@ with the fix (B9's last item).
 - **(i) Evidence of existence.** The answer gains a field with a quote showing the work is written, published, read or owned; code
   drops a Publication item whose quote is missing or not in the note. Code can check that the quote occurs, not what it says (code
   keeps no word lists), and the decoy's own quote ("I want to write a guide …") would pass if the model gave it, as it gave it for
-  the type. The answer's schema and the prompts change, so `prompt_digest` and the extractor versions change, and every note of the
-  owner's workspace is read again at a cost. Rejected: a paid rerun for a check that still rests on the judgement that failed.
+  the type. The answer's schema and the prompts change, so `prompt_digest` and the extractor versions change, and every note of a
+  workspace that already holds real notes is read again at a cost. Rejected: a paid rerun for a check that still rests on the judgement that failed.
 - **(ii) More than one claim before a retype.** *Across notes*, it loses the gold: P1 needs both lantern books, and each is named in
-  one note only, so neither would be retyped (P1 fails), and in the owner's workspace every book named once stays Product or Work.
+  one note only, so neither would be retyped (P1 fails), and in a workspace that already holds real notes every book named once stays Product or Work.
   *Per note, counting every claim*, it does not stop the decoy: the item had two claims (its type and `authored_by` the owner). So (ii)
   as written either costs the gold or does nothing.
 - **(iii) The owner's own works.** A Publication item `authored_by` the owner in the owner's note is retyped only with evidence that it
@@ -548,8 +548,8 @@ with the fix (B9's last item).
   exists" is (i) again. Its structural half, that the owner as author proves nothing, is kept in the chosen rule.
 - **(iv) The pack's wording only.** Publication's definition says "exists apart from this note and can be cited" already, and the model
   passed over it. New wording reaches only a store that adds the pack after the change: a store that has released Publication keeps
-  the definition its release recorded (a release's definition takes precedence), so the owner's workspace, where Publication is already
-  released, keeps today's wording. Alone, it is weak and does not reach the workspace that matters most.
+  the definition its release recorded (a release's definition takes precedence), so a workspace where Publication is already
+  released keeps today's wording. Alone, it is weak and does not reach the workspaces that matter most: those where Publication is already released.
 
 *Chosen: the narrow form of (ii), with (iv).* The orchestrating session favoured (iv) with (ii); this is (ii) in the one form that
 neither loses the gold nor lets the decoy through.
@@ -669,7 +669,7 @@ neither loses the gold nor lets the decoy through.
 - **B9.6, its costs.** No prompt, digest or version changes and no rerun. On the gold nothing is lost: all 16 gold books typed Publication on the three
   stores pass the middle rule (B9.1). The accepted false negative is a book a note names with neither its publisher nor an author
   and a citation, for example with its author only: it is not retyped, or not made a Publication, from that note. It is visible in `retype list` as held, and a later run or
-  backfill that names its publisher, or a citation of a supported publication beside its author, lifts it. In the owner's workspace, where Publication is already released:
+  backfill that names its publisher, or a citation of a supported publication beside its author, lifts it. In a workspace where Publication is already released:
   from the build on, a Publication, retyped or new, needs B9.1's support (a publisher, or an author and a citation); Publications already
   made and retypes already done stay as they are (each can be undone with `retype undo`, and `retype list` shows them); nothing is read again.
 - **B9.7, the re-measurement.** Both builds, each with B9 (and B10), on fresh stands, by B6's order, counts P1 to P6 and rule, one run
@@ -798,11 +798,11 @@ Product, as the owner chose.
 - **After the owner's `retype undo`.** The object is back at the holding type, so its candidate counts again and B11.2's merge may
   be accepted; but `retype.settle` keeps an undone object held at the fill (`retype_held: undone`), so nothing is retyped against
   the owner's undo.
-- **B11.4, what it does to the bars and to the owner's workspace.**
+- **B11.4, what it does to the bars and to a workspace that already holds real notes.**
   - P4 is kept. The planned guide's only authorship is `authored_by` the owner. Its inverse merge passes the fit check, but at the
     fill the owner's link does not count, so the guide stays held as a Product, and the link is left out.
   - It does not change F-6's result on AC-26: neither lantern book was held there (B12).
-  - In the owner's workspace, held items exist only from B9's build on. B11 changes the merges and fills that touch them, and
+  - In a workspace that already holds real notes, held items exist only from B9's build on. B11 changes the merges and fills that touch them, and
     nothing already written.
   - The preview (`types preview`) simulates the fills' retypes, holds and lifts, so it foresees a lift, and its count of retypes
     matches the apply's. The preview counts links, coverage and objects as the fill writes them, with one tally that serves both the apply and the
@@ -882,7 +882,7 @@ Product, as the owner chose.
   - *What it costs:* about USD 0.006 to 0.03 a note. The 13 backfill runs of AC-19 and AC-26: minimum USD 0.0065, median 0.012,
     maximum 0.072 (F-5's loop, which C9 stops). Without that loop, 12 runs: median 0.011, 90th percentile 0.019, maximum 0.031,
     which was the lantern backfill itself, the note B12 re-offers: 3 passes, 52 requests.
-  - *In the owner's workspace: unmeasured.* `plan_backfill` reads only notes whose latest full run predates the type, and where the
+  - *In a workspace that already holds real notes: unmeasured.* `plan_backfill` reads only notes whose latest full run predates the type, and where the
     release's apply already ran its backfills, `_convert_draft_rows` has already set to `backfill` every row a shown class touched
     (Publication by `authored_by`, `published_by` or `cites`; Concept by `developed_by`). B12 does not reopen those, as on AC-26's
     store (B12.2). So the reach may be small, not "most notes". To measure it: run `types preview` there before and after the build
@@ -1167,7 +1167,7 @@ the experiment's result.
 
 - **C7.9, not built: keeping dsh's session logs.** The product never offers a way to keep dsh's session logs: `OVERLAY` keeps
   `session-log-deepseek` off and the worker's `/work/dsh` stays a tmpfs, as today. A session log holds the note's text and the model's
-  replies, and the server passes `--test-lake` on every run, so no option of the product could tell a stand from the owner's workspace.
+  replies, and the server passes `--test-lake` on every run, so no option of the product could tell a stand from a workspace that holds real notes.
   An experiment that needs the logs uses the planning session's own measurement tooling outside the repository (C7.8).
 
 **C8, SIGINT is handled exactly like SIGTERM (decided by the product session, 2026-12-14).** Ctrl-C sends SIGINT to the whole
@@ -1391,7 +1391,7 @@ not consider one without an item; SPEC-101 and SPEC-103 say nothing more.
   such words (`HARNESS_PASS_CHECKED refused=<reason>` today) and are among the general keys of `test_graph_run_lines.py`; the new
   count `no_instance` is added there.
 - **C10.5, what does not change.** No prompt, digest, version, request body or fingerprint: C10.1 judges the part after the pass and
-  C10.3 the items after the draft. In the owner's workspace nothing is read again: a note already `done` with such a part stays
+  C10.3 the items after the draft. In a workspace that already holds real notes nothing is read again: a note already `done` with such a part stays
   `done` (on the stores measured, only F-7's), and entries already made stay in the inbox for the owner to reject; from the build on,
   no new one is made. The note runs that C10.1 turns `not_done` are paid again at their next `process`, about one pass each.
   A later pass after a discarded stopped pass is a draft, not a review of the cut part, since no answer was kept.
@@ -1432,7 +1432,7 @@ from that run.
   - "Merrowgate" as a Place, and links classed "founded", "located in", "coined", "named in", "published" and "cites".
   The other two stores add one link ("runs on") and one object ("Place").
 - **C11.6, what does not change.** The prompt, the digests and the versions: C11 reads the answer as given. Every item that uses an
-  id, or anything else that resolves today, is unchanged. In the owner's workspace nothing is read again; from the build on, such an
+  id, or anything else that resolves today, is unchanged. In a workspace that already holds real notes nothing is read again; from the build on, such an
   item is an instance. A later pass receives it so: it no longer comes back to the review as an `unknown_type` remark, and later
   stages list it as a live item.
 
@@ -1699,8 +1699,8 @@ line's new key `material_relabel` is one it does not name.
 
 **Versions.** None is bumped by this specification: part A changes the material a run records and the egress question it asks, not
 what a model reads; part C changes only the host's bounds and logs; B3 to B5 the backfill's and the inbox's judgement; B2 matching and
-the backfill's known pool; B1 a definition whose variant the registry version fixes. No note is read again because of it; a run on the
-owner's workspace is started only on his word.
+the backfill's known pool; B1 a definition whose variant the registry version fixes. No note is read again because of it; a paid run on a
+workspace that already holds real notes is the operator's choice.
 
 **Out of scope, for the record.** A note of a scanned or picture-only file that the Harness described from verified page readings is
 still read as `text`, not as the material `pages`; that is not changed here. In AC-6 of SPEC-103, six passes ended
