@@ -5,7 +5,7 @@ status: done
 roadmap: R-07
 spec: SPEC-104
 created: 2026-12-15
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 ## Goal
@@ -97,3 +97,14 @@ of 43 = 83.7). For the volume run: it goes on A, and A's loss of a whole note to
   Found on the way, not fixed (outside this task): a browser page that had shown the Lake before a restore from a copy keeps
   showing objects the restored server does not have; the copy has the same backend ID, so nothing detects it. Reported to the
   product session.
+- 2026-12-16, Orchestrator: more evidence on A against B, from the first press of the volume run's stage 1b (14 note runs
+  on invented notes, 37 passes, 435 replies, all on A, Go `deepseek-v4.1-flash`, version unconfirmed). It changes nothing
+  here: the default stays A until the owner decides otherwise.
+  - Replies cut at 16,384: 9 of 435 (here A had 2 of 173 and B 0 of 243). Each of the seven first cuts was asked again
+    once at B's sampling (SPEC-104 C12) and came back in 93 to 3,112 tokens.
+  - Passes stopped by the repeat rule (`harness_repeat`): 8 of 37, 2 of them after a cut in the same pass; one more ended
+    `harness_no_progress`. 11 of the 37 passes kept nothing.
+  - So A's loop at temperature 0 shows within one reply (a cut) and across turns (a repeat). The cut is answered by T-151 and
+    [T-165](../done/T-165-after-a-cut-the-pass-keeps-the-retrys-sampling.md); the repeat ends are held in
+    [T-163](../backlog/T-163-the-graphs-output-cap-and-enrichs-cut-replies-wait-for-the-volume-run.md) until the volume run's
+    report counts them.

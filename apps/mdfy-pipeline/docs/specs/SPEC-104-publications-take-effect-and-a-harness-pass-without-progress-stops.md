@@ -7,7 +7,7 @@ created: 2026-12-14
 updated: 2026-12-16
 ---
 
-**Status: ready; amendment C12 (a reply cut at the output cap is withheld from the worker, asked again once, and a second cut stops the pass with its reason; AC-41 to AC-44) added from T-151 at the product session's word; reading 1 found five blocking findings, applied in revision 2; round 2 found one (the server's relay of the new fields), applied in revision 3, and round 3 marked it ready (one correction carried in: `held_seconds` in `FORMS`). Before it: ready; the reading of DEC-091's update passed with no blocking finding, and its three wording notes are applied (what the owner can do with a new Publication of the wrong type, (a)'s other bars and its run that never read `publisher-plans.md`, and the lines still naming both options). B6 decided by AC-26: option (b) passes P1 to P6 and option (a) fails P2, so (b) is chosen ([DEC-091](../decisions/DEC-091-publication-takes-over-work-option-b-chosen-by-the-measurement.md)); B1, option (a), stays as history, not chosen. Before it: ready, round 19 (middle rule): read 2026-12-15, no blocking finding; the stricter rule implies the middle one, the
+**Status: ready; amendment C12.11 (after a pass's first cut, its later requests keep the retry's sampling; AC-45, AC-46) added from T-165 on 2026-12-16 at the orchestrating session's word; reading 1 found one blocking finding (when the count is read), applied in revision 2 with the reading's option A and its six notes; reading 2 (2026-12-16) marked it ready with three notes, applied (AC-45's case (f), a wording, this line). Before it: ready; amendment C12 (a reply cut at the output cap is withheld from the worker, asked again once, and a second cut stops the pass with its reason; AC-41 to AC-44) added from T-151 at the product session's word; reading 1 found five blocking findings, applied in revision 2; round 2 found one (the server's relay of the new fields), applied in revision 3, and round 3 marked it ready (one correction carried in: `held_seconds` in `FORMS`). Before it: ready; the reading of DEC-091's update passed with no blocking finding, and its three wording notes are applied (what the owner can do with a new Publication of the wrong type, (a)'s other bars and its run that never read `publisher-plans.md`, and the lines still naming both options). B6 decided by AC-26: option (b) passes P1 to P6 and option (a) fails P2, so (b) is chosen ([DEC-091](../decisions/DEC-091-publication-takes-over-work-option-b-chosen-by-the-measurement.md)); B1, option (a), stays as history, not chosen. Before it: ready, round 19 (middle rule): read 2026-12-15, no blocking finding; the stricter rule implies the middle one, the
 re-measure's lantern backfill goes from 0/2 to 2/2 on its store, and no decoy on the stores ever had a publisher; its four notes
 applied as text (AC-40's cases where the rules differ, "Lamps on the Quay" by its publisher alone among them; three added notes
 in B9.7 and AC-26 at about USD 0.42, inside the cap; the known limit covers the owner's own plan with a named publisher;
@@ -1564,7 +1564,8 @@ five times, each one paid. The hold below keeps dsh's watchdog pulsed with comme
   - in a review, nothing of the pass is kept and the earlier kept answer stands, as at any stopped review;
   - the note's passes go on (the next pass starts at today's settings with `cuts` 0), within the note's time and money.
 
-  The retry is once per pass: the recorded cuts each ended their pass, so no record shows a pass with two independent runaways, and
+  The retry is once per pass: the recorded cuts each ended their pass, so no record showed a pass with two independent runaways
+  until the volume run's first press, which showed two such passes (C12.11 answers them), and
   once per pass bounds the extra cost to one cut (about USD 0.010 and 130 s).
 - **C12.4, the note names the reason.** A pass stopped so ends `HARNESS_PASS_ENDED outcome=no_output reason=harness_reply_cut` (or
   `described` with `bound=reply_cut` when its collected parts were kept). When no pass of the note kept an answer and every pass ended
@@ -1629,18 +1630,18 @@ five times, each one paid. The hold below keeps dsh's watchdog pulsed with comme
     and the log names it (`max_output` on both request rows);
   - *any other temperature or top_p* the user set: the retry uses B's values for that one request; its row shows them.
 - **C12.8, what stays byte for byte, and the pins.**
-  - The body of every worker request: `_generation_request` does not change, so the body pins of `tests/test_provider_wire_j.py`
-    pass unchanged at the defaults and under every setting.
+  - The body of every worker request reserved before the pass's first cut was counted (after it, C12.11): `_generation_request`
+    does not change, so the body pins of `tests/test_provider_wire_j.py` pass unchanged at the defaults and under every setting.
   - The reply's lines a worker reads, for a reply that is not cut: the same data lines in the same order, the same status line and
     headers (but `Date`, which `send_response` sets per response); only comment lines are added before them.
   - `ACCEPTED_BROKER_SHA256` stays, on the precedent of C1, C6 and C7: each changed the broker without changing the body of any request
     a worker sends at the defaults, and each kept the accepted broker, because what changed was what happens after a fault and what is
-    recorded. C12 is the same kind: every worker request's body is unchanged, and the one new body, the retry, is sent only after a
-    cut, a fault. Answers kept from passes that met a cut before C12 (Amendment (b) keeps an export made before a cut) are not read
-    again: their recipe has not changed. `passes_digest` stays at the defaults and under every setting and gains no line: the retry is
-    not a setting. The control line is unchanged: the retry's values are the broker's constants (`CUT_RETRY_TEMPERATURE = 100`,
-    `CUT_RETRY_TOP_P = 95`, `CUT_RETRIES = 1`, `KEEPALIVE_SECONDS = 10`), so a control line `_bootstrap` accepted before is accepted now
-    and means the same.
+    recorded. C12 is the same kind: every worker request's body reserved before the pass's first cut is unchanged, and the new bodies,
+    the retry and (C12.11) the requests after it in the same pass, are sent only after a cut, a fault. Answers kept from passes that met
+    a cut before C12 (Amendment (b) keeps an export made before a cut) are not read again: their recipe has not changed. `passes_digest`
+    stays at the defaults and under every setting and gains no line: the retry is not a setting. The control line is unchanged: the
+    retry's values are the broker's constants (`CUT_RETRY_TEMPERATURE = 100`, `CUT_RETRY_TOP_P = 95`, `CUT_RETRIES = 1`,
+    `KEEPALIVE_SECONDS = 10`), so a control line `_bootstrap` accepted before is accepted now and means the same.
   - Every prompt, the input files, the caps (`PASS_USD`, `NOTE_USD`, `MIN_PASS_USD`, `PASS_SECONDS`, `requests`), the repeat and idle
     rules, the overlay (`streamIdleTimeoutMs` stays 45,000) and C7's options.
 - **C12.9, cancel (C8).** A cancel while a reply is held, or while the retry waits for its reservation or its upstream, is handled as
@@ -1653,9 +1654,48 @@ five times, each one paid. The hold below keeps dsh's watchdog pulsed with comme
   held only until it settles. The idle bound (C3) counts the retry as a forwarded request, one more of 60 or 120. A comment line is
   14 bytes every 10 s.
 
+- **C12.11, after a pass's first cut, the rest of the pass keeps the retry's sampling (T-165, 2026-12-16).** *What was seen.* In
+  stage 1b of the volume run (93 invented notes, Go's `deepseek-v4.1-flash`, version unconfirmed, at the defaults), the first press's
+  14 note runs made 435 replies in 37 passes. Nine were cut at 16,384, all one `bash` call of the extract stage, in 6 of the 14 notes.
+  Every first cut was asked again (C12.2), and all seven retries came back in 93 to 3,112 tokens, so the step was not too long to
+  write. Two passes were then cut a second time, by a later request of the same pass, sent again at temperature 0, and stopped
+  `harness_reply_cut`; one of them was its note's only pass, so the note ended `not_done`. The cuts were USD 0.187 of the press's USD
+  0.853. Go lists the model with an output limit of 384,000 tokens, so the cap is the broker's own, and no reply that was not a runaway
+  came near it (answer parts of 40 items took 2,100 to 3,000 tokens).
+  - *The rule.* Once the pass's `cuts` is 1 or more, every later request of the worker in that pass (the lead's and every child's) is
+    rebuilt with `temperature` 1.0 and `top_p` 0.95, the retry's values, in place of the pass's own; `max_tokens`, `thinking` and its
+    budget, and everything else are what the pass's sampling gives. The broker chooses a worker request's sampling at its
+    reservation: under `LOCK`, in one step with `Budget.reserve` (which writes the `request` row), it reads `cuts`; when it is 1 or
+    more, the rebuilt body is turned by `retry_payload` (the same bytes `_generation_request` gives at B's values) before it is sized
+    and reserved, and `Call` writes the row from B's sampling. `_cut` counts a cut under the same lock before it writes the cut's
+    `outcome` row, so a request reserved before the first cut was counted is sent as it was reserved and its `request` row comes
+    before that `outcome` row; a request reserved after it carries B's values, whether its row comes before or after the `outcome`
+    row. A cut whose worker was gone (`delivered=closed`) counts as any cut, so a request dsh sends again after it carries B's values;
+    a cut from a provider the pin denies (`withheld=denied_provider`) counts no cut and changes nothing. Nothing else of C12 changes: a
+    cut when `cuts` is already 1 still stops the pass (C12.3), and the next pass starts at the pass's sampling with `cuts` 0.
+  - *Under other settings* (C12.7): under B and under C the values are already B's, so no body changes; under any other temperature
+    or top_p set by the user, the requests after a first cut carry B's values, as the retry does.
+  - *The log.* No new field: each `request` row and `HARNESS_MODEL_REQUEST` already carries the `temperature` and `top_p` it sent
+    (C7.7), so a request after a first cut reads `temperature=100 top_p=95 retry_of=-`.
+  - *What stays.* C12.8 holds for every request reserved before a pass's first cut was counted: the body pins, `passes_digest`, the
+    control line and `ACCEPTED_BROKER_SHA256` are unchanged, on C12.8's precedent (only requests after a fault change). C12.11 reaches
+    further than C12.2's one retry: the parts a cut pass writes after its first cut are sampled at B's values under an unchanged run
+    fingerprint, and only the `request` rows show it. That is accepted for a fault's aftermath, as the retry was, and is a risk below.
+    Every prompt, input, cap, the repeat and idle rules and the overlay are unchanged. `_generation_request` and `retry_payload` return
+    what they returned.
+  - *What it does not reach.* A pass that loops without a cut, repeating whole turns until the repeat rule stops it (`harness_repeat`,
+    8 of the 37 passes of that press, 6 of them with no cut), is sampled as today. That loop is recorded in T-163 with its trigger.
+
 *Not chosen.*
 - *Raising the cap, or splitting the note:* T-140's C was cut at 32,768 too; the runaway fills any cap.
-- *B as the default:* rejected by T-147's rule (Tasks matched 17.0 against 26.3); C12 uses B for one request only.
+- *Raising the cap after the volume run's first press* (C12.11): Go allows 384,000, but every retry came back under 3,200 tokens;
+  a higher cap lets a runaway run longer, at USD 0.010 for each 16,384 tokens more (twice that in Go's busy hours).
+- *A second retry instead of B for the rest of the pass* (C12.11): the two second cuts came from later requests at temperature 0,
+  not from the retry; a second retry would pay a second cut first and leave the requests after it at temperature 0.
+- *B for the rest of the note, not only the pass* (C12.11): each pass starts at the pass's sampling, so a note's later passes stay
+  comparable with T-147's measurement of A; the per-pass rule is the smaller change.
+- *B as the default:* rejected by T-147's rule (Tasks matched 17.0 against 26.3); C12.2 uses B for one request, and C12.11 for the
+  rest of a pass after its first cut.
 - *Holding the reply with nothing written to the worker* (revision 1): dsh times out at 45 s and asks again up to five times, paid.
 - *Relaying the first reply's `message_start` at once and holding the rest:* the retry's own `message_start` would then be a second one,
   which dsh refuses (`MALFORMED_RESPONSE`); writing the chosen reply whole avoids it.
@@ -1677,6 +1717,9 @@ five times, each one paid. The hold below keeps dsh's watchdog pulsed with comme
 - The hold delays when a reply reaches the worker, not when dsh can act on it (dsh runs a reply's tool calls after its last event); a
   pass's time is unchanged but for the retry.
 - Memory: up to 96 MiB held at once inside the broker's 1 GiB, against today's streaming.
+- C12.11: the items a pass writes after its first cut are sampled at B's values. T-147 measured B over whole passes and found more
+  Tasks matched (26.3 against A's 17.0), so such a pass may carry B's excess of Tasks. The other way the pass ends at the second cut with
+  nothing more kept, which is worse; AC-46 reports what the passes after a first cut kept.
 - The pipeline's Enrich broker (`harness_broker.py`, the shared-pipeline session's) has the same relay and the same exposure; C12 does
   not touch it. The Enrich side's record of cut replies decides whether it needs the same change.
 
@@ -2410,6 +2453,50 @@ Kept as history: option (a) was not chosen (DEC-091), so this criterion is not p
   grok-homelab 100, 100, 100 (T-147: A 0, B 75); potok-4-plan 82.4, 100, 100 (A 0, B 100). Record:
   [T-151](../../tasks/done/T-151-a-cut-reply-loses-the-whole-graph.md).
 
+### AC-45 · After a pass's first cut, its later requests carry B's sampling; before it, and in a pass with no cut, nothing sent changes
+
+- **Verified by:** broker tests on the fake upstream that cuts (`c12_support.CutStand`, as AC-41's): (a) at the defaults, the worker's
+  first request cut, its retry not cut, then the worker's second request (the upstream's third); (b) the same with the control line's
+  temperature at 0, thinking on (budget 8,192) and a cap of 32,768; (c) a control line with temperature 0.30 and no top_p; (d) a
+  child's request reserved before the lead's first cut is counted (a test hook holds the count until the child's `request` row exists); (e) a later
+  request cut after the retry (the pass's second cut); (f) a worker request rebuilt while `cuts` is 0, held by a test hook between its
+  rebuild and its reservation until the first cut is counted, then reserved. (a) to (c), (e) and (f) fail on the code at `5601627` ((e)
+  by its check that the request cut second was sent at B's values); (d) passes there and guards what stays; (f) also fails on a build
+  that reads `cuts` before the rebuild (reading 1's option B). Two more cases pin the rule's edges: (g) a cut whose worker was gone,
+  then the worker's next request; (h) a cut from a provider the pin denies, then the worker's next request. (g) fails at `5601627`,
+  (h) passes there. The existing pin tests of AC-43, unchanged.
+- **Passes when:**
+  - (a): the upstream's third body equals the body the broker sends for the same worker request with no cut (as at `5601627`), except
+    `"temperature":1.0` and `"top_p":0.95` placed right after it; its `request` row reads `temperature=100`, `top_p=95`, `retry_of=-`;
+    the first request's body is unchanged;
+  - (b): the third body keeps `max_tokens` 32,768 and `thinking` with its budget; only temperature and top_p differ, as at C12.7;
+  - (c): the third body carries 1.0 and 0.95, not 0.30;
+  - (d): the child's body and `request` row carry the pass's own sampling, and its row comes before the cut's `outcome` row;
+  - (e): the request cut second was sent at B's values, and the pass stops `reply_cut` as in AC-42 (1);
+  - (f): the held request's body and `request` row carry B's values;
+  - (g): the cut counts, and the next request carries B's values; (h): no cut is counted, and the next request carries the pass's own;
+  - AC-43's pins pass with no expected value edited.
+- **Trace:** `HARNESS_MODEL_REQUEST temperature=100 top_p=95 retry_of=-` for every request whose row follows the first cut's
+  `outcome` row.
+
+### AC-46 · Live: on the three notes the volume run's first press cut, no request after a first cut is sent at the pass's temperature, within USD 0.30
+
+- **Verified by:** an agent that did not write the change, on a clone of the volume run's stand as it stood after its first press,
+  with this build, on Go's `deepseek-v4.1-flash` (version unconfirmed), at the defaults: `process --again --route harness` (one pass a
+  run, as AC-44's) on three notes that press cut, named in the live check's plan outside the repository (the one that ended `not_done
+  harness_reply_cut` and two others whose passes were cut), one run each, each with `--spend-cap 0.10`. *Spend stop:* a run starts only
+  while the spend so far (the sum of `NOTE_RUN_FINISHED harness_cost`) plus 0.10 is at most USD 0.30.
+- **Passes when:**
+  - in every pass with a first cut, every request whose row follows the cut's `outcome` row reads `temperature=100 top_p=95` (a
+    request before it may read either), and in every pass with no cut every request reads the pass's own;
+  - no `HARNESS_PASS_ENDED` reads `reason=harness_worker_exit` or `harness_failed`, and every outcome row of a 200 reply reads
+    `delivered=ok` or `-`;
+  - the spend stays within USD 0.30.
+  - Reported, not judged: n, the passes with a first cut; m, those cut a second time; k, those that described after a first cut;
+    the passes that ended `harness_repeat`, with and without a cut; each note's result beside its first press's. Cuts are rare (9 in 435
+    replies), so the runs may see none: then the rule is not exercised live, and AC-45 alone carries it, which the report says.
+- **Trace:** AC-45's line; `HARNESS_PASS_ENDED replies_cut retried`; `NOTE_RUN_FINISHED result reason harness_cost`.
+
 ## Scope of change
 
 - **May change:**
@@ -2461,6 +2548,11 @@ Kept as history: option (a) was not chosen (DEC-091), so this criterion is not p
     bound list of `result`; the `answer_cut` judgment of C12.6. The overlay does not change.
   - C12, `apps/graph/src/kos_graph/harness/route.py`: `bound` `reply_cut` (and in the `bound` forms of `test_graph_run_lines.py`); `harness_reply_cut` in `_none_kept`'s list; the new fields on
     `HARNESS_MODEL_REQUEST`, `HARNESS_MODEL_OUTCOME` and `HARNESS_PASS_ENDED`.
+  - C12.11 (T-165), `apps/graph/src/kos_graph/harness/broker.py`: `do_POST`, under `LOCK` with the reservation, turns the rebuilt
+    body by `retry_payload` and gives `Call` B's sampling once the pass's `cuts` is 1 or more (so the `request` row carries it); the
+    module docstring; tests for AC-45 in a test file of their own on `c12_support`; `apps/graph/AGENTS.md`'s C12 entry gains one
+    bullet and its C12.8 line is qualified as C12.8 is here. Nothing else
+    changes: not the runner, the route, the server, the relay's forms, the prompts, the pins or the digests.
   - C12, `apps/graph/src/kos_graph/harness/stub_broker.py`: unchanged (it writes the old rows, which read `withheld=-`).
   - C12, tests: new broker, runner and route tests (AC-41 to AC-43); `test_graph_run_lines.py` gains the forms; a scripted upstream whose
     reply must now end for the worker to read it is changed only for that, each change named in the work log; the existing
@@ -2514,6 +2606,9 @@ day.
 
 C12's live criterion (AC-44): one-pass runs on the two notes at the defaults, a run started only while the spend so far plus USD 0.10 is at most 0.30 (AC-44); expected about USD 0.10 to 0.20 for six runs.
 
+C12.11's live criterion (AC-46): three one-run checks on a clone of the volume stand, a run started only while the spend so far plus
+USD 0.10 is at most 0.30; expected about USD 0.10 to 0.25 (Go's busy hours price it twice).
+
 ## Open questions
 
 - [non-blocking] Q1, answered by the orchestrating session on 2026-12-14 (B8): in a workspace where Publication is already released,
@@ -2544,3 +2639,5 @@ C12's live criterion (AC-44): one-pass runs on the two notes at the defaults, a 
   stops at the second; AC-44's figures can reopen it.
 - [non-blocking] Q-C12-3: the web app's words for `harness_reply_cut`: closed by the product session's ruling, no new words; the status
   shows the code as given, which is true.
+- [non-blocking] Q-C12-4 (C12.11): a pass that loops by whole turns without a cut (`harness_repeat`) is not reached by C12.11; T-163
+  holds it with its trigger.

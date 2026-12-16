@@ -11,6 +11,7 @@ SPEC-104 C12 (T-151): a reply is held until its stop reason is known. A reply cu
 (a tool call cut in the middle of its input cannot run, and the worker exits on it, keeping nothing): the request is asked again once for the
 pass with B's sampling, and a second cut stops the pass with its reason `reply_cut`. While it holds a reply, or the retry waits, the broker keeps
 the worker's idle watchdog pulsed with a comment line (`: keepalive`) from a writer thread of its own; the chosen reply is written whole, once.
+C12.11 (T-165): once the pass has been cut, every later request of its worker carries the retry's sampling too, chosen at its reservation.
 
 A fourth refusal is the pass's own (SPEC-096 amendment (k)): a request whose conversation ends with `repeats` tool turns of the same
 calls with the same results is refused as `repeat` before its reservation, books 0 and writes no `request` row. Amendment (l) widens it to a
@@ -274,9 +275,16 @@ def _generation_request(body, recipient=None, sampling=None):
     return filtered
 
 
+def after_cut(sampling):
+    """The sampling of a request sent after the pass's first cut, the retry's included (SPEC-104 C12.2, C12.11): B's temperature and top_p,
+    the rest of the pass's own (thinking and its budget, the cap)."""
+    return {**sampling, "temperature": CUT_RETRY_TEMPERATURE, "top_p": CUT_RETRY_TOP_P}
+
+
 def retry_payload(payload):
-    """The body of a cut request asked again (SPEC-104 C12.2): the same, byte for byte, but for B's `temperature` and `top_p`, which come
-    right after each other (`top_p` is added when the first body has none, as `_generation_request` adds it)."""
+    """The body of a cut request asked again (SPEC-104 C12.2), and of every later request of a pass already cut (C12.11): the same, byte for
+    byte, but for B's `temperature` and `top_p`, which come right after each other (`top_p` is added when the first body has none, as
+    `_generation_request` adds it)."""
     again = {}
     for key, value in payload.items():
         if key == "top_p":
@@ -803,8 +811,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._capped("repeat", kind="write", repeats=seen, tool=tool, calls=calls)
             turn = {**last_turn(payload["messages"]), "write_repeats_seen": seen}
             asked = asking.get("max_tokens", MAX_OUTPUT)
-            call = Call(self.server.key, payload, self.server.budget, self.server.deadline, self.server.recipient,
-                        self.server.session, repeats, period, turn, self.server.sampling, asked)
+            with LOCK:              # SPEC-104 C12.11: after the pass's first cut, B's sampling, chosen in one step with the reservation (`reserve` writes the row)
+                sampling = self.server.sampling
+                if self.server.cuts >= 1:
+                    payload, sampling = retry_payload(payload), after_cut(sampling)
+                call = Call(self.server.key, payload, self.server.budget, self.server.deadline, self.server.recipient,
+                            self.server.session, repeats, period, turn, sampling, asked)
         except Capped as cap:
             return self._capped(cap.reason, cap.permanent)
         except (ValueError, TypeError, RecursionError) as error:
@@ -947,7 +959,7 @@ class Handler(BaseHTTPRequestHandler):
             if self._gone():                                     # the worker went while the retry waited: its outcome row is written already
                 return None
             return Call(server.key, payload, server.budget, server.deadline, server.recipient, server.session, again["repeats"],
-                        again["period"], again["turn"], {**server.sampling, "temperature": CUT_RETRY_TEMPERATURE, "top_p": CUT_RETRY_TOP_P},
+                        again["period"], again["turn"], after_cut(server.sampling),
                         again["asked"], retry_of=call.request)
         except Capped as cap:
             self._capped(cap.reason, cap.permanent)
