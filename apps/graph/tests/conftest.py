@@ -27,3 +27,22 @@ def write_stand_models(directory, text: str = STAND_MODELS, name: str = "stand-m
 @pytest.fixture(autouse=True)
 def stand_models_file(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("KOS_MODELS_CONFIG", write_stand_models(tmp_path_factory.mktemp("stand-models")))
+
+
+# SPEC-096 amendment (m), m2.4 (T-127): the first pass of a Harness command sweeps what an earlier process left, through `HarnessRoute.sweeper` (by
+# default `runner.sweep_leftovers`, which lists and removes real containers). No test reaches the real Docker unless it means to: this double stands
+# in for the default and counts nothing. A test of the sweep sets `route.sweeper` itself (the real function is `REAL_SWEEPER` below, kept at import).
+from kos_graph.harness import runner as _runner  # noqa: E402
+
+REAL_SWEEPER = getattr(_runner, "sweep_leftovers", None)
+SWEEP_CALLS = []
+
+
+@pytest.fixture(autouse=True)
+def no_real_sweep(monkeypatch):
+    SWEEP_CALLS.clear()
+
+    def sweep(instance, start):
+        SWEEP_CALLS.append((instance, start))
+        return {"containers": 0, "volumes": 0, "failed": 0, "reason": "-"}
+    monkeypatch.setattr(_runner, "sweep_leftovers", sweep, raising=False)

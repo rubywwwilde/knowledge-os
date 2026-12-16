@@ -54,12 +54,33 @@ if head == ["run"]:
             print(json.dumps({{"event": "request", "request": 1, "request_bytes": 10, "charged_upper_usd": 0.05, "temperature": 0, "thinking": "disabled"}}), flush=True)
             time.sleep(60)
             sys.exit(0)
+        if mode == "refused_late":              # SPEC-096 amendment (m), m1.2: the same rows, half a second after `ready` (read only by the loop's last drain)
+            time.sleep(0.5)
+            mode = "refused"
+        if mode == "refused":                   # SPEC-096 amendment (m): a request, the refused key's `denied` row and its `outcome` (401, 0), then it runs on
+            print(json.dumps({{"event": "request", "request": 1, "request_bytes": 10, "charged_upper_usd": 0.025, "temperature": 0, "thinking": "disabled"}}), flush=True)
+            print(json.dumps({{"event": "denied", "reason": "key_refused", "status": 401, "permanent": True, "cause": "authentication_error"}}), flush=True)
+            print(json.dumps({{"event": "outcome", "request": 1, "status": 401, "provider": None, "cost_usd": 0.0, "charged_upper_usd": 0.0, "reserved_usd": 0.025}}), flush=True)
+        if mode == "refused_stop":              # SPEC-096 amendment (m), m1.2: a cap's `stop` row in the same batch as the refused key's rows
+            print(json.dumps({{"event": "request", "request": 1, "request_bytes": 10, "charged_upper_usd": 0.025, "temperature": 0, "thinking": "disabled"}}), flush=True)
+            print(json.dumps({{"event": "stop", "reason": "budget"}}), flush=True)
+            print(json.dumps({{"event": "denied", "reason": "key_refused", "status": 401, "permanent": True, "cause": "authentication_error"}}), flush=True)
+            print(json.dumps({{"event": "outcome", "request": 1, "status": 401, "provider": None, "cost_usd": 0.0, "charged_upper_usd": 0.0, "reserved_usd": 0.025}}), flush=True)
         if mode == "row":                       # one row at once, then it runs on
             print(json.dumps({{"event": "request", "request": 1, "request_bytes": 10, "charged_upper_usd": 0.01, "temperature": 0, "thinking": "disabled"}}), flush=True)
         time.sleep(60)
         sys.exit(0)
     if os.environ.get("FAKE_WORKER", "sleep") == "exit":
         sys.exit(0)
+    chatty = os.environ.get("FAKE_WORKER", "sleep")
+    if chatty.startswith("chatty"):             # a worker that writes lines a second after it starts: forever, or until it exits 0 or 1 three seconds after
+        time.sleep(1.0)
+        began = time.time()
+        while True:
+            print(json.dumps({{"type": "status", "phase": "step_start"}}), flush=True)
+            time.sleep(0.05)
+            if chatty in ("chatty0", "chatty1") and time.time() - began > 2.0:
+                sys.exit(int(chatty[-1]))
     time.sleep(60)
 elif head == ["exec"]:
     time.sleep(float(os.environ.get("FAKE_EXEC_SLEEP", "0")))

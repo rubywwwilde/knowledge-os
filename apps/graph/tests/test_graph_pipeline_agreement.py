@@ -69,6 +69,34 @@ def test_the_user_agent_the_forms_and_the_openrouter_recipient_are_equal_across_
     assert (broker.ALLOWANCE_RETRY_SECONDS, broker.SHORT_RETRY_AFTER) == (pipeline_broker.ALLOWANCE_RETRY_SECONDS, pipeline_broker.SHORT_RETRY_AFTER)
 
 
+def test_the_key_refused_rule_the_host_watch_and_the_labels_agree_with_the_pipelines_copies(pipeline_broker):
+    """SPEC-096 amendment (m), T-127: the graph's broker is a copy of the pipeline's (SPEC-109 parts K and C), so a change of one is a change of the
+    other: the host watch's body, the 401 rule's row form and the label keys the sweep finds a process's leftovers by."""
+    import inspect
+    import re
+    from kos_graph.harness import runner as runner_mod
+    worker = (PIPELINE_SRC / "harness_worker.py").read_text()                                          # read, not imported: it imports its siblings relatively
+    keys = (re.search(r'^INSTANCE_LABEL = "([^"]+)"', worker, re.M).group(1), re.search(r'^START_LABEL = "([^"]+)"', worker, re.M).group(1))
+    assert (runner_mod.INSTANCE_LABEL, runner_mod.START_LABEL) == keys
+
+    def body(function):
+        text = inspect.getsource(function)
+        return re.sub(r"\s+", " ", re.sub(r'""".*?"""|#[^\n]*', "", text, flags=re.S))
+    # The graph's watch is the pipeline's with two differences (T-127 fix round 3): the descriptor is taken before the thread, and with none nothing
+    # is watched; so the thread's read loop catches no AttributeError. Rewriting those two places back, by exact replacement, must give the pipeline's
+    # body whole (the pipeline's copy gets the same change in T-168, and this test then compares the bodies as they are).
+    ours, theirs = body(broker._watch_host), body(pipeline_broker._watch_host)
+    guard = "try: descriptor = sys.stdin.buffer.fileno() except (OSError, ValueError, AttributeError): return gone def read(): try: while os.read"
+    inline = "def read(): try: descriptor = sys.stdin.buffer.fileno() while os.read"
+    narrower = "while os.read(descriptor, 4096): pass except (OSError, ValueError): pass gone.set()"
+    wider = "while os.read(descriptor, 4096): pass except (OSError, ValueError, AttributeError): pass gone.set()"
+    assert ours.count(guard) == 1 and ours.count(narrower) == 1
+    assert ours.replace(guard, inline).replace(narrower, wider) == theirs
+    for source in (inspect.getsource(broker), inspect.getsource(pipeline_broker)):                      # the 401 rule's row form, both copies
+        assert 'reason="key_refused", status=401, permanent=True' in source
+        assert 'latch_once((401, "key_refused", cause))' in source
+
+
 def earlier_broker_bytes():
     root = Path(__file__).resolve().parents[3]
     done = subprocess.run(["git", "-C", str(root), "show", "d95d090:apps/graph/src/kos_graph/harness/broker.py"],

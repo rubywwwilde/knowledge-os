@@ -4,7 +4,7 @@ title: Object extraction on the Harness is a draft from the Enrich header, then 
 roadmap: R-07
 status: ready
 created: 2026-12-09
-updated: 2026-12-12
+updated: 2026-12-16
 ---
 
 Product decision `DEC-371` (the owner's, 2026-12-09: the graph stays a step of its own, run through DeepSeek Harness
@@ -4506,3 +4506,433 @@ Must not change: what (k)'s scope keeps, the relay's code in `GraphRun.ts` among
 - [non-blocking] l-2. `REPEAT_CYCLES` 3. It is chosen so that the same four steps done twice are not stopped. If AC-43 shows
   loops that run long before their third cycle, 2 is a one-line change, for the owner to decide.
 - k-2 stays open as (k) gives it, for every period.
+
+### Amendment 2026-12-16 (m): a refused key ends the pass after one request, and no Harness container, volume or paid request of the graph outlives its command or the server
+
+Status: **ready**, revision 4 (written 2026-12-16; reading 1 found 2 blocking findings, 9 to fix and 10 notes, applied in
+revision 2; reading 2 found 1 blocking finding, 3 to fix and 4 notes, applied in revision 3; reading 3 found 1 blocking
+finding and 1 note, applied in revision 4; reading 4 by the Verifier (Opus), 2026-12-16: ready, no finding left; AC-51 corrected after the code reviews to two invented notes, below). Written by the Architect for task T-127, at the product session's word
+of 2026-12-16 (the owner's): the graph's own Harness broker has the two defects
+[SPEC-109](SPEC-109-a-refused-key-is-named-and-no-harness-container-outlives-the-service.md) fixed in the pipeline's
+broker. This amendment is the graph's side of SPEC-109, as (j) was the graph's side of SPEC-099's amendment. The product
+session ranks the server's death first of the three cases (m2.6).
+
+Why here: the graph broker's refusals are (j)'s (j3's table), and its runtime is this specification's since (f5). SPEC-089
+Amendment 1 (AC-13) and SPEC-104 C8 cover a stop by signal, which the process handles; a hard stop is one it cannot handle,
+which is what this amendment adds. Checked in the code of this working copy at `be131c1`.
+
+Architect's corrections of 2026-12-16, after the Verifier's reading 1 (Opus):
+- Blocking 1: the host books a 401 at 0 on the OpenRouter form too (`AttemptState._charged`, m1.2); AC-44 checks the
+  host's figures.
+- Blocking 2: the sweep runs after the runtime check, so its failure is a failed listing, `reason=listing_failed` (m2.4,
+  m2.5); AC-49's double answers `image inspect` and fails the listings.
+- To fix: where the passes end (m1.3); the refused key at importance 10 (m1.3); a replaceable sweeper for the tests
+  (m2.4); the live checks' total spend at USD 0.30 (AC-51, AC-52); the invented key file's form and the restore (AC-51);
+  where the server sets `KOS_GRAPH_HOST_PIPE` (m2.6); open question m-3 measured, real, and fixed here (m3); what AC-45 (a)
+  reads (a runner test); what (m) supersedes (list below).
+- Notes: the stderr hang-up as the rejected alternative (m2.6); AC-52 (b) judged by the process table and Docker; AC-48's
+  stubbed `dsh` as `test_harness_cut.py` runs it; the worker's bound measured from its start with a tolerance; the
+  command's `run` on the command-level lines; the drain keeps the refused request's `outcome` row; the held stdin's
+  writers (m2.1); `published=0` on a refused key; m-2 names its consequence; the records.
+- The product session's word: the server's death is measured as the server spawns the graph, and m2.6 names the bound
+  within which paid requests stop (AC-50, AC-52).
+
+Architect's corrections of 2026-12-16, after the Verifier's reading 2 (Opus):
+- Blocking: AC-50 (b) passed without m2.6, since its stub's 401 ends the command by m1. Its stub now answers 500, which
+  the broker passes on as 502 `upstream` and the Harness retries, nothing latched, so requests go on until the broker is
+  removed; the command is started through `uv run` as `GraphRun.ts` starts it; the same run without the variable is the
+  failing-first case.
+- To fix: the bound is the one the code can keep in the worst case, 15 s (a check in progress up to 5 s, the worker's
+  client up to 1 s, the broker's removal up to 6 s, the loop's tick), a few seconds when Docker answers promptly (m2.6,
+  AC-50, AC-52); AC-52 (b)'s spend is an upper bound counted from what the server relayed before its death, the provider's
+  own count where the stand can read it; AC-52 polls every second for 30 s after each kill.
+- Notes: `_charged` must read the outcome row's own status (m1.2); the stand is stopped and started again at each change
+  of key (AC-51, AC-52); `uv run` named in AC-50 (b); `LastRun.stopped`'s comment (m3).
+
+Architect's corrections of 2026-12-16, after the Verifier's reading 3 (Opus):
+- Blocking: the live checks' spend was not bounded soundly (press (a) uncounted, (b)'s post-kill requests guessed). Each
+  kill press now runs with `app_spend_cap = 0.15`, so AC-51 and AC-52 together spend at most USD 0.30 by construction.
+  Checked in the code at `be131c1`: the cap is enforced by the graph itself, not the server. The server only puts it on
+  the command line (`--spend-cap`). The route gives each pass a budget of min(note left, command left) less USD 0.01
+  (`route.run_passes`), and the pass's broker refuses every reservation past it (`Budget.reserve`, reservations at the
+  ceiling price, as (h) binds the caps). So the cap holds after the server dies (the graph keeps its own count) and after
+  the graph dies (the pass's broker keeps its `limit`, and no further pass starts). A refused-key press books 0 (m1.1,
+  m1.2, AC-44), so it adds nothing. The relayed figures stay the measured spend, the provider's figure a cross-check,
+  and the extrapolated term is dropped.
+- Note: AC-50 (b) runs the Lake in the test's own process on purpose, to isolate the host pipe.
+
+Orchestrator's correction of 2026-12-16, after the two code reviews (Opus and Sonnet) of the build: AC-51 used one
+invented note, but the command writes `stopped` and `not_started` only when notes remain (`extraction/commands.py`), so
+one note could never show the early stop; AC-51 now presses on two invented notes and expects one not started. No
+behaviour changes; on one note the page still names the refused key, and nothing is left unstarted to report.
+
+**What was measured** (2026-12-16, invented data: the module's test note `facts.md`, an invented key value in an
+invented variable, a loopback stub in place of the provider, so no request left the machine and nothing was spent; the
+pinned image, the real runner, broker and `dsh` worker; the evidence is kept outside the repository):
+
+- **The broker alone**, against a stub answering every request 401 with an `authentication_error` body: on a recipient
+  without the upstream pin (Go's form) and on the OpenRouter form alike, the worker gets 502 `upstream`, no `denied` row
+  is written, nothing is latched and the next request is forwarded. Without the pin the 401 settles at 0; on OpenRouter it
+  books its whole reservation against the caps.
+- **One note run** (`process --route harness`, the recipient replaced by that stub): 3 passes of 6 requests each, 18
+  requests in all, each pass `HARNESS_PASS_ENDED outcome=no_output reason=harness_upstream` with the worker's exit status
+  1, about 18 s a pass; `HARNESS_PASSES_DECIDED reason=none_kept`; `NOTE_RUN_FINISHED result=not_done
+  reason=model_unavailable`; the command exits 7; the store's `run_harness_attempts` has three rows `no_output
+  harness_upstream`; no `HARNESS_BROKER_REFUSED` line. The key is in no line. The web page would say "Some notes were
+  not done" and "1 not done (model_unavailable: 1)": the code itself, since `graphRunWords.ts` has no words for
+  `model_unavailable`. So the graph does not call a refused key an invalid answer, as the pipeline did; it calls it
+  "model unavailable", after three passes and 18 requests, and the person is not told that the key is the cause.
+- **The graph process killed** with SIGKILL (its whole process group, as the server's SIGKILL at the end of its grace
+  does) while pass 1's broker and worker ran: the two `docker run` clients ended within 2 s (they are in sessions of
+  their own, but their output pipe was gone); the worker container ended by itself about 17 s after the kill; the
+  broker container ran on until its own deadline, about 600 s after it started (the pass's 600 s); both volumes
+  (`-input`, holding the note's text, and `-socket`) stayed. A later Harness command removed none of them: the graph
+  labels nothing and never lists what an earlier process left.
+- **The server killed.** The graph was started as `GraphRun.ts` starts it (a Node parent: `spawn`, `detached`, stdin
+  ignored, stdout and stderr piped and read), its stub answering 401 after 20 s; once pass 1's containers ran, the Node
+  parent was killed with SIGKILL. The graph went on: 17 more model requests reached the stub in the 387 s after the
+  kill; it ran all three passes, ended its note run (exit 7) about 409 s after the kill, and only then removed its containers
+  and volumes. Its log, written into the dead pipe, was lost from the kill on. Nothing in the graph watches the process that started it: the server
+  starts it with stdin ignored, and its log swallows a failed write (`log.event` catches `OSError`). With the real
+  server, its Lake dies with it, so the run fails at its next Lake call, after its passes: up to the note's horizon
+  (1,770 s) of paid requests, while the store's lock refuses the next press (`store_in_use`).
+- **The server's reading of a stopped run's output line** (found while reading for m1.3, then run): `readOutputLine` in
+  `GraphRun.ts`, fed a real `process` output line, decodes it; fed the same line with `"stopped": "harness_key_refused"`
+  and `not_started`, or as the CLI writes an exhausted allowance (`"reason": "allowance_exhausted", "stopped":
+  "allowance_exhausted"`), it returns nothing, because its schema reads `stopped` as a number while `process` and `types
+  apply`'s note runs write it as a reason (`extraction/commands.py`). So for every run that stopped early (a quota, an
+  allowance, `harness_budget`, two `provider_refused`, and after (m) a refused key) the server takes its counts from the
+  relayed `RUN_FINISHED`, shows the cost "from the log", loses the proposals, never says the run stopped, and on exit 8
+  reads no `reason`, so an exhausted allowance is shown as "the model's account has no credit" (j6's words lost). The
+  server's test of exit 8 feeds a line without `stopped`, so it passes.
+
+**What the graph can reuse.** The graph imports the standard library only and nothing of `memory_os`, so SPEC-109's code
+is copied, not imported, and a test keeps the copies equal, as `test_graph_pipeline_agreement.py` does today for the
+broker's constants: the label keys, the broker's watch of its stdin (`_watch_host`), and the 401 rule's row form.
+
+**What (m) supersedes** in other texts (each keeps its words; this list says where (m) changes them):
+- (j) j2, "a request without a taken figure settles at its reservation", and j3, "with `upstream_pin` true every answer
+  is handled as today": not for status 401 (m1.1, m1.2).
+- SPEC-089 Amendment 1, "the broker's own deadline (at most 420 seconds) and the attempt's caps still bound what is
+  left": after a hard stop the broker ends with its host (m2.1), the worker by its own clock (m2.2), and what is left is
+  swept (m2.4).
+- SPEC-104 C8: the cleanup still finds the containers by name; every container and volume also carries the two labels
+  (m2.3), by which the sweep finds them. `GraphRun.ts`, which C8 names as a file that does not change, changes for m2.6
+  and m3.
+
+#### m1 · A refused key
+
+- **m1.1 · The broker.** An upstream **401**, on every recipient (the OpenRouter pin included), is written `denied
+  reason=key_refused status=401 permanent=true cause=<cause>` (`cause` read by `_cause`, as for a 403) and latched with
+  `latch_once((401, "key_refused", cause))`. The worker gets HTTP 401 with the error type `authentication_error` and the
+  message `key_refused`; once the worker already has its 200 (a cut reply's retry, SPEC-104 C12), the `error` event is
+  `authentication_error` / `key_refused` (`_event_of` gains 401). Every later request of the pass is refused by the latch
+  before its reservation: HTTP 401, its own `denied reason=key_refused status=401 permanent=true cause=<cause>` row, not
+  forwarded, settled at 0. The 401 request itself settles at 0 on every recipient: its `outcome` row has `status` 401,
+  `cost_usd` 0 and `charged_upper_usd` 0. `pins.ACCEPTED_BROKER_SHA256` stays (j5: a transport change; nothing the model
+  reads changes), and the body digest test stays as it is.
+- **m1.2 · The runner.** It books an `outcome` row of `status` 401 at the row's own figure (0), on every recipient:
+  `AttemptState._charged`, which on the pinned recipient today falls back to the request row's reservation when the
+  reported figure is 0, takes the reported figure for a 401. (For the builder: `_charged` is called inside the
+  `entry.update(...)` that sets `status`, so it must be given the outcome row's own status, not read `entry["status"]`.) So the pass's `cost`, the note's `harness_cost`, the note and
+  command caps and the page all count 0. A `denied` row with `reason` `key_refused` and `permanent` true sets the pass's
+  latch (`AttemptState.latched`; the first latch of the pass wins) and ends the pass at once, as a cap's `stop` row does:
+  `run_attempt`'s loop ends at that row, no further worker line is judged, and the cleanup runs; a draft's parts are not
+  collected. The refused request's `outcome` row, written by the broker right after its `denied` row, is read by the
+  cleanup's drain (SPEC-104 C8, step 1), so it is logged and booked. The pass's reason is `harness_key_refused` whatever
+  the worker's exit status; only a cancel (`harness_cancelled`) wins over it. The `refused` event logs
+  `HARNESS_BROKER_REFUSED reason=key_refused status=401 permanent=true cause=<cause>`.
+- **m1.3 · The note and the command.** `route.run_passes` ends the note's passes on `harness_key_refused` as it does on
+  `harness_broker_unavailable`: after the pass (the cancel check first, as today), it logs `HARNESS_PASSES_DECIDED
+  reason=harness_key_refused published=0 items=0` (nothing is published, even when an earlier pass of the note was kept),
+  stores the attempt rows (the refused pass `no_output`, `harness_key_refused`), logs `HARNESS_REFUSED
+  reason=harness_key_refused error_class=KeyRefused` at importance 10 (the requested work failed for a cause outside the
+  program, as `MODEL_QUOTA_EXHAUSTED` is logged), and raises `HarnessStop("harness_key_refused")`. The note run ends
+  `not_done` with reason `harness_key_refused` (`NOTE_RUN_FINISHED result=not_done reason=harness_key_refused`).
+  `harness_key_refused` also joins `route.INFRASTRUCTURE`, which only the commands' loops read (`extraction/commands.py`,
+  `inbox/types_commands.py`, both unchanged): `process` starts no further note run and `types apply` no further backfill;
+  each exits 7 and writes `stopped: "harness_key_refused"` and `not_started` in its output line, as `harness_budget` does
+  today. *Choice:* a key is the command's, so the next note would meet the same refusal. The reason is the route's own
+  `harness_*` name, so no file of `kos_graph` outside `harness/` reads a new reason.
+- **m1.4 · What the person sees.** The server relays the lines as they are (`reason`, `cause` and `error_class` forms are
+  kept). `apps/web/src/graphRunWords.ts` gains words for `harness_key_refused` (meaning: the model provider did not
+  accept the key) and for `model_unavailable` (meaning: the model could not be reached; today the page shows the code).
+  The page then says the run's notes were not done, the count of notes not done for that reason in words, "Harness
+  refused" with the same words, and (m3) that the run stopped early for that reason with the count of notes not started.
+- **m1.5 · The direct route** is unchanged: its client treats a 401 as `model_unavailable`, not retried. Once
+  `model_unavailable` has words, a refused key there reads as "the model could not be reached" (open question m-2).
+
+#### m2 · Containers, volumes and paid requests after a hard stop
+
+- **m2.1 · The broker ends with its host.** The runner keeps the broker client's stdin open after the control line and
+  closes it only when its cleanup ends the broker's client (after step 1's drain, SPEC-104 C8). Like the pipeline's
+  `_Pipe(hold_stdin=True)`, a held pipe whose payload is all sent is left out of the writers `rows` selects on, so the
+  loop still waits. The broker, once `ready`, reads its stdin's descriptor in a thread of its own until end of file (the
+  pipeline's `_watch_host`, copied) and then stops serving: its loop runs while the deadline is ahead and the host is not
+  gone. When the graph process dies in any way, the kernel closes that pipe, the Docker client passes the end of file on
+  or itself ends, and the broker exits. A normal end is unchanged. `stub_broker.py` gets the same watch, so the probes'
+  stub ends with its host too.
+- **m2.2 · The worker ends by its own clock.** Its stdin carries the prompt and is closed after it, so it gets no such
+  signal. The worker script runs `dsh` under `timeout -k 5 "$KOS_WORKER_SECONDS"`, where `KOS_WORKER_SECONDS` (given with
+  `-e` when the worker starts) is the pass's remaining whole seconds plus one, at most `PASS_SECONDS` + 1. With the
+  bridge's wait before `dsh` and the export after it, a worker container ends within `PASS_SECONDS` + 10 s of its own
+  start (`.State.StartedAt`), whether or not the graph lives. The worker script is in no digest (the run fingerprint holds
+  the templates, the input layout and the runtime pin), so no note is read again.
+- **m2.3 · Everything a pass creates is labelled.** The setup, broker and worker containers and both volumes carry
+  `knowledge-os.harness.instance`, the first 16 hex digits of SHA-256 of the store's resolved folder (the folder of
+  `params.store.path`; never the path itself), and `knowledge-os.harness.start`, 16 random hex digits made once per
+  graph process. These are SPEC-109's two keys; the name forms keep each sweep to its own module (the graph's
+  `graph-harness-…`, the pipeline's `mdfy-harness-…`). The route sets them at its first `run_passes` of the command and
+  gives them to every pass's `Spec`; a runner call without them (a probe, a test) adds no label.
+- **m2.4 · The first pass of a command sweeps what an earlier process left.** In the first `run_passes` of a Harness
+  command that is not a checking run, after the runtime check (`check_runtime`) has passed and before pass 1, the route
+  calls its sweeper (`HarnessRoute.sweeper`, by default the runner's `sweep_leftovers`; the graph's tests replace it, by
+  an autouse fixture in `tests/conftest.py` beside the existing `runtime_check` doubles, so no test reaches the real
+  Docker unless it means to). The sweep lists the containers and then the volumes with this store's instance label, and
+  removes (`rm --force`, then `volume rm --force`) each one whose start label is not this process's and whose name
+  matches `graph-harness-[0-9a-f]{16}(-(broker|setup|input|socket))?`. The command holds the store's lock (two commands on
+  one store are refused, exit 3), so any item of this store with another start label belongs to a process that is gone.
+  Items of another store, of this process, without the label, or with another name form are never touched. Each Docker
+  command is bounded by 4 s; a failed listing or removal is counted and the command goes on. The sweep runs once per
+  command and never refuses or delays it beyond those bounds. A failed runtime check ends the note run as today, with no
+  sweep.
+- **m2.5 · The log.** `HARNESS_LEFTOVERS_SWEPT` (importance 8, function `harness`) once per command that ran the sweep,
+  with `run` (the command's `run_id`), `containers` and `volumes` (removed), `failed` (listings and removals that did not
+  succeed) and `reason`: `listing_failed` when both listings failed, else `-`. No name, label value or path is logged.
+  The server's relay keeps the line as it is (integers and the `reason` code).
+- **m2.6 · The graph ends, and its paid requests stop, when the server that started it is gone.** `GraphRun.ts` starts a
+  Harness-route command with stdin a pipe it never writes and never closes, and adds `KOS_GRAPH_HOST_PIPE=1` to the
+  child's environment after `graphEnvironment` returns (so `PipelineEnvironment.ts`, whose contract passes no
+  `KOS_GRAPH_*` name from the server's own environment, and its test stay as they are); `GRAPH_RUN_STARTED`'s `names` lists
+  it. A direct-route command and an apply on the direct route start as today. When the variable is `1`, the route, at its
+  first `run_passes`, starts a thread that reads stdin's descriptor to its end; at end of file it logs
+  `HARNESS_HOST_GONE` (importance 8, `run` the command's `run_id`) and sends its own process SIGTERM, so the handler of
+  SPEC-089 Amendment 1 and SPEC-104 C8 does what a server's stop does: a pass in hand is cancelled, its loop sees the
+  cancel at its next tick (0.15 s), or after an answer-state check in progress (at most `ANSWER_CHECK_TIMEOUT` 5 s), the
+  cleanup ends the worker's client (at most 1 s) and removes its worker and broker (step 1, at most `REMOVE_SECONDS` 6 s)
+  and its volumes, and the process ends by SIGTERM. Without the variable (a command typed in a shell, the tests) nothing reads stdin. The server's own stop
+  (SIGTERM, then SIGKILL after the grace) is unchanged.
+  - **The bound.** After the server's death, no model request reaches the provider later than **15 s** after it: the
+    code's own limits add up to about 12 s (the tick, a check in progress 5 s, the worker's client 1 s, the broker's
+    removal 6 s), and once the broker is removed no request can leave; a request already in flight at the removal is
+    cut. When Docker answers promptly it is a few seconds. The graph process is gone within **30 s**. Measured today (above): 17 requests in the 387 s after the kill, and the graph
+    gone after about 409 s, with a stub that answers in 20 s; with a working key it runs on to the note's horizon.
+  - *Choice:* the parent's process id cannot tell it, because `uv run` sits between the server and the graph's Python
+    and outlives the server. The hang-up of the graph's own stderr pipe could tell it without changing the server, but it
+    is seen only at a write (the log swallows the error) and depends on how Node makes its stdio. A pipe's end of file
+    reaches the Python whatever sits between, as m2.1's does the broker, and is read the moment it happens.
+
+#### m3 · The server reads a stopped run's output line
+
+- `GraphRun.ts`'s output-line schema reads `stopped` as a reason (a string checked by the reason form, as the apply's
+  line is read today), not as a number, and `stopped` leaves the counts table; `not_started` stays a count. A run's answer
+  carries `stopped` for a `process` run as it does for an apply (`LastRun.stopped`, whose comment names only an apply
+  today, then names both). So the counts, the cost and the proposals come from the
+  line again, and on exit 8 the line's `reason` (`allowance_exhausted`) gives j6's words again.
+- The page (`graphRunWords.ts`): a finished `process` run whose answer has `stopped` gets one more line saying, in words,
+  that the run stopped early, why (the reason's words, as the apply's "Stopped:" line gives them), and how many notes were
+  not started.
+
+#### Acceptance criteria of amendment (m)
+
+The offline criteria use the module's set-ups: the broker in-process against a loopback stub (`test_harness_broker.py`'s
+`Stand`), `AttemptState` fed rows, the runner with the fake `docker` of SPEC-104 C8's tests (`fake_docker_py.py`), the
+route with an attempt-runner double, and, where a criterion says so, the pinned image (the test skips without Docker or the
+image). Each test named "failing first" is written and run red on `be131c1` before the code changes.
+
+### AC-44 · A 401 is latched, named and settled at 0 by the broker and by the host, on both recipient forms *[Amendment 2026-12-16 (m)]*
+
+- **Verified by:** broker tests with a Go-form and an OpenRouter-form recipient against a stub answering 401 with an
+  `authentication_error` body, two requests each; one more where the first request's reply is cut at the cap (SPEC-104
+  C12) and its retry is answered 401; `AttemptState` fed, on the pinned and on the declared recipient, a `request` row with
+  a reservation of USD 0.025, the `key_refused` row and the 401 `outcome` row, and the route's lines for that pass (an
+  attempt double returning that state's result). Failing first: the two-request case, and the pinned `AttemptState` case.
+- **Passes when:** the first request gets HTTP 401 with `authentication_error` and `key_refused`; exactly one `denied
+  reason=key_refused status=401 permanent=true cause=authentication_error` row precedes its `outcome` row, which has
+  `status` 401, `cost_usd` 0 and `charged_upper_usd` 0 on both forms; the second request gets 401, has its own `denied` row
+  with `permanent=true`, no `request` row and no `outcome` row, and the stub saw one request; in the cut case the worker
+  reads one `error` event of type `authentication_error`; the host books 0 on both forms (`HARNESS_MODEL_OUTCOME
+  charged=0.00000000`, `HARNESS_PASS_ENDED cost=0.00000000`). On `be131c1` the first reply is 502 `upstream`, the stub
+  sees two requests, and the pinned form books 0.025.
+- **Trace:** the broker's `request`, `denied` and `outcome` rows; `HARNESS_MODEL_OUTCOME`, `HARNESS_PASS_ENDED`.
+
+### AC-45 · A pass whose key is refused ends after one request, and the command starts no further note *[Amendment 2026-12-16 (m)]*
+
+- **Verified by:** (a) a runner test with the fake `docker`: the broker double writes `ready`, a `request` row, the
+  `key_refused` row and its `outcome` row, and the worker double keeps writing lines, once exiting 0 later, once 1, once
+  not at all; (b) `process --route harness` over two invented notes with an attempt-runner double whose pass 1 ends
+  `harness_key_refused`, once with no earlier pass and once as a review after a kept draft; (c) `types apply` whose
+  backfill of two invented notes meets the same double; (d) with Docker and the pinned image, `process --route harness`
+  on one invented note with the real runner, broker and worker, the recipient a loopback stub answering 401, the key an
+  invented value (the measurement above, as a test; failing first).
+- **Passes when:** (a) the reason is `harness_key_refused` in every case, no worker line after the `key_refused` row is
+  judged, the cleanup's `rm --force` of both containers runs, and the `outcome` row is in the result; (b) one pass for
+  note 1 (two in the review case), `HARNESS_PASSES_DECIDED reason=harness_key_refused published=0 items=0`,
+  `NOTE_RUN_FINISHED result=not_done reason=harness_key_refused`, one `HARNESS_REFUSED reason=harness_key_refused
+  error_class=KeyRefused` at importance 10, note 2 not started, the output line's `stopped` `harness_key_refused` and
+  `not_started` 1, exit 7; (c) one backfill, the second not started, exit 7; (d) the stub saw exactly 1 request, the store
+  holds one attempt row (`no_output`, `harness_key_refused`), `HARNESS_BROKER_REFUSED reason=key_refused status=401
+  permanent=true` once, `HARNESS_MODEL_OUTCOME status=401` once, cost 0, exit 7, the invented key in no log line, and no
+  container or volume of the run is left. On `be131c1` (d) shows 18 requests, three passes and `model_unavailable`.
+- **Trace:** `HARNESS_BROKER_REFUSED`, `HARNESS_MODEL_OUTCOME`, `HARNESS_PASS_ENDED reason=harness_key_refused`,
+  `HARNESS_PASSES_DECIDED`, `HARNESS_REFUSED`, `NOTE_RUN_FINISHED`.
+
+### AC-46 · The page names the refused key, the unreachable model and an early stop in words *[Amendment 2026-12-16 (m)]*
+
+- **Verified by:** the words test of `graphRunWords.ts`; `GraphRun.test.ts` fed the lines and the output line of AC-45
+  (b) and its exit; `test_graph_run_lines.py` with the new lines.
+- **Passes when:** the run ends `not_done`; the not-done line and the "Harness refused" line give, in words, that the
+  model provider did not accept the key; the early-stop line gives the same words and 1 note not started; a note
+  `not_done` with `model_unavailable` reads in words, not as the code; the relay drops no field of
+  `HARNESS_BROKER_REFUSED`, `HARNESS_REFUSED`, `HARNESS_LEFTOVERS_SWEPT` or `HARNESS_HOST_GONE`.
+- **Trace:** the relay's lines; no drop report.
+
+### AC-47 · The broker exits when its host's pipe closes *[Amendment 2026-12-16 (m)]*
+
+- **Verified by:** a test that starts `broker.py generation` as a process with a test socket path, writes the control
+  line, keeps stdin open, sends a request, then closes stdin (failing first); a runner test with the fake `docker` that
+  the broker client's stdin stays open after the control line and is closed by the cleanup, after step 1, and that the
+  runner's loop waits in `select` once the payload is sent.
+- **Passes when:** the broker answers while stdin is open and exits within 2 s of its end of file, long before its
+  deadline (on `be131c1` it serves until the deadline); the client's stdin is open until the cleanup and closed after it.
+- **Trace:** the broker's `ready` row; the runner's cleanup calls in the fake `docker`'s log.
+
+### AC-48 · The worker ends by its own clock *[Amendment 2026-12-16 (m)]*
+
+- **Verified by:** the worker script run with a stubbed `dsh` that sleeps 60 s and `KOS_WORKER_SECONDS=2`, as
+  `test_harness_cut.py` runs the script with a stubbed `dsh` today; a runner test of the worker's `docker run` arguments.
+- **Passes when:** the script ends within 8 s with the `dsh` stage's exit row; the worker is started with
+  `-e KOS_WORKER_SECONDS=<n>`, `n` the pass's remaining whole seconds plus one, at most `PASS_SECONDS` + 1.
+- **Trace:** the worker's exit row (`carrier_exit`).
+
+### AC-49 · The first pass of a command removes this store's leftovers and nothing else *[Amendment 2026-12-16 (m)]*
+
+- **Verified by:** a route test with the fake `docker` listing containers and volumes of this store from an earlier start
+  and from this one, of another store, unlabelled ones, and one of this store with another name form (failing first); the
+  same with a `docker` that answers `image inspect` and fails `ps` and `volume ls`, and one that fails only `volume ls`;
+  a checking run; a runner test that every `run` and `volume create` of a pass carries both labels.
+- **Passes when:** only this store's items of another start with the graph's name form are removed, containers before
+  volumes; one `HARNESS_LEFTOVERS_SWEPT` line with the command's `run` and the counts, `failed=0 reason=-`; with both
+  listings failing, `failed=2 reason=listing_failed`, with one, `failed=1 reason=-`, and in both the pass still starts; a
+  checking run and a probe run no sweep and add no label; every container and volume of a pass carries both labels.
+- **Trace:** `HARNESS_LEFTOVERS_SWEPT containers=… volumes=… failed=… reason=…`.
+
+### AC-50 · When the server is gone, the graph's paid requests stop within 15 s and the graph within 30 s *[Amendment 2026-12-16 (m)]*
+
+- **Verified by:** (a) with the fake `docker` and the stub broker kept busy: `process --route harness` started as a
+  process with `KOS_GRAPH_HOST_PIPE=1` and stdin a pipe, the pipe closed while the pass runs (failing first); the same
+  without the variable. (b) With Docker and the pinned image: a test script that runs `process --route harness` on one
+  invented note through `cli.main` with the tests' `NoteLake` (in the script's own process, on purpose: unlike the real
+  server's Lake it does not die with the parent, so only the host pipe can end the run), started as `GraphRun.ts` starts the command: by a Node
+  parent with `spawn`, `detached`, stdin a pipe the parent holds, stdout and stderr piped and read,
+  `KOS_GRAPH_HOST_PIPE=1`, the command line `uv run --locked --no-sync --no-env-file python -B <script>`. The recipient is
+  a loopback stub that records each request's time and answers HTTP 500 after 3 s, which the broker passes on as 502
+  `upstream` and the Harness retries, so requests keep coming while the broker lives. Once pass 1's broker and worker run
+  and the stub has seen a request, the Node parent is killed with SIGKILL. The same run without the variable is the
+  failing-first case (on `be131c1` too, where the variable does nothing). (c) `GraphRun.test.ts` on the spawn's stdio,
+  environment and `names`.
+- **Passes when:** (a) with the variable, `HARNESS_HOST_GONE` is logged, the pass ends `harness_cancelled`, its containers'
+  removal runs, and the process ends by SIGTERM within 30 s of the close; without it, closing stdin changes nothing;
+  (b) no request reaches the stub later than 15 s after the kill, no container of the run runs 30 s after it, the graph
+  process is gone within 30 s, and its volumes are removed; the test records the measured times (the last request's and
+  the process's end, after the kill); without the variable, requests still reach the stub more than 15 s after the kill. (c) a Harness-route command gets stdin a pipe kept open, the variable,
+  and `names` listing it; a direct-route command and its environment are as today.
+- **Trace:** `HARNESS_HOST_GONE`, `HARNESS_PASS_ENDED reason=harness_cancelled`.
+
+### AC-51 · Live: a deliberately refused key on the stand, at no spend *[Amendment 2026-12-16 (m)]*
+
+- **Verified by:** a separate Verifier on a synthetic stand of this line with invented data, the Harness route chosen for
+  the button. AC-51 and AC-52 together spend at most USD 0.30 by construction: the refused-key presses book 0 (m1.1,
+  m1.2), and each of AC-52's two kill presses runs with `app_spend_cap = 0.15`, a cap the graph enforces itself, so it holds
+  whatever is killed (a pass's budget is then at most USD 0.14, above `MIN_PASS_USD`, so pass 1 still starts). The
+  refused-key presses run with `app_spend_cap = 0.30` or less; they spend nothing either way. The refused key is made without opening any real key file: before the check the Verifier copies
+  the stand's models file aside; then makes, inside the stand's own folder, a new key file owned by the stand's user with
+  mode 0600 holding one line `<VAR>=sk-t127-invented-` followed by 32 random hex digits, `<VAR>` being the variable name
+  the stand's `extract_graph_harness` key reference names, and points that reference's file at it; the stand is started
+  on it. Whenever the key reference changes (here and in AC-52), the stand is stopped, its models file changed, and the
+  stand started again, so the server's check and the graph read the same file. A wrong value of any form is refused by the provider: T-123 measured Go's answer to a wrong key, 401. One
+  "Update graph" press on two invented notes (the run's early-stop line is written only when notes remain unstarted,
+  `extraction/commands.py`). Afterwards the models file is restored from its copy and the invented key
+  file deleted.
+- **Passes when:** the page says the first note was not done because the model provider did not accept the key, and that
+  the run stopped early for that reason with one note not started; the log has one `HARNESS_MODEL_REQUEST` and one `HARNESS_MODEL_OUTCOME status=401`
+  for the press, `HARNESS_BROKER_REFUSED reason=key_refused status=401 permanent=true`, one pass, `NOTE_RUN_FINISHED
+  result=not_done reason=harness_key_refused`; the press's Harness cost is 0; the invented value, and its first 4, 6 and 8
+  characters, occur in no log line; no container or volume of the press is left.
+- **Trace:** the lines above.
+
+### AC-52 · Live: a hard kill and the server's death leave no container, volume or paid request behind *[Amendment 2026-12-16 (m)]*
+
+- **Verified by:** the same stand. (a) With its working key, one press on one invented note; while pass 1 runs (its
+  broker and worker containers listed), the graph's Python process is killed with SIGKILL. Then one press on AC-51's
+  refused key (USD 0; the sweep runs before pass 1). (b) With its working key, one press; while pass 1 runs, the stand's
+  server is killed with SIGKILL; then the stand started again on AC-51's refused key and one press. After each kill,
+  `docker ps -a` and `docker volume ls` filtered by `knowledge-os.harness.instance`, and the process table, every second
+  for the first 30 s, then every 3 s; the first poll that no longer lists a container or process is its recorded end.
+  Each kill press runs with `app_spend_cap = 0.15`, set in the stand's models file at the restart that sets its key, and
+  its kill falls within 15 s of pass 1's first request; only the two kill presses spend. Neither press's spend can be
+  read from its own `harness_cost` line (the killed graph, or the dead server's pipe, writes none), so each is bounded by
+  its cap, and the Verifier records as measured spend the `charged` of the `HARNESS_MODEL_OUTCOME` lines the server relayed
+  before the kill, and, where the stand's provider account shows its usage, that figure as a cross-check.
+- **Passes when:** (a) within 30 s of the kill no broker container of the killed pass runs, and its worker container
+  ends within `PASS_SECONDS` + 10 s of its own start; its two volumes stay until the next press, whose log has
+  `HARNESS_LEFTOVERS_SWEPT volumes=2` (and `containers` for any still running), after which no container or volume with
+  this store's label and an earlier start label is left. (b) Judged by the process table and Docker (the graph's log went
+  to the dead server, so `HARNESS_HOST_GONE` is proved by AC-50): the broker container of the killed pass is gone within
+  15 s of the kill, so no further model request can leave; the graph process is gone within 30 s; nothing with its start
+  label is left; the Verifier records the measured times; the press after the restart is not refused `store_in_use`. Each
+  kill press ran with `app_spend_cap = 0.15` (the `GRAPH_RUN_STARTED spend_cap` line), and the refused-key presses' Harness
+  cost is 0, so AC-51 and AC-52 together spent at most USD 0.30.
+- **Trace:** `HARNESS_LEFTOVERS_SWEPT`, `HARNESS_PASS_ENDED`.
+
+### AC-53 · The server reads a stopped run's output line *[Amendment 2026-12-16 (m)]*
+
+- **Verified by:** `GraphRun.test.ts`: a run stub exiting 7 whose output line has `"stopped": "harness_key_refused",
+  "not_started": 1` and its counts, cost and proposals; one exiting 8 whose line is the CLI's for an exhausted allowance
+  (`"reason": "allowance_exhausted", "stopped": "allowance_exhausted"`); `readOutputLine` fed both lines (failing first);
+  the words test for the early-stop line.
+- **Passes when:** both lines decode; the counts, the cost (from the line, not "from the log") and the proposals are the
+  line's; the first run's answer carries `stopped: "harness_key_refused"` and `notStarted` 1; the second ends `stopped`
+  with reason `allowance_exhausted` and its words; the page's early-stop line names the reason in words and the count.
+  On `be131c1` both lines are not decoded.
+- **Trace:** none (the server's reading of the line).
+
+**Scope of change of (m).**
+
+May change, inside `apps/graph/src/kos_graph/harness/`:
+- `broker.py`: the 401 rule, its latch and settlement, `_event_of`, the stdin watch;
+- `runner.py`: `AttemptState` (`_charged` for a 401, the latch, the stop, `_reason`), `run_attempt`'s loop, `_Pipe`'s
+  held stdin and its writers, the labels on every `run` and `volume create`, the worker script's `timeout` and
+  `KOS_WORKER_SECONDS`, `sweep_leftovers`;
+- `route.py`: `INFRASTRUCTURE`, the end of the passes on `harness_key_refused`, the labels, `sweeper` and the sweep, the
+  host-pipe thread, the new log lines;
+- `stub_broker.py`: the stdin watch.
+
+May change outside it, and why:
+- the graph's tests (`apps/graph/tests/`): new tests; `conftest.py` (the sweeper's double); `test_harness_cut.py`,
+  `test_graph_run_lines.py`, `test_graph_pipeline_agreement.py` (the copies' agreement) updated;
+- `apps/web/src/graphRunWords.ts` and its test: the page has no words for `harness_key_refused` and `model_unavailable`,
+  and no line for a `process` run that stopped early (m1.4, m3);
+- `apps/server/src/GraphRun.ts` and `GraphRun.test.ts`: the stdin pipe, the variable and `names` of a Harness-route
+  command (m2.6); the output line's `stopped` and the run's answer (m3); nothing of the relay;
+- the records: `apps/graph/AGENTS.md`, only in its own Harness route section (the ending reasons, the log events), since
+  another line edits that file too; this amendment; T-127.
+
+Must not change: `extraction/commands.py`, `inbox/types_commands.py`, `extraction/model.py`, `extraction/run.py`, the
+store, the CLI and every file of `apps/graph/src/kos_graph/` outside `harness/`; `apps/server/src/PipelineEnvironment.ts`
+and its test; the pipeline's code; the run fingerprint (`pins.ACCEPTED_BROKER_SHA256` and every digest). Must keep
+working: every (j) refusal other than the new 401 row; a stop by SIGTERM or SIGINT (SPEC-089 AC-13, SPEC-104 AC-33),
+which removes the pass's containers and volumes as before; the direct route; the apply's output line.
+
+**Open questions of (m).**
+
+- [non-blocking] m-1. Containers and volumes left before this change carry no label and are not swept; the volumes stay
+  until removed by hand.
+- [non-blocking] m-2. The direct route's client reads a 401 as `model_unavailable` (not retried), which after m1.4 reads
+  "the model could not be reached". It is not the Harness broker, so it is outside T-127; the Orchestrator is asked to
+  file it as a task of its own.
+- [non-blocking] m-3. Answered: measured and fixed in m3 (AC-53).
+- [non-blocking] m-4. m2.6 covers the Harness route only; a direct-route command whose server dies runs on to its own
+  end, as today. It sends one request at a time with no container, and its Lake calls fail with the server.
+- [non-blocking] m-5. SPEC-096's header says `ready` while (m) is a draft; restoring `draft` is the Orchestrator's act.
+  T-127's two acceptance lines become `- [ ] AC-44` to `- [ ] AC-53` once (m) is ready.

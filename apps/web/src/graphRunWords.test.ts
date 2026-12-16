@@ -93,7 +93,7 @@ describe("the words of the graph run", () => {
         "harness_not_configured", "harness_key_by_variable", "harness_key_missing", "harness_egress_none", "harness_profile_refused", "spend_cap_invalid",
         "harness_runtime_unavailable", "harness_budget", "harness_route_refused", "harness_material_refused", "harness_sandbox_setup",
         "harness_broker_unavailable", "harness_failed", "schema_failed", "harness_cancelled", "harness_request_limit", "harness_repeat", "harness_input_limit",
-        "harness_staged_only", "check_failed", "none_kept", "nothing_kept", "answer_cut", "part_invalid"
+        "harness_staged_only", "check_failed", "none_kept", "nothing_kept", "answer_cut", "part_invalid", "harness_key_refused", "model_unavailable"
       ]) {
         assert.notStrictEqual(unavailableWords(code), code, code)
         assert.notStrictEqual(endedWords(code), code, code)
@@ -108,6 +108,20 @@ describe("the words of the graph run", () => {
       assert.include(endedWords("time_limit", "harness"), "four hours")
       assert.include(lastLine(finished({ outcome: "failed", reason: "time_limit", route: "harness" })), "four hours")
       assert.include(lastLine(finished({ outcome: "failed", reason: "time_limit", route: "direct" })), "two hours")
+    })
+
+    it("says in words that a refused key stopped the run, and how many notes were not started (SPEC-096 amendment (m), AC-53)", () => {
+      const last = finished({
+        route: "harness", outcome: "not_done", reason: undefined, stopped: "harness_key_refused",
+        counts: { notDone: 1, notStarted: 2 }, notDoneReasons: { harness_key_refused: 1 }
+      })
+      assert.deepStrictEqual(countLines(last), [
+        "1 not done (the model provider did not accept the key: 1)",
+        "Stopped early: the model provider did not accept the key; 2 notes not started"
+      ])
+      assert.deepStrictEqual(countLines(finished({ counts: { notStarted: 1 }, stopped: "allowance_exhausted" })).slice(-1),
+        ["Stopped early: the subscription's allowance for this period is used up; it resets later; 1 note not started"])
+      assert.deepStrictEqual(countLines(finished({ route: "harness", counts: { done: 1 } })), ["1 note processed"])   // no `stopped`: no line
     })
 
     it("shows the not-done reasons of a Harness run in words", () => {

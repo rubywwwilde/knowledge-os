@@ -38,6 +38,11 @@ NO_PROGRESS = "harness_no_progress"       # SPEC-104 C4: the host's own stop, fr
 MONEY_STOPS = ("share", "budget")         # Amendment (h): the pass's share (on settled spend) and the caps (on reservations); both are (g)'s (m1)
 COLLECT_STOPS = (*MONEY_STOPS, "repeat", "reply_cut")   # the broker's stops after which a draft's agent is stopped and its export collected (Amendment (g); SPEC-104 C12.3)
 INFRASTRUCTURE = ("harness_runtime_unavailable", "harness_sandbox_setup", "harness_broker_unavailable")
+# SPEC-096 amendment (m), m2.3 (SPEC-109, C2): the two labels every container and volume of a pass carries, by which the sweep finds what a dead process left.
+INSTANCE_LABEL = "knowledge-os.harness.instance"
+START_LABEL = "knowledge-os.harness.start"
+LEFTOVER_NAME = re.compile(r"graph-harness-[0-9a-f]{16}(?:-(?:broker|setup|input|socket))?")   # the graph's own name forms, never the pipeline's `mdfy-harness-`
+SWEEP_SECONDS = 4                 # m2.4: each Docker command of the sweep
 
 OVERLAY = """\
 - id: session-log-deepseek
@@ -254,7 +259,7 @@ test -f /work/bridge-ready
 status=0
 stage=dsh
 ( umask 077; : > /work/dsh/worker-stderr )
-dsh --profile headless --patch /work/inputs/.rt/overlay.yml --json \\
+timeout -k 5 "$KOS_WORKER_SECONDS" dsh --profile headless --patch /work/inputs/.rt/overlay.yml --json \\
     --permission-mode workspace-write --approval-policy never - 2>>/work/dsh/worker-stderr || status=$?
 stage=export
 python3 /work/inputs/.rt/export.py 2>/dev/null || true
@@ -416,6 +421,8 @@ class Spec:
     collect_seconds: float = pins.COLLECT_SECONDS
     idle_bound: int | None = None     # SPEC-104 C3: the requests forwarded with no new answer state that stop the pass; None (a checking run, a probe) is no bound
     sampling: object = None           # SPEC-104 C7: the broker's `sampling` (a `Sampling`); None is the defaults
+    instance: str | None = None       # SPEC-096 amendment (m), m2.3: the labels of the pass's containers and volumes (the route gives both; a probe or a test, none)
+    start: str | None = None
 
 
 @dataclass
@@ -605,9 +612,12 @@ class AttemptState:
         self.rows_lost = False
 
     # ---- the worker's lines (dsh `--json`, the observer's, the exporter's)
-    def _charged(self, entry: dict, reported):
+    def _charged(self, entry: dict, reported, status=None):
         """What an outcome row books: for the pinned recipient today's rule (a missing or zero figure keeps the reservation); for a declared
-        recipient the reported figure as it is, so that a non-200 answered before any body settles at 0 (SPEC-096 amendment (j), j3)."""
+        recipient the reported figure as it is, so that a non-200 answered before any body settles at 0 (SPEC-096 amendment (j), j3). A 401 books the
+        row's own figure (0) on every recipient (amendment (m), m1.2); `status` is the outcome row's own, not `entry["status"]`."""
+        if status == 401:
+            return 0.0 if reported is None else reported
         if self.pinned:
             return reported or entry["charged"]
         return entry["charged"] if reported is None else reported
@@ -732,7 +742,7 @@ class AttemptState:
             entry.update(status=_int(row.get("status"), 599), provider=provider if provider in pins.PROVIDERS else None,
                          tokens_in=_int(row.get("input_tokens"), 2_000_000), tokens_out=_int(row.get("output_tokens"), 2_000_000),
                          cost=_number(row.get("cost_usd"), 10), allowance=_number(row.get("allowance_usd"), 10),
-                         charged=self._charged(entry, _number(row.get("charged_upper_usd"), 10)))
+                         charged=self._charged(entry, _number(row.get("charged_upper_usd"), 10), _int(row.get("status"), 599)))
             self.last_status = entry["status"]
             self.last_failed = entry["status"] != 200 or self.broken
             self.broken = False
@@ -775,15 +785,16 @@ class AttemptState:
             permanent = row.get("permanent")
             if reason == "provider":
                 self.provider_denied = True
-            elif reason in ("provider_refused", "provider_allowance") and permanent is True:
+            elif reason in ("provider_refused", "provider_allowance", "key_refused") and permanent is True:
                 # The latch decides. The first exhaustion signal (`provider_allowance_signal`) decides nothing: a resend that succeeds leaves the pass as it was.
+                # A refused key (amendment (m), m1.2) is a latch too: the first latch of the pass wins, and the loop ends the pass at its row.
                 if self.latched is None:
                     self.latched = reason
                     cause = row.get("cause")
                     self.latched_cause = cause if isinstance(cause, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,29}", cause) else "-"
                 if reason == "provider_refused":
                     self.provider_denied = True
-                else:
+                elif reason == "provider_allowance":
                     self.quota = True
             elif reason in ("upstream_stream", "response_size"):
                 self.broken = True
@@ -878,6 +889,8 @@ class AttemptState:
     def _reason(self, returncode, timed_out, cancelled, broker_unavailable, out) -> str | None:
         if cancelled:                                        # SPEC-104 C8: a cancel wins as the reason; the stop it cut short stays in `stop_kind` (the pass's `bound`)
             return "harness_cancelled"
+        if self.latched == "key_refused":                    # amendment (m), m1.2: whatever the worker's exit status; only a cancel wins over it
+            return "harness_key_refused"
         if self.stop:                                        # a cap's reason wins over everything else, an earlier upstream failure included
             return CAP_REASONS[self.stop]
         if self.no_progress:                                 # SPEC-104 C4: the host's own stop; a cap row that came first wins above
@@ -928,7 +941,10 @@ class AttemptState:
 
 
 class _Pipe:
-    def __init__(self, docker, args, payload):
+    def __init__(self, docker, args, payload, hold_stdin=False):
+        # `hold_stdin` (SPEC-096 amendment (m), m2.1; SPEC-109, C1): the payload is written and the pipe stays open until `close`, so that the child's end
+        # of file is this process's end: the broker stops serving when it sees it, even when this process dies without a cleanup.
+        self.hold_stdin = hold_stdin
         try:
             self.process = subprocess.Popen([docker, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                             stderr=subprocess.DEVNULL, start_new_session=True)
@@ -940,7 +956,7 @@ class _Pipe:
         self.dropped = 0                  # lines that were not strict JSON objects (a broker row lost: the pass counts at its whole budget)
         os.set_blocking(self.process.stdin.fileno(), False)
         os.set_blocking(self.process.stdout.fileno(), False)
-        if not self.payload:
+        if not self.payload and not hold_stdin:
             self.process.stdin.close()
 
     @property
@@ -949,7 +965,7 @@ class _Pipe:
 
     def rows(self, wait=.15):
         readers = [] if self.eof else [self.process.stdout]
-        writers = [] if self.process.stdin.closed else [self.process.stdin]
+        writers = [] if self.process.stdin.closed or not self.payload else [self.process.stdin]    # a held pipe whose payload is sent is not selected on
         readable, writable, _ = select.select(readers, writers, [], wait)
         if writable:
             try:
@@ -959,7 +975,8 @@ class _Pipe:
                 pass
             except BrokenPipeError:
                 self.payload = memoryview(b"")
-            if not self.payload:
+                self.process.stdin.close()
+            if not self.payload and not self.process.stdin.closed and not self.hold_stdin:
                 self.process.stdin.close()
         if not readable:
             return []
@@ -1103,20 +1120,75 @@ def _remove_containers(docker, names, broker, state, spec) -> None:
                 pass
 
 
-def container_flags(name: str, *, remove=True) -> list:
+def label_args(spec) -> list:
+    """The `--label` arguments of SPEC-096 amendment (m), m2.3; none for a spec that carries no labels (a probe, a test)."""
+    if not spec.instance or not spec.start:
+        return []
+    return ["--label", f"{INSTANCE_LABEL}={spec.instance}", "--label", f"{START_LABEL}={spec.start}"]
+
+
+def _listing(docker, args):
+    """The `name<TAB>start label` rows of a `docker ... --format` listing, or None when the command failed or took over `SWEEP_SECONDS`."""
+    try:
+        result = subprocess.run([docker, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=SWEEP_SECONDS, start_new_session=True)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    rows = []
+    for line in result.stdout.decode("utf-8", "replace").splitlines():
+        name, _, made_by = line.partition("\t")
+        if name.strip():
+            rows.append((name.strip(), made_by.strip()))
+    return rows
+
+
+def sweep_leftovers(instance: str, start: str) -> dict:
+    """SPEC-096 amendment (m), m2.4 (SPEC-109, C3): removes the containers, then the volumes, that carry this store's instance label and another
+    start's label, left by a process that died without its cleanup. An item of another store, of this start, without the label, or with another
+    name form is never touched. Each Docker command is bounded by `SWEEP_SECONDS`; a failed listing or removal is counted and the sweep goes on.
+    Never raises. Returns `{"containers", "volumes" (removed), "failed", "reason"}`: `listing_failed` when both listings failed, else `-`."""
+    counts = {"containers": 0, "volumes": 0, "failed": 0, "reason": "-"}
+    try:
+        docker = docker_command()
+    except InfraError:
+        return {**counts, "failed": 2, "reason": "listing_failed"}
+    label = f"label={INSTANCE_LABEL}={instance}"
+    form = '{{%s}}\t{{.Label "%s"}}'
+    listed = 0
+    for kind, listing, remove in (
+            ("containers", ["ps", "--all", "--filter", label, "--format", form % (".Names", START_LABEL)], lambda name: ["rm", "--force", name]),
+            ("volumes", ["volume", "ls", "--filter", label, "--format", form % (".Name", START_LABEL)], lambda name: ["volume", "rm", "--force", name])):
+        rows = _listing(docker, listing)
+        if rows is None:
+            counts["failed"] += 1
+            continue
+        listed += 1
+        for name, made_by in rows:
+            if made_by == start or not LEFTOVER_NAME.fullmatch(name):
+                continue
+            counts[kind if _cleanup(docker, remove(name), SWEEP_SECONDS) else "failed"] += 1
+    if not listed:
+        counts["reason"] = "listing_failed"
+    return counts
+
+
+def container_flags(name: str, *, remove=True, labels=()) -> list:
     """The flags every container of an attempt shares (the pipeline's `_container`)."""
-    return ["run", *(["--rm"] if remove else []), "-i", "--name", name, "--pull", "never", "--platform", "linux/arm64",
+    return ["run", *(["--rm"] if remove else []), "-i", "--name", name, *labels, "--pull", "never", "--platform", "linux/arm64",
             "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
             "--log-driver", "none", "--memory", "1g", "--pids-limit", "100"]
 
 
-def trusted_flags(name: str, broker_path) -> list:
-    return [*container_flags(name), "--user", "0:0", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=8m",
+def trusted_flags(name: str, broker_path, labels=()) -> list:
+    return [*container_flags(name, labels=labels), "--user", "0:0", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=8m",
             "--mount", f"type=bind,src={broker_path},dst=/carrier.py,readonly", "--entrypoint", "python3"]
 
 
-def worker_flags(name: str, input_volume: str, socket_volume: str) -> list:
+def worker_flags(name: str, input_volume: str, socket_volume: str, seconds=None) -> list:
+    """`seconds` (amendment (m), m2.2): the worker script's own clock, `KOS_WORKER_SECONDS`."""
     return ["--network", "none", "--user", "1000:1000", "--workdir", "/work",
+            *([] if seconds is None else ["-e", f"KOS_WORKER_SECONDS={seconds}"]),
             "--tmpfs", "/work:rw,exec,nosuid,nodev,size=64m,uid=1000,gid=1000",
             "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=32m,uid=1000,gid=1000",
             "-e", "TMPDIR=/work", "-e", "DSH_HOME=/work/dsh", "-e", "HOME=/work/home",
@@ -1193,6 +1265,7 @@ def run_attempt(spec: Spec) -> Result:
     identity = "graph-harness-" + uuid.uuid4().hex[:16]
     broker_name, input_name, setup_name, socket_name = identity + "-broker", identity + "-input", identity + "-setup", identity + "-socket"
     volumes = []
+    labels = label_args(spec)
     broker = None
     worker_pipe = None
     broker_unavailable = False
@@ -1205,9 +1278,9 @@ def run_attempt(spec: Spec) -> Result:
             if _guard(deadline, spec.cancelled) == "cancelled":
                 raise _Cancelled()
             volumes.append(name)
-            if _run_plain(docker, ["volume", "create", name], b"", deadline, cancelled=spec.cancelled):
+            if _run_plain(docker, ["volume", "create", *labels, name], b"", deadline, cancelled=spec.cancelled):
                 raise InfraError("harness_runtime_unavailable")
-        setup_args = [*container_flags(setup_name), "--network", "none", "--user", "0:0",
+        setup_args = [*container_flags(setup_name, labels=labels), "--network", "none", "--user", "0:0",
                       "--mount", f"type=volume,src={input_name},dst=/input", "--entrypoint", "/bin/sh", pins.IMAGE, "-ec",
                       "tar -xf - -C /input && chmod -R a-w /input"]
         if _run_plain(docker, setup_args, archive(spec.files, spec.runtime_files), deadline, container=setup_name,
@@ -1215,9 +1288,9 @@ def run_attempt(spec: Spec) -> Result:
             raise InfraError("harness_sandbox_setup")
         control = control_of(spec, deadline)
         local = ["--add-host", "host.docker.internal:host-gateway"] if (control.get("recipient") or {}).get("free") else []
-        broker_args = [*trusted_flags(broker_name, spec.broker_path), *local, "--mount", f"type=volume,src={socket_name},dst=/broker",
+        broker_args = [*trusted_flags(broker_name, spec.broker_path, labels), *local, "--mount", f"type=volume,src={socket_name},dst=/broker",
                        pins.IMAGE, "/carrier.py", "generation"]
-        broker = _Pipe(docker, broker_args, json.dumps(control, separators=(",", ":")).encode() + b"\n")
+        broker = _Pipe(docker, broker_args, json.dumps(control, separators=(",", ":")).encode() + b"\n", hold_stdin=True)    # m2.1: ends with this process
         while not state.ready:
             why = _guard(deadline, spec.cancelled)
             if why == "cancelled":
@@ -1230,7 +1303,8 @@ def run_attempt(spec: Spec) -> Result:
                 raise InfraError("harness_broker_unavailable")
         emit("broker_ready")
         prompt = spec.prompt.encode()
-        worker_args = [*container_flags(identity, remove=spec.inspect is None), *worker_flags(identity, input_name, socket_name),
+        worker_seconds = max(1, min(pins.PASS_SECONDS, int(deadline - time.monotonic())) + 1)    # m2.2: the pass's remaining whole seconds plus one
+        worker_args = [*container_flags(identity, remove=spec.inspect is None, labels=labels), *worker_flags(identity, input_name, socket_name, worker_seconds),
                        "--entrypoint", "/bin/sh", pins.IMAGE, "-ec", spec.worker_script]
         if spec.inspect is not None:                          # the probe: create, let the caller inspect both containers, then start
             worker_pipe = _inspect_then_start(docker, identity, broker_name, worker_args, prompt, spec.inspect)
@@ -1247,7 +1321,7 @@ def run_attempt(spec: Spec) -> Result:
                 state.receive_broker(row)
                 if spec.on_broker_row:
                     spec.on_broker_row(row)
-            if state.stop or state.overflow or state.no_progress:    # the first cap refusal, or the no-progress bound (SPEC-104 C3), ends the attempt at once
+            if state.stop or state.overflow or state.no_progress or state.latched == "key_refused":    # the first cap refusal, a refused key (amendment (m), m1.2) or the no-progress bound (SPEC-104 C3) ends the attempt at once
                 break
             if broker.done:
                 broker_unavailable = True
@@ -1261,7 +1335,7 @@ def run_attempt(spec: Spec) -> Result:
             state.receive_broker(row)
             if spec.on_broker_row:
                 spec.on_broker_row(row)
-        if spec.keep_parts and (timed_out or state.stop in COLLECT_STOPS or state.no_progress):    # Amendment (g), g1: (t), (m1) or, (k), (r), SPEC-104 (no progress, C12.3's reply cut) in a draft
+        if spec.keep_parts and state.latched != "key_refused" and (timed_out or state.stop in COLLECT_STOPS or state.no_progress):    # Amendment (g), g1: (t), (m1) or, (k), (r), SPEC-104 (no progress, C12.3's reply cut) in a draft
             collect = _stop_and_collect(docker, identity, worker_pipe, broker, state, spec)
             host_stopped = True
             if collect == "cancelled":                        # SPEC-104 C8: a signal during the collect goes straight to the cleanup; nothing collected is kept

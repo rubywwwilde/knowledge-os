@@ -68,7 +68,7 @@ with a dated pointer to it. The review notes, the live check's logs, screenshots
   - Full graph suite, final run (2026-12-16, on the final tree, nothing else running): 2264 passed, 3 skipped, 0 failed.
   - Graph suite, an earlier full run: 2263 passed, 3 skipped, 1 failed. The failure is `test_harness_cancel.py`, a
     `sigterm_or_sigint` case (parameter 2): the graph broker left containers after a stop. That module run alone passed 37 of
-    37 (the orchestrator's own rerun after the `[2]` failure, 2026-12-16). It is the known defect [T-127](../backlog/T-127-the-graph-broker-names-a-refused-key-and-leaves-no-container.md),
+    37 (the orchestrator's own rerun after the `[2]` failure, 2026-12-16). It is the known defect [T-127](../done/T-127-the-graph-broker-names-a-refused-key-and-leaves-no-container.md),
     which another line is fixing; this change touches nothing under `harness/`.
   - `gm.py check` 0 errors.
 - **Reviews** (Opus and Sonnet, three rounds each, all pass). Opus: round 1 two should-fix test gaps (the held-candidate

@@ -85,6 +85,8 @@ const harnessReasons: Readonly<Record<string, string>> = {
   harness_failed: "the Harness gave no answer",
   schema_failed: "the answers didn't fit the graph's schema",
   harness_cancelled: "the run was stopped during a pass",
+  harness_key_refused: "the model provider did not accept the key",
+  model_unavailable: "the model could not be reached",
   harness_request_limit: "the note is too large for one Harness reading",
   harness_repeat: "the agent repeated the same step, or the same few steps, over and over, so its reading was stopped before it wrote an answer that could be kept",
   harness_input_limit: "the note's files are too large for the Harness",
@@ -236,6 +238,11 @@ export const countLines = (last: LastRun): ReadonlyArray<string> => {
   if (notDone !== undefined) {
     const reasons = Object.entries(last.notDoneReasons ?? {}).map(([reason, total]) => `${endedWords(reason, last.route)}: ${total}`)
     lines.push(`${notDone} not done${reasons.length === 0 ? "" : ` (${reasons.join("; ")})`}`)
+  }
+  // A `process` run that stopped early (the module's line names why and how many notes it did not start).
+  if (last.stopped !== undefined) {
+    const notStarted = n("notStarted")
+    lines.push(`Stopped early: ${endedWords(last.stopped, last.route)}${notStarted === undefined ? "" : `; ${plural(notStarted, "note", "notes")} not started`}`)
   }
   const created = n("objectsCreated")
   if (created !== undefined) lines.push(`${plural(created, "object", "objects")} created`)

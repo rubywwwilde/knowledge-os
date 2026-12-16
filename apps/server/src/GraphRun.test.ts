@@ -72,6 +72,8 @@ interface Setup extends Partial<GraphRunDeps> {
   readonly graceMs?: number
   readonly harnessTiming?: { readonly limitMs: number; readonly graceMs: number }
   readonly noMain?: boolean
+  /** A program in place of the stub (its `node -e` source), for what the stub cannot show. */
+  readonly inline?: string
 }
 
 // The scenario goes to the stub in a file: one argument of a process may hold at most 128 KiB on Linux, and the recorded
@@ -93,7 +95,7 @@ const open = async (setup: Setup = {}) => {
     command: (run) => {
       asked.push(run)
       const scenario = typeof setup.scenario === "function" ? setup.scenario(asked.length) : setup.scenario ?? {}
-      return ["node", stub, scenarioArgument(scenario)]
+      return setup.inline === undefined ? ["node", stub, scenarioArgument(scenario)] : ["node", "-e", setup.inline]
     },
     apply: (run) => {
       applied.push(run)
@@ -105,7 +107,7 @@ const open = async (setup: Setup = {}) => {
   }
   const scope = await Effect.runPromise(Scope.make())
   opened.push(scope)
-  const { scenario: _scenario, limitMs: _limit, graceMs: _grace, harnessTiming: _harness, noMain: _noMain, ...rest } = setup
+  const { scenario: _scenario, limitMs: _limit, graceMs: _grace, harnessTiming: _harness, noMain: _noMain, inline: _inline, ...rest } = setup
   const deps: GraphRunDeps = {
     dataDir, graphDataDir: "", port: 8123, pipelineDisabled: false,
     availability: Effect.succeed({ state: "ready" }), check: Effect.succeed(configured), launch,
@@ -652,10 +654,40 @@ describe("the end of a run", () => {
   })
 })
 
+describe("SPEC-096 amendment (m), m3 (AC-53): a stopped run's output line", () => {
+  const stoppedLine = {
+    outcome: "not_done", reason: "harness_key_refused", stopped: "harness_key_refused", not_started: 1, notes: 2, done: 0, not_done: 1,
+    harness_cost_usd: 0, cost_usd: 0, proposals: [{ name: "n", new: true }]
+  }
+  const allowanceLine = { outcome: "not_done", reason: "allowance_exhausted", stopped: "allowance_exhausted", not_started: 1, notes: 2, done: 1, harness_cost_usd: 0 }
+
+  it("reads `stopped` as a reason and keeps the counts, the cost and the proposals of the line", () => {
+    const read = readOutputLine(`${JSON.stringify(stoppedLine)}\n`, false)!
+    expect(read).toBeDefined()
+    expect(read).toMatchObject({ reason: "harness_key_refused", stopped: "harness_key_refused", harnessCostUsd: 0 })
+    expect(read.counts).toMatchObject({ notes: 2, notDone: 1, notStarted: 1, proposals: 1, proposalsNew: 1 })
+    expect(read.counts).not.toHaveProperty("stopped")
+    const allowance = readOutputLine(`${JSON.stringify(allowanceLine)}\n`, false)!
+    expect(allowance).toMatchObject({ reason: "allowance_exhausted", stopped: "allowance_exhausted" })
+    expect(readOutputLine(`${JSON.stringify({ ...stoppedLine, stopped: "Not A Code!" })}\n`, false)!.stopped).toBeUndefined()
+  })
+
+  it("answers the exit-7 run with its stop and its count, from the line, and the exit-8 run with the allowance's words", async () => {
+    const seven = await open({ scenario: { exit: 7, stdout: JSON.stringify(stoppedLine) } })
+    await seven.start(id(1))
+    const last = await ended(seven)
+    expect(last).toMatchObject({ outcome: "not_done", stopped: "harness_key_refused", countsFrom: "line", exitCode: 7 })
+    expect(last.counts).toMatchObject({ notStarted: 1, notes: 2, proposals: 1 })
+    const eight = await open({ scenario: { exit: 8, stdout: JSON.stringify(allowanceLine) } })
+    await eight.start(id(2))
+    expect(await ended(eight)).toMatchObject({ outcome: "stopped", reason: "allowance_exhausted", stopped: "allowance_exhausted", countsFrom: "line" })
+  })
+})
+
 describe("readOutputLine", () => {
   it("reads the last line, keeps only the named counts, and refuses an overflow", () => {
     const line = readOutputLine(`noise\n${JSON.stringify({ done: 1, reason: "x_y", proposals: [{ name: "n", new: true }], secret: "s" })}\n`, false)!
-    expect(line).toEqual({ reason: "x_y", counts: { done: 1, proposals: 1, proposalsNew: 1 } })
+    expect(line).toEqual({ reason: "x_y", counts: { done: 1, proposals: 1, proposalsNew: 1 }, stopped: undefined })
     expect(readOutputLine("{}", true)).toBeUndefined()
     expect(readOutputLine("", false)).toBeUndefined()
     expect(readOutputLine("[1]", false)).toBeUndefined()
@@ -673,6 +705,26 @@ describe("the Harness route (SPEC-089, Amendment 1)", () => {
     models: configured.models
   })
   const availability = () => blocks("GRAPH_RUN_AVAILABILITY").map((record) => record)
+
+  describe("SPEC-096 amendment (m), m2.6 (AC-50): the Harness route's command holds a pipe from the server", () => {
+    const probe = `const fs=require("node:fs");const t=fs.fstatSync(0);fs.writeFileSync("probe.json",JSON.stringify({fifo:t.isFIFO()||t.isSocket(),flag:process.env.KOS_GRAPH_HOST_PIPE??null}));process.stdin.resume();process.stdin.on("end",()=>process.exit(0))`
+    it("gives a Harness-route run an open stdin pipe and the variable, and a direct run neither", async () => {
+      const file = join(directory, "probe.json")
+      const env = { PATH: hostPath, HOME: "/home/x" }
+      const harness = await open({ check: check(), inline: probe, env, harnessTiming: { limitMs: 60_000, graceMs: 200 } })
+      await harness.start(id(1))
+      await until(() => existsSync(file), "the probe")
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ fifo: true, flag: "1" })
+      expect((await harness.status()).running).toBeDefined()                                  // the pipe is open: the child is still reading
+      await harness.close()                                                                // the server's end stops its child
+      rmSync(file)
+      const direct = await open({ inline: probe, env })
+      await direct.start(id(2))
+      await until(() => existsSync(file), "the direct probe")
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ fifo: false, flag: null })
+      await ended(direct)                                                                    // stdin is ignored (/dev/null): the probe ends at once
+    })
+  })
 
   describe("AC-10: the models file chooses the route", () => {
     it("is the direct route without a cap in the row, whatever else the row holds: route direct, no spendCap", async () => {
@@ -770,11 +822,13 @@ describe("the Harness route (SPEC-089, Amendment 1)", () => {
       const seen = JSON.parse(readFileSync(dump, "utf8")).env as Record<string, string>
       const names = Object.keys(seen).filter((name) => !name.startsWith("__CF")).sort()
       expect(names).toEqual([
-        "DOCKER_CONTEXT", "DOCKER_HOST", "HOME", "KOS_MODELS_CONFIG", "PATH", "PYTHONDONTWRITEBYTECODE", "PYTHONPATH"
+        "DOCKER_CONTEXT", "DOCKER_HOST", "HOME", "KOS_GRAPH_HOST_PIPE", "KOS_MODELS_CONFIG", "PATH", "PYTHONDONTWRITEBYTECODE", "PYTHONPATH"
       ])
+      expect(seen["KOS_GRAPH_HOST_PIPE"]).toBe("1")
       expect(seen["DOCKER_HOST"]).toBe("unix:///nowhere/docker.sock")
       const started = blocks("GRAPH_RUN_STARTED")[0]!
       expect(started).toMatchObject({ route: "harness", spend_cap: 0.08 })
+      expect(String(started["names"])).toContain("KOS_GRAPH_HOST_PIPE")                    // the log names it, never a value
       expect(JSON.stringify(records)).not.toContain("k2")
       expect(JSON.stringify(records)).not.toContain("k3")
       expect(JSON.stringify(records)).not.toContain("nowhere")
@@ -935,6 +989,15 @@ describe("the Harness route (SPEC-089, Amendment 1)", () => {
         expect(graphFields(new Set([MODEL]))(key, value)).toBe(kept)
       }
       expect(graphFields(new Set([MODEL]))("stderr_cause", "a sentence of the note")).toBe(rejected)
+    })
+
+    it("relays, with no field dropped, the lines of a refused key, of the sweep and of the host's death (SPEC-096 amendment (m), AC-46)", () => {
+      const classify = graphFields(new Set([MODEL]))
+      for (const [key, value, kept] of [
+        ["reason", "key_refused", "key_refused"], ["status", "401", 401], ["permanent", "true", true], ["cause", "authentication_error", "authentication_error"],
+        ["error_class", "KeyRefused", "KeyRefused"], ["reason", "harness_key_refused", "harness_key_refused"], ["reason", "model_unavailable", "model_unavailable"],
+        ["containers", "2", 2], ["volumes", "3", 3], ["failed", "1", 1], ["reason", "listing_failed", "listing_failed"], ["run", "01a27f98-f4df-7212-a2fe-eaf1600774f0", "01a27f98-f4df-7212-a2fe-eaf1600774f0"]
+      ] as const) expect(classify(key, value), `${key}=${value}`).toBe(kept)
     })
 
     it("relays a slice review's start line (SPEC-096 Amendment (d), AC-17 ix): OTHERS.tsv among the files, the four plan fields as numbers", async () => {

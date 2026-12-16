@@ -173,7 +173,7 @@ def test_r5_1_a_failed_dsh_traps_with_stage_dsh_and_the_script_keeps_its_status(
         stub.chmod(0o755)
         script = re.sub(r"/work(?=[/ ])", str(root / "work"), runner.WORKER)
         done = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=30,
-                              env={"PATH": f"{root / 'bin'}:{Path(sys.executable).parent}:/usr/bin:/bin"})
+                              env={"PATH": f"{root / 'bin'}:{Path(sys.executable).parent}:/usr/bin:/bin", "KOS_WORKER_SECONDS": "30"})
         row = json.loads(done.stdout.strip().splitlines()[-1])["carrier_exit"]
         assert done.returncode == status and row["status"] == status and row["stage"] == want, (done.stdout, done.stderr)
         assert row["cause"] == ("none" if status == 0 else "provider_http")

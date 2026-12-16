@@ -89,13 +89,35 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 def main():
     control = json.loads(sys.stdin.buffer.readline())
     deadline = time.monotonic() + control["seconds"]
+    host_gone = _watch_host()
     with Server(SOCKET, Handler) as server:
         server.script, server.count, server.lock = control["script"], 0, threading.Lock()
         os.chmod(SOCKET, 0o666)
         _record("ready")
         server.timeout = .25
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not host_gone.is_set():
             server.handle_request()
+
+
+def _watch_host():
+    """SPEC-096 amendment (m), m2.1: the host keeps this standard input open after the control line; its end of file means the host is gone or done,
+    and the stub stops serving, as the broker does (the same reading of the descriptor)."""
+    gone = threading.Event()
+    try:
+        descriptor = sys.stdin.buffer.fileno()
+    except (OSError, ValueError, AttributeError):
+        return gone                          # no descriptor (a test's in-memory stdin): there is no host pipe to watch, which is not a host that is gone
+
+    def read():
+        try:
+            while os.read(descriptor, 4096):
+                pass
+        except (OSError, ValueError):
+            pass
+        gone.set()
+
+    threading.Thread(target=read, name="host-watch", daemon=True).start()
+    return gone
 
 
 if __name__ == "__main__":

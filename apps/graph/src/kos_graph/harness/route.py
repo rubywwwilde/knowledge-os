@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import signal
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -22,8 +23,17 @@ from kos_graph.extraction import draft as draft_mod, model as model_mod, persist
 from kos_graph.harness import inputs, passes as passes_mod, pins, runner as runner_mod
 from kos_graph.harness.sampling import Sampling
 
-INFRASTRUCTURE = runner_mod.INFRASTRUCTURE + ("harness_budget",)     # reasons that end the note run and start no further one
+INFRASTRUCTURE = runner_mod.INFRASTRUCTURE + ("harness_budget", "harness_key_refused")     # reasons that end the note run and start no further one (a key is the command's, m1.3)
+HOST_PIPE_ENV = "KOS_GRAPH_HOST_PIPE"             # SPEC-096 amendment (m), m2.6: `1` when the server keeps this process's standard input open as a pipe
 UPSTREAM = ("harness_upstream", "harness_provider")
+_PROCESS_START = []
+
+
+def process_start() -> str:
+    """The start label of this graph process (m2.3): 16 random hex digits, made once."""
+    if not _PROCESS_START:
+        _PROCESS_START.append(uuid.uuid4().hex[:16])
+    return _PROCESS_START[0]
 
 
 REVIEW_TWO_MAX_CHARS = 30_000     # SPEC-103 F2: over this many SOURCE.md characters, a kept pass 2 ends the passes ...
@@ -138,6 +148,12 @@ class HarnessRoute:
     terminate: object = None                      # `terminate(signal number)` ends the process by that signal; replaced in tests
     signal_caught: int | None = None              # the first stop signal that arrived: the process ends by it (SPEC-104 C8)
     sampling: Sampling = field(default_factory=Sampling)    # SPEC-104 C7: the command's settable sampling; the defaults are today's
+    sweeper: object = None                        # SPEC-096 amendment (m), m2.4: `sweeper(instance, start)` (`runner.sweep_leftovers` when None; replaced in tests)
+    instance: str | None = None                   # m2.3: the labels of the command's containers and volumes, set at its first `run_passes`
+    start: str | None = None
+    kill: object = None                           # `kill(pid, signal number)` (`os.kill` when None; replaced in tests)
+    _swept: bool = False
+    _watching: bool = False
 
     # ---- a stopped run (SPEC-089 Amendment 1): the server's SIGTERM ends the pass in hand cleanly, then the process
     def on_signal(self, number=None, frame=None) -> None:
@@ -186,6 +202,7 @@ class HarnessRoute:
                 config_log_refused(error.reason, True, run=run)
                 raise self._stop(error.reason, [], [])
             self._preflight.add(run)
+        self._begin_command(params)
         note_spent, horizon = 0.0, None
         kept: KeptPass | None = None
         carried: list = []
@@ -263,6 +280,13 @@ class HarnessRoute:
                 self._store(params, run, records)
                 config_log_refused(result.reason, True, run=run)
                 raise self._stop(result.reason, calls, failures)
+            if result.reason == "harness_key_refused":      # m1.3: the key is the command's: nothing is published (an earlier kept pass too), no further note run
+                self._decided(run, stage, outcomes, None, result.reason, note_spent)
+                if self.cancel_requested:
+                    self.end()
+                self._store(params, run, records)
+                config_log_refused(result.reason, True, run=run, error_class="KeyRefused")
+                raise self._stop(result.reason, calls, failures)
             if self.cancel_requested:                       # the pass has ended and is cleaned up: no further note run, no further write
                 self.end()
         self._store(params, run, records)
@@ -274,6 +298,45 @@ class HarnessRoute:
         if kept is not None:
             return PassesResult(kept.items, kept.block, calls, failures, stats, "", published, decided, kept.info, len(outcomes), note_spent)
         return self._none_kept(results, calls, failures, stats, outcomes, len(outcomes), note_spent, [r.reason for r in records])
+
+    # ---- the command's own start (SPEC-096 amendment (m), m2): labels, the sweep of what an earlier process left, the server's pipe
+    def _begin_command(self, params) -> None:
+        """At the first `run_passes` of a command (after the runtime check, which a checking run does not make): the labels of the command's
+        containers and volumes, the sweep, and the watch of the server's pipe. A checking run does none of it. A store with no path (none in a
+        command's run) gets no labels and no sweep: there is no instance to name."""
+        if self.checking:
+            return
+        if self.instance is None:
+            folder = getattr(getattr(params, "store", None), "path", None)
+            if folder is not None:
+                self.instance = hashlib.sha256(str(Path(folder).resolve().parent).encode()).hexdigest()[:16]
+                self.start = self.start or process_start()
+        if not self._swept:
+            self._swept = True
+            if self.instance is not None:
+                counts = (self.sweeper or runner_mod.sweep_leftovers)(self.instance, self.start)
+                log.event(8, "harness", "HARNESS_LEFTOVERS_SWEPT", run=getattr(params, "run_id", "-"), containers=counts["containers"],
+                          volumes=counts["volumes"], failed=counts["failed"], reason=counts["reason"])
+        if os.environ.get(HOST_PIPE_ENV) == "1" and not self._watching:
+            self._watching = True
+            self.watch_host(getattr(params, "run_id", "-"), 0)
+
+    def watch_host(self, run_id, descriptor) -> threading.Thread:
+        """m2.6: a thread reads the descriptor to its end. The end means the server that started this process is gone: it logs `HARNESS_HOST_GONE`
+        and sends its own process SIGTERM, so that the handler does what the server's stop does (the pass in hand is cancelled, its containers and
+        volumes removed, and the process ends by SIGTERM)."""
+        def read():
+            try:
+                while os.read(descriptor, 4096):
+                    pass
+            except (OSError, ValueError):
+                pass
+            log.event(8, "harness", "HARNESS_HOST_GONE", run=run_id)
+            (self.kill or os.kill)(os.getpid(), signal.SIGTERM)
+
+        thread = threading.Thread(target=read, name="host-watch", daemon=True)
+        thread.start()
+        return thread
 
     @staticmethod
     def _decided(run, stage, outcomes, kept, reason, cost) -> None:
@@ -512,6 +575,7 @@ class HarnessRoute:
         spec = runner_mod.Spec(files=files, prompt=prompt, key=self.setup.key.value(), emit=emit, seconds=seconds, limit=budget,
                                share=pins.PASS_USD, requests=pins.PASS_REQUESTS, keep_parts=keep_parts,
                                recipient=self.setup.recipient, session=str(uuid.uuid4()), sampling=self.sampling,
+                               instance=self.instance, start=self.start,
                                idle_bound=None if source_chars is None else runner_mod.idle_bound_for(source_chars))   # SPEC-104 C3: from SOURCE.md's size
         return self.attempt(spec)
 
@@ -620,8 +684,8 @@ def end_at_once(number, frame=None) -> None:
     _end_by(number)
 
 
-def config_log_refused(reason: str, infrastructure: bool, run: str | None = None) -> None:
+def config_log_refused(reason: str, infrastructure: bool, run: str | None = None, error_class: str = "HarnessInfrastructure") -> None:
     if infrastructure:
-        log.event(10, "harness", "HARNESS_REFUSED", run=run, reason=reason, error_class="HarnessInfrastructure")
+        log.event(10, "harness", "HARNESS_REFUSED", run=run, reason=reason, error_class=error_class)
     else:
         log.event(9, "harness", "HARNESS_REFUSED", run=run, reason=reason)

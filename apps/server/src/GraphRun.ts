@@ -7,7 +7,10 @@
 //   `running`; the spawn follows in the same uninterruptible step. A run typed in a shell meanwhile is refused by the module's
 //   store lock (exit 3), as two shell runs are.
 // - The child is spawned as `PipelineProcess.ts` spawns a start step: `node:child_process` `spawn`, `detached` (a process group
-//   of its own, so uv and its Python are stopped together), stdin ignored, stdout and stderr piped and read to their end.
+//   of its own, so uv and its Python are stopped together), stdout and stderr piped and read to their end. Its stdin is ignored on the
+//   direct route; on the Harness route it is a pipe the server never writes or closes, with `KOS_GRAPH_HOST_PIPE=1` in the environment
+//   (SPEC-096 Amendment (m), m2.6): the module reads it to its end, and the end is the server's death, which the module answers by ending
+//   its pass and itself, so a paid run does not outlive the server.
 // - Its stderr is relayed into the server's log through `pipelineStderr` with `graphFields`, which judges a line's fields by key
 //   and value form; the module's log contract (no note text, quote or name in any event) is what lets it. The relayed events
 //   also move the run's phase and its counts.
@@ -102,7 +105,7 @@ export interface LastRun {
   readonly operationId: string
   readonly job: Job
   readonly way?: ApplyWay
-  /** An apply that stopped early, as the module's line says (`quota_exhausted`, ...). */
+  /** A `process` or an apply run that stopped early, as the module's line says (`quota_exhausted`, `harness_key_refused`, ...); `not_started` is in the counts. */
   readonly stopped?: string
   readonly route: Route
   readonly harness?: HarnessFigures
@@ -351,8 +354,8 @@ const Count = Schema.optionalKey(Schema.Number)
 // named here, each proposal's `name` among them, are not decoded and so are never kept, logged or answered.
 const OutputLine = Schema.Struct({
   reason: Schema.optionalKey(Schema.String),
-  notes: Count, done: Count, unchanged: Count, skipped: Count, not_done: Count, claims_refused: Count, stopped: Count,
-  not_started: Count, objects_created: Count, aliases_added: Count, claims: Count, refused: Count, assertions_written: Count,
+  notes: Count, done: Count, unchanged: Count, skipped: Count, not_done: Count, claims_refused: Count,
+  stopped: Schema.optionalKey(Schema.String), not_started: Count, objects_created: Count, aliases_added: Count, claims: Count, refused: Count, assertions_written: Count,
   assertions_known: Count, withdrawn: Count, cost_usd: Count, cost_unknown: Count, proposals_suppressed: Count,
   proposals_existing_type: Count, harness_cost_usd: Count,
   contradictions: Schema.optionalKey(Schema.Array(Schema.Unknown)),
@@ -404,7 +407,7 @@ export function readApplyLine(stdout: string, overflowed: boolean): ReadApply | 
 /** The counts the module gives, by the name the page and the answer use. */
 const countNames = {
   notes: "notes", done: "done", unchanged: "unchanged", skipped: "skipped", not_done: "notDone", claims_refused: "claimsRefused",
-  stopped: "stopped", not_started: "notStarted", objects_created: "objectsCreated", aliases_added: "aliasesAdded",
+  not_started: "notStarted", objects_created: "objectsCreated", aliases_added: "aliasesAdded",
   claims: "claims", refused: "refused", assertions_written: "assertionsWritten", assertions_known: "assertionsKnown",
   withdrawn: "withdrawn", proposals_suppressed: "proposalsSuppressed", proposals_existing_type: "proposalsExistingType"
 } as const
@@ -415,6 +418,8 @@ const safeReason = (text: string | undefined) => text !== undefined && reasonCod
 export interface ReadLine {
   readonly reason: string | undefined
   readonly counts: Record<string, number>
+  /** Why the run stopped early, when its line says (a reason code). */
+  readonly stopped: string | undefined
   /** The Harness route's total cost, rounded to six places by the module. */
   readonly harnessCostUsd: number | undefined
 }
@@ -439,7 +444,10 @@ export function readOutputLine(stdout: string, overflowed: boolean): ReadLine | 
     counts["proposals"] = line.proposals.length
     counts["proposalsNew"] = line.proposals.filter((each) => each.new === true).length
   }
-  return { reason: line.reason, counts, harnessCostUsd: line.harness_cost_usd }
+  return {
+    reason: line.reason, counts, harnessCostUsd: line.harness_cost_usd,
+    stopped: line.stopped !== undefined && reasonCode.test(line.stopped) ? line.stopped : undefined
+  }
 }
 
 // ---- One run -----------------------------------------------------------------------------------------------------------
@@ -707,11 +715,12 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
       costFrom: line?.harnessCostUsd !== undefined ? "line" : "log",
       refused: Object.fromEntries(run.harness.refused)
     }
+    const stoppedEarly = applying ? applied?.stopped : line?.stopped
     const result: LastRun = {
       operationId: run.operationId,
       job: run.job.kind,
       ...(run.job.kind === "apply" ? { way: run.job.way } : {}),
-      ...(applied?.stopped === undefined ? {} : { stopped: applied.stopped }),
+      ...(stoppedEarly === undefined ? {} : { stopped: stoppedEarly }),
       route: run.route,
       ...(harness === undefined ? {} : { harness }),
       startedAt: new Date(run.startedAt).toISOString(),
@@ -781,15 +790,20 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
       : launch.command({ ...where, ...(run.spendCap === undefined ? {} : { spendCap: run.spendCap }) })
     let child: ChildProcess
     try {
-      child = spawn(command, args, { cwd: launch.cwd, detached: true, env, stdio: ["ignore", "pipe", "pipe"] })
+      // The Harness route's command gets a pipe it holds open for as long as this server lives (m2.6); the direct route's has none.
+      const hostPipe = run.route === "harness"
+      if (hostPipe) env["KOS_GRAPH_HOST_PIPE"] = "1"
+      child = spawn(command, args, { cwd: launch.cwd, detached: true, env, stdio: [hostPipe ? "pipe" : "ignore", "pipe", "pipe"] })
     } catch {
       finish(run, { code: null, signal: null, spawnFailed: true, stdout: "", overflowed: false })
       return
     }
     run.group = child.pid
+    const startedNames = run.route === "harness" ? [...names, "KOS_GRAPH_HOST_PIPE"] : names   // the log names the variables given, never a value
+    child.stdin?.on("error", () => {})   // the module may end before anything is written: nothing is ever written
     trace("GRAPH_RUN_STARTED", {
       operation_id: run.operationId, job: run.job.kind,
-      ...(run.job.kind === "apply" ? { way: run.job.way, max_calls: run.job.maxCalls } : {}), launcher_pid: child.pid, names: `[${names.join(",")}]`, data: deps.graphDataDir === "" ? "default" : "set",
+      ...(run.job.kind === "apply" ? { way: run.job.way, max_calls: run.job.maxCalls } : {}), launcher_pid: child.pid, names: `[${startedNames.join(",")}]`, data: deps.graphDataDir === "" ? "default" : "set",
       route: run.route, ...(run.spendCap === undefined ? {} : { spend_cap: Number(run.spendCap) })
     })
     // A fresh token the child never sees: a line that holds it is dropped, as the pipeline's relay does.

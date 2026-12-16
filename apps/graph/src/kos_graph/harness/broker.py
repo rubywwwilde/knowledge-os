@@ -21,6 +21,10 @@ Three caps hold for every request of the pass, the lead's and every child's: the
 counter), the control's `limit` (USD, above 0 and at most 1.00) reserved at the provider's price ceiling (`budget`), and 16 MiB for one
 request (`size`; a memory bound of this process, not a limit on reading). Money and time are the bounds that matter (SPEC-096 Amendment (f)).
 
+SPEC-096 amendment (m), T-127: an upstream 401, on every recipient (the OpenRouter pin included), is a refused key: written as a `denied` row
+`key_refused` (`status` 401, `permanent` true, `cause`), latched, settled at 0, and every later request of the pass is refused by the latch before
+its reservation. The broker also ends with its host: once `ready`, it reads its standard input to the end and stops serving then (`_watch_host`).
+
 A refusal is permanent or for now (SPEC-095's C1). A permanent one (`requests`, `size`, or `budget` when the money already settled plus this
 request's reservation passes the limit) is recorded as a `stop` event with its reason and a `denied` row with `permanent` true; the runner
 stops the worker at once, and the broker answers every later request with that refusal (HTTP 400, the bare reason) without forwarding it. A
@@ -658,7 +662,8 @@ class Call:
         self.finished = True
         cost = self.settled_cost()
         # Without the upstream pin, a request answered with a status other than 200 before any body settles at 0 (SPEC-099, E3).
-        if self.skipped or (not self.recipient["upstream_pin"] and self.status is not None and self.status != 200):
+        # A 401 settles at 0 on every recipient, the pinned one included (SPEC-096 amendment (m), m1.1): the provider refused the key and did no work.
+        if self.skipped or self.status == 401 or (not self.recipient["upstream_pin"] and self.status is not None and self.status != 200):
             cost = 0.
         self.budget.settle(self.upper, cost)
         _record("outcome", request=self.request, status=self.status, provider=self.provider, cost_usd=cost,
@@ -673,6 +678,8 @@ class Call:
 def _event_of(status, reason, kind):
     """The in-stream `error` event (type, message) that stands for an HTTP answer once the worker has its 200 (SPEC-104 C12.2's table): the type
     is what the pinned dsh reads its code from, and whether it retries."""
+    if status == 401:
+        return "authentication_error", "key_refused"          # AUTH, not retried: the key was refused (SPEC-096 amendment (m), m1.1)
     if status == 403:
         return "permission_error", "upstream"                 # AUTH, not retried
     if status == 402:
@@ -854,6 +861,13 @@ class Handler(BaseHTTPRequestHandler):
                         return self._latched()
                     connection, response = call.open()
                 with response:
+                    if response.status == 401:
+                        # SPEC-096 amendment (m), m1.1: the provider did not accept the key, on every recipient. It is latched like a 403: no later
+                        # request of the pass is forwarded and the worker is told the cause instead of `upstream`. The request settles at 0.
+                        cause = _cause(response.read(MAX_ERROR_BODY))
+                        self.server.latch_once((401, "key_refused", cause))
+                        _record("denied", reason="key_refused", status=401, permanent=True, cause=cause)
+                        return self._reply(401, "key_refused", record=False, kind="authentication_error")
                     if response.status != 200:
                         body = response.read(MAX_ERROR_BODY)        # read once, for the quota check and R6
                         if response.status == 400 and _context_refusal(body):
@@ -968,8 +982,8 @@ class Handler(BaseHTTPRequestHandler):
     def _latched(self):
         """A request after a latched refusal: refused as the latch says, before its reservation, with its own `denied` row."""
         status, reason, cause = self.server.latched()
-        _record("denied", reason=reason, status=403 if reason == "provider_refused" else 429, permanent=True, cause=cause)
-        return self._reply(status, reason, record=False)
+        _record("denied", reason=reason, status={"provider_refused": 403, "key_refused": 401}.get(reason, 429), permanent=True, cause=cause)
+        return self._reply(status, reason, record=False, kind="authentication_error" if reason == "key_refused" else "api_error")
 
     def _refusal(self, call, response):
         """Answer the worker for an upstream 403 or 429 of a recipient without the upstream pin. Returns True when the same body is to be
@@ -1159,15 +1173,41 @@ def _bootstrap(argv):
     sampling = _sampling(control.get("sampling"))
     deadline = time.monotonic() + seconds
     if argv == ["generation"]:
+        host_gone = _watch_host()
         with UnixServer(key, deadline, Budget(float(limit), requests, float(share), free=recipient["free"]), recipient=recipient, session=session, repeats=repeats,
                         cycles=cycles, periods=periods, sampling=sampling, write_repeats=write_repeats) as server:
             os.chmod(SOCKET, 0o666)
             _record("ready")
             server.timeout = .25
-            while time.monotonic() < deadline:
+            while time.monotonic() < deadline and not host_gone.is_set():
                 server.handle_request()
     else:
         raise RuntimeError("mode")
+
+
+def _watch_host():
+    """SPEC-096 amendment (m), m2.1 (SPEC-109, C1; the pipeline's `_watch_host`, copied): the host keeps this stdin open after the control line for as
+    long as the pass lives. Its end of file means the host is gone or done: the returned event is set and the broker stops serving, so it never
+    outlives a host that died without removing it."""
+    gone = threading.Event()
+    try:
+        descriptor = sys.stdin.buffer.fileno()
+    except (OSError, ValueError, AttributeError):
+        return gone                          # no descriptor (an in-memory stdin): there is no host pipe to watch, which is not a host that is gone
+
+    def read():
+        # The descriptor, not a read of `sys.stdin.buffer`: a blocked read of the buffered stream holds its lock, and the close of stdin at
+        # interpreter shutdown would then abort Python (T-153). Only the end of file matters here, so bytes `readline` buffered past the control line
+        # need no reading.
+        try:
+            while os.read(descriptor, 4096):
+                pass
+        except (OSError, ValueError):
+            pass
+        gone.set()
+
+    threading.Thread(target=read, name="host-watch", daemon=True).start()
+    return gone
 
 
 if __name__ == "__main__":
