@@ -62,7 +62,7 @@ Models and search: one `models.toml` per instance names each job's model, key re
 
 ## In progress
 
-- [T-162](../tasks/active/T-162-the-servers-memory-stops-growing-with-every-lake-write.md): step 1 (the sync-state queue read off) is on main; the two LiveStore patches wait for the owner's word.
+- [T-162](../tasks/active/T-162-the-servers-memory-stops-growing-with-every-lake-write.md): steps 1 and 2 (the sync-state queue read off, the sqlite-wasm patch) are on main; step 3 (the leader's payload cache) waits for SPEC-119's reading.
 - [T-009](../tasks/active/T-009-fragments-topics-and-synthesis.md): its one open criterion is the private transcript.
 - [T-011](../tasks/active/T-011-watched-speech-to-timed-markdown.md): the scripted WhatsApp criterion and the review of seam audio context remain.
 - [T-012](../tasks/active/T-012-improve-timed-note-reading.md): AC-2's long-reading clause and AC-7 are open; AC-1 waits for Q-010.

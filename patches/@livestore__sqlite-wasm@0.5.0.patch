@@ -1,0 +1,41 @@
+diff --git a/dist/make-sqlite-db.js b/dist/make-sqlite-db.js
+index a88ccc59aa79d4c10aab559302c2a692fbc88c6d..b9916bf1aea8fbf4d1db039f5d7388080f8613b4 100644
+--- a/dist/make-sqlite-db.js
++++ b/dist/make-sqlite-db.js
+@@ -3,7 +3,10 @@ import { EventSequenceNumber } from '@livestore/common/schema';
+ import * as SqliteConstants from '@livestore/wa-sqlite/src/sqlite-constants.js';
+ import { makeInMemoryDb } from './in-memory-vfs.js';
+ export const makeSqliteDb = ({ sqlite3, metadata, }) => {
+-    const preparedStmts = [];
++    // Knowledge OS patch (patches/@livestore__sqlite-wasm@0.5.0.patch): the statements prepared and not finalized
++    // yet. `finalize()` takes its own out, so the one-shot statements of `execute` and `select` don't pile up for as
++    // long as the database lives (livestorejs/livestore#1712).
++    const preparedStmts = new Set();
+     const { dbPointer } = metadata;
+     let isClosed = false;
+     const sqliteDb = {
+@@ -83,13 +86,14 @@ export const makeSqliteDb = ({ sqlite3, metadata, }) => {
+                             return;
+                         }
+                         isFinalized = true;
++                        preparedStmts.delete(preparedStmt);
+                         for (const stmt of stmts) {
+                             sqlite3.finalize(stmt);
+                         }
+                     },
+                     sql: queryStr,
+                 };
+-                preparedStmts.push(preparedStmt);
++                preparedStmts.add(preparedStmt);
+                 return preparedStmt;
+             }
+             catch (e) {
+@@ -120,6 +124,8 @@ export const makeSqliteDb = ({ sqlite3, metadata, }) => {
+             if (isClosed === true) {
+                 return;
+             }
++            // Knowledge OS patch (patches/@livestore__sqlite-wasm@0.5.0.patch): `finalize()` deletes the current
++            // entry; a Set's iterator still visits every remaining one.
+             for (const stmt of preparedStmts) {
+                 stmt.finalize();
+             }
