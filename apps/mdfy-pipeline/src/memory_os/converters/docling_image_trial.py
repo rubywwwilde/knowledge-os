@@ -30,6 +30,10 @@ PINS = {"docling": "2.99.0", "docling-core": "2.82.0",
 # Fingerprint of the verified local IMAGE probe's package, revision and weight manifest.
 LAYOUT_OCR = "8e8d05286a50f01178e9c5d76180a79ff138f9b9cb11887c1779c2ad9d415dad"
 PNG = b"\x89PNG\r\n\x1a\n"
+# SPEC-121: the worker's counts of the lines it recovered from a table and the words it could not (reply metrics)
+TABLE_TEXT_LABEL = "Lines read inside the table above that could not be placed in its cells:"
+SUPPLEMENT_LABELS = {"title", "section_header", "caption", "text", "list_item"}
+TABLE_TEXT_COUNTS = ("table_text_recovered", "table_text_dropped", "table_text_tables")
 
 
 def sha(data):
@@ -153,6 +157,8 @@ def extract_png(source, worker):
         page = result.pages[0]
         if (page.page_no, page.size.width, page.size.height) != (1, width, height):
             raise worker.WorkerError("image-page-invalid")
+        # SPEC-121 part 1: the lines the table model left out become texts right after their table.
+        recovery = worker.recover_table_text(result.document, result.pages)
         items, losses = [], []
         for item in worker.docling_items(result.document):
             if len(items) >= worker.ITEM_LIMIT:
@@ -164,6 +170,10 @@ def extract_png(source, worker):
             record = {"id": item.self_ref, "label": item.label.value, "location": location}
             if isinstance(item, TextItem) and item.text.strip():
                 record.update(kind="paragraph", text=item.text)
+                if item.self_ref in recovery["lines"]:
+                    record["table_text_for"] = recovery["lines"][item.self_ref]
+                if worker.enclosing_picture(item, result.document):
+                    record["in_picture"] = True
             elif isinstance(item, PictureItem):
                 record.update(kind="region")
             elif isinstance(item, TableItem):
@@ -177,9 +187,19 @@ def extract_png(source, worker):
         chunks = list(worker.chunk_references(result.document, worker.hybrid_chunker(tokenizer)))
         if len(chunks) > worker.ITEM_LIMIT:
             raise worker.WorkerError("chunk-limit")
-        return {"items": items, "chunks": chunks, "versions": versions,
-                "metrics": {"transport_sha256": sha(source), "dimensions": [width, height],
-                            "ocr_cells": sum(c.from_ocr for c in page.cells), "ocr_scale_milli": milli}}
+        # SPEC-121 part 2: a heading, an owned caption or a text in a picture that no chunk names is a supplement.
+        marks = worker.image_supplements(result.document, {ref for chunk in chunks for ref in chunk})
+        for record in items:
+            if record["id"] in marks:
+                record["supplement"] = True
+        metrics = {"transport_sha256": sha(source), "dimensions": [width, height],
+                   "ocr_cells": sum(c.from_ocr for c in page.cells), "ocr_scale_milli": milli}
+        # Part 1.8: counts, each only when above 0.
+        counts = {"table_text_recovered": len(recovery["lines"]),
+                  "table_text_dropped": sum(t["dropped"] for t in recovery["tables"]),
+                  "table_text_tables": len(recovery["tables"])}
+        metrics.update({key: number for key, number in counts.items() if number})
+        return {"items": items, "chunks": chunks, "versions": versions, "metrics": metrics}
 
 
 @dataclass(frozen=True)
@@ -417,6 +437,11 @@ def read_units(frames, key, roles, session, confirm, trace, reading_end=None):
     return readings, ledger
 
 
+def table_text_label(row):
+    """The generated line `unit_items` puts before the lines of a table that the table model left out."""
+    return row["location"].get("origin") == "generated" and "table_text_for" in row["location"]
+
+
 def unit_items(unit, frame, reply):
     """Scope worker-local refs before combining documents. Regions are local only."""
     from .docling_comparison import ComparisonError
@@ -430,10 +455,14 @@ def unit_items(unit, frame, reply):
     png = frame.normalized
     norm, display = (png.width, png.height), (unit.width, unit.height)
     metrics = reply["metrics"]
+    if any(key in metrics and (type(metrics[key]) is not int or metrics[key] < 0) for key in TABLE_TEXT_COUNTS):
+        raise ComparisonError("worker", "comparison_image_binding_invalid")
+    if (metrics.get("table_text_recovered") or metrics.get("table_text_dropped")) and not metrics.get("table_text_tables"):
+        raise ComparisonError("worker", "comparison_image_binding_invalid")
     if (metrics.get("transport_sha256") != frame.pixel_sha or metrics.get("dimensions") != list(norm)
             or type(metrics.get("ocr_scale_milli")) is not int or metrics["ocr_scale_milli"] != ocr_scale_milli(*norm)):
         raise ComparisonError("worker", "comparison_image_binding_invalid")
-    identifiers = set()
+    identifiers, labelled = set(), set()
     for row in reply["items"]:
         ref = row["id"]
         if not isinstance(ref, str) or not re.fullmatch(r"#/(?:texts|tables|pictures)/[0-9]+", ref) or ref in identifiers:
@@ -447,7 +476,13 @@ def unit_items(unit, frame, reply):
         except (ValueError, TypeError, KeyError, OverflowError):
             raise ComparisonError("worker", "comparison_image_geometry_invalid") from None
         region = kind == "region"
-        if kind not in {"paragraph", "table", "region"}:
+        if kind not in {"paragraph", "table", "region"} or type(row.get("supplement", False)) is not bool:
+            raise ComparisonError("worker", "comparison_image_item_invalid")
+        # SPEC-121 part 2: only a heading, a caption or a text in a picture (whatever its label: a footnote, a formula) is a
+        # supplement; a table row, a line recovered from a table, or another label outside a picture that claims it is a worker fault
+        if row.get("supplement") is True and kind != "region" and (
+                kind == "table" or row.get("table_text_for") is not None
+                or (row.get("label") not in SUPPLEMENT_LABELS and row.get("in_picture") is not True)):
             raise ComparisonError("worker", "comparison_image_item_invalid")
         location = {"picture": n, "docling_ref": ref, "page": 1, "bbox": place["bbox"], **boxes,
                     "origin": "layout" if region else "ocr", "pixel_sha256": frame.pixel_sha}
@@ -458,7 +493,25 @@ def unit_items(unit, frame, reply):
             item["rows"] = row["rows"]
         else:
             item["text"] = row["text"]
+            if row.get("table_text_for") is not None:
+                owner = row["table_text_for"]
+                if not isinstance(owner, str):
+                    raise ComparisonError("worker", "comparison_image_ref_invalid")
+                location["table_text_for"] = prefix + owner
+                if owner not in labelled:
+                    labelled.add(owner)
+                    items.append({"id": f"{prefix}{owner}:table-text", "kind": "paragraph", "text": TABLE_TEXT_LABEL,
+                                  "location": {"picture": n, "origin": "generated", "table_text_for": prefix + owner,
+                                               # as the lines it labels carry one: the Harness masks both together
+                                               "docling_ref": f"{owner}:table-text"},
+                                  "supplement": True})
+        if row.get("supplement") is True and not region:
+            item["supplement"] = True
         items.append(item)
+    tables = {row["id"] for row in reply["items"] if row["kind"] == "table"}
+    if any(not isinstance(row["table_text_for"], str) or row["table_text_for"] not in tables
+           for row in reply["items"] if row.get("table_text_for") is not None):
+        raise ComparisonError("worker", "comparison_image_ref_invalid")
     for group in reply["chunks"]:
         if not isinstance(group, list) or any(ref not in identifiers for ref in group):
             raise ComparisonError("worker", "comparison_image_chunk_invalid")
@@ -531,6 +584,7 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
         raise common.ComparisonError("inspect", unread[min(unread)])
     first = info.units[0].ordinal
     replies, read_frames, pixels, versions = {}, {}, {}, {}
+    table_text = dict.fromkeys(("pictures", *TABLE_TEXT_COUNTS), 0)
     worker_ms = starts = 0
     killed = None
     stopped = False
@@ -572,6 +626,14 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
         milli = ocr_scale_milli(png.width, png.height)
         if milli < 3000:
             pixels[str(ordinal)]["ocr_scale"] = milli / 1000
+        # SPEC-121 part 1.8: the worker's counts, whether or not Granite then replaces the OCR items
+        for count in ("table_text_recovered", "table_text_dropped"):
+            if reply["metrics"].get(count):
+                pixels[str(ordinal)][count] = reply["metrics"][count]
+        if reply["metrics"].get("table_text_tables"):
+            table_text["pictures"] += 1
+            for count in TABLE_TEXT_COUNTS:
+                table_text[count] += reply["metrics"].get(count, 0)
     time_left = [n for n, why in left_out.items() if why == "frame_time_limit"]
     if time_left:
         trace(9, "PICTURE_FRAMES_NOT_READ", first_picture=min(time_left), pictures=len(time_left),
@@ -592,12 +654,17 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
             continue   # a frame a limit left out has no section of its own: the note names it in a line (part 6.4)
         blocks, groups = unit_items(original, read_frames.get(ordinal), replies.get(ordinal))
         reply = replies.get(ordinal)
-        if reply and reply["items"] and not groups:
+        # Part 2: a picture is missing its chunks only when it has a row that is not a supplement and no chunk names a row
+        if reply and reply["items"] and not groups and any(not row.get("supplement") for row in blocks):
             missing_proposals = True
             missing_ordinals.add(ordinal)
         sections[ordinal] = blocks
         proposals.extend(groups)
     trace(8, "DOCLING_COMPARISON_EXTRACTED", items=len(read_frames), duration_ms=worker_ms)
+    if table_text["pictures"]:
+        trace(8, "DOCLING_TABLE_TEXT_RECOVERED", kind="image", pictures=table_text["pictures"],
+              tables=table_text["table_text_tables"], lines=table_text["table_text_recovered"],
+              dropped=table_text["table_text_dropped"])
     confirm()
     name = f"{digest}.{epoch}"
     def render(sections):
@@ -637,8 +704,10 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
             if reading is not None:
                 places = [i for i, row in enumerate(blocks) if row["location"].get("origin") == "ocr"]
                 at = places[0] if places else len(blocks)
-                blocks = ([row for row in blocks[:at]] + reading.items
-                          + [row for row in blocks[at:] if row["location"].get("origin") != "ocr"])
+                # SPEC-121 part 1.6: the label of a table's recovered lines goes with the OCR rows it introduces
+                blocks = ([row for row in blocks[:at] if not table_text_label(row)] + reading.items
+                          + [row for row in blocks[at:]
+                             if row["location"].get("origin") != "ocr" and not table_text_label(row)])
             location = {"picture": ordinal, "origin": "generated"}
             for mode in ("scan", "describe"):
                 reading = readings.get((ordinal, mode))

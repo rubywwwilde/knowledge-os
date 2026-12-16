@@ -193,9 +193,10 @@ def test_with_the_deadline_already_passed_the_profile_gets_a_note_that_says_why_
     assert "## Picture 1" in text and "No text could be read from picture 1: time limit." in text
     for line in expected:
         assert text.rstrip().endswith(line)
-    # the note is published; having no text it has no chunk, so its receipt is `failed / comparison_chunks_missing`:
-    # a receipt status that is wrong for a published note, found before SPEC-118 and fixed by T-160, not here (AC-6)
-    assert ledger == {"frame_time_limit": pages} and receipt["reason"] == "comparison_chunks_missing"
+    # the note is published; having no text it has no chunk, and nothing in it needs one: its receipt is `ready` with no
+    # chunk (SPEC-121 part 3). The unread picture is not hidden by that: it stays in the ledger and in the limits below.
+    assert ledger == {"frame_time_limit": pages}
+    assert (receipt["status"], receipt["reason"], receipt["chunks"]) == ("ready", None, [])
     assert receipt["image"]["limits"] == [{"first": 1, "last": pages, "reason": "frame_time_limit"}]
     assert base.lines_of(events, "PICTURE_FRAMES_NOT_READ") == [
         {"first_picture": 1, "pictures": pages, "reason": "frame_time_limit"}]

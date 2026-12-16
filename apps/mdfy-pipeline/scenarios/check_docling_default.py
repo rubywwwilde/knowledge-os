@@ -100,8 +100,7 @@ CORPUS = [
      "fallback": "held", "supplied": True},
     {"name": "chapter-picture.epub", "prefix": None, "kind": "epub", "expect": "docling", "supplied": True,
      "quote": None},
-    {"name": "gale.png", "prefix": "47b10f72", "kind": "image", "expect": "docling", "quote": None,
-     "receipt_may_fail_with": "comparison_chunks_missing"},
+    {"name": "gale.png", "prefix": "47b10f72", "kind": "image", "expect": "docling", "quote": None},
     {"name": "short.wav", "prefix": None, "kind": "media", "expect": "earlier", "reason": "kind_not_switched",
      "generated": True},
     {"name": "heldout__n-invitation-en.md", "prefix": None, "kind": "text", "expect": "earlier",
@@ -287,9 +286,7 @@ def check_file(entry, stand, events, mcp_dir, problems, epoch="first", mcp_skipp
         if receipt is None:
             bad("no receipt in docling/")
         else:
-            allowed = entry.get("receipt_may_fail_with")
-            if receipt.get("status") != "ready" and not (receipt.get("status") == "failed"
-                                                         and receipt.get("reason") == allowed):
+            if receipt.get("status") != "ready":
                 bad(f"receipt status {receipt.get('status')} / {receipt.get('reason')}")
             base = conversion_base(markdown)
             if base is None:

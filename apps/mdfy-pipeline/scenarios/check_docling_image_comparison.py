@@ -334,9 +334,10 @@ def assembler_replay(args, directory, body, report, independent):
                 "reserved_image_quote_published_handoff")
         return {"status": "refused", "reason": confirm_refusal(lambda: assemble(body, proposal([0]), plan),
                                                                "empty source or marker namespace in use")}
-    if report["status"] != "ready":
-        require(report["reason"] == "comparison_chunks_missing" and not chunks, "unexpected_image_handoff_hold")
-        return {"status": "held", "reason": report["reason"]}
+    if report["status"] != "ready" or not chunks:
+        # SPEC-121 part 3: a note with nothing to chunk is `ready` with no chunk, never failed
+        require(report["status"] == "ready" and report["reason"] is None and not chunks, "unexpected_image_handoff_hold")
+        return {"status": "held", "reason": "no_chunk_to_hand_over"}
     inspector = inspect_handoff(body, report, True)
     starts = [start for start in independent["unit_starts"].values()]
     require(starts == plan["required_starts"], "required_unit_starts_differ_from_original_output_ordinals")

@@ -42,15 +42,7 @@ def test_an_ordinary_picture_over_the_old_limit_gets_a_note_with_its_invented_wo
     data, lines = make(kind)
     got = convert(stand, data, name=name)
     assert got.result.outcome == "done"
-    # T-160 (tasks/backlog/T-160-a-published-note-has-a-true-receipt-and-keeps-every-table-row.md): in a phone screenshot
-    # the layout model finds a table and the worker's chunks leave one OCR text out, so the receipt of the published
-    # note is `failed / comparison_chunk_coverage_invalid`; an 800 x 1700 screenshot read at scale 3 fails the same
-    # way, so it is not the OCR scale. The invented phone photo fails the same way (its chunks leave out its first
-    # text, the title line). Only these two are allowed it, by T-160's name; the scan must be `ready`.
-    if kind in ("screenshot", "photo"):
-        assert got.receipt["status"] == "ready" or got.receipt["reason"] == "comparison_chunk_coverage_invalid"
-    else:
-        assert got.receipt["status"] == "ready", got.receipt.get("reason")
+    assert got.receipt["status"] == "ready", got.receipt.get("reason")
     assert pictures.word_share(got.markdown, lines) >= threshold
     [scaled] = got.trace.of("PICTURE_OCR_SCALED")
     assert scaled["pictures"] == 1 and scaled["smallest_scale"] == scale

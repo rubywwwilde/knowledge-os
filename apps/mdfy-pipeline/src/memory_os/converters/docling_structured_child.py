@@ -26,6 +26,9 @@ PAGE_BATCH = 2
 CELL_LIMIT = 100_000
 MAX_TOKENS = 512
 FORMATS = {"pdf", "docx", "pptx", "xlsx", "html"}
+# SPEC-121 part 1.4: the one line before the lines of a table the table model left out. The host (`docling_image_trial`)
+# holds the same words for the image route, which makes the line there; a test keeps the two equal.
+TABLE_TEXT_LABEL = "Lines read inside the table above that could not be placed in its cells:"
 
 
 RENDER_LANE = Lock()
@@ -377,7 +380,7 @@ def under_group(item, doc, groups):
     return False
 
 
-def render_items(doc, kind, captions, resources, metrics, image_total=0):
+def render_items(doc, kind, captions, resources, metrics, image_total=0, table_text=None):
     from docling_core.types.doc import CodeItem, DocItemLabel, ListItem, PictureItem, TableItem, TextItem
 
     ordered_doc_items = list(doc.iterate_items(traverse_pictures=(kind == "pdf")))
@@ -403,6 +406,8 @@ def render_items(doc, kind, captions, resources, metrics, image_total=0):
             location["caption_for"] = owner_by_caption[item_id]
         elif kind == "pdf" and (picture := enclosing_picture(item, doc)):
             location["picture"] = picture
+        if table_text and item_id in table_text:
+            location["table_text_for"] = table_text[item_id]
         block = {"id": item_id, "kind": "paragraph", "text": item.text, "location": location}
         if isinstance(item, CodeItem):
             block["kind"] = "code"
@@ -768,6 +773,137 @@ def repair_pdf_header_spans(doc, source, metrics):
     metrics["ruled_header_spans"] = corrected
 
 
+def text_held_by_cells(text, texts):
+    """SPEC-121 part 1.1, the text condition: the whitespace-normalized text occurs in one of the normalized texts."""
+    needle = " ".join(text.split())
+    return any(needle in held for held in texts)
+
+
+def _share_area(first, second):
+    """Whether two boxes (either origin) share some area."""
+    def edges(box):
+        return box.l, box.r, min(box.t, box.b), max(box.t, box.b)
+
+    left, right, low, high = edges(first)
+    other_left, other_right, other_low, other_high = edges(second)
+    return min(right, other_right) - max(left, other_left) > 0 and min(high, other_high) - max(low, other_low) > 0
+
+
+def recover_table_text(doc, pages):
+    """SPEC-121 part 1: every text cell of a table's layout cluster that the table model left out becomes a text item right
+    after its table. `pages` are Docling's converted pages (their layout clusters and table predictions). A cell is left
+    out when it shares no area with a cell of the table, its text occurs in no cell of the table and no other top-level
+    cluster of the page holds it. Returns `{"lines": {text ref: table ref}, "tables": [{"page", "table", "lines",
+    "dropped"}]}`: a table is listed when a line was recovered or a word is still in no item (part 1.7)."""
+    from collections import Counter
+
+    from docling_core.types.doc import DocItemLabel, ProvenanceItem
+
+    lines, tables = {}, []
+    for page in pages:
+        prediction = page.predictions.tablestructure
+        layout = page.predictions.layout
+        if prediction is None or layout is None:
+            continue
+        height = page.size.height
+        for table in prediction.table_map.values():
+            cluster = table.cluster
+            cells = [c for c in cluster.cells if " ".join(c.text.split())]
+            if not cells:
+                continue
+            boxes = [c.bbox for c in table.table_cells if c.bbox is not None]
+            texts = [" ".join(c.text.split()) for c in table.table_cells]
+            others = [(" ".join(c.text.split()), c.rect.to_bounding_box())
+                      for other in layout.clusters if other.id != cluster.id for c in other.cells]
+
+            # Spec 1.1 says "no other top-level cluster holds it": a cluster holds a cell here when it has a cell of equal
+            # text that shares area with it (the same text elsewhere on the page does not hold this one)
+            def held_elsewhere(cell):
+                box = cell.rect.to_bounding_box()
+                text = " ".join(cell.text.split())
+                return any(held == text and _share_area(box, other) for held, other in others)
+
+            def left_out(cell):
+                box = cell.rect.to_bounding_box()
+                return (not any(_share_area(box, taken) for taken in boxes)
+                        and not text_held_by_cells(cell.text, texts) and not held_elsewhere(cell))
+
+            missing = sorted((c for c in cells if left_out(c)),
+                             key=lambda c: (c.rect.to_bounding_box().to_top_left_origin(height).t,
+                                            c.rect.to_bounding_box().to_top_left_origin(height).l))
+            top = cluster.bbox.to_bottom_left_origin(height)
+            item = next((t for t in doc.tables if t.prov and t.prov[0].page_no == page.page_no
+                         and abs(t.prov[0].bbox.l - top.l) < 1 and abs(t.prov[0].bbox.t - top.t) < 1), None)
+            recovered = []
+            if item is not None:
+                anchor = item
+                for cell in missing:
+                    box = cell.rect.to_bounding_box().to_bottom_left_origin(height)
+                    anchor = doc.insert_text(sibling=anchor, label=DocItemLabel.TEXT, text=cell.text, prov=ProvenanceItem(
+                        page_no=page.page_no, bbox=box, charspan=(0, len(cell.text))))
+                    lines[anchor.self_ref] = item.self_ref
+                    recovered.append(cell)
+            # part 1.7: the words of the cluster's cells that are in no item, as a multiset
+            wanted = Counter(word for c in cells if not held_elsewhere(c) for word in c.text.split())
+            wanted -= Counter(word for text in texts for word in text.split())
+            wanted -= Counter(word for c in recovered for word in c.text.split())
+            dropped = sum(wanted.values())
+            if recovered or dropped:
+                tables.append({"page": page.page_no, "table": item.self_ref if item is not None else None,
+                               "lines": len(recovered), "dropped": dropped})
+    return {"lines": lines, "tables": tables}
+
+
+def table_text_metrics(found):
+    """The reply's counts of part 1.8 for a PDF: one entry a table, each number only when above 0."""
+    return [{"page": t["page"], "table": t["table"]} | {k: t[k] for k in ("lines", "dropped") if t[k]}
+            for t in found["tables"]]
+
+
+def add_table_text_labels(items, table_text):
+    """Part 1.4 for a PDF: one generated line before the first recovered line of each table, made after `render_items`."""
+    done = set()
+    for item in list(items):
+        table = item["location"].get("table_text_for")
+        if table is None or table in done or item["id"] not in table_text:
+            continue
+        done.add(table)
+        owner = next((i for i in items if i["id"] == table), item)
+        label = {"id": f"{table}:table-text", "kind": "paragraph", "text": TABLE_TEXT_LABEL, "supplement": True,
+                 "location": {"page": owner["location"]["page"], "bbox": dict(owner["location"]["bbox"]),
+                              "supplement": "table-text-label", "table_text_for": table}}
+        items.insert(items.index(item), label)
+
+
+def is_supplement(kind, location):
+    """The rule the chunker's leftovers follow (SPEC-121 part 2, written once): HybridChunker carries a heading only as
+    the heading of the next chunks, can absorb a caption into a floating item, and a stand-alone picture can have no
+    tokens. An item no chunk names is a supplement when it is a heading or a picture, a caption an item owns, or a text
+    inside a picture."""
+    return kind in {"heading", "picture"} or bool(location.get("caption_for") or location.get("picture"))
+
+
+def image_supplements(doc, chunked):
+    """Part 2: the references of the document's texts that no chunk names and that `is_supplement` takes."""
+    from docling_core.types.doc import DocItemLabel, TextItem
+
+    owned = {caption.cref for item, _ in doc.iterate_items(traverse_pictures=True)
+             for caption in getattr(item, "captions", [])}
+    marks = set()
+    for item, _ in doc.iterate_items(traverse_pictures=True):
+        if not isinstance(item, TextItem) or item.self_ref in chunked or not item.text.strip():
+            continue
+        kind = "heading" if item.label in {DocItemLabel.TITLE, DocItemLabel.SECTION_HEADER} else "paragraph"
+        location = {}
+        if item.self_ref in owned:
+            location["caption_for"] = True
+        elif picture := enclosing_picture(item, doc):
+            location["picture"] = picture
+        if is_supplement(kind, location):
+            marks.add(item.self_ref)
+    return marks
+
+
 def scan_png(document, ordinal):
     """Render a scanned page at scale 2 with PDFium, in the render lane, and encode it.
 
@@ -850,10 +986,19 @@ def scan_pass(result, image_total, metrics, source):
 
 
 def order_pdf_items(items, scan_assets, sizes, metrics):
-    """The joined half of the supplements: page order over the items of every window."""
+    """The joined half of the supplements: page order over the items of every window.
+
+    The label and the lines of a table the table model left out (SPEC-121 part 1.5) are not ordered: the page is ordered
+    as it always was, without them, and they follow their table in the ordered page."""
+    tables = {item["id"] for item in items if item["kind"] == "table"}
+    attached = defaultdict(list)
     by_page = defaultdict(list)
     for item in items:
-        by_page[item["location"].get("page", 0)].append(item)
+        owner = item["location"].get("table_text_for")
+        if owner in tables:
+            attached[owner].append(item)
+        else:
+            by_page[item["location"].get("page", 0)].append(item)
     ordered = by_page.pop(0, [])
     metrics["docling_order"] = {}
     for ordinal in sorted(set(by_page) | set(scan_assets)):
@@ -863,6 +1008,12 @@ def order_pdf_items(items, scan_assets, sizes, metrics):
         corrected = order_picture_text(corrected, height)
         if corrected != page_items:
             metrics["docling_order"][str(ordinal)] = [item["id"] for item in page_items]
+        if attached:
+            placed = []
+            for item in corrected:
+                placed.append(item)
+                placed.extend(attached.pop(item["id"], []))
+            corrected = placed
         if ordinal in scan_assets:
             # If the scan opens with its own heading, keep the asset in that section.
             position = 1 if corrected and corrected[0]["kind"] == "heading" else 0
@@ -886,7 +1037,7 @@ def renumber(items, aliases, chunks, metrics, offsets):
     for item in items:
         item["id"] = shifted(item["id"], offsets)
         location = item["location"]
-        for key in ("caption_for", "picture", "html_replace_caption"):
+        for key in ("caption_for", "picture", "html_replace_caption", "table_text_for"):
             if isinstance(location.get(key), str):
                 location[key] = shifted(location[key], offsets)
         if "caption_ids" in location:
@@ -901,6 +1052,9 @@ def renumber(items, aliases, chunks, metrics, offsets):
                 loss[key] = shifted(loss[key], offsets)
     for span in metrics.get("ruled_header_spans", []):
         span["id"] = shifted(span["id"], offsets)
+    for entry in metrics.get("table_text", []):
+        if isinstance(entry.get("table"), str):
+            entry["table"] = shifted(entry["table"], offsets)
     return aliases, chunks
 
 
@@ -921,6 +1075,7 @@ def convert_pdf_windows(converter, source, metrics, tokenizer_file):
         raise WorkerError("conversion-failure")
     offsets = dict.fromkeys(COLLECTIONS, 0)
     items, chunks, scans, sizes = [], [], {}, {}
+    recovered = []
     image_total = 0
     for first in range(1, pages + 1, window):
         last = min(first + window - 1, pages)
@@ -931,12 +1086,24 @@ def convert_pdf_windows(converter, source, metrics, tokenizer_file):
         doc = result.document
         part = {"ocr_pages": [], "ocr_regions": [], "losses": []}
         repair_pdf_header_spans(doc, source, part)
-        found, aliases, image_total = render_items(doc, "pdf", {}, {}, part, image_total)
+        recovery = recover_table_text(doc, result.pages)
+        if entries := table_text_metrics(recovery):
+            part["table_text"] = entries
+        found, aliases, image_total = render_items(doc, "pdf", {}, {}, part, image_total, recovery["lines"])
+        add_table_text_labels(found, recovery["lines"])
         assets, image_total = scan_pass(result, image_total, part, source)
         for number, record in doc.pages.items():
             sizes[number] = (record.size.width, record.size.height)
         proposals = chunk_document(doc, found, aliases, tokenizer_file)
         counts = {name: len(getattr(doc, name)) for name in COLLECTIONS}
+        # SPEC-121 part 1.2: the recovered texts are numbered after every window's own texts, so no other reference
+        # changes whatever the windows: here they get a name no window's numbering touches, and the last line renames them.
+        counts["texts"] -= len(recovery["lines"])
+        held = {ref: f"recovered:{first}:{ref.rsplit('/', 1)[1]}" for ref in recovery["lines"]}
+        for item in found:
+            item["id"] = held.get(item["id"], item["id"])
+        proposals = [[held.get(ref, ref) for ref in chunk] for chunk in proposals]
+        recovered.extend(held.values())
         aliases, proposals = renumber(found, aliases, proposals, part, offsets)
         items.extend(found)
         chunks.extend(proposals)
@@ -946,6 +1113,8 @@ def convert_pdf_windows(converter, source, metrics, tokenizer_file):
         metrics["table_cell_items"] = metrics.get("table_cell_items", 0) + part.get("table_cell_items", 0)
         if "ruled_header_spans" in part:
             metrics.setdefault("ruled_header_spans", []).extend(part["ruled_header_spans"])
+        if "table_text" in part:
+            metrics.setdefault("table_text", []).extend(part["table_text"])
         for name in COLLECTIONS:
             offsets[name] += counts[name]
         if len(items) > ITEM_LIMIT:
@@ -958,6 +1127,10 @@ def convert_pdf_windows(converter, source, metrics, tokenizer_file):
             WINDOW_END(1 + (first - 1) // window, first, last)
         if RASTER_GUARD is not None:
             RASTER_GUARD.end_window()
+    final = {name: f"#/texts/{offsets['texts'] + number}" for number, name in enumerate(recovered)}
+    for item in items:
+        item["id"] = final.get(item["id"], item["id"])
+    chunks = [[final.get(ref, ref) for ref in chunk] for chunk in chunks]
     return order_pdf_items(items, scans, sizes, metrics), chunks
 
 
@@ -977,10 +1150,7 @@ def chunk_document(doc, items, aliases, tokenizer_file):
     # HybridChunker puts headings in metadata and can absorb captions into floating items.
     # A stand-alone picture can also have no tokens.
     for item in items:
-        if item["id"] not in covered and (
-            item["kind"] in {"heading", "picture"}
-            or item["location"].get("caption_for") or item["location"].get("picture")
-        ):
+        if item["id"] not in covered and is_supplement(item["kind"], item["location"]):
             item["supplement"] = True
     return chunks
 

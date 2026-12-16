@@ -322,7 +322,12 @@ def render(items, directory_name, *, office_blocks=None):
 def project(body, records, proposals, *, attach_leading_supplements=False):
     if MARKER.search(body):
         raise ComparisonError("handoff", "comparison_reserved_marker")
-    if not records or not proposals or len(proposals) > 16384:
+    if not records or len(proposals) > 16384:
+        raise ComparisonError("handoff", "comparison_chunks_missing")
+    if not proposals:
+        # SPEC-121 part 3: nothing in the note needs a chunk when every record is a supplement; the receipt is `ready`
+        if all(record.get("supplement") for record in records):
+            return []
         raise ComparisonError("handoff", "comparison_chunks_missing")
     positions = {record["id"]: index for index, record in enumerate(records)}
     cuts, covered = {0, len(records)}, set()
@@ -1119,6 +1124,17 @@ def prepare_office(
             "unsupported" if unsupported else "scope", reason
         ) from None
     trace(8, "DOCLING_COMPARISON_EXTRACTED", items=len(items), duration_ms=duration)
+    if table_text := reply["metrics"].get("table_text"):
+        # SPEC-121 part 1.8: the lines the worker recovered from a table and the words it could not, counted
+        if (not isinstance(table_text, list) or len(table_text) > 8192 or not all(
+                isinstance(entry, dict) and type(entry.get("page")) is int
+                and (entry.get("table") is None or (isinstance(entry["table"], str) and re.fullmatch(r"#/tables/[0-9]+", entry["table"])))
+                and all(type(entry.get(key, 0)) is int and entry.get(key, 0) >= 0 for key in ("lines", "dropped"))
+                for entry in table_text)):
+            raise ComparisonError("worker", "comparison_reply_invalid")
+        trace(8, "DOCLING_TABLE_TEXT_RECOVERED", kind="pdf", pages=len({entry["page"] for entry in table_text}),
+              tables=len(table_text), lines=sum(entry.get("lines", 0) for entry in table_text),
+              dropped=sum(entry.get("dropped", 0) for entry in table_text))
     proposals = [[aliases.get(ref, ref) for ref in chunk] for chunk in reply["chunks"]]
     if replaced or local:
         # A proposal that named a left-out OCR item names its page's scan instead, once (SPEC-090 amendment 2); on a

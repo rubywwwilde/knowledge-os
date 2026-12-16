@@ -183,8 +183,8 @@ def pypdfium2_size(data):
 @pytest.mark.parametrize("kind", ["highlight", "appearance"])
 def test_an_a3_page_with_an_annotation_keeps_its_text_and_the_receipt_is_ready_or_has_only_no_chunk(tmp_path, monkeypatch, kind):
     markdown, receipt, events, ledger, error = convert(tmp_path, annotated(kind), monkeypatch)
-    # a page with a heading and a picture and no paragraph has no chunk to hand over: that receipt is `failed`, as for A4
-    assert error is None and receipt["reason"] in (None, "comparison_chunks_missing")
+    # a page with a heading and a picture and no paragraph has no chunk to hand over, and nothing needs one (SPEC-121)
+    assert error is None and (receipt["status"], receipt["reason"]) == ("ready", None)
     assert {"harbour", "ledger", "entry", "cobalt", "lane"} <= words(split_note(markdown)[1])
     if kind == "appearance":      # the square's black fill is a picture of the page
         assert any(item["kind"] == "picture" for item in receipt["items"])
@@ -216,8 +216,8 @@ def test_the_largest_side_is_rounded_half_up(tmp_path, monkeypatch):
 ])
 def test_a_blank_scan_keeps_its_picture_says_no_text_was_read_and_is_counted_once_as_no_ocr(tmp_path, monkeypatch, size, label):
     markdown, receipt, events, ledger, error = convert(tmp_path, scan_pdf(size, blank=True), monkeypatch)
-    # a page with a picture and no text has no chunk to hand over: the receipt says so, as it did before the change
-    assert error is None and receipt["reason"] == "comparison_chunks_missing"
+    # a page with a picture and no text has no chunk to hand over, and nothing needs one: `ready` with no chunk (SPEC-121)
+    assert error is None and (receipt["status"], receipt["reason"], receipt["chunks"]) == ("ready", None, [])
     assert f"![{label}](" in markdown
     assert ledger == {"no_ocr": 1}
     scan = next(item for item in receipt["items"] if item["id"] == "full-page-scan:1")
