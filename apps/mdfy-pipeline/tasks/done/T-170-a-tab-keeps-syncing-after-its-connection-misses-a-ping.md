@@ -1,7 +1,7 @@
 ---
 id: T-170
 title: A tab keeps syncing after its connection misses a ping
-status: active
+status: done
 roadmap: R-05
 created: 2026-12-16
 updated: 2026-12-16
@@ -50,9 +50,13 @@ the graph view's tests on the runner it took longer in two red runs.
       answering for 35 seconds receives everything afterwards, and a change made in the tab during the pause and one
       after it reach the server; on `main` they do not.
 - [x] Suite · The full end-to-end suite passes on the final code, with no test skipped.
-- [ ] CI · The next CI run on `main` after the owner's push is green (the push is the owner's word).
+- [x] CI · The next CI run on `main` after the owner's push is green (the push is the owner's word).
 
 ## Evidence
+
+- 2026-12-16 · Independent CI verification via GitHub CLI. Push run 49951355683 on main
+  completed successfully at `1af9a4d70495212fcd45a12409526e04278f1901`. The `check` job reported success
+  for `pnpm check`, `pnpm test:ci` and `pnpm build`.
 
 - 2026-12-16 · Cause (Orchestrator, line 3): CI logs of the red runs read with the GitHub CLI (runs 48898316878,
   48966993544, 49110055790, 49123487181, 49140036749, 49766469950) failed two or three graph view tests each, mostly
@@ -112,3 +116,4 @@ the graph view's tests on the runner it took longer in two red runs.
   the larger part of the web suite's time there; a tab open while the server records a burst of events catches up
   slowly, because each live batch goes as a page of its own (a merge of batches on the server, tried in a throwaway
   copy, made that catch-up immediate).
+- 2026-12-16 · Orchestrator closed the task after independent verification of the last criterion on the pushed revision.
