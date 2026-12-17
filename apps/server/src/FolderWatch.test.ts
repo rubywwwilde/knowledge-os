@@ -1170,8 +1170,8 @@ describe("The folder watch on a failing store", () => {
 })
 
 describe("The hint of a file's name", () => {
-  it("sends JSON and XML to the text route, like TXT and Markdown", () => {
-    for (const name of ["chat.txt", "memo.md", "result.json", "CATALOG.XML"]) {
+  it("sends invitations, JSON and XML to the text route, like TXT and Markdown", () => {
+    for (const name of ["chat.txt", "memo.md", "result.json", "CATALOG.XML", "invitation.IcS"]) {
       assert.strictEqual(FolderWatch.hintOfName(name), "text")
     }
     assert.strictEqual(FolderWatch.hintOfName("data.bin"), undefined)

@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from ..notes import MAX_MARKDOWN_BYTES, render_note
+from .calendar_text import calendar_reading
 from .text_decoding import NOT_TEXT, DecodeRefusal, SettingInvalid, decode_text, weighing_facts
 
 
@@ -138,8 +139,12 @@ def convert_text(raw: bytes, sha256: str, event=None) -> TextConversion:
     if decoded.encoding not in ("utf-8", "utf-8-bom"):
         extra = {"source_encoding": decoded.encoding, "source_encoding_basis": decoded.basis}
     markdown = render_note(body, sha256, len(raw), READER, kind="text", extra=extra)
-    if len(markdown.encode("utf-8")) > MAX_MARKDOWN_BYTES:
+    remaining = MAX_MARKDOWN_BYTES - len(markdown.encode("utf-8"))
+    if remaining < 0:
         raise TextConversionError("markdown_limit")
+    supplement = calendar_reading(body, remaining, event)
+    body += supplement
+    markdown += supplement
     boundary = _frontmatter_end(body)
     eligible_start_byte = len(body[:boundary].encode("utf-8"))
     return TextConversion(markdown, body, eligible_start_byte, boundary is None, decoded.encoding, decoded.basis)

@@ -325,6 +325,7 @@
   "equations_omitted": "counter",
   "error_class": "code",
   "event": "counter",
+  "events": "counter",
   "evidence_date": "counter",
   "evidence_gathering": "counter",
   "evidence_people": "counter",

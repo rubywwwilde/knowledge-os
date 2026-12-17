@@ -1088,6 +1088,27 @@ describe("the relay of the models file's lines (SPEC-064)", () => {
   })
 })
 
+describe("the calendar reading relay", () => {
+  const relay = (facts: string) => {
+    const lines: Array<Record<string, unknown>> = []
+    const head = `${stampOf} [IMP:9][read_host_text][CALENDAR_READING] operation_id=${operationOf} sha256=${"b".repeat(64)} reader=utf8`
+    pipelineStderr("a".repeat(64), (_fn, block, fields) => {
+      lines.push({ block, ...fields })
+    })(Buffer.from(`${head} ${facts}\n`))
+    return lines
+  }
+
+  it("passes the event count and reading outcome without source fields", () => {
+    for (const outcome of ["rendered", "no_events", "omitted_limit", "malformed"]) {
+      expect(relay(`outcome=${outcome} events=2`)[0]).toMatchObject({ block: "CALENDAR_READING", events: 2, outcome })
+    }
+    for (const facts of ["outcome=rendered events=title", "outcome=title events=1", "events=1",
+      "outcome=rendered events=1 kind=title", "outcome=rendered events=1 location=address"]) {
+      expect(relay(facts)[0]).toMatchObject({ block: "RELAY_DROPPED" })
+    }
+  })
+})
+
 describe("the relay of the note header's events (SPEC-073)", () => {
   const relay = (facts: string) => {
     const relayed: Array<Record<string, unknown>> = []

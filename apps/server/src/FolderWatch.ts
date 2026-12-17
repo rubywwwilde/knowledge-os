@@ -72,7 +72,7 @@ export interface HandOffRules {
 }
 export const handOffRules: HandOffRules = {
   // JSON and XML are structured text: they go whole to the text route, and the Harness describes them like any text.
-  text: [".txt", ".md", ".json", ".xml"],
+  text: [".txt", ".md", ".json", ".xml", ".ics"],
   media: mediaSuffix,
   formats: [
     {

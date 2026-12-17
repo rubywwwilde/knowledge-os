@@ -62,7 +62,10 @@ const digests = new Set(["config_sha256", "request_sha256", "sha256", "verified"
   "candidate_sha256", "class_contract_sha256", "conversion_sha256", "new_candidate_sha256", "old_candidate_sha256", "source_sha256",
   // The long-source input and the attempt's archive (SPEC-081, part A).
   "view_sha256", "overlay_sha256"])
+const calendarOutcomes = new Set(["rendered", "no_events", "omitted_limit", "malformed"])
+const calendarFields = new Set(["operation_id", "sha256", "reader", "events", "outcome"])
 const counters = new Set([
+  "events",
   "call", "window", "candidates", "sections", "total_sections", "source_characters", "stream_start", "stream_end", "assets", "chunks",
   "claims", "credits", "dropped_claims", "dropped_credits", "grounded_credits", "grounded_claims",
   "split_after", "limit", "fragments", "total_fragments", "chapters", "overview", "outcomes", "signals", "mentions", "concepts",
@@ -338,11 +341,14 @@ function decodePipelineTrace(line: string, token: string, classify: FieldClassif
     if (key === undefined || value === undefined || extra !== undefined || reservedKeys.has(key) || Object.hasOwn(fields, key)) {
       return dropped
     }
+    if (block === "CALENDAR_READING" && (!calendarFields.has(key) ||
+      (key === "reader" && value !== "utf8") || (key === "outcome" && !calendarOutcomes.has(value)))) return dropped
     const accepted = classify(key, value)
     if (accepted === rejected) return dropped
     fields[key] = accepted
   }
   if (!fields.operation && !fields.operation_id) return dropped
+  if (block === "CALENDAR_READING" && (fields.events === undefined || fields.outcome === undefined)) return dropped
   return { event: { fn, block, fields, importance: Number(importance) } }
 }
 
