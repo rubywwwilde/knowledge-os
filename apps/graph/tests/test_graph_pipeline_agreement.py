@@ -86,6 +86,9 @@ def test_the_key_refused_rule_the_host_watch_and_the_labels_agree_with_the_pipel
     # is watched; so the thread's read loop catches no AttributeError. Rewriting those two places back, by exact replacement, must give the pipeline's
     # body whole (the pipeline's copy gets the same change in T-168, and this test then compares the bodies as they are).
     ours, theirs = body(broker._watch_host), body(pipeline_broker._watch_host)
+    # (o) graph-only close command, independent of EOF.
+    ours = ours.replace("_watch_host(budget=None)", "_watch_host()").replace(
+        "if budget is not None and not budget.closed: budget.close_admission()", "pass")
     guard = "try: descriptor = sys.stdin.buffer.fileno() except (OSError, ValueError, AttributeError): return gone def read(): try: while os.read"
     inline = "def read(): try: descriptor = sys.stdin.buffer.fileno() while os.read"
     narrower = "while os.read(descriptor, 4096): pass except (OSError, ValueError): pass gone.set()"

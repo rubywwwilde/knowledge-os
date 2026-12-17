@@ -1,7 +1,7 @@
-"""SPEC-096 amendment (k), "Stop on repetition": AC-35 (the broker refuses the ninth equal turn and books 0), AC-36 (fewer repeats, other
+"""SPEC-096 amendment (k), "Stop on repetition": AC-35 ((n) forwards one threshold request at B, then refuses), AC-36 (fewer repeats, other
 results and the job tools do not stop), AC-37 (the pass ends as (g) ends one by money, and says so) and AC-38 (no note is read again).
-The broker runs in-process against a fake upstream on loopback, the passes against a fake runner; the two image tests use the pinned image
-and need no model, since the real broker refuses the agent's one request before anything is sent. Invented data only."""
+The broker runs in-process against a fake upstream on loopback, the passes against a fake runner; the image tests use the pinned image
+and a loopback stub. Invented data only."""
 import dataclasses
 import io
 import json
@@ -90,49 +90,49 @@ def made(monkeypatch):
 
 # ---- AC-35 ----------------------------------------------------------------------------------------------------------------------
 
-def test_35_i_the_ninth_request_of_the_same_call_with_the_same_result_is_refused_and_books_nothing(made):
+def test_35_i_the_eighth_request_of_the_same_call_with_the_same_result_is_refused_and_books_nothing(made):
     s = made()
-    statuses = send_all(s, [LS] * 8)
-    assert statuses == [200] * 8 + [400]
-    status, data = s.post(body([LS] * 8))
+    statuses = send_all(s, [LS] * 7)
+    assert statuses == [200] * 7 + [400]
+    status, data = s.post(body([LS] * 7))
     assert json.loads(data) == {"type": "error", "error": {"type": "invalid_request_error", "message": "repeat"}}
-    assert rows_of(s, "stop") == [{"event": "stop", "reason": "repeat", "repeats": 8, "period": 1, "tool": "bash", "calls": 1}]
+    assert rows_of(s, "stop") == [{"event": "stop", "reason": "repeat", "repeats": 7, "period": 1, "tool": "bash", "calls": 1}]
     assert [(d["reason"], d["status"], d["permanent"]) for d in rows_of(s, "denied")] == [("repeat", 400, True)] * 2
     requests = rows_of(s, "request")
-    assert [r["repeats"] for r in requests] == list(range(8)) and [r["request"] for r in requests] == list(range(1, 9))
-    assert [r["period"] for r in requests] == [0] + [1] * 7
-    assert len(rows_of(s, "outcome")) == 8 and len(s.upstream.seen) == 8
+    assert [r["repeats"] for r in requests] == list(range(7)) and [r["request"] for r in requests] == list(range(1, 8))
+    assert [r["period"] for r in requests] == [0] + [1] * 6
+    assert len(rows_of(s, "outcome")) == 7 and len(s.upstream.seen) == 7
     budget = s.server.budget
-    assert budget.requests == 8 and budget.settled == pytest.approx(0.008) and budget.charged == pytest.approx(budget.settled)
+    assert budget.requests == 7 and budget.settled == pytest.approx(0.007) and budget.charged == pytest.approx(budget.settled)
 
 
 def test_35_ii_and_iv_ids_cache_marks_words_and_reminders_change_nothing(made):
     for shape in (dict(cache=True, words=True), dict(reminders=True), dict(cache=True, words=True, reminders=True)):
         s = made()
-        assert send_all(s, [LS] * 8, **shape) == [200] * 8 + [400]
-        assert [r["repeats"] for r in rows_of(s, "request")] == list(range(8))
-        assert rows_of(s, "stop")[0]["repeats"] == 8 and len(s.upstream.seen) == 8
+        assert send_all(s, [LS] * 7, **shape) == [200] * 7 + [400]
+        assert [r["repeats"] for r in rows_of(s, "request")] == list(range(7))
+        assert rows_of(s, "stop")[0]["repeats"] == 7 and len(s.upstream.seen) == 7
 
 
 def test_35_iii_a_helper_s_loop_latches_the_pass_for_the_other_conversation_with_one_stop_row(made):
     s = made()
     ordinary = {"model": pins.MODEL, "max_tokens": 100, "messages": [{"role": "user", "content": "other conversation"}]}
-    assert [s.post(body([LS] * k))[0] for k in range(8)] == [200] * 8
+    assert [s.post(body([LS] * k))[0] for k in range(7)] == [200] * 7
     assert s.post(ordinary)[0] == 200                      # an ordinary request of the second conversation still goes
-    assert s.post(body([LS] * 8))[0] == 400
+    assert s.post(body([LS] * 7))[0] == 400
     status, data = s.post(ordinary)
     assert status == 400 and json.loads(data)["error"]["message"] == "repeat"
     assert len(rows_of(s, "stop")) == 1
 
 
-def test_35_v_without_the_rule_the_same_requests_are_all_forwarded_and_the_first_eight_bodies_are_the_same(made):
+def test_35_v_without_the_rule_the_same_requests_are_all_forwarded_and_the_first_six_bodies_are_the_same(made):
     ruled = made()                                                      # one stand at a time: they share the patched `_record`
-    assert send_all(ruled, [LS] * 8) == [200] * 8 + [400]
+    assert send_all(ruled, [LS] * 7) == [200] * 7 + [400]
     earlier = list(ruled.upstream.seen)
     open_ = made(repeats=4000)
-    assert send_all(open_, [LS] * 8) == [200] * 9
-    assert len(open_.upstream.seen) == 9 and open_.upstream.seen[:8] == earlier
-    assert [r["repeats"] for r in rows_of(open_, "request")] == list(range(8)) + [8] and not rows_of(open_, "stop")
+    assert send_all(open_, [LS] * 7) == [200] * 8
+    assert len(open_.upstream.seen) == 8 and open_.upstream.seen[:6] == earlier[:6]
+    assert [r["repeats"] for r in rows_of(open_, "request")] == list(range(7)) + [7] and not rows_of(open_, "stop")
 
 
 def test_35_vi_the_bodies_the_broker_forwards_are_those_of_the_earlier_broker(made):
@@ -157,7 +157,7 @@ def test_35_two_concurrent_first_refusals_write_exactly_one_stop_row(made, monke
     monkeypatch.setattr(broker.UnixServer, "announced", property(slow_get, lambda self, value: self.__dict__.__setitem__("_announced", value)),
                         raising=False)
     s = made()
-    assert send_all(s, [LS] * 7) == [200] * 8
+    assert send_all(s, [LS] * 6) == [200] * 7
     statuses = []
     threads = [threading.Thread(target=lambda: statuses.append(s.post(body([LS] * 8))[0])) for _ in range(2)]
     for thread in threads:
@@ -175,9 +175,9 @@ def no_stop(s, turns, **shape):
     return [r["repeats"] for r in rows_of(s, "request")]
 
 
-def test_36_i_seven_equal_turns_a_different_one_and_seven_more_do_not_stop(made):
-    runs = no_stop(made(), [LS] * 7 + [OTHER] + [LS] * 7)
-    assert max(runs) == 7 and runs[8] == 2 and runs[9] == 3          # B alone is a suffix of period 2 (2 turns); A, B, A is one of period 2 (3 turns)
+def test_36_i_five_equal_turns_a_different_one_and_five_more_do_not_stop(made):
+    runs = no_stop(made(), [LS] * 5 + [OTHER] + [LS] * 5)
+    assert max(runs) == 5 and runs[6] == 2 and runs[7] == 3          # B alone is a suffix of period 2 (2 turns); A, B, A is one of period 2 (3 turns)
 
 
 def test_36_ii_results_that_differ_in_one_character_do_not_stop(made):
@@ -190,7 +190,7 @@ def test_36_iv_b_polling_a_background_job_is_waiting_not_a_loop(made):
     runs = no_stop(made(), [start] + [poll] * 12 + [("job_output", {"id": "1"}, "done")])
     assert runs == [0, 1] + [0] * 13
     assert max(no_stop(made(), [("job_list", {}, "1 running")] * 12)) == 0
-    assert max(no_stop(made(), [("job_kill", {"id": "1"}, "no such job")] * 7)) == 7        # a kill changes a job: counted as any call
+    assert max(no_stop(made(), [("job_kill", {"id": "1"}, "no such job")] * 6)) == 6        # a kill changes a job: counted as any call
 
 
 def test_36_the_run_stops_at_the_first_pair_that_is_no_tool_turn(made):
@@ -219,6 +219,7 @@ def test_36_parallel_calls_count_as_one_turn_with_their_calls_in_order(made):
     for k in range(8):
         request["messages"] += [{"role": "assistant", "content": [{**u, "id": f"{u['id']}_{k}"} for u in uses]},
                                 {"role": "user", "content": [{**r, "tool_use_id": f"{r['tool_use_id']}_{k}"} for r in results[::-1]]}]
+    assert s.post(request)[0] == 200
     assert s.post(request)[0] == 400
     assert rows_of(s, "stop") == [{"event": "stop", "reason": "repeat", "repeats": 8, "period": 1, "tool": "bash", "calls": 3}]
 
@@ -258,7 +259,7 @@ def test_36_v_the_control_must_carry_repeats_from_2_to_4000(monkeypatch):
     for bad in ({"repeats": 1}, {"repeats": 4001}, {"repeats": "8"}, {"repeats": 8.0}, {"repeats": True}, {"repeats": None}):
         refused_at_start(monkeypatch, bad)
     refused_at_start(monkeypatch, {}, drop=("repeats",))
-    assert pins.REPEAT_LIMIT == 8 and pins.POLL_TOOLS == broker.POLL_TOOLS == ("job_output", "job_list")
+    assert pins.REPEAT_LIMIT == 6 and pins.POLL_TOOLS == broker.POLL_TOOLS == ("job_output", "job_list")
 
 
 def test_41_vi_the_control_must_carry_repeat_cycles_from_2_to_1000_and_repeat_periods_from_1_to_8(monkeypatch):
@@ -295,45 +296,48 @@ def check_stop(s, k, period, repeats):
     assert stops == [{"event": "stop", "reason": "repeat", "repeats": repeats, "period": period, "tool": "bash", "calls": 1}], stops
     assert [(d["reason"], d["status"], d["permanent"]) for d in rows_of(s, "denied")] == [("repeat", 400, True)]
     requests = rows_of(s, "request")
+    assert (requests[-1]["temperature"], requests[-1]["top_p"], requests[-1]["retry_of"]) == (100, 95, "-")
+    assert s.upstream.seen[-1]["temperature"] == 1 and s.upstream.seen[-1]["top_p"] == .95
+    assert all(payload["temperature"] == 0 for payload in s.upstream.seen[:-1])
     assert len(requests) == k and len(rows_of(s, "outcome")) == k and len(s.upstream.seen) == k      # the refused request is nowhere
     assert s.server.budget.settled == pytest.approx(0.001 * k) and s.server.budget.charged == pytest.approx(s.server.budget.settled)
 
 
-def test_40_i_a_cycle_of_two_stops_at_eight_turns_with_period_2(made):
+def test_40_i_a_cycle_of_two_stops_at_seven_turns_with_period_2(made):
     s = made()
     k = refused_at(s, cycle("AB", 16))
-    assert k == 8
-    check_stop(s, 8, 2, 8)
-    assert [r["period"] for r in rows_of(s, "request")] == [0, 1, 2, 2, 2, 2, 2, 2]
-    assert [r["repeats"] for r in rows_of(s, "request")] == [0, 1, 2, 3, 4, 5, 6, 7]
+    assert k == 7
+    check_stop(s, 7, 2, 7)
+    assert [r["period"] for r in rows_of(s, "request")] == [0, 1, 2, 2, 2, 2, 2]
+    assert [r["repeats"] for r in rows_of(s, "request")] == [0, 1, 2, 3, 4, 5, 6]
 
 
-def test_40_ii_a_cycle_of_three_stops_at_nine_turns_with_period_3(made):
+def test_40_ii_a_cycle_of_three_stops_at_ten_turns_with_period_3(made):
     s = made()
-    assert refused_at(s, cycle("ABC", 16)) == 9
-    check_stop(s, 9, 3, 9)
+    assert refused_at(s, cycle("ABC", 16)) == 10
+    check_stop(s, 10, 3, 10)
 
 
-def test_40_iii_the_cycle_of_the_stand_x_y_y_y_stops_at_twelve_turns_with_period_4(made):
+def test_40_iii_the_cycle_of_the_stand_x_y_y_y_stops_at_thirteen_turns_with_period_4(made):
     s = made()
-    assert refused_at(s, cycle("XYYY", 16, Y="same Y result")) == 12
-    check_stop(s, 12, 4, 12)
+    assert refused_at(s, cycle("XYYY", 16, Y="same Y result")) == 13
+    check_stop(s, 13, 4, 12)
 
 
-def test_40_iv_the_same_call_with_an_alternating_is_error_and_two_calls_in_turn_stop_at_eight_turns(made):
+def test_40_iv_the_same_call_with_an_alternating_is_error_and_two_calls_in_turn_stop_at_seven_turns(made):
     s = made()
-    assert refused_at(s, [LS] * 16, error=lambda i: i % 2 == 1) == 8
-    check_stop(s, 8, 2, 8)
+    assert refused_at(s, [LS] * 16, error=lambda i: i % 2 == 1) == 7
+    check_stop(s, 7, 2, 7)
     s2 = made()
-    assert refused_at(s2, [LS, OTHER] * 8) == 8
-    check_stop(s2, 8, 2, 8)
+    assert refused_at(s2, [LS, OTHER] * 8) == 7
+    check_stop(s2, 7, 2, 7)
 
 
-def test_40_v_the_cycle_after_five_other_turns_stops_at_its_own_twelfth_turn(made):
+def test_40_v_the_cycle_after_five_other_turns_stops_at_its_own_thirteenth_turn(made):
     s = made()
     turns = [step(f"other{i}") for i in range(5)] + cycle("XYYY", 16, Y="same Y result")
-    assert refused_at(s, turns) == 17
-    check_stop(s, 17, 4, 12)
+    assert refused_at(s, turns) == 18
+    check_stop(s, 18, 4, 12)
 
 
 def test_40_vi_with_one_period_only_the_cycles_run_to_sixteen_turns(made):
@@ -346,9 +350,9 @@ def test_40_vi_with_one_period_only_the_cycles_run_to_sixteen_turns(made):
 
 def test_40_vii_an_identical_run_stops_where_k_stops_it_with_period_1(made):
     s = made()
-    assert refused_at(s, [LS] * 16, cache=True, words=True, reminders=True) == 8
-    check_stop(s, 8, 1, 8)
-    assert [r["period"] for r in rows_of(s, "request")] == [0] + [1] * 7
+    assert refused_at(s, [LS] * 16, cache=True, words=True, reminders=True) == 7
+    check_stop(s, 7, 1, 7)
+    assert [r["period"] for r in rows_of(s, "request")] == [0] + [1] * 6
 
 
 def test_41_i_an_edit_and_test_cycle_whose_test_result_changes_each_round_does_not_stop(made):
@@ -367,8 +371,8 @@ def test_41_iii_a_cycle_broken_by_a_different_turn_does_not_stop_and_without_it_
     turns = cycle("ABCD", 8) + [step("F")] + cycle("ABCD", 8)
     assert send_all(s, turns) == [200] * 18 and not rows_of(s, "stop")
     s2 = made()
-    assert refused_at(s2, cycle("ABCD", 16)) == 12
-    check_stop(s2, 12, 4, 12)
+    assert refused_at(s2, cycle("ABCD", 16)) == 13
+    check_stop(s2, 13, 4, 12)
 
 
 def test_41_v_a_cycle_with_a_job_poll_after_every_round_does_not_stop(made):
@@ -610,10 +614,10 @@ def test_42_a_pass_that_was_not_stopped_reports_the_request_closest_to_its_thres
         for n, (repeats, period) in enumerate(pairs, 1):
             state.receive_broker(request_row(n, repeats, period))
         return state.result(returncode=0, exited=True)
-    tied = result_of((0, 0), (3, 1), (7, 4))                       # both are 5 below their thresholds (8 and 12)
+    tied = result_of((0, 0), (3, 1), (9, 4))                       # both are 3 below their thresholds (6 and 12)
     assert (tied.repeat_max, tied.repeat_period) == (3, 1)
-    assert (result_of((7, 4), (3, 1)).repeat_max, result_of((7, 4), (3, 1)).repeat_period) == (7, 4)
-    nearer = result_of((3, 1), (7, 3), (2, 2))                    # 7 of 9 is 2 below; 3 of 8 is 5 below
+    assert (result_of((9, 4), (3, 1)).repeat_max, result_of((9, 4), (3, 1)).repeat_period) == (9, 4)
+    nearer = result_of((3, 1), (7, 3), (2, 2))                    # 7 of 9 is 2 below; 3 of 6 is 3 below
     assert (nearer.repeat_max, nearer.repeat_period) == (7, 3)
     assert [(r.repeat_max, r.repeat_period) for r in (result_of(), result_of((0, 0)))] == [(0, 0), (0, 0)]
     left_out = result_of((4001, 1), (5, 9), (2, 2))                # a row failing its check is left out
@@ -624,7 +628,7 @@ def test_37_the_runner_puts_repeats_on_the_control_line():
     """The control line the runner builds is the one the broker accepts: `repeats` is on it, and the broker's own start-up reads it."""
     spec = runner.Spec(files={}, prompt="", key="k")
     control = json.loads(json.dumps(runner.control_of(spec, __import__("time").monotonic() + 60)))
-    assert control["repeats"] == pins.REPEAT_LIMIT == 8 and control["requests"] == pins.PASS_REQUESTS
+    assert control["repeats"] == pins.REPEAT_LIMIT == 6 and control["requests"] == pins.PASS_REQUESTS
     assert (control["repeat_cycles"], control["repeat_periods"]) == (pins.REPEAT_CYCLES, pins.REPEAT_PERIOD_MAX) == (3, 4)
     assert json.loads(json.dumps(runner.control_of(dataclasses.replace(spec, repeats=3), 0)))["repeats"] == 3
 
@@ -673,7 +677,7 @@ def test_37_the_stub_broker_accepts_the_control_with_repeats_and_logs_the_run(mo
     assert (first["repeats"], first["period"]) == (0, 0)
 
 
-# ---- AC-37 on the pinned image: the real broker refuses a first request that already holds the equal turns ------------------------
+# ---- AC-37 on the pinned image: the real broker stops the second cycle ------------------------
 
 AGENT = r'''
 import http.client, json, time
@@ -682,10 +686,11 @@ for number, text in enumerate(task["parts"], 1):
     with open("/work/scratch/answer.part%d.json" % number, "w") as handle:
         handle.write(text)
 host, port = task["bridge"]
-connection = http.client.HTTPConnection(host, port, timeout=10)
-connection.request("POST", "/v1/messages", json.dumps(task["body"]), {"Content-Type": "application/json"})
-connection.getresponse().read()
-connection.close()
+for _ in range(2):
+    connection = http.client.HTTPConnection(host, port, timeout=10)
+    connection.request("POST", "/v1/messages", json.dumps(task["body"]), {"Content-Type": "application/json"})
+    connection.getresponse().read()
+    connection.close()
 while True:
     time.sleep(1)
 '''
@@ -703,7 +708,15 @@ def repeating(spec, parts):
 
 def image_attempt(parts, keep=True):
     spec = runner.Spec(files={"REQUEST.md": b"probe\n"}, prompt="probe\n", key="stub-key", seconds=60, limit=0.17, keep_parts=keep)
-    return runner.run_attempt(repeating(spec, parts))
+    from test_t127_live import stub, recipient_of
+    upstream = stub(400)
+    try:
+        result = runner.run_attempt(repeating(dataclasses.replace(spec, recipient=recipient_of(upstream)), parts))
+        assert len(upstream.times) == 1
+        return result
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
 
 
 @docker
@@ -712,7 +725,7 @@ def test_37_i_image_a_draft_that_repeats_is_stopped_and_its_two_parts_are_collec
     assert (result.outcome, result.reason, result.bound_reason, result.collect, result.stop_kind) == (
         "answered", None, "harness_repeat", "ok", "repeat")
     assert len(result.parts) == 2 and result.exit_status is None and result.seconds <= 60
-    assert result.requests == [] and result.charged == 0 and (result.repeat_max, result.repeat_period) == (2, 1)        # refused before anything was sent: books 0
+    assert len(result.requests) == 1 and result.charged == 0 and (result.repeat_max, result.repeat_period) == (2, 1)
 
 
 @docker

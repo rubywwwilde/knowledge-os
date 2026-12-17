@@ -401,7 +401,7 @@ class Spec:
     limit: float = pins.NOTE_USD      # the broker's money for the pass, USD (0, 1.00]: the caps' budget, held on reservations
     share: float = pins.PASS_USD      # Amendment (h): the pass's own share, USD (0, 1.00], held on settled spend
     requests: int = pins.PASS_REQUESTS  # the broker's requests for the pass, 1 to 4,000 (a guard against a broken counter)
-    repeats: int = pins.REPEAT_LIMIT  # Amendment (k): the broker refuses a request after this many equal tool turns in a row (2 to 4,000)
+    repeats: int = pins.REPEAT_LIMIT  # Amendment (k): the first cycle at this minimum switches to B (2 to 4,000)
     repeat_cycles: int = pins.REPEAT_CYCLES        # Amendment (l): the full rounds of a cycle that stop a pass (2 to 1,000)
     repeat_periods: int = pins.REPEAT_PERIOD_MAX   # Amendment (l): the longest cycle caught, 1 to 8; 1 is (k)'s rule
     write_repeats: int = pins.WRITE_REPEAT_LIMIT   # SPEC-104 C9.1: the broker refuses a request carrying one write or edit turn this many times (2 to 1,000)
@@ -573,6 +573,10 @@ class AttemptState:
         self.checks_failed = 0
         self.last_check = self.clock()    # when the last check started (the pass's start before the first)
         self.no_progress = False
+        self.idle_started = None
+        self.settled = set()
+        self.closed = False
+        self.closure_requested = False
         self.pinned = pinned              # the recipient is OpenRouter's pinned route: a reported 0 falls back to the reservation, as before
         self.emit = emit or (lambda kind, **fields: None)
         self.session = None
@@ -707,7 +711,9 @@ class AttemptState:
         n = _int(row.get("request"), 100_000)
         if kind == "ready":
             self.ready = True
-        elif kind == "request" and n is not None:
+        elif kind == "closed":
+            self.closed = True
+        elif kind == "request" and n and n not in self.requests:
             self.forwarded_since_wait = True
             self.refused_logged.clear()
             repeats, period = _int(row.get("repeats"), 4000), _int(row.get("period"), 8)
@@ -736,13 +742,38 @@ class AttemptState:
             self.emit("model_request", **{k: entry[k] for k in ("n", "repeats", "period", "write_repeats_seen", "bytes", "tool", "calls", "sig", "idle", "temperature", "thinking",
                                                                   "top_p", "thinking_budget", "max_output", "asked", "retry_of")})
             self._watch()
-        elif kind == "outcome" and n in self.requests:
+        elif kind == "outcome" and n in self.requests and n not in self.settled:
             entry = self.requests[n]
+            # (o) Only a correlated, well-formed charge retires the reservation.
+            # The real broker echoes the reservation and the price (possibly null).
+            charge = _number(row.get("charged_upper_usd"), 10)
+            status = _int(row.get("status"), 599)
+            cost = _number(row.get("cost_usd"), 10)
+            skipped = row.get("skipped") is True and charge == cost == 0 and status is None
+            # Call.finish reports the known cost exactly, or the entire
+            # reservation for an unknown cost. Neither may contradict the debit.
+            if charge is not None:
+                if "cost_usd" not in row or "reserved_usd" not in row or "status" not in row:
+                    return
+                if row.get("cost_usd") is not None and cost is None:
+                    return
+                if charge != (entry["charged"] if cost is None else cost):
+                    return
+            if ((row.get("status") is not None and (status is None or status < 100))
+                    or (charge is not None and status is None and charge < entry["charged"] and not skipped)
+                    or ("reserved_usd" in row and _number(row["reserved_usd"], 10) != entry["charged"])):
+                return
+            # Legacy error rows may carry a status without a price. Retain
+            # the reservation and still report the upstream failure.
+            if charge is not None:
+                self.settled.add(n)
+            elif "charged_upper_usd" in row or status is None:
+                return
             provider = row.get("provider")
             entry.update(status=_int(row.get("status"), 599), provider=provider if provider in pins.PROVIDERS else None,
                          tokens_in=_int(row.get("input_tokens"), 2_000_000), tokens_out=_int(row.get("output_tokens"), 2_000_000),
                          cost=_number(row.get("cost_usd"), 10), allowance=_number(row.get("allowance_usd"), 10),
-                         charged=self._charged(entry, _number(row.get("charged_upper_usd"), 10), _int(row.get("status"), 599)))
+                         charged=entry["charged"] if charge is None else (0.0 if skipped else self._charged(entry, charge, status)))
             self.last_status = entry["status"]
             self.last_failed = entry["status"] != 200 or self.broken
             self.broken = False
@@ -759,7 +790,7 @@ class AttemptState:
             self.emit("model_outcome", **{k: entry[k] for k in ("n", "status", "provider", "tokens_in", "tokens_out", "cost", "allowance", "charged",
                                                                  "finish", "text_blocks", "thinking_blocks", "tool_blocks", "reasoning_tokens", "withheld", "delivered", "held_seconds")},
                       tool=entry["reply_tool"])
-        elif kind == "stop":
+        elif kind == "stop" and not self.no_progress:
             reason = row.get("reason")
             if reason in CAP_REASONS and self.stop is None:
                 self.stop = reason
@@ -830,6 +861,7 @@ class AttemptState:
             self.idle = 0
         elif self.idle >= self.idle_bound:
             self.no_progress = True
+            self.idle_started = self.clock()
             self.emit("no_progress", requests=self.forwarded, idle=self.idle, idle_bound=self.idle_bound, answer_states=len(self.seen),
                       checks=self.checks, checks_failed=self.checks_failed)
 
@@ -840,7 +872,8 @@ class AttemptState:
                      delegations=self.delegations, child_starts=self.child_starts, child_ends=self.child_ends, steps=self.steps,
                      stop=self.stop, last_status=self.last_status, quota=self.quota, allowance=self.latched == "provider_allowance",
                      allowance_cause=self.latched_cause, budget_waits=self.budget_waits)
-        out.rows_lost = self.rows_lost or broker_unavailable
+        # A missing fence after the final drain can hide a racing reservation.
+        out.rows_lost = self.rows_lost or broker_unavailable or (self.closure_requested and not self.closed)
         if exited and isinstance(returncode, int):           # (e): the host's own stop or a worker that never ran has no client code to log
             out.exit_status = returncode if returncode >= 0 else 128 - returncode
         out.final_kind = self.final_kind
@@ -962,6 +995,11 @@ class _Pipe:
     @property
     def done(self):
         return self.eof and self.process.poll() is not None
+
+    def close_admission(self):
+        # The initial control has been consumed before ready. One atomic,
+        # nonblocking byte requests closure without closing the lifetime pipe.
+        return os.write(self.process.stdin.fileno(), b"!") == 1
 
     def rows(self, wait=.15):
         readers = [] if self.eof else [self.process.stdout]
@@ -1255,6 +1293,48 @@ def _run_plain(docker, args, payload, deadline, container=None, cancelled=None) 
         pipe.close()
 
 
+def _settle_idle(broker, state, spec, deadline, stop_worker):
+    """(o) Wait only for work already sent. The ordered acknowledgement fences
+    request rows, including reservations that raced the close command."""
+    start = state.idle_started
+    end = min(deadline, start + 5)
+    before = len(state.settled)
+    state.closure_requested = True
+    reason = "unavailable"
+    try:
+        if not broker.close_admission():
+            return False
+        stop_worker()
+        while True:
+            if spec.cancelled and spec.cancelled():
+                reason = "cancelled"
+                return True
+            if state.latched == "key_refused":
+                reason = "key_refused"
+                break
+            if state.closed and len(state.settled) == len(state.requests):
+                reason = "complete"
+                break
+            if broker.eof or broker.dropped:
+                break
+            left = end - state.clock()
+            if left <= 0:
+                reason = "timeout"
+                break
+            for row in broker.rows(wait=min(.05, left)):
+                state.receive_broker(row)
+                if spec.on_broker_row:
+                    spec.on_broker_row(row)
+    except InfraError:
+        state.rows_lost = True
+    except (OSError, ValueError):
+        pass
+    finally:
+        state.emit("idle_settlement", pending=len(state.requests) - before, settled=len(state.settled) - before,
+                   unresolved=len(state.requests) - len(state.settled), elapsed_ms=round(1000 * (state.clock() - start)), exit=reason)
+    return False
+
+
 def run_attempt(spec: Spec) -> Result:
     started = time.monotonic()
     deadline = started + min(spec.seconds, pins.PASS_SECONDS)
@@ -1331,11 +1411,34 @@ def run_attempt(spec: Spec) -> Result:
                 if spec.on_row:
                     spec.on_row(row)
         state.check = None                                    # no answer-state check after the loop: the rows still to come only count
-        for row in broker.rows(wait=0):
-            state.receive_broker(row)
-            if spec.on_broker_row:
-                spec.on_broker_row(row)
-        if spec.keep_parts and state.latched != "key_refused" and (timed_out or state.stop in COLLECT_STOPS or state.no_progress):    # Amendment (g), g1: (t), (m1) or, (k), (r), SPEC-104 (no progress, C12.3's reply cut) in a draft
+        if state.no_progress:
+            # Start the sweep concurrently with the drain. Unlike kill -1 this
+            # also spares a draft exporter that the worker already started.
+            sweep = None
+
+            def stop_worker():
+                nonlocal sweep
+                sweep = subprocess.Popen([docker, "exec", "--user", "1000:1000", identity, "/bin/sh", "-c", STOP_SWEEP],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            try:
+                cancelled = _settle_idle(broker, state, spec, deadline, stop_worker)
+            finally:
+                if sweep is not None and sweep.poll() is None:
+                    try:
+                        sweep.kill()
+                        sweep.wait(timeout=1)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+            host_stopped = True
+            if not state.closed:
+                _end_client(broker, keep_output=True)
+        else:
+            for row in broker.rows(wait=0):
+                state.receive_broker(row)
+                if spec.on_broker_row:
+                    spec.on_broker_row(row)
+        if spec.keep_parts and not cancelled and state.latched != "key_refused" and (timed_out or state.stop in COLLECT_STOPS or state.no_progress):    # Amendment (g), g1: (t), (m1) or, (k), (r), SPEC-104 (no progress, C12.3's reply cut) in a draft
             collect = _stop_and_collect(docker, identity, worker_pipe, broker, state, spec)
             host_stopped = True
             if collect == "cancelled":                        # SPEC-104 C8: a signal during the collect goes straight to the cleanup; nothing collected is kept
@@ -1404,7 +1507,7 @@ def _stop_and_collect(docker, worker, worker_pipe, broker, state, spec) -> str:
     if cancelled():
         return "cancelled"
     if not worker_pipe.done:
-        stopped = _exec(docker, worker, STOP_AGENT)
+        stopped = _exec(docker, worker, STOP_SWEEP if state.no_progress else STOP_AGENT)
         if cancelled():
             return "cancelled"
         if not stopped and not worker_pipe.done:

@@ -57,8 +57,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         size = int(self.headers.get("Content-Length", "0"))
         self.rfile.read(size)
         with self.server.lock:
+            if self.server.closed:
+                return
             number = self.server.count = self.server.count + 1
-        _record("request", request=number, request_bytes=size, charged_upper_usd=0.0, temperature=0, thinking="disabled", repeats=0, period=0)
+            _record("request", request=number, request_bytes=size, charged_upper_usd=0.0, temperature=0, thinking="disabled", repeats=0, period=0)
         script = self.server.script
         if number > len(script):
             self.send_response(500)
@@ -89,9 +91,10 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 def main():
     control = json.loads(sys.stdin.buffer.readline())
     deadline = time.monotonic() + control["seconds"]
-    host_gone = _watch_host()
     with Server(SOCKET, Handler) as server:
         server.script, server.count, server.lock = control["script"], 0, threading.Lock()
+        server.closed = False
+        host_gone = _watch_host(server)
         os.chmod(SOCKET, 0o666)
         _record("ready")
         server.timeout = .25
@@ -99,7 +102,7 @@ def main():
             server.handle_request()
 
 
-def _watch_host():
+def _watch_host(server=None):
     """SPEC-096 amendment (m), m2.1: the host keeps this standard input open after the control line; its end of file means the host is gone or done,
     and the stub stops serving, as the broker does (the same reading of the descriptor)."""
     gone = threading.Event()
@@ -111,7 +114,10 @@ def _watch_host():
     def read():
         try:
             while os.read(descriptor, 4096):
-                pass
+                if server is not None:
+                    with server.lock:
+                        server.closed = True
+                        _record("closed")
         except (OSError, ValueError):
             pass
         gone.set()

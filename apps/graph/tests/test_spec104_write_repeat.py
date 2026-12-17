@@ -101,8 +101,15 @@ def test_34_a_conversation_is_counted_on_its_own(made):
     assert s.post(wbody([WRITE] * 3))[0] == 400
 
 
-def test_34_when_the_consecutive_rule_fires_too_the_stop_is_the_older_rule_s_kind_cycle(made):
-    s = made(repeats=3, cycles=2, periods=1)           # eight equal write turns: both rules refuse the request
+def test_54_simultaneous_first_hit_keeps_write_precedence(made):
+    s = made(repeats=3, cycles=2, periods=1)
+    assert s.post(wbody([WRITE] * 3))[0] == 400
+    assert rows_of(s, "stop")[0]["kind"] == "write" and not s.upstream.seen
+
+
+def test_54_simultaneous_second_hit_keeps_cycle_precedence(made):
+    s = made(repeats=3, cycles=2, periods=1)
+    assert s.post(body([LS] * 3))[0] == 200
     assert s.post(wbody([WRITE] * 3))[0] == 400
     stop = rows_of(s, "stop")[0]
     assert stop.get("kind", "cycle") == "cycle" and stop["period"] == 1 and stop["repeats"] == 3
@@ -234,8 +241,8 @@ def test_34_a_review_stopped_by_a_repeated_write_keeps_nothing(stand, capsys, mo
         "no_output", "harness_repeat", "-", "0", "3")
 
 
-def test_34_the_constants_and_the_broker_pin_are_unchanged():
-    assert (pins.WRITE_REPEAT_LIMIT, pins.REPEAT_LIMIT, pins.REPEAT_CYCLES, pins.REPEAT_PERIOD_MAX) == (3, 8, 3, 4)
+def test_34_the_cycle_minimum_is_six_and_other_limits_stay_fixed():
+    assert (pins.WRITE_REPEAT_LIMIT, pins.REPEAT_LIMIT, pins.REPEAT_CYCLES, pins.REPEAT_PERIOD_MAX) == (3, 6, 3, 4)
 
 
 # ---- AC-35: the idle bound ----------------------------------------------------------------------------------------------------

@@ -272,6 +272,7 @@ FORMS = {
 }
 # The names whose values are counts, flags, `-`, digests, UUIDs, durations or codes of the relay's general forms.
 GENERAL = {
+    "pending", "settled", "unresolved", "elapsed_ms",  # SPEC-096 (o), idle settlement
     # SPEC-069 amendments 37 and 38 and SPEC-074 Amendment 6: counts (the server's classifier keeps any integer)
     "by_marks", "marks_ambiguous",          # SPEC-069 amendment 39
     "endpoint_via_label", "endpoint_of_conflict",       # SPEC-104 B5

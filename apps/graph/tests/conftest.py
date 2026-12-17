@@ -32,10 +32,17 @@ def stand_models_file(tmp_path_factory, monkeypatch):
 # SPEC-096 amendment (m), m2.4 (T-127): the first pass of a Harness command sweeps what an earlier process left, through `HarnessRoute.sweeper` (by
 # default `runner.sweep_leftovers`, which lists and removes real containers). No test reaches the real Docker unless it means to: this double stands
 # in for the default and counts nothing. A test of the sweep sets `route.sweeper` itself (the real function is `REAL_SWEEPER` below, kept at import).
+from kos_graph import log as _log  # noqa: E402
 from kos_graph.harness import runner as _runner  # noqa: E402
 
 REAL_SWEEPER = getattr(_runner, "sweep_leftovers", None)
 SWEEP_CALLS = []
+
+
+@pytest.fixture(autouse=True)
+def isolated_log_state(monkeypatch):
+    # A quiet command in one test must not silence the next test's relay.
+    monkeypatch.setattr(_log, "_STATE", _log._STATE.copy())
 
 
 @pytest.fixture(autouse=True)

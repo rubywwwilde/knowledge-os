@@ -96,7 +96,7 @@ def test_6_the_requests_row_of_the_real_broker_carries_the_fields_and_none_of_th
 
 def test_6_the_repeat_rule_is_as_it_was_and_its_pins_are_unchanged():
     assert pins.ACCEPTED_BROKER_SHA256 == "5cf97e93202a990b0ea592186512b305d9cc07554a605964549816ba689ec841"
-    assert (pins.REPEAT_LIMIT, pins.REPEAT_CYCLES, pins.REPEAT_PERIOD_MAX, pins.PASS_SECONDS, pins.PASS_USD, pins.NOTE_USD) == (8, 3, 4, 600, 0.17, 0.50)
+    assert (pins.REPEAT_LIMIT, pins.REPEAT_CYCLES, pins.REPEAT_PERIOD_MAX, pins.PASS_SECONDS, pins.PASS_USD, pins.NOTE_USD) == (6, 3, 4, 600, 0.17, 0.50)
     messages = body([LS] * 8)["messages"]
     assert broker.repeat_run(messages, 8, 3, 4)[:3] == (8, 1, True)
 
@@ -159,7 +159,7 @@ def request(n, **more):
 
 def outcome(n):
     return {"event": "outcome", "request": n, "status": 200, "provider": "wafer", "input_tokens": 1000, "output_tokens": 107, "cost_usd": 0.0005,
-            "charged_upper_usd": 0.0005}
+            "reserved_usd": 0.001, "charged_upper_usd": 0.0005}
 
 
 def drive(total, *, bound=120, files=None, writes=None, step=1.0, emit=None, row=None):
@@ -503,7 +503,7 @@ def test_9_a_stopped_review_ends_no_output_and_the_next_pass_runs(stand, capsys,
     assert len(script.specs) == 3 and decided(err)[0]["published"] == "1"
 
 
-def test_9_the_request_in_flight_at_the_stop_stays_booked_at_its_reservation_and_nothing_waits_for_it():
+def test_9_the_request_in_flight_at_the_stop_stays_booked_at_its_reservation_without_an_outcome():
     state, n = drive(300, row=lambda n: {"charged_upper_usd": 0.06} if n == 120 else {})
     assert n == 120
     result = state.result(returncode=1, exited=False, keep_parts=True, collect="empty", seconds=600.0)

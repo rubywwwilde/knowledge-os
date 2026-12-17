@@ -6,7 +6,6 @@ import json
 import subprocess
 import threading
 import time
-import types
 from pathlib import Path
 
 import pytest
@@ -236,7 +235,7 @@ def _outcome_state(pinned):
     state = AttemptState("d" * 64, None, pinned=pinned)
     state.receive_broker({"event": "request", "request": 1, "request_bytes": 10, "charged_upper_usd": 0.05})
     state.receive_broker({"event": "outcome", "request": 1, "status": 403, "provider": None, "input_tokens": 0, "output_tokens": 0,
-                          "cost_usd": 0.0, "allowance_usd": None, "charged_upper_usd": 0.0})
+                          "cost_usd": 0.0, "allowance_usd": None, "reserved_usd": 0.05, "charged_upper_usd": 0.0})
     return state.requests[1]["charged"]
 
 
@@ -308,9 +307,9 @@ def two_at_once(monkeypatch, later):
         if mine > 1 and later == 429:
             assert latched.wait(5)
 
-    monkeypatch.setattr(broker, "time", types.SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
     stand.recipient = {**stand.recipient, "settled_cost": ["opencode", "list_cost"]}
     stand.start()
+    monkeypatch.setattr(stand.server.budget.closing, "wait", sleep)
     results = []
     threads = [threading.Thread(target=lambda: results.append(stand.post(message())[0])) for _ in range(2)]
     [t.start() for t in threads]

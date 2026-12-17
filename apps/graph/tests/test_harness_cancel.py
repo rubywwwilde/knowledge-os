@@ -13,6 +13,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -221,6 +222,7 @@ ATTEMPT_SCRIPT = textwrap.dedent('''
 
     spec = runner.Spec(files={"REQUEST.md": b"x\\n"}, prompt="PROBE\\n", key="stub-key", seconds=120, broker_path=pins.STUB_BROKER_PATH,
                        broker_extra={"script": [turn] * 6 + [{"text": "done"}]}, on_row=on_row, on_broker_row=on_broker_row)
+    spec.instance = spec.start = sys.argv[3]
     result = route.attempt(spec)
     open(out + ".result", "w").write(json.dumps({"reason": result.reason, "t": time.time()}))
     if route.cancel_requested:
@@ -230,11 +232,11 @@ ATTEMPT_SCRIPT = textwrap.dedent('''
 
 
 def names(*command):
-    return {line for line in subprocess.run(command, capture_output=True, text=True, timeout=30).stdout.split() if line.startswith("graph-harness-")}
+    return {line for line in subprocess.run(command, capture_output=True, text=True, timeout=30, check=True).stdout.split() if line.startswith("graph-harness-")}
 
 
-def start(tmp_path, mode):
-    return subprocess.Popen([sys.executable, "-B", "-c", ATTEMPT_SCRIPT, str(tmp_path / "t"), mode], env={**os.environ, "PYTHONPATH": SRC},
+def start(tmp_path, mode, instance=""):
+    return subprocess.Popen([sys.executable, "-B", "-c", ATTEMPT_SCRIPT, str(tmp_path / "t"), mode, instance], env={**os.environ, "PYTHONPATH": SRC},
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -252,13 +254,14 @@ def wait_for(path, seconds, process=None):
 @needs_docker
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 def test_a_sigterm_or_sigint_during_an_attempt_leaves_no_container_no_volume_and_no_forwarded_request(tmp_path, number):
-    ps, volumes = ("docker", "ps", "-a", "--format", "{{.Names}}"), ("docker", "volume", "ls", "--format", "{{.Name}}")
-    before = names(*ps) | names(*volumes)
-    process = start(tmp_path, "attempt")
+    instance = uuid.uuid4().hex
+    label = f"label={runner.INSTANCE_LABEL}={instance}"
+    ps = ("docker", "ps", "-a", "--filter", label, "--format", "{{.Names}}")
+    volumes = ("docker", "volume", "ls", "--filter", label, "--format", "{{.Name}}")
+    process = start(tmp_path, "attempt", instance)
     try:
         assert wait_for(tmp_path / "t.running", 90, process), "the worker never ran"
-        mine = (names(*ps) | names(*volumes)) - before
-        assert mine, "the attempt's containers were not seen"
+        assert names(*ps) and names(*volumes), "the attempt's containers or volumes were not seen"
         signalled = time.time()
         process.send_signal(number)
         assert process.wait(timeout=30) == -number                    # gone within 30 seconds, ended by the signal it got (SPEC-104 C8)
@@ -266,9 +269,7 @@ def test_a_sigterm_or_sigint_during_an_attempt_leaves_no_container_no_volume_and
         if process.poll() is None:
             process.kill()
     assert json.loads((tmp_path / "t.result").read_text())["reason"] == "harness_cancelled"
-    stems = {name.rsplit("-", 1)[0] for name in mine if name.count("-") >= 3}
-    left = names(*ps) | names(*volumes)
-    assert not [name for name in left if any(name.startswith(stem) for stem in stems)], left
+    assert not (names(*ps) | names(*volumes))
     rows = [json.loads(line) for line in (tmp_path / "t.broker").read_text().splitlines()]
     assert not [r for r in rows if r.get("event") in ("request", "outcome") and r["t"] > signalled], rows
 

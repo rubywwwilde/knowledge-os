@@ -9,7 +9,9 @@ import pytest
 
 from kos_graph.harness import broker, pins, probe, runner
 
-ENRICH = os.environ.get("KOS_GRAPH_ENRICH_RUNTIME")          # the folder `memory_os` of a tree that has harness_worker.py and harness_broker.py
+ENRICH = os.environ.get("KOS_GRAPH_ENRICH_RUNTIME") or (
+    Path(__file__).resolve().parents[2] / "mdfy-pipeline" / "src" / "memory_os"
+)
 
 
 def load(path):
@@ -89,8 +91,11 @@ def test_the_pins_equal_the_enrich_runtime_s():
     assert pins.IMAGE == other_worker.IMAGE
     assert broker.MODEL == other_broker.MODEL == pins.MODEL
     assert broker.PROVIDER == other_broker.PROVIDER
-    assert (broker.MAX_BYTES, broker.MAX_OUTPUT, broker.MAX_RESPONSE, broker.PROVIDERS, broker.MAX_IO_SECONDS) == (
-        other_broker.MAX_BYTES, other_broker.MAX_OUTPUT, other_broker.MAX_RESPONSE, other_broker.PROVIDERS, other_broker.MAX_IO_SECONDS)
+    # Both brokers stream replies. Older Enrich trees also declared a non-streaming bound.
+    assert (broker.MAX_BYTES, broker.MAX_OUTPUT, broker.MAX_STREAM, broker.PROVIDERS, broker.MAX_IO_SECONDS) == (
+        other_broker.MAX_BYTES, other_broker.MAX_OUTPUT, other_broker.MAX_STREAM, other_broker.PROVIDERS, other_broker.MAX_IO_SECONDS)
+    if hasattr(other_broker, "MAX_RESPONSE"):
+        assert broker.MAX_RESPONSE == other_broker.MAX_RESPONSE
     # SPEC-096 sets a pass at 600 s (`pins.PASS_SECONDS`); Enrich's worker bounds an attempt by its own `MAX_ATTEMPT_SECONDS`, which the
     # graph's pass no longer equals (reported in the build notes). The graph runs its own worker script, so no equality is asserted.
     assert pins.PASS_SECONDS == 600

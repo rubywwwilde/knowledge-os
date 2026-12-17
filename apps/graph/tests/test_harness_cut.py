@@ -42,7 +42,7 @@ def broker_rows(*outs, status=200, quota=False):
         rows.append({"event": "request", "request": n, "request_bytes": 1000, "charged_upper_usd": 0.01, "temperature": 0, "thinking": "disabled"})
     for n, tokens in reversed(list(enumerate(outs, 1))):             # out of request order, as parallel helpers' replies come
         rows.append({"event": "outcome", "request": n, "status": status, "provider": "wafer", "input_tokens": 1000, "output_tokens": tokens,
-                     "cost_usd": 0.005, "charged_upper_usd": 0.005, "finish": "max_tokens" if tokens >= CAP else "tool_use",     # SPEC-104 C12.6: a cut is how the reply ended
+                     "cost_usd": 0.005, "reserved_usd": 0.01, "charged_upper_usd": 0.005, "finish": "max_tokens" if tokens >= CAP else "tool_use",     # SPEC-104 C12.6: a cut is how the reply ended
                      **({"quota": True} if quota else {})})
     return rows
 

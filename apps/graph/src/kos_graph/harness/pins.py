@@ -42,7 +42,7 @@ MIN_PASS_USD = 0.09                      # a pass starts only with at least this
 BUDGET_MARGIN_USD = 0.01                 # a pass's cap budget (the broker's `limit`) is min(note left, command left) less this
 PASS_USD = 0.17                          # Amendment (g): one pass's own share; Amendment (h): the broker's `share`, refused for good once settled spend reaches it
 COLLECT_SECONDS = 10                     # Amendment (g), g1: after the host stops a draft's agent at its time or money, the export is read for at most this; inside HORIZON_MARGIN
-REPEAT_LIMIT = 8                         # Amendment (k), k1: the broker ends a pass whose last 8 turns are the same call with the same result (the control's `repeats`)
+REPEAT_LIMIT = 6                         # (n): first cycle switches to B, next cycle stops
 REPEAT_CYCLES = 3                        # Amendment (l), l1: a cycle is refused after this many full rounds, and at the least `REPEAT_LIMIT` turns
 REPEAT_PERIOD_MAX = 4                    # the longest cycle (in turns) the rule catches; the control's `repeat_periods`
 # SPEC-104 part C: a pass is stopped when it forwards no more than its idle bound of requests with no new answer state: IDLE_SMALL for a `SOURCE.md`

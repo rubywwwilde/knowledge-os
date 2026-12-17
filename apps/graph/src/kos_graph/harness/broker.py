@@ -16,6 +16,7 @@ C12.11 (T-165): once the pass has been cut, every later request of its worker ca
 A fourth refusal is the pass's own (SPEC-096 amendment (k)): a request whose conversation ends with `repeats` tool turns of the same
 calls with the same results is refused as `repeat` before its reservation, books 0 and writes no `request` row. Amendment (l) widens it to a
 periodic suffix of up to `repeat_periods` turns, `T(p) = max(repeats, repeat_cycles * p)` turns long.
+Under (n), the first such hit instead goes through at B, shared across all callers. A write hit still stops immediately.
 
 Three caps hold for every request of the pass, the lead's and every child's: the control's `requests` (1 to 4,000, a guard against a broken
 counter), the control's `limit` (USD, above 0 and at most 1.00) reserved at the provider's price ceiling (`budget`), and 16 MiB for one
@@ -433,6 +434,18 @@ class Budget:
         self.requests = 0
         self.stopped = None
         self.lock = LOCK
+        self.closed = False
+        self.sending = 0
+        self.closing = threading.Event()
+
+    def close_admission(self):
+        # No new reservation. Fence POST writes (including a resend under an old
+        # reservation), never response reads. A stalled write costs at most the host grace.
+        with self.lock:
+            self.closed = True
+            self.closing.set()
+            if not self.sending:
+                _record("closed")
 
     @staticmethod
     def upper_for(size, max_tokens):
@@ -455,11 +468,13 @@ class Budget:
                 return "never"
             return "wait" if self.charged + upper > self.limit else "now"
 
-    def reserve(self, size, max_tokens, row=None, commit=True):
+    def reserve(self, size, max_tokens, row=None, commit=True, *, deadline=None):
         """Reserves, or raises `Capped`. The `request` row (with the fields of `row`) is written under the lock, so that the rows of the
         log come in the order of the decisions."""
         upper = 0. if self.free else self.upper_for(size, max_tokens)
         with self.lock:
+            if self.closed:
+                raise ConnectionAbortedError
             if self.stopped:
                 raise Capped(self.stopped)
             if self.requests >= self.max_requests:
@@ -478,6 +493,8 @@ class Budget:
                 raise Capped("budget", permanent=False)
             if not commit:
                 return None
+            if deadline is not None:
+                _remaining(deadline)   # parsing, rebuilding and waiting for the lock take pass time
             self.requests += 1
             self.charged += upper
             _record("request", request=self.requests, charged_upper_usd=upper, **(row or {}))
@@ -496,15 +513,20 @@ class Budget:
             self.charged += amount - upper
 
 
+class DeadlineExpired(RuntimeError):
+    pass
+
+
 def _remaining(deadline):
     amount = deadline - time.monotonic()
     if amount <= 0:
-        raise RuntimeError("timeout")
+        raise DeadlineExpired("timeout")
     return min(MAX_IO_SECONDS, amount)
 
 
-def _request(key, raw, deadline, recipient=None, session=None):
-    recipient = recipient or OPENROUTER_RECIPIENT
+def _request(call):
+    recipient, deadline = call.recipient, call.deadline
+    session, key, raw = call.session, call.key, call.raw
     cls = http.client.HTTPSConnection if recipient["scheme"] == "https" else http.client.HTTPConnection
     # The broker runs in its own container: a local model on this Mac's loopback is reached through Docker's name for the
     # host (SPEC-064 seventh amendment); the container's own 127.0.0.1 is not the Mac's.
@@ -519,7 +541,32 @@ def _request(key, raw, deadline, recipient=None, session=None):
     if recipient["session_header"] and session is not None:
         headers[recipient["session_header"]] = session
     try:
-        connection.request("POST", recipient["path"], raw, headers)
+        # A slow handshake must not turn an old reservation into a POST
+        # after the host closed admission. Count writes, never response reads.
+        if call.budget.closed:
+            call.skipped = True
+            raise ConnectionAbortedError
+        try:
+            connection.connect()
+        except OSError:
+            # DNS, TCP and TLS all precede the POST. Its write and response
+            # deliberately stay outside this handler: either can hide a charge.
+            call.skipped = True
+            _remaining(deadline)
+            raise
+        with LOCK:
+            if call.budget.closed:
+                call.skipped = True
+                raise ConnectionAbortedError
+            call.budget.sending += 1
+        try:
+            _remaining(deadline)
+            connection.request("POST", recipient["path"], raw, headers)
+        finally:
+            with LOCK:
+                call.budget.sending -= 1
+                if call.budget.closed and not call.budget.sending:
+                    _record("closed")
         return connection, connection.getresponse()
     except BaseException:
         connection.close()
@@ -585,7 +632,7 @@ class Call:
             "request_bytes": len(self.raw), "temperature": (sampling or DEFAULT_SAMPLING)["temperature"], "thinking": payload["thinking"]["type"],
             "top_p": _dash((sampling or DEFAULT_SAMPLING)["top_p"]), "thinking_budget": _dash((sampling or DEFAULT_SAMPLING)["thinking_budget"]),
             "max_output": payload["max_tokens"], "asked": asked if asked is not None else payload["max_tokens"],     # SPEC-104 C7.7
-            "repeats": repeats, "period": period, "retry_of": _dash(retry_of), **(turn or {})})
+            "repeats": repeats, "period": period, "retry_of": _dash(retry_of), **(turn or {})}, deadline=deadline)
         self.finished = False      # `finish` runs once: the cut request's before its retry is reserved, not again at the handler's end
         self.withheld = "-"        # SPEC-104 C12.5: `retry` (cut, withheld, asked again) or `stop` (cut, withheld, the pass stopped)
         self.delivered = "-"       # `ok` or `closed` once the reply or the `error` event was written to the worker; `-` when nothing was to be written
@@ -620,7 +667,16 @@ class Call:
                 self.stop_reason = reason if isinstance(reason, str) and STOP_REASON.match(reason) else "other"
 
     def open(self):
-        connection, response = _request(self.key, self.raw, self.deadline, self.recipient, self.session)
+        # A resend shares the reservation, not the first response's 429.
+        # Until this attempt receives a status its charge is unknown.
+        self.status = None
+        try:
+            connection, response = _request(self)
+        except DeadlineExpired:
+            # Both deadline checks in _request precede the POST. A timeout after
+            # the write is different: the upstream may already have charged it.
+            self.skipped = True
+            raise
         self.status = response.status
         return connection, response
 
@@ -667,6 +723,7 @@ class Call:
             cost = 0.
         self.budget.settle(self.upper, cost)
         _record("outcome", request=self.request, status=self.status, provider=self.provider, cost_usd=cost,
+                **({"skipped": True} if self.skipped else {}),
                 allowance_usd=_number(self.allowance),
                 charged_upper_usd=(self.upper if cost is None else cost), reserved_usd=self.upper,
                 input_tokens=_count(self.usage.get("input_tokens")), output_tokens=_count(self.usage.get("output_tokens")),
@@ -775,20 +832,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(_json({"type": "error", "error": {"type": kind, "message": reason}}))
 
-    def _capped(self, reason, permanent=True, **facts):
-        """A permanent refusal latches, is recorded as the pass's `stop` and answers HTTP 400 with the bare reason (Enrich's way); one for now
-        (`budget`, requests in flight) answers HTTP 429, latches nothing and writes no `stop`."""
-        if permanent:
-            with LOCK:                                  # the check and the set of `announced` and the `stop` row are one step: one `stop` row for the pass
-                stopped = self.server.budget.stop(reason)
-                if not self.server.announced:
-                    self.server.announced = True
-                    _record("stop", reason=stopped, **(facts if stopped == reason else {}))
+    def _stop(self, reason, **facts):
+        # Record the decision under LOCK. The socket write always runs outside it.
+        with LOCK:
+            stopped = self.server.budget.stop(reason)
+            if not self.server.announced:
+                self.server.announced = True
+                _record("stop", reason=stopped, **(facts if stopped == reason else {}))
             _record("denied", reason=stopped, status=400, permanent=True)
-            return self._reply(400, stopped, record=False, kind="invalid_request_error")
-        return self._reply(429, reason, record=False)             # its `denied` row was written under the budget's lock
+            return stopped
+
+    def _capped(self, reason, permanent=True, **facts):
+        if permanent:
+            return self._reply(400, self._stop(reason, **facts), record=False, kind="invalid_request_error")
+        return self._reply(429, reason, record=False)             # its denied row was written under the budget's lock
 
     def do_POST(self):
+        if self.server.budget.closed:
+            return
         if self.path != "/v1/messages":
             return self._reply(404, "path")
         if self.server.budget.stopped:
@@ -808,22 +869,31 @@ class Handler(BaseHTTPRequestHandler):
             payload = _generation_request(asking, self.server.recipient, self.server.sampling)
             if self.server.latched() is not None:
                 return self._latched()                  # before the reservation: no `request` row and no charge
-            repeats = period = seen = 0
-            if self.server.repeats is not None:         # SPEC-096 amendments (k), (l): a periodic suffix of up to `periods` turns, `cycles` times over
-                repeats, period, stop, tool, calls = repeat_run(payload["messages"], self.server.repeats, self.server.cycles, self.server.periods)
-                if stop:
-                    return self._capped("repeat", repeats=repeats, period=period, tool=tool, calls=calls)     # before the reservation: books 0
-            seen, stop, tool, calls = write_repeat_run(payload["messages"], self.server.write_repeats)
-            if stop and self.server.repeats is not None:    # SPEC-104 C9.1: beside the consecutive rule, which is checked first (both firing is `cycle`)
-                return self._capped("repeat", kind="write", repeats=seen, tool=tool, calls=calls)
+            repeats = period = 0
+            cycle = False
+            if self.server.repeats is not None:
+                repeats, period, cycle, tool, calls = repeat_run(payload["messages"], self.server.repeats, self.server.cycles, self.server.periods)
+            seen, write, write_tool, write_calls = write_repeat_run(payload["messages"], self.server.write_repeats)
             turn = {**last_turn(payload["messages"]), "write_repeats_seen": seen}
             asked = asking.get("max_tokens", MAX_OUTPUT)
-            with LOCK:              # SPEC-104 C12.11: after the pass's first cut, B's sampling, chosen in one step with the reservation (`reserve` writes the row)
-                sampling = self.server.sampling
-                if self.server.cuts >= 1:
-                    payload, sampling = retry_payload(payload), after_cut(sampling)
-                call = Call(self.server.key, payload, self.server.budget, self.server.deadline, self.server.recipient,
-                            self.server.session, repeats, period, turn, sampling, asked)
+            with LOCK:  # (n): one pass-wide chance, spent only on a successful reservation
+                if self.server.budget.closed:
+                    return
+                stopped = None
+                if cycle and self.server.used_chance:
+                    stopped = self._stop("repeat", repeats=repeats, period=period, tool=tool, calls=calls)
+                elif write and self.server.repeats is not None:
+                    stopped = self._stop("repeat", kind="write", repeats=seen, tool=write_tool, calls=write_calls)
+                else:
+                    sampling = self.server.sampling
+                    if cycle or self.server.used_chance or self.server.cuts:
+                        payload, sampling = retry_payload(payload), after_cut(sampling)
+                    call = Call(self.server.key, payload, self.server.budget, self.server.deadline, self.server.recipient,
+                                self.server.session, repeats, period, turn, sampling, asked)
+                    if cycle:
+                        self.server.used_chance = True
+            if stopped:
+                return self._reply(400, stopped, record=False, kind="invalid_request_error")
         except Capped as cap:
             return self._capped(cap.reason, cap.permanent)
         except (ValueError, TypeError, RecursionError) as error:
@@ -899,6 +969,8 @@ class Handler(BaseHTTPRequestHandler):
                 if retry is None:
                     return
                 calls.append(retry)
+        except DeadlineExpired:
+            return self._reply(408, "timeout", record=False)
         except (OSError, ValueError, RuntimeError, http.client.HTTPException):
             return self._reply(502, "upstream", record=False)
         finally:
@@ -937,6 +1009,9 @@ class Handler(BaseHTTPRequestHandler):
         answered instead (an `error` event). A cut when the pass has already asked once stops it with `reply_cut`."""
         server = self.server
         with LOCK:
+            if server.budget.closed:
+                call.withheld = "stop"
+                return None
             server.cuts += 1
             cuts = server.cuts
         if cuts > CUT_RETRIES:
@@ -960,6 +1035,8 @@ class Handler(BaseHTTPRequestHandler):
         size, max_tokens = len(_json(payload)), payload["max_tokens"]
         try:
             while True:                    # the worker is kept awake by the writer thread; every wait is a step of at most `WAIT_STEP`
+                if server.budget.closed:
+                    return None
                 if server.latched() is not None:
                     self._latched()
                     return None
@@ -1010,8 +1087,7 @@ class Handler(BaseHTTPRequestHandler):
         first, call.signalled = not call.signalled, True
         if first and server.deadline - time.monotonic() >= ALLOWANCE_RETRY_SECONDS:
             _record("denied", reason="provider_allowance_signal", status=429, permanent=False, cause=cause)
-            time.sleep(ALLOWANCE_RETRY_SECONDS)
-            return True
+            return not server.budget.closing.wait(ALLOWANCE_RETRY_SECONDS)
         server.latch_once((402, "provider_allowance", cause))
         call.quota = True                                     # the outcome row's `quota`: the runner ends the pass `quota_exhausted`
         _record("denied", reason="provider_allowance", status=429, permanent=True, cause=cause)
@@ -1070,6 +1146,7 @@ class UnixServer(ThreadingMixIn, HTTPServer):
         self.latch = None              # (reply status, reason, cause) of a refusal that ends every later request of the pass
         self.latch_lock = threading.Lock()   # set and read by request threads: one lock
         self.announced = False
+        self.used_chance = False
         self.cuts = 0                  # SPEC-104 C12.2: the pass's replies cut at the output cap (the lead's and every child's), under `LOCK`
         self._threads_available = threading.BoundedSemaphore(12)
         super().__init__(path or SOCKET, Handler)
@@ -1173,9 +1250,9 @@ def _bootstrap(argv):
     sampling = _sampling(control.get("sampling"))
     deadline = time.monotonic() + seconds
     if argv == ["generation"]:
-        host_gone = _watch_host()
         with UnixServer(key, deadline, Budget(float(limit), requests, float(share), free=recipient["free"]), recipient=recipient, session=session, repeats=repeats,
                         cycles=cycles, periods=periods, sampling=sampling, write_repeats=write_repeats) as server:
+            host_gone = _watch_host(server.budget)
             os.chmod(SOCKET, 0o666)
             _record("ready")
             server.timeout = .25
@@ -1185,7 +1262,7 @@ def _bootstrap(argv):
         raise RuntimeError("mode")
 
 
-def _watch_host():
+def _watch_host(budget=None):
     """SPEC-096 amendment (m), m2.1 (SPEC-109, C1; the pipeline's `_watch_host`, copied): the host keeps this stdin open after the control line for as
     long as the pass lives. Its end of file means the host is gone or done: the returned event is set and the broker stops serving, so it never
     outlives a host that died without removing it."""
@@ -1197,11 +1274,11 @@ def _watch_host():
 
     def read():
         # The descriptor, not a read of `sys.stdin.buffer`: a blocked read of the buffered stream holds its lock, and the close of stdin at
-        # interpreter shutdown would then abort Python (T-153). Only the end of file matters here, so bytes `readline` buffered past the control line
-        # need no reading.
+        # interpreter shutdown would then abort Python (T-153). The host sends a single close byte only after ready. Keep watching for EOF after closure.
         try:
             while os.read(descriptor, 4096):
-                pass
+                if budget is not None and not budget.closed:
+                    budget.close_admission()
         except (OSError, ValueError):
             pass
         gone.set()

@@ -62,6 +62,12 @@ Models and search: one `models.toml` per instance names each job's model, key re
 
 ## In progress
 
+- [T-172](../tasks/done/T-172-retry-a-repeat-once.md) and
+  [T-173](../tasks/done/T-173-settle-the-last-request.md) cover a single retry after repeated turns
+  and settlement of the request in flight at the existing idle bound. T-173 passed the controlled
+  settlement and cleanup checks. Two live T-172 passes exported work after the first switch. Another pass
+  stopped on the next hit. General savings are unmeasured.
+
 - [T-167](../tasks/done/T-167-a-stalled-pass-keeps-its-bound-and-its-cost-is-recorded.md), done 2026-12-16 with no code change: a graph pass that stalls on a note over 2,000 characters still stops at 120 requests with no new answer state, because a lower bound would also stop slow passes that write late; what stalls and cut-off requests cost in stage 1b is recorded, and a better stall signal goes to the decisions after stage 1b (T-163), with nothing built before then.
 - [T-157](../tasks/done/T-157-the-same-query-gives-the-same-candidates.md), done 2026-12-16: search's embed job is held to one upstream (DeepInfra) in the shipped models files, the index records the upstream of its vectors, and the log, the status and every search answer say when the job is unpinned or the query's upstream is not the index's; a reindex stays the operator's step ([SPEC-120](specs/SPEC-120-the-embed-job-is-held-to-one-upstream-and-the-index-says-which.md)). On the months stand, pinned and reindexed, M20's table was a candidate in 10 of 10 searches; a reindex was measured at USD 0.0051 per 1,000 passages on the months stand (USD 0.0064 on T-143's model stand copy; the step and the cost are in `docs/deployment.md`); about USD 0.02 spent. The rerank job's upstream waits in [T-166](../tasks/backlog/T-166-the-rerank-job-is-held-to-one-upstream.md).
 - [T-131](../tasks/done/T-131-the-graph-reads-the-owners-type-change-back-into-its-store.md), done 2026-12-16: the graph reads an owner's type change back from the Lake at the start of each command that reads it, records it once as an owner row and holds it, for every type ([SPEC-122](specs/SPEC-122-the-graph-reads-the-owners-type-change-back-into-its-store.md)). Checked on an invented store in the running app: a book retyped from Publication to Work on its page was never retyped by the next run, the model's Publication item joined it and its type held, and the next command changed nothing; about USD 0.02 spent. Code and records wait for the owner's commit.

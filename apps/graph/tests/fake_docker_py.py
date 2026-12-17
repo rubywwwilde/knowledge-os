@@ -48,7 +48,7 @@ if head == ["run"]:
             import signal
 
             def outcome(*_):
-                print(json.dumps({{"event": "outcome", "request": 1, "status": 200, "input_tokens": 5, "output_tokens": 7, "charged_upper_usd": 0.004}}), flush=True)
+                print(json.dumps({{"event": "outcome", "request": 1, "status": 200, "input_tokens": 5, "output_tokens": 7, "reserved_usd": 0.05, "cost_usd": 0.004, "charged_upper_usd": 0.004}}), flush=True)
                 os._exit(0)
             signal.signal(signal.SIGUSR1, outcome)
             print(json.dumps({{"event": "request", "request": 1, "request_bytes": 10, "charged_upper_usd": 0.05, "temperature": 0, "thinking": "disabled"}}), flush=True)

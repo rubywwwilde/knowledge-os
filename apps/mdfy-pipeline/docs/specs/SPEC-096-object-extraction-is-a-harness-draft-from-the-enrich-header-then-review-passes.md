@@ -4936,3 +4936,190 @@ which removes the pass's containers and volumes as before; the direct route; the
   end, as today. It sends one request at a time with no container, and its Lake calls fail with the server.
 - [non-blocking] m-5. SPEC-096's header says `ready` while (m) is a draft; restoring `draft` is the Orchestrator's act.
   T-127's two acceptance lines become `- [ ] AC-44` to `- [ ] AC-53` once (m) is ready.
+
+### Amendment 2026-12-16 (n) · Give a looping pass one chance to finish at sampling B
+
+**T-172 · ready.** Independent Verifier, 2026-12-16.
+
+#### What we build
+
+A graph draft or review that repeats a tool turn can still export work in the same pass. Stage 1 showed
+both single-turn loops and longer cycles. In the current graph broker, `Handler.do_POST` refuses the
+next request before reservation. Only a cut response switches subsequent reservations to B. Starting
+a fresh pass would pay again for prior turns and lose the worker's current work. The owner's choice
+keeps that work and risks paying for an unproductive continuation. Savings are unknown.
+
+1. Change the pinned minimum from 8 to 6 in (l). Keep its turn equality, suffix selection, tie rules,
+   controls and formula T(p) = max(minimum, cycles × p). For periods 1 through 4 the defaults are
+   6, 6, 9 and 12 turns. Count completed turns in the incoming conversation, never requests across
+   conversations. SPEC-104 C9's separate write limit still refuses immediately, even on a simultaneous
+   first cycle hit (report `rule=write`). A simultaneous hit after the chance is used retains cycle precedence.
+2. On the first eligible cycle at or above T(p), reserve that very request once at B (temperature 1.0,
+   top_p 0.95), with C12's other payload settings intact. There is no preceding send at A, denied row,
+   stop, synthetic tool turn or new pass. The reservation spends the chance even if delivery fails.
+   Decide and reserve atomically under the existing lock. The lead and all helpers share one chance.
+   Every later reservation in that pass uses B. Earlier in-flight calls keep their sampling.
+3. The next incoming generation request meeting any cycle threshold, including a continuation of the
+   same suffix, ends the pass under (l) before reservation. Progress between hits does not replenish
+   the chance. Keep existing stop accounting, draft collection and review discard. Each new pass starts
+   with its configured sampling and fresh counters.
+4. SPEC-104 C12's cut allowance remains independent. Even if already at B after a cut, grant the first
+   cycle chance at B. A cut on that chance can itself receive C12's one retry if available. That internal
+   resend has no new worker turn and bypasses cycle detection. Only C12 sets `retry_of`, `retried`
+   and cut counters. Preserve the existing request, idle, size, time and money limits, reservation
+   failures and terminal latches, including (m). No chance overrides a refusal or extends a deadline.
+5. Use existing observations. A forwarded cycle chance is the first threshold request with
+   `retry_of=-` in reservation order. Include it in (l)'s closest-run calculation. Preserve the actual
+   stop's counts on a cycle stop. This replaces the first-hit refusal and no-forward expectations
+   in (k), (l) including AC-40 and AC-43, and refines SPEC-104 C9 precedence and C12's B trigger here.
+
+#### Acceptance criteria
+
+### AC-54 · One threshold request goes through and the next hit stops
+
+- **Verified by:** Exercise the real graph broker against a recording upstream with repeated non-write
+  turns of periods 1–4, starting with one user message. Test an interrupted cycle, changing results,
+  a custom minimum, simultaneous write hits and two concurrent helpers. Exercise draft and review
+  collection through the runner and replay the emitted lines through the server relay.
+- **Passes when:** With defaults and one turn added per request, the first B requests are respectively
+  7, 7, 10 and 13. The next uninterrupted request is refused permanently at 400, with zero new
+  reservation or upstream call. Changed results below threshold keep normal sampling. A productive
+  intervening request stays at B and a later different cycle still stops. At most one competing
+  threshold request reserves. Write stops obey point 1 of (n). Draft parts remain collectible, stopped reviews
+  contribute nothing. A fresh review starts normally. Verify actual payloads, stop counts and charges.
+- **Trace:** HARNESS_MODEL_REQUEST (repeats, period, temperature=100, top_p=95, retry_of=- on the
+  chance), HARNESS_MODEL_OUTCOME, HARNESS_REPEAT_STOPPED only on refusal, HARNESS_PASS_ENDED.
+
+### AC-55 · Cuts, refusals and limits keep their own outcomes
+
+- **Verified by:** Run broker and host tests with a cut before the cycle, a cut on the chance,
+  a second cut, a depleted budget or request allowance, an expired deadline and a 401 on the chance
+  or its cut resend. Run the graph suite including C9, C12 and T-127 lifecycle regressions.
+- **Passes when:** Each order gives one independent chance and at most one internal cut resend.
+  Verify B on subsequent calls, exact C12 linkage, one settlement per reservation and no debit for
+  a denied request. A second cut ends as reply_cut. A bound keeps its existing reason. A refused key
+  costs zero for that call, latches key_refused and prevents further sends and the next note per (m).
+  Prior charges stand. No delayed retry survives shutdown.
+- **Trace:** Correlate broker request, outcome, denied and stop rows as applicable with
+  HARNESS_MODEL_REQUEST, HARNESS_MODEL_OUTCOME and HARNESS_PASS_ENDED by run, stage, pass and request.
+
+### AC-56 · A live pass crosses the threshold and exports work
+
+- **Verified by:** An independent Verifier runs the built app's graph action in a real browser on
+  isolated invented notes that previously looped, with the real configured Go model. Target USD 0.30,
+  hard cumulative limit USD 0.50 at list price including failed attempts. Before each run bound it
+  by the remaining allowance, counting unresolved reservations conservatively. No stage 2 run.
+- **Passes when:** At least one pass reaches a cycle threshold, receives a delivered B response on
+  that request and finishes normally with a nonempty accepted export. A stop with salvaged parts,
+  a cut resend alone or a later pass's export cannot qualify. Independently read the persisted pass
+  output and resulting graph state. Record what the pass wrote, including counts and kinds, any
+  rejected or unchanged items and subsequent changes separately. Reconcile per-request charges,
+  pass cost and total spend including calls after the switch. If no qualifying export occurs within
+  budget leave this criterion open. Claim no general quality or savings result from one recovery.
+- **Trace:** Match the browser run to AC-54's request and outcome lines and HARNESS_PASS_ENDED
+  (outcome, reason, bound, parts, changed, cost) and the same note's stored result.
+
+#### Scope of change
+
+Graph Harness broker and pins under `apps/graph/src/kos_graph/harness/`, related comments, tests,
+fixtures and these records. Keep the accepted identity under C12's fault-recovery precedent, verify
+unchanged notes stay skipped. Preserve ordinary payloads, validation, prompts, model route, Enrich,
+stall policy, UI, agent interfaces and relay format. No new control or data migration.
+
+#### Open questions
+
+- [non-blocking] 2026-12-16, Architect: how often recovery helps remains unmeasured.
+
+#### Independent review of (n), 2026-12-16
+
+Ready for implementation at base `1af9a4d`. No blocking findings. AC-54 through AC-56 cover the
+handoff's choice of one retry in the same pass. The broker currently refuses the cycle before the
+write check and samples under the reservation lock. Check both rules before granting the chance
+and keep the separate cut counter. The runner's internal `rule` appears as `kind` in the host
+stop event. Runtime acceptance remains open, including the live export within the cumulative cap.
+
+### Amendment 2026-12-16 (o) · Settle outstanding work at the existing idle stop
+
+**T-173 · ready.** Independent Verifier, 2026-12-16. Independent of (n).
+
+#### What we build
+
+The owner chose to keep 120 and wait for the last request's charge. In the volume replay, idle
+stops lacked the final outcome. In `runner.py`, the request row starts the answer check and books
+an upper bound. The loop can break and remove the broker before its outcome arrives. A missing
+outcome therefore leaves a reservation in pass cost. Those observations cannot establish an invoice
+saving. An earlier tool-streak stop could lose a late writer and is outside this change.
+
+1. Keep SPEC-104 C3 and C9.2 detection exactly: 60 through 2,000 characters, otherwise
+   max(120, ceil(source characters / 500)). A new nonempty state resets idle, a failed check alone
+   never confirms a stop. Only a confirmed no-progress stop changes teardown. Never reopen the pass.
+2. Close admission to new work at the broker before waiting. Serialize closure with reservation and
+   include racing reservations that already won in accounting. No new upstream call after closure,
+   including helpers, waiting reservations and cut resends. Stop worker activity without losing
+   draft collection or cancelling the broker's upstream read solely because the worker disconnected.
+   Keep the lifetime pipe open only while the host lives. No synthetic cap or new success from a late reply.
+3. Read queued rows and allow already sent calls one shared grace interval, proposed maximum 5 s
+   from the idle decision on a monotonic clock, clipped to remaining pass time. Include closing
+   admission in that interval. Return immediately when all outstanding outcomes arrive. With none
+   outstanding, no grace delay. A spent money allowance permits passive reading only. Never extend
+   the pass deadline or borrow from another pass. If closure cannot be confirmed, fail closed through
+   immediate ordinary teardown. Cancel, broker loss, pipe failure or a terminal key refusal interrupts
+   waiting. Preserve (m)'s hard-stop bounds, normal cleanup and final nonblocking accounting drain.
+4. Apply each correlated valid outcome once through existing recipient-specific charging, including
+   legitimate zero charges. Keep unresolved amounts reserved, including on malformed or missing
+   outcomes. Never release money on a duplicate or unrelated row. Preserve the existing stronger
+   lost-row fallback. Only final accounting can free the difference for later work. Grace expiry
+   alone keeps no_progress. Preserve existing reason precedence including cancellation, key refusal
+   and prior caps. Log one bounded HARNESS_IDLE_SETTLEMENT summary with run, stage, pass, initial
+   pending count at closure, settled and unresolved counts at grace exit, elapsed milliseconds and
+   exit (complete, timeout, cancelled, key_refused or unavailable). No content. Existing outcome
+   and pass lines remain authoritative for any final drain.
+
+#### Acceptance criteria
+
+### AC-57 · The existing stop settles outstanding requests without buying another
+
+- **Verified by:** Test the actual runner and broker with controlled delayed upstream replies.
+  Drive 120 idle requests on a 2,001-character source, hold the last response until the stop,
+  then release within one second. Repeat with a helper already in flight and a queued call,
+  a cut response, no spare budget and an already settled last request. Check 2,000 and 60,001
+  characters, a new state and a failed check. Run the graph suite and the server relay tests.
+- **Passes when:** Bounds are 120, 60 and 121 respectively. New state and failed check do not
+  stop that turn. Upstream records no extra request during grace. Each delayed valid charge replaces
+  its own reservation once. Compare the mock upstream ledger with pass cost and the next available
+  budget. No full grace sleep after settlement. Preserve draft salvage and review discard.
+- **Trace:** HARNESS_NO_PROGRESS_STOPPED, HARNESS_MODEL_OUTCOME by request, HARNESS_IDLE_SETTLEMENT
+  and HARNESS_PASS_ENDED through the relay.
+
+### AC-58 · An interrupted settlement neither extends the pass nor frees unconfirmed money
+
+- **Verified by:** At the same stop with a local recording upstream, withhold a reply beyond grace,
+  give only 250 ms of pass time, fail admission closure, disconnect the broker, inject malformed,
+  duplicate and unrelated rows, return a 401 and cancel mid-wait in separate cases. Check the real
+  container cleanup path and (m)'s parent-loss tests. Use a controlled clock for exact time bounds.
+- **Passes when:** Waiting never exceeds min(5 s, remaining time) even with several outstanding
+  requests. No new paid call occurs. Check the retained reservation or stronger fallback against
+  the ledger, and zero on a confirmed 401. Cancellation and key refusal keep their reasons and
+  cleanup guarantees. A missing outcome alone never fabricates a zero or changes the idle reason.
+- **Trace:** AC-57's lines where the host survives, settlement exit and unresolved count, final cost,
+  and independent upstream and container observations.
+
+#### Scope of change
+
+Graph Harness runner, broker, host event emission, relay compatibility and tests. Preserve all
+detection thresholds, ordinary C12 behavior, repeat policy, model settings, existing cache identity,
+Enrich and agent interfaces. No new paid measurement, model or tool heuristic.
+
+#### Open questions
+
+- [non-blocking] 2026-12-16, Architect: five seconds bounds extra latency per stopped pass.
+  The fraction settled in that interval is unknown.
+
+#### Independent review of (o), 2026-12-16
+
+Ready for implementation at base `1af9a4d`. No blocking findings. AC-57 and AC-58 preserve the
+size-dependent detector and wait for the last request to settle. The runner now leaves its loop
+on confirmed idle and may remove the broker with outcomes pending. Test closure against every send
+path, including provider resends under an existing reservation, and retain cancellation and key
+refusal precedence through the final drain. Five seconds is a design bound. Actual settlement
+rates and savings remain unknown. Runtime acceptance remains open.

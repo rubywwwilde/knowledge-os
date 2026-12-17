@@ -606,6 +606,9 @@ class HarnessRoute:
         elif event == "cap" and f.get("reason") == "repeat":      # Amendment (k), k3: in place of HARNESS_CAP_REACHED; the runner has checked the fields
             log.event(8, "harness", "HARNESS_REPEAT_STOPPED", **head, kind=_dash(f.get("rule")), repeats=_dash(f.get("repeats")), period=_dash(f.get("period")), tool=_dash(f.get("tool")),
                       calls=_dash(f.get("calls")))
+        elif event == "idle_settlement":
+            log.event(8, "harness", "HARNESS_IDLE_SETTLEMENT", **head, pending=f["pending"], settled=f["settled"],
+                      unresolved=f["unresolved"], elapsed_ms=f["elapsed_ms"], outcome=f["exit"])
         elif event == "no_progress":                                # SPEC-104 C4: the runner's own stop, no broker row
             log.event(8, "harness", "HARNESS_NO_PROGRESS_STOPPED", **head, requests=f.get("requests"), idle=f.get("idle"), idle_bound=f.get("idle_bound"),
                       answer_states=f.get("answer_states"), checks=f.get("checks"), checks_failed=f.get("checks_failed"))
