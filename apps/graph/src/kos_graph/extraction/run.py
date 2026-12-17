@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from kos_graph import widening as widening_mod
 from kos_graph import retype as retype_mod
 from kos_graph import fault, log
-from kos_graph.extraction import EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, extractor_version as route_version, batch as batch_mod, draft as draft_mod, matching, conceptbar
+from kos_graph.extraction import EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, extractor_version as route_version, batch as batch_mod, draft as draft_mod, matching, conceptbar, nickname
 from kos_graph.extraction import egress as egress_mod, model as model_mod, repeats as repeats_mod, secondlook, stage_blocks, stages as stages_mod
 from kos_graph.inbox import place as inbox_place
 from kos_graph.extraction import note as note_mod, persist, prompt as prompt_mod, quotes, reference as reference_mod, taskcheck, tasknames, givenname
@@ -362,6 +362,8 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
         quotes.record(item, result)                   # amendment 39: `quote_match`, `quote_matches`
         if result.found:
             found += 1
+            if not result.complete_clause and item["kind"] in ("date", "object"):
+                item["partial_clause"] = True
             if result.text != item["quote"]:
                 item["quote_at_range"] = result.text
     log.event(6, "extract", "QUOTES_FOUND", run=run, items=quoted, found=found, not_found=quoted - found, **quotes.counts(items))
@@ -389,6 +391,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
     retype_mod.reconcile_index(store)                    # SPEC-074 Amendment 6, reading S-3: the index follows the ledger first
     hint_forms, hint_objects = index.read_hints()        # revision 4: the hint rows, read once before round 1
     log.event(6, "match", "HINT_FORMS_READ", run=run, forms=hint_forms, objects=hint_objects)
+    nickname.recover(live, index, params.registry, matching.OwnerGuard(index.owner()), log, run, block.labels)
     round1: list = []
     causes1: dict = {}
     decisions = matching.decide(live, block, index, has_meeting=read.records_meeting, registry=params.registry, compat=staged,

@@ -7,6 +7,8 @@ audited: 2026-11-24
 
 ## What works
 
+[Explicit evidence](../tasks/done/T-176-graph-evidence.md) can bind a nickname or replace a meeting day on fresh graph entry. Repeated equal values skip redundant conflict checks. Existing graphs are unchanged.
+
 [Calendar files](../tasks/done/T-175-calendar.md) enter through text intake. The note keeps the literal source and a passive reading of event times and places.
 
 **Enrich is the Harness passes route alone** ([SPEC-099](specs/SPEC-099-harness-enrich-with-review-passes-is-the-only-enrich.md), [SPEC-095](specs/SPEC-095-harness-enrich-is-a-free-draft-then-review-passes.md), [SPEC-081](specs/SPEC-081-enrich-with-the-harness-and-check-the-note-against-the-source.md)). Every kind is described by an agent in a sealed container: a free draft of the whole file, then review passes; the host checks structure and that each quote occurs in the source, and drops what fails. It runs only under `MEMORY_OS_DSH_PROFILE` (`synthetic` or `owner`, equal to the models file's layer), with the two jobs `harness_generate` and `harness_review` pinned to one model and provider route, and the ceiling `MEMORY_OS_DSH_PILOT_CAP_USD` (a UTC day's under `owner`, the process's under `synthetic`; without it a description ends `harness_budget_config` or `pilot_cap_unset`); the pinned `linux/arm64` image is checked on a local Docker before the first description. Without the profile a note is converted and its description ends `skipped / model_not_configured` with nothing sent. The earlier text route (the text role, discovery windows, the document-type request, the direct summary) is removed: its jobs and variables are ignored and logged `job_retired`, and its notes stay readable.

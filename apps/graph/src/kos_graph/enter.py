@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import time
 
-from kos_graph import dates, emptied, fault, log, retype, widening
+from kos_graph import corrections, dates, emptied, fault, log, retype, widening
 from kos_graph.extraction import quotes
 from kos_graph.claims import NUMBER, Batch, assertion_key, number_canonical, parse_batch
 from kos_graph.project import compute_statuses, recompute, set_status
@@ -433,6 +433,8 @@ def _enter_batch(S: Session, bn: int, b: Batch) -> dict:
             log.event(9, "enter", "CLAIM_REFUSED", batch=bn, claim=ci, reason=e.reason)
             results[ci] = {"claim": ci, "outcome": "refused", "detail": None, "reason": e.reason, "key": None,
                            "assertion": None}
+    transitions = corrections.apply(S, b, plans)
+    log.event(7, "enter", "DATE_TRANSITIONS", batch=bn, count=transitions)
     for (lake_id, type_key), row_id in S.__dict__.pop("_retype_rows", {}).items():    # the ledger row names its membership assertion
         key = next((p["key"] for _, p in plans if p["subject_id"] == lake_id and p["relation_key"] == type_key), None)
         if key is not None:

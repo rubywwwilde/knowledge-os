@@ -203,6 +203,28 @@ class ObjectIndex:
         return shares_in(self.word_map(), form, object_id, item_type, registry, states=self.retype_states(),
                          owner_id=owner.object_id if owner else None)
 
+    def original_items(self, object_id):
+        row = self.conn.execute(
+            "SELECT d.draft_json FROM idx_objects o JOIN draft_drafts d ON o.run=d.run "
+            "WHERE o.object_id=? AND d.status='complete'", (object_id,)).fetchone()
+        if row:
+            for item in json.loads(row[0])["items"]:
+                if item.get("object_id") == object_id and item.get("kind") == "object" and item.get("decision") == "new":
+                    yield item
+
+    def explicit_nickname(self, object_id, form):
+        """Recheck the origin of this exact form, including when the nickname was indexed first."""
+        rows = self.conn.execute(
+            "SELECT DISTINCT d.draft_json FROM idx_keys k JOIN draft_drafts d ON k.run=d.run "
+            "WHERE k.object_id=? AND k.form_kind='alias' AND d.status='complete'", (object_id,))
+        for (raw,) in rows:
+            for item in json.loads(raw)["items"]:
+                if (item.get("object_id") == object_id and item.get("explicit_nickname") == form
+                        and item.get("decision") in ("new", "enriched") and item.get("layer") != "second_look"
+                        and (form in item.get("alias_forms", []) or item["name"] in item.get("alias_forms", []))):
+                    return True
+        return False
+
     def made_by_content(self, object_id: str) -> str | None:
         """Amendment 33, reading B-1: the source content of the run that made the object (`idx_objects.run`, `run_runs.source_content_id`),
         or None when no run is recorded. Read-only."""

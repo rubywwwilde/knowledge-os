@@ -51,3 +51,14 @@ def test_runs_are_searched_one_by_one_and_a_quote_never_spans_two():
     r.eligible.segments.extend([note_mod.Segment(0, 0, "alpha beta"), note_mod.Segment(11, 20, "gamma delta")])
     assert not quotes.find(r.eligible, [], "beta gamma").found
     assert quotes.find(r.eligible, [], "gamma").byte_range == (20, 25)
+
+
+def test_numeric_separator_is_not_a_clause_boundary():
+    reader = StubReader()
+    raw = make_note(reader, "numbers", "Total 21.84. Next.\n\nДата 07.05.2031.\n\nValue ۳.۱۴.")
+    r = note_mod.read_note_bytes(raw, reader)
+    for text in ("Total 21", "Total 21.", "84.", "Дата 07.05", "Дата 07.05.", "2031.", "Value ۳", "Value ۳."):
+        result = quotes.find(r.eligible, r.fragments, text)
+        assert result.found and not result.complete_clause, text
+    for text in ("Total 21.84", "Total 21.84.", "Next.", "Дата 07.05.2031", "Дата 07.05.2031.", "Value ۳.۱۴"):
+        assert quotes.find(r.eligible, r.fragments, text).complete_clause, text

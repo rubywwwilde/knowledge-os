@@ -31,6 +31,7 @@ class Found:
     anchor: str | None = None  # the reader's anchor of the unit's fragment (a staged run keeps it, SPEC-074)
     match: str | None = None   # amendment 39: `exact`, `whitespace` or `marks`; SPEC-104 A6: `decoded`
     matches: int = 1           # amendment 39: how often the plain quote occurs in the eligible text (marks only)
+    complete_clause: bool = True
 
 
 # ---- amendment 39: the plain view
@@ -333,8 +334,18 @@ def find(eligible, fragments: list, quote: str) -> Found:
     hi = segment.byte_lo + len(segment.text[:end].encode("utf-8"))
     fragment = fragment_of(fragments, lo)
     label = (fragment.get("unit") or f"fragment:{fragment['id']}") if fragment else None
+    # A sentence stop needs separation from the next token, whether
+    # the quote includes it or leaves it just outside the matched range.
+    # Otherwise either half of a decimal or dotted date can look complete.
+    left = segment.text[:start].rstrip(" \t")
+    right = segment.text[end:].lstrip(" \t")
+    begins = not left or left[-1] == "\n" or (left[-1] in ".!?" and len(left) < start)
+    ends = (not right or right[0] == "\n"
+            or (right[0] == "." and (len(right) == 1 or right[1].isspace()))
+            or (segment.text[end - 1] in ".!" and segment.text[end].isspace()))
+    complete = begins and ends
     return Found(True, label, (lo, hi), segment.text[start:end],
-                 fragment.get("anchor") if fragment else None, how, count)
+                 fragment.get("anchor") if fragment else None, how, count, complete)
 
 
 def record(item: dict, result: Found) -> None:

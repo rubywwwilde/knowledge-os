@@ -474,3 +474,25 @@ The Lake is the one place an object's type is decided; the store's own copies (`
 - **Log** (function `retype`): `OWNER_RETYPE_READ lake_id` (8), once per owner row; `LAKE_TYPES_READ calls objects changed kept unlisted ms` (6), once per command that reads back. No name, quote or type key. The server's relay needs no change (`graphFields` keeps integers and `lake_id`); `unlisted` is a general key of `test_graph_run_lines.py`.
 - **Limits.** A store-only change of an index type that the Lake does not share is read back as the Lake's (a restored Lake's types are held for good as owner rows). A hand-written `enter` claims file whose `retype_from` is the owner's type still retypes (`enter.py` checks only the Lake's types). An object `enter` made by ref only has no index row and keeps its ref's type. During a long `process --all` only the entry's `type_changed` check sees a later change.
 - Tests: `tests/test_spec122_owner_type_read_back.py` (AC-1 to AC-11 on the fake Lake), `tests/test_amendment6_retype.py` (the app-retyped object of AC-25 viii now reads back as an owner row).
+
+## SPEC-124 · Explicit nicknames and meeting date replacements
+
+- After quote verification, `extraction/nickname.py` recognizes a directly introduced
+  single-word nickname or a quoted name between the parts of a full name. It checks
+  competing forms and keeps a marker in the draft. `ObjectIndex.explicit_nickname`
+  reads that marker on an accepted alias. Only an exact, quoted use can then stand
+  in place of a lexical anchor, after the shared-word guard. The reverse order
+  requires a sole strong nickname with no established full name. No identity is
+  rewritten. `EXPLICIT_NICKNAMES` counts eligible introductions and abstentions.
+- `corrections.py` checks resolved point assertions before entry. Two meeting dates
+  tied to a single affirmative from/to passage on a known document or assertion
+  day yield a bounded start and end for the former and a start for the latter.
+  A modification timestamp alone cannot supply the day. `DATE_TRANSITIONS` records
+  the count per batch. Projection and history use ordinary assertion keys and rules.
+- `rules.contradiction_pairs` precomputes the next different value in reverse order
+  and skips runs of equal values without changing the original order of pairs.
+- The nickname and replacement grammars match a complete affirmative utterance.
+  The quote finder marks clipped object and date passages in the draft. A reverse
+  nickname match also needs an original quotation of that form outside a handle.
+  Named events require an explicit event noun or a quoted title. The grammar
+  also reads an original appointment followed by an explicit rescheduling.

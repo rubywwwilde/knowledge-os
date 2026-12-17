@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 from kos_graph.extraction.draft import M_REC, OWNER_LABEL, ikey
 from kos_graph import retype as retype_mod
-from kos_graph.extraction import givenname, mergeguard, quotes, scriptguard
+from kos_graph.extraction import givenname, mergeguard, nickname, quotes, scriptguard
 from kos_graph.extraction.normalize import keys_of, normalise, spelling_variant, stem_match, stems
 from kos_graph.extraction.registry_view import RESERVED_OBJECT_TYPES
 
@@ -262,7 +262,7 @@ def _refusal_cause(item: dict, known, text: str | None = None, index=None, regis
     return "merge_unquoted" if mergeguard.refuses(item["name"], quote, known.forms(), text=text) else "alias_hint"
 
 
-def _weak_form(index, form: str, object_id: str, item_type: str, registry, content_id: str | None = None) -> bool:
+def _weak_form(index, form: str, object_id: str, item_type: str, registry, content_id: str | None = None, item=None) -> bool:
     """Amendment 29, revision 2: a form is weak for an item of `item_type` when it has exactly one word and that word matches, by
     `mergeguard.shares_word`, a word of a stored form of another known object of a compatible type. Amendment 33: or when it is not anchored
     (`mergeguard.anchored` over the object's strong forms), the object being no object made by a run of the deciding run's source content
@@ -275,14 +275,18 @@ def _weak_form(index, form: str, object_id: str, item_type: str, registry, conte
     if content_id is not None and getattr(index, "made_by_content", lambda _o: None)(object_id) == content_id:
         return False
     known = index.get(object_id)
-    return known is not None and not mergeguard.anchored(form, known.strong_forms())
+    return (known is not None and not mergeguard.anchored(form, known.strong_forms())
+            and not (registry and scriptguard.is_person(registry, item_type)
+                     and item and (item.get("explicit_nickname") == form or (
+                         nickname.exact_use(item, form)
+                         and getattr(index, "explicit_nickname", lambda *_: False)(object_id, form)))))
 
 
 def _weak_pick(item: dict, known, index, registry, text: str | None, content_id: str | None = None) -> bool:
     """Amendment 29, revision 2: the pick passes the guard over the strong forms (the caller checked) and every form of its evidence is weak."""
     quote = quotes.check_texts(item)
     evidence = mergeguard.evidence(item["name"], quote, known.strong_forms(), text=text)
-    return bool(evidence) and all(_weak_form(index, f, known.object_id, item["type"], registry, content_id) for f in evidence)
+    return bool(evidence) and all(_weak_form(index, f, known.object_id, item["type"], registry, content_id, item) for f in evidence)
 
 
 def _weak_hit(item: dict, object_id: str, index, registry, content_id: str | None = None) -> bool:
@@ -291,7 +295,7 @@ def _weak_hit(item: dict, object_id: str, index, registry, content_id: str | Non
     if known is None:
         return False
     keyed = [f for f in known.strong_forms() if mergeguard.has_key_of(item["name"], [f])]
-    return all(_weak_form(index, f, object_id, item["type"], registry, content_id) for f in keyed)
+    return all(_weak_form(index, f, object_id, item["type"], registry, content_id, item) for f in keyed)
 
 
 def _pair_made(decisions: dict, target: str, refused: str) -> bool:
@@ -438,6 +442,10 @@ def decide(items: list, block: CandidateBlock, index, *, has_meeting: bool, regi
                 given_hit[ident] = set(gn_hits)
                 stored = list(dict.fromkeys(stored + gn_hits))
                 strong_stored = list(dict.fromkeys(strong_stored + gn_hits))
+        if item.get("explicit_nickname") and not stored and not ungrounded:
+            targets = index.strong_hits(type_key, item["explicit_nickname"])
+            if len(targets) == 1:
+                stored = strong_stored = targets
         made_hits = overlay.hits(type_key, item["name"])
         hits = list(dict.fromkeys(stored + made_hits))
         hint_only = [h for h in stored if h not in strong_stored]

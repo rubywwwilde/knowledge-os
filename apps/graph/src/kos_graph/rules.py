@@ -99,8 +99,20 @@ def contradicts(a: A, b: A) -> bool:
 
 def contradiction_pairs(asr: list[A]) -> list[tuple[A, A]]:
     pairs = []
+    # Jump over a consecutive run of the same value in one step. Every
+    # other step visits a different value, in the original pair order.
+    n = len(asr)
+    after = [n] * n
+    for i in range(n - 2, -1, -1):
+        after[i] = after[i + 1] if asr[i].value == asr[i + 1].value else i + 1
     for i, a in enumerate(asr):
-        for b in asr[i + 1:]:
+        j = after[i]
+        while j < n:
+            b = asr[j]
+            if a.value == b.value:
+                j = after[j]
+                continue
+            j += 1
             if contradicts(a, b):
                 pairs.append((a, b) if a.key < b.key else (b, a))
     return pairs
